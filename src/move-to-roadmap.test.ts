@@ -9,6 +9,8 @@
  * - Bulk preview digest binding refuses stale/changed selections atomically
  * - v217 and v219 -> v220 schema migration preserves existing archive and roadmap link rows
  */
+import { asTokenRequest } from "./remote-run.js";
+import { asksAPerson, keepAgentWords } from "./task-source.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -115,6 +117,31 @@ function roadmapPersonCtx(now = T1): RoadmapWriteContext {
 }
 
 describe("Move to Roadmap core behaviour", () => {
+  const PLAIN = { move: {}, by: <T>(run: () => T): T => run() };
+  test.each<[string, (id: string) => void, string, (typeof PLAIN | { move: { reason: string; words?: "own" }; by: typeof PLAIN.by })?]>([
+    ["a person's own task", () => {}, "person"],
+    ["a person's own task with their reason", () => {}, "person", { move: { reason: "Not this month.", words: "own" }, by: PLAIN.by }],
+    ["a person's own task with a reason nobody is known to have written", () => {}, "agent", { move: { reason: "Not this month." }, by: PLAIN.by }],
+    ["a person's own task with a reason a token wrote", () => {}, "agent", { move: { reason: "Not this month.", words: "own" }, by: asTokenRequest }],
+    ["a task from outside", id => store.recordTaskSource(id, { flow: 0, card: 0, entry: 0 }, JSON.stringify({ label: "GitHub", verified: "read:github", external: { id: null, url: null }, receipt: null }), T0), "external"],
+    ["a task an agent wrote", id => keepAgentWords(store, id, T0), "external"],
+    ["a tracker's task", id => { store.handle.prepare("UPDATE task_ref SET filed_via = 'sync' WHERE external_id = ?").run(id); }, "agent"],
+    ["the Lead's task", id => { store.handle.prepare("UPDATE task_scope SET proposed_via = 'mate' WHERE task_id = ?").run(id); }, "lead"],
+  ])("%s keeps whose words it holds on Roadmap, and when it is made a task again", (_whose, make, provenance, { move, by } = PLAIN) => {
+    seedTask("moved", { title: "Tidy the queue", goal: "Remove the duplicate retries." });
+    make("moved");
+    const moved = by(() => moveTasksToRoadmap(store, personActor(), { taskIds: ["moved"], ...move }));
+    if (!moved.ok) throw new Error(moved.message);
+    const itemId = moved.moved[0]!.itemId;
+    const shown = previewRoadmapPromote(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true, canPromote: true }, itemId, {});
+    if (!shown.ok) throw new Error(shown.message);
+    const { itemVersion, proposalDigest, title, goal, acceptance } = shown.preview;
+    const made = promoteRoadmapItem(store, roadmapPersonCtx(T1), itemId, { itemVersion, proposalDigest, repo: REPO, title, goal, acceptance });
+    if (!made.ok || !made.taskId) throw new Error("not promoted");
+    expect(store.handle.prepare("SELECT content_provenance AS from_ FROM roadmap_item").get()!["from_"]).toBe(provenance);
+    expect([asksAPerson(store, made.taskId), store.sealScopeApproval(made.taskId, "alex", T1, {}, { kind: "mode", modeDigest: "d" })]).toEqual(provenance === "person" ? [false, true] : [true, false]);
+  });
+
   test("creates a new Inbox item carrying title, goal/notes and link back; leaves Needs you & lists; stays out of Archive", () => {
     const ref = seedTask("auth-cleanup", { title: "Clean up session refresh", goal: "Remove duplicate refresh retries." });
     store.enqueueNotification({ dedupeKey: "n-auth", kind: "attention", subject: "Needs approval", body: "b", pushClass: "attention", source: { taskRef: ref } }, T0);

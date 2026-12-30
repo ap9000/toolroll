@@ -1,5 +1,6 @@
 import { CHAT_CONTROLS, chatResultHref } from "../chat-controls.js";
 import type { ChatCard } from "../contracts/chat-card.js";
+import { seesFlow } from "../flow-visible.js";
 import type { Run, Store } from "../store.js";
 import { workflowProject } from "../workflow-edit.js";
 
@@ -23,7 +24,7 @@ export type PhoneDestination =
   | { flowCard: { flow: number; card: number } };
 
 // Match the original spelling, before any URL parser can discard a host, traversal or duplicate parameter.
-export function chatDestinations(store: Store, repos: readonly string[], runVisible: (run: Run) => boolean) {
+export function chatDestinations(store: Store, repos: readonly string[], runVisible: (run: Run) => boolean, viewer: string | null = null) {
   function taskRef(id: unknown) {
     if (typeof id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(id)) return null;
     const ref = store.lookupRef(id);
@@ -35,7 +36,7 @@ export function chatDestinations(store: Store, repos: readonly string[], runVisi
     const flow = /^\/flows\/([1-9]\d{0,9})(?:\?card=([1-9]\d{0,9}))?$/.exec(path);
     if (flow) {
       const row = store.getFlow(Number(flow[1]));
-      if (!row || row.state !== "active" || !repos.includes(row.repo)) return;
+      if (!row || row.state !== "active" || !repos.includes(row.repo) || !seesFlow(row, viewer)) return;
       if (!flow[2]) return { workflow: { project: workflowProject(row.repo), id: row.id } };
       const card = store.getFlowCard(Number(flow[2]));
       if (card?.flow === row.id) return { flowCard: { flow: row.id, card: card.id } };

@@ -8,9 +8,10 @@ struct TaskPlanView: View {
     var changed: Set<String> = []
     var waiting: String?
     var age: String?
+    var cardTitle: String?
 
     var body: some View {
-        HomePlanTerms(version: terms.key, plan: review, waiting: terms.decision?.waitingLine ?? waiting)
+        HomePlanTerms(version: terms.key, plan: review, waiting: terms.decision?.waitingLine ?? waiting, cardTitle: cardTitle)
     }
 
     private var review: PlanReview {

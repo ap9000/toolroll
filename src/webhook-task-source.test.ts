@@ -162,9 +162,12 @@ test("signed GitHub and Linear deliveries keep where they came from too; a polle
   const filed = (trigger: number) => store.getFlowCard(store.lastFlowTriggerCard(trigger)!)!.task!;
   expect(readSnapshot(store.taskSourceOf(filed(github.id))!.sourceJson)).toEqual({ label: "GitHub issue #12", verified: "github", external: { id: "12", url: "https://github.com/acme/shop/issues/12" }, receipt: "issue:12" });
   expect(originOf(store, filed(linear.id), () => true)?.source).toEqual({ label: "Linear ENG-7", proved: "signed by Linear", url: "https://linear.app/acme/issue/ENG-7", host: "linear.app" });
-  // A card a person (or a poll) made has no snapshot: nothing is claimed for it.
-  const plain = store.addFlowCard({ flow, title: "By hand", description: null, stage: store.getFlow(flow)!.definitionJson.includes("fix-it") ? "fix-it" : JSON.parse(store.getFlow(flow)!.definitionJson).start, by: "alex", byKind: "person", source: { kind: "github", label: "GitHub issue #13", url: "https://github.com/acme/shop/issues/13" } }, T0);
+  // A card a poll read says so and claims no signature. A person's own has no snapshot: nothing is claimed for it.
+  const stage = JSON.parse(store.getFlow(flow)!.definitionJson).start as string;
+  const read = store.addFlowCard({ flow, title: "Found", description: null, stage, by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #13", url: "https://github.com/acme/shop/issues/13" } }, T0);
+  const plain = store.addFlowCard({ flow, title: "By hand", description: null, stage, by: "alex", byKind: "person" }, T0);
   advanceFlows(store, REPO, T0);
+  expect(originOf(store, store.getFlowCard(read)!.task!, () => true)?.source).toEqual({ label: "GitHub issue #13", proved: "read from GitHub", url: "https://github.com/acme/shop/issues/13", host: "github.com" });
   expect(store.taskSourceOf(store.getFlowCard(plain)!.task!)).toBeNull();
 });
 

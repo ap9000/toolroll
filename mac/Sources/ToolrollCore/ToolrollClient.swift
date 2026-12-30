@@ -524,7 +524,7 @@ public actor ToolrollClient {
             let sent = target.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: true) }?.queryItems?.first { $0.name == "sent" }?.value
             let started = fields.contains { $0.0 == "preset" } && flowCardRef(href: target.map { $0.path + "?" + ($0.query ?? "") }) != nil
             let confirmed = taskNote ? http.statusCode == 303 && location == String(path.dropLast("/steer".count)) :
-                path == "/tasks/add" ? task != nil || started :
+                path == "/tasks/add" ? task != nil || started || Self.leadProject(target) != nil :
                 task.map { "/t/\($0)/steer" } == path && sent != nil && sent == fields.first { $0.0 == "key" }?.1
             guard confirmed, (200...399).contains(http.statusCode) else {
                 throw ToolrollClientError.refused("Toolroll didn’t confirm delivery. Check before retrying.")
@@ -735,6 +735,41 @@ public actor ToolrollClient {
 
     public func fetchLeadChat(project: String? = nil, past: Int? = nil) async throws -> LeadChatResponse {
         try await send(try makeRequest(path: Self.leadChatPath(project: project, past: past)), as: LeadChatResponse.self)
+    }
+
+    public func crewChat(_ call: CrewCall, project: String?) async throws -> CrewResult {
+        let fields = call.params
+        var result = CrewResult()
+        if call.method == "lead.crew.read" {
+            let path = Self.leadChatPath(project: project, past: nil)
+            let position = fields.crewCursor.map { "crewCursor=\($0)&" } ?? fields.crewBefore.map { "crewBefore=\($0)&" } ?? ""
+            let cursor = position + "jobCursor=\(fields.jobCursor ?? 0)"
+            let request = try makeRequest(path: path + (path.contains("?") ? "&" : "?") + cursor)
+            return try await send(request, as: CrewResult.self)
+        }
+        guard transport.isLocalSession else { throw ToolrollClientError.unauthenticated }
+        if let task = fields.task, let run = fields.run {
+            if let note = fields.note, let key = fields.idempotencyKey {
+                _ = try await steerTask(taskId: task, note: note, liveRun: run, key: key.replacingOccurrences(of: "-", with: ""))
+            } else if call.method == "crew.board.stop" {
+                _ = try await stopTask(taskId: task, runId: run)
+                result.stopping = true
+            } else { throw ToolrollClientError.refused("Select a running task.") }
+            result.run = run
+            return result
+        }
+        let request = try makeRequest(path: "/engine/chat/crew", method: "POST", body: JSONEncoder().encode(call),
+                                      contentType: "application/json", includeMutationKey: true)
+        return try await send(request, as: CrewResult.self, allowRedirects: false)
+    }
+
+    public func taskWorkflowCards(_ task: String) async throws -> [LeadChatCard] {
+        guard canConfirmWorkflow, !task.isEmpty, let key = task.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+            throw ToolrollClientError.fullSignInNeeded("Sign in to review workflows.")
+        }
+        let page = try await send(try makeRequest(path: "/engine/chat?task=" + key), as: LeadChatResponse.self)
+        guard page.room.removingPercentEncoding == "chat?task=" + task else { return [] }
+        return page.messages.flatMap(\.cards).filter { $0.workflow == true && $0.state == "pending" && $0.workflowDraft != nil }
     }
 
     public static func leadChatPath(project: String?, past: Int?) -> String {
@@ -2146,6 +2181,7 @@ public actor ToolrollClient {
 
     public func sendLeadMessage(
         message: String,
+        setup: JobSetup? = nil,
         project: String? = nil,
         session: Int? = nil,
         images: [LeadImageUpload] = [],
@@ -2166,6 +2202,7 @@ public actor ToolrollClient {
                 ("request", requestId),
                 ("instant", "1"),
             ]
+            if let setup { fields += [("planning", setup.planning), ("communication", setup.communication)] }
             if let session { fields.append(("request-session", String(session))) }
             if let project, !project.isEmpty { fields.append(("project", project)) }
             if let imagesJson { fields.append(("images", imagesJson)) }
@@ -2173,6 +2210,7 @@ public actor ToolrollClient {
             _ = s
             return try await sendFormAct(path: "/chat", fields: fields, defaultDone: "Sent to Lead.")
         }
+        guard setup == nil else { throw ToolrollClientError.refused("Sign in locally to choose a setup.") }
         struct ChatReply: Codable { let ok: Bool?; let message: String?; let problem: String?; let error: String? }
         var items = [
             URLQueryItem(name: "message", value: message),
@@ -2587,6 +2625,12 @@ public actor ToolrollClient {
     }
 
     /// The task id a filing landed on: the console answers a filing with its new task's page, `…/t/<id>`.
+    static func leadProject(_ landed: URL?) -> String? {
+        guard landed?.path == "/chat", let landed else { return nil }
+        let project = URLComponents(url: landed, resolvingAgainstBaseURL: true)?.queryItems?.first { $0.name == "project" }?.value
+        return project?.isEmpty == false ? project : nil
+    }
+
     public static func filedTaskId(landedAt: URL?, location: String?) -> String? {
         let candidates: [URL] = [location.flatMap { URL(string: $0, relativeTo: landedAt) }, landedAt].compactMap { $0 }
         for url in candidates {
@@ -2602,8 +2646,9 @@ public actor ToolrollClient {
     /// A local filing always sends `plain`: without it the console may answer a Just code filing with its in-place
     /// Build-this offer, which the Mac can't show, so nothing would be filed. With it the task is filed and keeps the
     /// person's choice (`plan-first` only for Plan first; its absence means planning is skipped), as the remote CLI does.
-    public func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, preset: String? = nil) async throws -> (message: String, taskId: String?) {
+    public func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, preset: String? = nil, setup: JobSetup? = nil) async throws -> (message: String, taskId: String?, flowHref: String?, leadProject: String?) {
         if !transport.isLocalSession {
+            guard setup == nil else { throw ToolrollClientError.refused("Sign in locally to choose a setup.") }
             guard preset == nil else { throw ToolrollClientError.refused("Start a workflow on the Mac running Toolroll.") }
             var argv = ["task", "add", title]
             if let project, !project.isEmpty { argv += ["--repo", project] }
@@ -2622,13 +2667,14 @@ public actor ToolrollClient {
                   let id = reply.task?.id, Self.validFiledTaskId(id) else {
                 throw ToolrollClientError.refused(reply?.message ?? "Task creation wasn’t confirmed. Check Tasks before retrying.")
             }
-            return ("Task filed.", id)
+            return ("Task filed.", id, nil, nil)
         }
         var fields = [
             ("title", title),
             ("planning-policy", "choice"),
             ("plain", "1"),
         ]
+        if let setup { fields += [("planning", setup.planning), ("communication", setup.communication)] }
         if let canvasKey {
             // Canvas replays by batch ID and exact proposal. Other drafts use the console filing key.
             fields.append(("id", canvasKey))
@@ -2644,7 +2690,7 @@ public actor ToolrollClient {
         }
         if !body.isEmpty {
             fields.append(("goal", body))
-            if canvasKey == nil {
+            if canvasKey == nil && setup == nil {
                 fields.append(("acceptance", "What the description asks for is done. | manual-review"))
             }
         }
@@ -2654,7 +2700,11 @@ public actor ToolrollClient {
         let reply = try await renewingStaleSession {
             try await sendFormActReply(path: "/tasks/add", fields: fields, defaultDone: planFirst ? "Filed. A plan comes first." : "Filed.")
         }
-        return (reply.words, Self.filedTaskId(landedAt: reply.landedAt, location: reply.location))
+        let target = reply.location.flatMap { URL(string: $0, relativeTo: reply.landedAt) } ?? reply.landedAt
+        let path = target.map { $0.path + "?" + ($0.query ?? "") }
+        let lead = Self.leadProject(target)
+        return (lead != nil ? "Sent to the Lead." : reply.words, Self.filedTaskId(landedAt: reply.landedAt, location: reply.location),
+                flowCardRef(href: path) == nil ? nil : path, lead)
     }
 
     public func steerTask(taskId: String, note: String, liveRun: Int? = nil, key: String = DirectChatDateParser.makeHex32RequestId()) async throws -> String {

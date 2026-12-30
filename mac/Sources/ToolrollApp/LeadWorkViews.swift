@@ -1,9 +1,13 @@
 import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.ChatReplyWords
+import struct ToolrollShared.DemoProposal
 import ToolrollSharedUI
 import struct ToolrollShared.LeadTaskMention
 import struct ToolrollShared.LeadPageRef
+#if DEBUG
+import enum ToolrollShared.CrewSample
+#endif
 import struct ToolrollShared.LeadPageBatch
 import struct ToolrollShared.LeadPage
 
@@ -325,9 +329,25 @@ struct LeadWaitingMessage: View {
     }
 }
 
+private struct CrewAbove: ViewModifier {
+    let crew: CrewChatModel
+    let wide: Bool
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            CrewHeader(crew)
+                .padding(.horizontal, wide ? 28 : 14)
+                .frame(maxWidth: wide ? 800 : nil)
+                .frame(maxWidth: .infinity)
+            content
+        }
+    }
+}
+
 struct LeadTranscript: View {
     let store: WorkbenchStore
     let wide: Bool
+    var shelf: MacShelfPane? = nil
     @State private var memory = LeadThreadMemory()
     @State private var scroll = ScrollState()
     @State private var pages = CanvasPageSession()
@@ -366,13 +386,10 @@ struct LeadTranscript: View {
         let viewport: CGFloat
     }
 
-    private static let end = "lead-end"
-    private var top: CGFloat { wide ? 20 : 12 }
-    private var bottom: CGFloat { wide ? 18 : 12 }
-    private var spacing: CGFloat { wide ? 16 : 14 }
+    @State private var crew = CrewChatModel()
 
-    var body: some View {
-        let layout = LeadTranscriptLayout.build(
+    private var layout: LeadTranscriptLayout {
+        LeadTranscriptLayout.build(
             messages: store.leadChat.messages,
             queued: store.leadChat.queued,
             live: store.liveLeadTurn,
@@ -380,7 +397,38 @@ struct LeadTranscript: View {
             sending: store.unsavedLeadMessage,
             pendingWaiting: store.chats.pendingWaitingLeadMessages
         )
-        let messages = layout.beforeLive
+    }
+
+    private func anchors(_ layout: LeadTranscriptLayout) -> [(Int, String)] { layout.beforeLive.map { ($0.id, $0.at ?? "") } }
+
+    private func openCrew() async {
+        #if DEBUG
+        if store.activeProfile.isDemo, let state = store.crewSample ?? CrewDemo.selected {
+            let messages = store.leadChat.messages
+            let on = messages.flatMap(\.cards).contains { $0.id == CrewSample.card && $0.state == "confirmed" }
+            await crew.demo(state, messages: state == "crew-card" ? messages.map { ($0.id, $0.at ?? "") } : [], cardOn: on)
+            return
+        }
+        #endif
+        let chat = store.leadChat
+        let project = store.resolvedProjectPath(for: store.selectedProject)
+        let client = store.client
+        await crew.open(leadId: chat.past == nil ? chat.leadId : nil, seed: chat.past == nil ? chat.crew : nil,
+                        allowed: store.isLocalSession && chat.canSend, stale: client == nil, feedOnly: !store.isLocalSession,
+                        messages: anchors(layout), scope: store.pageSessionID.uuidString) { [weak store] call in
+            guard let client, store?.client === client else { throw ToolrollClientError.unauthenticated }
+            return try await client.crewChat(call, project: project)
+        }
+    }
+
+    private static let end = "lead-end"
+    private var top: CGFloat { wide ? 20 : 12 }
+    private var bottom: CGFloat { wide ? 18 : 12 }
+    private var spacing: CGFloat { wide ? 16 : 14 }
+
+    var body: some View {
+        let layout = self.layout
+        let messages = crew.hidesChat ? [] : layout.beforeLive
         let sending = layout.visibleSending
         let current = !sentHere || sending != nil ? messages.endIndex : messages.lastIndex(where: \.isOperator) ?? messages.endIndex
         let keys = LeadAnswerKey.saved(messages)
@@ -388,9 +436,14 @@ struct LeadTranscript: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: spacing) {
+                    CrewPageStart(crew)
+                    CrewRows(crew)
                     if current > messages.startIndex {
                         LazyVStack(alignment: .leading, spacing: spacing) {
-                            ForEach(messages[..<current]) { row($0, keys: keys, deliveries: layout.deliveryByMessageId) }
+                            ForEach(messages[..<current]) { message in
+                                row(message, keys: keys, deliveries: layout.deliveryByMessageId)
+                                CrewRows(crew, after: message.id)
+                            }
                         }
                     }
                     if current < messages.endIndex || sending != nil || store.leadIsWorking || !layout.afterLive.isEmpty {
@@ -401,7 +454,10 @@ struct LeadTranscript: View {
                                 }
                             }
                             VStack(alignment: .leading, spacing: spacing) {
-                                ForEach(messages[current...]) { row($0, keys: keys, deliveries: layout.deliveryByMessageId) }
+                                ForEach(messages[current...]) { message in
+                                    row(message, keys: keys, deliveries: layout.deliveryByMessageId)
+                                    CrewRows(crew, after: message.id)
+                                }
                                 if let sending { row(sending, keys: keys, deliveries: layout.deliveryByMessageId) }
                                 if store.leadIsWorking {
                                     LeadLiveAnswer(
@@ -423,6 +479,7 @@ struct LeadTranscript: View {
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
                     }
+                    CrewPageEnd(crew)
                     Color.clear.frame(height: bottom).id(Self.end)
                 }
                 .environment(\.newestLeadTasks, memory.newestTasks(messages))
@@ -455,7 +512,7 @@ struct LeadTranscript: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(ToolrollPalette.ink)
                             if hasNewReply {
-                                Text("New reply")
+                                Text(crew.active ? "New messages" : "New reply")
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .foregroundStyle(ToolrollPalette.ink)
                                     .lineLimit(1)
@@ -469,8 +526,8 @@ struct LeadTranscript: View {
                     .buttonStyle(.plain)
                     .toolrollGlassCapsule(interactive: true)
                     .fixedSize()
-                    .help(hasNewReply ? "New reply" : "Jump to latest")
-                    .accessibilityLabel(hasNewReply ? "New reply" : "Jump to latest")
+                    .help(hasNewReply ? (crew.active ? "New messages" : "New reply") : "Jump to latest")
+                    .accessibilityLabel(hasNewReply ? (crew.active ? "New messages" : "New reply") : "Jump to latest")
                     .padding(.top, 4)
                     .padding(.bottom, 4)
                     .frame(maxWidth: .infinity)
@@ -489,6 +546,9 @@ struct LeadTranscript: View {
                 guard scroll.follow.noteUserSend() else { return }
                 toEnd(proxy)
             }
+            .onChange(of: crew.latest) { old, latest in
+                if latest > old { scroll.follow.noteReplyUpdate(); syncJumpState() }
+            }
             .onChange(of: replySignal) { _, _ in
                 scroll.follow.noteReplyUpdate()
                 syncJumpState()
@@ -501,6 +561,22 @@ struct LeadTranscript: View {
                 scroll.follow.resume()
                 syncJumpState()
             }
+        }
+        .modifier(CrewAbove(crew: crew, wide: wide))
+        .environment(\.providerMark) { id, size in AnyView(ProviderBrandGlyph(provider: id, size: size)) }
+        .onChange(of: crew.active, initial: true) { _, active in
+            if active { (shelf ?? store.primaryShelf).selection = .init(expanded: false) }
+        }
+        .task(id: store.pageSessionID) { await openCrew() }
+        .onChange(of: store.leadChat) { _, _ in Task { await openCrew() } }
+        .onChange(of: layout.beforeLive.map(\.id)) { _, _ in
+            if !crew.isDemo { Task { await crew.follow(anchors(self.layout)) } }
+        }
+        .onChange(of: crew.settingsRevision) { _, _ in
+            if !crew.isDemo { Task { await store.refreshLeadChat() } }
+        }
+        .onChange(of: store.crewRefresh) { _, _ in
+            if crew.active { Task { await crew.reload() } }
         }
         .modifier(CanvasPageSplit(store: store, pages: pages, scope: .project(""), running: store.leadIsWorking,
                                   namespace: pageTransition, composer: $composer, hasComposer: false, reply: true,
@@ -594,6 +670,9 @@ struct LeadTranscript: View {
                 Task { await store.sendLeadMessage(option, from: sender) }
             },
             workflowLabel: { card in
+                if card.workflowDraft != nil {
+                    return AnyView(MacWorkflowProposal(store: store, card: card).disabled(pages.writing || pages.applying))
+                }
                 let id = "workflow-\(card.id)"
                 return AnyView(Button {
                     pages.close()
@@ -619,5 +698,49 @@ struct LeadTranscript: View {
     private func askedAt(_ message: LeadMessage) -> String? {
         guard message.work == nil, !message.isOperator else { return nil }
         return store.leadChat.messages.last { $0.isOperator && $0.id < message.id }?.at
+    }
+}
+
+struct MacWorkflowProposal: View {
+    let store: WorkbenchStore
+    let card: LeadChatCard
+    var didChange: () -> Void = {}
+    @State private var demo = DemoProposal()
+
+    var body: some View {
+        if card.workflowDraft != nil, store.activeProfile.isDemo {
+            WorkflowProposalCard(proposal: card.id, title: card.label, draft: demo.summary, offline: false,
+                                 preview: { demo.preview($0) }, confirm: { input, _ in demo.confirm(input) },
+                                 openWorkflowSteps: { _ in }, refresh: {})
+        } else if let draft = card.workflowDraft {
+            let account = store.accountMark
+            let client = store.client
+            WorkflowProposalCard(proposal: card.id, title: card.label, draft: draft, offline: client == nil,
+                preview: { input in
+                    guard store.accountMark == account, let client, store.client === client,
+                          store.isLocalSession, await client.canConfirmWorkflow else {
+                        throw ToolrollClientError.refused("Sign in locally to review this workflow.")
+                    }
+                    return try await client.workflowReview(input)
+                },
+                confirm: { input, review in
+                    guard store.accountMark == account, let client, store.client === client,
+                          store.isLocalSession, await client.canConfirmWorkflow else {
+                        throw ToolrollClientError.refused("Sign in again to approve this workflow.")
+                    }
+                    return try await client.workflowConfirm(input, review: review)
+                }, openWorkflowSteps: openWorkflowSteps, refresh: {
+                    guard store.accountMark == account else { return }
+                    didChange()
+                    Task { await store.refreshAll() }
+                })
+            .id(card.id).id(account)
+        }
+    }
+
+    private func openWorkflowSteps(_ href: String) {
+        if href.hasPrefix("/t/"), let task = href.dropFirst(3).split(separator: "?").first {
+            Task { await store.selectTask(String(task)) }
+        } else { store.openInBrowser(path: href) }
     }
 }

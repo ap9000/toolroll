@@ -125,7 +125,10 @@ struct SettingsView: View {
             SettingsLink(.security, "How it’s secured", "secured", "encryption relay keys noise"),
             SettingsLink(.about, "Version", "version", "build")
         ]
-        if appState.offersTaskWorkflows { links.append(SettingsLink(.general, "New task", "newTask", "workflows")) }
+        if appState.offersTaskWorkflows {
+            links.append(SettingsLink(.general, "New task", "newTask", "workflows"))
+            links.append(SettingsLink(.lead, "Default setup", "leadSetup", "planning communication crew chat drafted workflow"))
+        }
         if updates { links.append(SettingsLink(.general, "Toolroll updates", "updates", "Mac release")) }
         if appState.approvalsUnlockedUntil(now: .now) != nil { links.append(SettingsLink(.approvals, "Lock now", "lock")) }
         if appState.isDemoMode { links.append(SettingsLink(.demo, "Exit demo", "exit", "sample work")) }
@@ -646,6 +649,7 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityLabel("Passkey prompt")
+                .accessibilityValue(ApprovalPolicyPicker.title(min(60, policy.minutes)))
                 .id("policy")
                 if let policyProblem { Text(policyProblem).foregroundStyle(ToolrollTheme.danger) }
             } else {

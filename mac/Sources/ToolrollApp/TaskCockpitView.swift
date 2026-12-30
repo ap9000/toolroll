@@ -43,6 +43,8 @@ public struct TaskCockpitView: View {
     @FocusState private var steerFocused: Bool
     @FocusState private var sendBackFocused: Bool
     @State private var pages = CanvasPageSession()
+    @State private var proposals: [LeadChatCard] = []
+    @State private var proposalReads = 0
     @Namespace private var pageTransition
     @State private var planChanges: Set<String> = []
     @State private var sendBackOpen: Bool = false
@@ -251,6 +253,18 @@ public struct TaskCockpitView: View {
         store.stepCards.map(\.waitsFor) ?? row.waitsFor
     }
 
+    private func asksSomething(_ row: WorkRow) -> Bool {
+        let steps = store.stepCards
+        return row.status == .needs || steps?.review != nil || steps?.failure != nil || steps?.planStopped != nil || steps?.held != nil
+    }
+
+    @ViewBuilder private func pageCards(_ row: WorkRow) -> some View {
+        if pages.scope == .task(row.id) {
+            CanvasPageCards(store: store, pages: pages, namespace: pageTransition,
+                            hasComposer: store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil)
+        }
+    }
+
     private func taskActivityPane(_ row: WorkRow) -> some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -305,6 +319,12 @@ public struct TaskCockpitView: View {
 
                 ShelfThreadScroll(proxy) {
                     VStack(alignment: .leading, spacing: 18) {
+                        if let receipt = store.stepCards?.setup?.receipt {
+                            Text(receipt).font(.callout).foregroundStyle(DesignTokens.textSecondaryOpaque)
+                        }
+                        ForEach(proposals) { card in
+                            MacWorkflowProposal(store: store, card: card) { proposalReads += 1 }
+                        }
                         if let moved = movedInfo(for: row) {
                             movedToRoadmapBanner(moved)
                                 .id("moved-to-roadmap-card")
@@ -354,10 +374,7 @@ public struct TaskCockpitView: View {
                                 .id("approval-card")
                         }
 
-                        if pages.scope == .task(row.id) {
-                            CanvasPageCards(store: store, pages: pages, namespace: pageTransition,
-                                            hasComposer: store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil)
-                        }
+                        if !asksSomething(row) { pageCards(row) }
 
                         if let overview = store.taskOverview,
                            overview.taskId == row.id,
@@ -396,6 +413,8 @@ public struct TaskCockpitView: View {
                             heldBanner(held)
                         }
 
+                        if asksSomething(row) { pageCards(row) }
+
                         if row.status == .running, let steps = store.stepCards, steps.task.id == row.id {
                             runningTimeline(steps, proxy: proxy)
                         }
@@ -414,6 +433,7 @@ public struct TaskCockpitView: View {
                     .frame(maxWidth: 860, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
+                .background { TaskProposalReader(store: store, task: row.id, reads: proposalReads, cards: $proposals) }
                 if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
                     taskShelf
                     if store.stepCards?.liveRun == nil || store.stepCards?.liveControls?.canSteer == true {
@@ -3517,5 +3537,24 @@ struct AgentOutputView: View {
             .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 360, alignment: .topLeading)
             .background(ToolrollPalette.terminal.terminalBackground)
         }
+    }
+}
+
+private struct TaskProposalReader: View {
+    let store: WorkbenchStore
+    let task: String
+    let reads: Int
+    @Binding var cards: [LeadChatCard]
+
+    var body: some View {
+        Color.clear
+            .onChange(of: task) { cards = [] }
+            .onChange(of: store.accountMark) { cards = [] }
+            .task(id: [task, "\(reads)", "\(store.workRowsResponse.needsCount)", "\(store.leadChat.busy)"]) {
+                guard let client = store.client, store.isLocalSession, !store.activeProfile.isDemo,
+                      let next = try? await client.taskWorkflowCards(task),
+                      store.client === client, !Task.isCancelled else { return }
+                cards = next
+            }
     }
 }

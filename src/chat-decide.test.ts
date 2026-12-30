@@ -13,7 +13,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { addApprover, APPROVAL_PROOF, approvalProofOf, approve, personApprovalOf, propose } from "./scope.js";
+import { planApprovalFor } from "./plan-approval.js";
+import { addApprover, APPROVAL_PROOF, approvalProofOf, approvalWindowCovers, approve, personApprovalOf, propose } from "./scope.js";
 import { register } from "./runner.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
@@ -26,7 +27,8 @@ import { runOperate } from "./operate.js";
 import { ALL_PROJECTS, setChatApproval } from "./chat-approval.js";
 import { readYouiyouxRequest } from "./contracts/youiyoux-request.js";
 import { fileYouiyouxRequest, noteYouiyouxFiled } from "./youiyoux-intake.js";
-import { scopeTermsText } from "./chat-terms.js";
+import { cardTermsDigest, scopeTermsText } from "./chat-terms.js";
+import { setPasskeyRequiredForApprovals } from "./companion/passkey-gate.js";
 
 const T0 = new Date("2026-10-03T09:00:00.000Z");
 const BOT = "777000";
@@ -92,7 +94,7 @@ describe("decisions finish in the chat app", () => {
   let dir: string;
   let store: Store;
   let now: Date;
-  let alexToken = "";
+  let alexToken = "", bobToken = "";
   let script: ReturnType<typeof scriptedTelegram>;
   let nextUpdate = 10;
   const merges: Array<{ runId: number; by: string }> = [];
@@ -185,7 +187,9 @@ describe("decisions finish in the chat app", () => {
     const alex = addApprover(store, "alex", now);
     if (!alex.ok) throw new Error("bootstrap failed");
     alexToken = alex.token;
-    expect(addApprover(store, "bob", now, { name: "alex", token: alexToken }).ok).toBe(true);
+    const bob = addApprover(store, "bob", now, { name: "alex", token: alexToken });
+    if (!bob.ok) throw new Error("bob");
+    bobToken = bob.token;
     for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", now);
     register(store, { name: RUNNER, host: "test", capacity: 9, repos: [REPO], now, newToken: () => `tok-${RUNNER}` });
     pairAs("alex", ALEX, 1);
@@ -417,6 +421,106 @@ describe("decisions finish in the chat app", () => {
     await tapIn(BOB, armed.token(/^Approve & start$/), card.messageId);
     expect(store.getScope("plan-scout")!.approvedAt).toBeNull();
     expect(script.current(BOB, card.messageId).text).toMatch(/changed/);
+  });
+
+  describe("a task from outside: its chat card takes a yes only where the full approval page does", () => {
+    const ID = "plan-outside";
+    const waiting = (title = "Refuse over-limit payouts") => {
+      const ref = planWaiting(ID, title);
+      store.recordTaskSource(ID, { flow: 0, card: 0, entry: 0 }, "{}", now);
+      return ref;
+    };
+    const opened = async (ref: number) => {
+      planReady(ref, ID);
+      await pass();
+      const card = script.cardWith(BOB, /^Review plan$/);
+      await tapIn(BOB, card.token(/^Review plan$/), card.messageId);
+      return { messageId: card.messageId, armed: script.current(BOB, card.messageId) };
+    };
+    const written = () => ({ approved: store.getScope(ID)!.approvedAt, votes: store.handle.prepare("SELECT COUNT(*) AS n FROM scope_approval_vote WHERE task_id = ?").get(ID)!["n"] });
+    /** One yes, on a copy of the state that is then taken back: what it answered and what it wrote. */
+    const tried = (yes: () => ReturnType<typeof approve>) => {
+      let answered: unknown;
+      try {
+        store.transact(() => {
+          const result = yes();
+          const basis = store.getScope(ID)!.approvalBasis;
+          answered = { ...(result.ok ? { ok: true } : { ok: false, reason: result.reason }), ...written(), ...(result.ok ? { basis } : {}) };
+          throw new Error("take it back");
+        });
+      } catch (error) { if ((error as Error).message !== "take it back") throw error; }
+      return answered;
+    };
+    const binding = () => planApprovalFor(store, undefined, ID, now)?.binding;
+    const page = (digest = store.getScope(ID)!.digest) => tried(() => approve(store, ID, "bob", now, digest, bobToken, {}, undefined, undefined, undefined, binding()));
+    const chat = (terms = scopeTermsText(store.getScope(ID)!), expect = cardTermsDigest(terms), digest = store.getScope(ID)!.digest) =>
+      tried(() => approve(store, ID, "bob", now, digest, "", {}, undefined, { modeDigest: "d", shown: { expect, terms } }, undefined, binding()));
+
+    test("every word is on the card, and the yes seals exactly them, as this person's own", async () => {
+      sign("bob");
+      const { armed, messageId } = await opened(waiting());
+      expect(armed.text).toContain(scopeTermsText(store.getScope(ID)!));
+      await tapIn(BOB, armed.token(/^Approve & start$/), messageId);
+      const scope = store.getScope(ID)!;
+      expect(scope).toMatchObject({ approvedBy: "bob", approvedDigest: scope.digest, approvalBasis: "chat" });
+      expect(approvalProofOf(store, ID, "bob", scope.digest)).toMatchObject({ method: "chat" });
+      expect(personApprovalOf(store, ID)).toMatchObject({ ok: true });
+    });
+
+    test.each<[string, () => void, Record<string, unknown>]>([
+      ["nothing in the way", () => {}, { ok: true }],
+      ["they asked for it themselves", () => {
+        store.setApprovalRules(REPO, { notRequester: true, protectProject: false, protectedPaths: [] }, "alex", now);
+        store.handle.prepare("UPDATE task_ref SET filed_by = 'bob', filed_by_kind = 'person' WHERE external_id = ?").run(ID);
+      }, { ok: false, reason: "requester", votes: 0 }],
+      ["protected work: one vote of two", () => store.setApprovalRules(REPO, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", now), { ok: false, reason: "second-approver", votes: 1 }],
+      ["the organisation's policy", () => { store.setOrgPolicy({ providers: ["codex"], models: null, tools: null, ceiling: "escalated" }, "alex", now); }, { ok: false, reason: "policy", votes: 0 }],
+      ["a cancelled task", () => store.setTaskState(ID, "cancelled", now), { ok: false, reason: "cancelled", votes: 0 }],
+      ["no access to the project", () => { store.setAccountProjects("bob", ["/projects/other"], "alex", now); }, { ok: false, reason: "not-an-approver", votes: 0 }],
+      ["no longer an approver", () => { store.handle.prepare("UPDATE approver SET role = 'viewer' WHERE name = 'bob'").run(); }, { ok: false, reason: "not-an-approver", votes: 0 }],
+    ])("the same answer as the page: %s", (_name, change, answer) => {
+      waiting();
+      change();
+      expect(page()).toMatchObject(answer);
+      expect(chat()).toMatchObject(answer);
+    });
+
+    test.each<[string, () => void]>([
+      ["wider permissions", () => propose(store, { taskId: ID, goal: "Refuse over-limit payouts.", touches: ["src/guard.ts"], posture: "escalated", acceptance: [{ id: "c1", statement: "It works.", how: null, evidence: ["check"] }], now })],
+      ["protected work", () => store.setApprovalRules(REPO, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", now)],
+      ["a protected path", () => store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/"] }, "alex", now)],
+      ["another machine's terms", () => { store.handle.prepare("UPDATE task_scope SET proposed_via = 'scout' WHERE task_id = ?").run(ID); }],
+    ])("%s needs a passkey or password now on the page, so an open card refuses it too", async (_name, change) => {
+      const { armed, messageId } = await opened(waiting());
+      change();
+      // The page's own rule for a phone's approvals window and for a password it still remembers.
+      expect(approvalWindowCovers(store, ID, "bob")).toBe(false);
+      expect(planInChat(store, ID, "bob", now, "telegram", dir)).toEqual({ ok: false, why: "This plan needs your passkey or password now, so you approve it in Toolroll." });
+      await tapIn(BOB, armed.token(/^Approve & start$/), messageId);
+      expect(written()).toEqual({ approved: null, votes: 0 });
+    });
+
+    test("a project that asks for a passkey takes no yes from a card, not even one already open", async () => {
+      const { armed, messageId } = await opened(waiting());
+      setPasskeyRequiredForApprovals(store, true, REPO);
+      await tapIn(BOB, armed.token(/^Approve & start$/), messageId);
+      expect(written()).toEqual({ approved: null, votes: 0 });
+      expect(chat()).toMatchObject({ ok: false, reason: "policy" });
+    });
+
+    test("words changed after the card was made, or other words than the task's, are refused", async () => {
+      sign("bob");
+      const { armed, messageId } = await opened(waiting());
+      const before = store.getScope(ID)!, words = scopeTermsText(before);
+      expect(chat(words.replace("over-limit", "all"))).toMatchObject({ ok: false, reason: "changed" });
+      expect(chat(words, cardTermsDigest(`${words} `))).toMatchObject({ ok: false, reason: "changed" });
+      propose(store, { taskId: ID, goal: "Pay everyone.", touches: ["src/guard.ts"], acceptance: [{ id: "c1", statement: "It pays.", how: null, evidence: ["check"] }], now });
+      expect(chat(words, cardTermsDigest(words), before.digest)).toMatchObject({ ok: false, reason: "changed" });
+      expect(chat(words, cardTermsDigest(words))).toMatchObject({ ok: false, reason: "changed" });
+      await tapIn(BOB, armed.token(/^Approve & start$/), messageId);
+      expect(written()).toEqual({ approved: null, votes: 0 });
+      expect(script.current(BOB, messageId).text).toMatch(/changed/);
+    });
   });
 
   test("terms diet: a machine-written plan whose summary names a folder on this computer offers no Approve in chat", async () => {

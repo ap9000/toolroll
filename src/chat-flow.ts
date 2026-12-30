@@ -265,7 +265,7 @@ function replyAsNote(options: { store: Store; state: ChatState; label: string },
   if (said === "") return { ok: false, said: "Say what you'd change." };
   if (cutShort || said.length > LIMITS.note) return { ok: false, said: `That's too long to take from here. Keep it to ${Math.min(LIMITS.note, LEAD_MESSAGE_MAX_CHARS).toLocaleString("en-US")} characters, or reply in Toolroll.` };
   if (!verifyApproverStanding(store, binding.approver, binding.generation, repos).ok) return null;
-  const chosen = chooseFlowCard(store, { card: visit.card, entry: visit.entry, choice: null, note: said, actor: binding.approver, where: options.label, repos }, now);
+  const chosen = chooseFlowCard(store, { card: visit.card, entry: visit.entry, choice: null, note: said, words: "own", actor: binding.approver, where: options.label, repos }, now);
   return chosen.ok ? { ok: true, said: chosen.said } : { ok: false, said: chosen.message };
 }
 
@@ -384,7 +384,7 @@ export function answerChatFlowPrompt(options: { store: Store; state: ChatState; 
     if (mode === "edit") {
       if (waiting.draft === null) { close(); say("This decision has no draft to edit."); return true; }
       const kept = wholeDraft(said);
-      store.updateFlowCard(card, { outputs: { ...waiting.card.outputs, [waiting.draft.id]: kept } }, now);
+      store.updateFlowCard(card, { outputs: { ...waiting.card.outputs, [waiting.draft.id]: kept }, words: "own" }, now);
       store.addFlowComment({ card, author: binding.approver, body: `Edited the draft in ${options.label}.`, mentions: [] }, now);
       retire(state, card, entry, now);
       store.retireTelegramFlowVisit(card, entry, now);
@@ -393,7 +393,7 @@ export function answerChatFlowPrompt(options: { store: Store; state: ChatState; 
         { card, entry, actions: actionsFor(fresh) }, { label: "Open", path: flowCardHref(waiting.flow.id, card) }), now);
       return true;
     }
-    const decided = decideFlowCard(store, { card, decision: "send-back", note: said, actor: binding.approver, repos, entry, where: options.label }, now);
+    const decided = decideFlowCard(store, { card, decision: "send-back", note: said, words: "own", actor: binding.approver, repos, entry, where: options.label }, now);
     if (!decided.ok) { close(); say(decided.message); return true; }
     retire(state, card, entry, now);
     store.retireTelegramFlowVisit(card, entry, now);
@@ -603,7 +603,7 @@ export function applyFlowReply(store: Store, binding: TelegramBinding, prompt: T
     if (choosing.person !== binding.approver) return [{ kind: "say", text: `Only ${choosing.person} chooses here.` }];
     if (text.trim() === "") return [{ kind: "say", text: "Say what you'd change." }];
     if (repos === null) return [{ kind: "say", text: "Couldn't check your projects just now. Reply again in a moment." }];
-    const chosen = chooseFlowCard(store, { card: prompt.card, entry: prompt.entry, choice: null, note: text.trim(), actor: binding.approver, where: "Telegram", repos }, now);
+    const chosen = chooseFlowCard(store, { card: prompt.card, entry: prompt.entry, choice: null, note: text.trim(), words: "own", actor: binding.approver, where: "Telegram", repos }, now);
     if (!chosen.ok) return [{ kind: "say", text: chosen.message }];
     store.retireFlowChoices(prompt.card, prompt.entry, now);
     return [{ kind: "say", text: `↩️ ${chosen.said}` }];
@@ -616,7 +616,7 @@ export function applyFlowReply(store: Store, binding: TelegramBinding, prompt: T
     if (waiting.draft === null) return [{ kind: "say", text: "This decision has no draft to edit." }];
     if (said.length > DRAFT_LIMIT) return [{ kind: "say", text: `That's ${said.length.toLocaleString("en-US")} characters. Keep it to ${DRAFT_LIMIT.toLocaleString("en-US")}, or change it in Toolroll.` }];
     const kept = wholeDraft(said);
-    store.updateFlowCard(waiting.card.id, { outputs: { ...waiting.card.outputs, [waiting.draft.id]: kept } }, now);
+    store.updateFlowCard(waiting.card.id, { outputs: { ...waiting.card.outputs, [waiting.draft.id]: kept }, words: "own" }, now);
     store.addFlowComment({ card: waiting.card.id, author: binding.approver, body: "Edited the draft in Telegram.", mentions: [] }, now);
     store.retireTelegramFlowVisit(prompt.card, prompt.entry, now);
     const fresh = flowDecisionAt(store, prompt.card, prompt.entry)!;
@@ -625,7 +625,7 @@ export function applyFlowReply(store: Store, binding: TelegramBinding, prompt: T
   }
   if (said.length > LIMITS.note) return [{ kind: "say", text: `That's ${said.length.toLocaleString("en-US")} characters. Keep the note to ${LIMITS.note.toLocaleString("en-US")}, or send it back in Toolroll.` }];
   if (repos === null) return [{ kind: "say", text: "Couldn't check your projects just now. Reply again in a moment." }];
-  const decided = decideFlowCard(store, { card: waiting.card.id, decision: "send-back", note: said, actor: binding.approver, repos, entry: prompt.entry, where: "Telegram" }, now);
+  const decided = decideFlowCard(store, { card: waiting.card.id, decision: "send-back", note: said, words: "own", actor: binding.approver, repos, entry: prompt.entry, where: "Telegram" }, now);
   if (!decided.ok) return [{ kind: "say", text: decided.message }];
   store.retireTelegramFlowVisit(prompt.card, prompt.entry, now);
   return [{ kind: "say", text: `↩️ ${decided.said}` }];

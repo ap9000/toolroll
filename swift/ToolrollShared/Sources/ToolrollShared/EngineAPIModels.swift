@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "649bbed819557e0f7c3bda9da9d4325baf8ba8d3a7515d56220d5d356cbc4933"
+    public static let engineContractDigest = "f652dd79fe24c0c728807240390ad5b18c214910c6977d6d05531a1b76b6cf74"
     public static let engineAPIVersion = 1
 }
 
@@ -1332,6 +1332,20 @@ public struct StepRecovery: Codable, Equatable, Sendable {
     }
 }
 
+public struct ChosenSetup: Codable, Equatable, Sendable {
+    public let planning: String
+    public let communication: String
+    public let by: String
+    public let you: Bool
+
+    public init(planning: String, communication: String, by: String, you: Bool) {
+        self.planning = planning
+        self.communication = communication
+        self.by = by
+        self.you = you
+    }
+}
+
 public struct StepTask: Codable, Equatable, Sendable {
     public let id: String
     public let root: String
@@ -1892,6 +1906,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let question: StepQuestion?
     public let opening: String?
     public let fileOverlap: String?
+    public let setup: ChosenSetup?
     public let version: Int
     public let task: StepTask
     public let chain: StepChain
@@ -1928,11 +1943,12 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let passkey: StepPasskeyHints?
     public let finish: StepFinish?
 
-    public init(recovery: StepRecovery? = nil, question: StepQuestion? = nil, opening: String? = nil, fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, liveProgress: StepLiveProgress? = nil, steer: StepSteer? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, waitsFor: [LinkedWords]? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil) {
+    public init(recovery: StepRecovery? = nil, question: StepQuestion? = nil, opening: String? = nil, fileOverlap: String? = nil, setup: ChosenSetup? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, liveProgress: StepLiveProgress? = nil, steer: StepSteer? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, waitsFor: [LinkedWords]? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil) {
         self.recovery = recovery
         self.question = question
         self.opening = opening
         self.fileOverlap = fileOverlap
+        self.setup = setup
         self.version = version
         self.task = task
         self.chain = chain
@@ -2778,6 +2794,163 @@ public struct ModelsReadResponse: Codable, Equatable, Sendable {
     }
 }
 
+public enum LeadCrewAuthor: Codable, Equatable, Sendable {
+    case person(name: String)
+    case lane(lane: String)
+    case workflow(card: Int, step: String)
+    case lead
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, name, lane, card, step }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "person":
+            self = .person(name: try c.decode(String.self, forKey: .name))
+        case "lane":
+            self = .lane(lane: try c.decode(String.self, forKey: .lane))
+        case "workflow":
+            self = .workflow(card: try c.decode(Int.self, forKey: .card), step: try c.decode(String.self, forKey: .step))
+        case "lead": self = .lead
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .person(let name):
+            try c.encode("person", forKey: .kind)
+            try c.encode(name, forKey: .name)
+        case .lane(let lane):
+            try c.encode("lane", forKey: .kind)
+            try c.encode(lane, forKey: .lane)
+        case .workflow(let card, let step):
+            try c.encode("workflow", forKey: .kind)
+            try c.encode(card, forKey: .card)
+            try c.encode(step, forKey: .step)
+        case .lead:
+            try c.encode("lead", forKey: .kind)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+public struct LeadCrewOverlap: Codable, Equatable, Sendable {
+    public let lane: String
+    public let path: String
+    public let post: Int
+
+    public init(lane: String, path: String, post: Int) {
+        self.lane = lane
+        self.path = path
+        self.post = post
+    }
+}
+
+public struct LeadCrewPost: Codable, Equatable, Sendable {
+    public let replies: Int
+    public let activeFiles: [String]
+    public let id: Int
+    public let board: Int
+    public let seq: Int
+    public let kind: String
+    public let body: String
+    public let files: [String]
+    public let threadRoot: Int?
+    public let toLane: String?
+    public let at: String
+    public let author: LeadCrewAuthor
+    public let overlaps: [LeadCrewOverlap]
+
+    public init(replies: Int, activeFiles: [String] = [], id: Int, board: Int, seq: Int, kind: String, body: String, files: [String] = [], threadRoot: Int? = nil, toLane: String? = nil, at: String, author: LeadCrewAuthor, overlaps: [LeadCrewOverlap] = []) {
+        self.replies = replies
+        self.activeFiles = activeFiles
+        self.id = id
+        self.board = board
+        self.seq = seq
+        self.kind = kind
+        self.body = body
+        self.files = files
+        self.threadRoot = threadRoot
+        self.toLane = toLane
+        self.at = at
+        self.author = author
+        self.overlaps = overlaps
+    }
+}
+
+public struct LeadCrewGroup: Codable, Equatable, Sendable {
+    public let board: Int
+    public let job: String
+    public let posts: [LeadCrewPost]
+
+    public init(board: Int, job: String, posts: [LeadCrewPost] = []) {
+        self.board = board
+        self.job = job
+        self.posts = posts
+    }
+}
+
+public struct LeadCrewTask: Codable, Equatable, Sendable {
+    public let board: Int
+    public let task: String
+    public let run: Int
+    public let provider: String
+    public let title: String
+
+    public init(board: Int, task: String, run: Int, provider: String, title: String) {
+        self.board = board
+        self.task = task
+        self.run = run
+        self.provider = provider
+        self.title = title
+    }
+}
+
+public struct LeadCrewMeter: Codable, Equatable, Sendable {
+    public let board: Int
+    public let job: String
+    public let totalMicrousd: Int?
+    public let taskMicrousd: Int?
+    public let chatterMicrousd: Int?
+    public let contextPercent: Double?
+
+    public init(board: Int, job: String, totalMicrousd: Int? = nil, taskMicrousd: Int? = nil, chatterMicrousd: Int? = nil, contextPercent: Double? = nil) {
+        self.board = board
+        self.job = job
+        self.totalMicrousd = totalMicrousd
+        self.taskMicrousd = taskMicrousd
+        self.chatterMicrousd = chatterMicrousd
+        self.contextPercent = contextPercent
+    }
+}
+
+public struct LeadCrew: Codable, Equatable, Sendable {
+    public let leadId: String
+    public let next: Int
+    public let more: Bool
+    public let nextJob: Int?
+    public let before: Int?
+    public let groups: [LeadCrewGroup]
+    public let running: [LeadCrewTask]
+    public let meters: [LeadCrewMeter]
+
+    public init(leadId: String, next: Int, more: Bool, nextJob: Int? = nil, before: Int? = nil, groups: [LeadCrewGroup] = [], running: [LeadCrewTask] = [], meters: [LeadCrewMeter] = []) {
+        self.leadId = leadId
+        self.next = next
+        self.more = more
+        self.nextJob = nextJob
+        self.before = before
+        self.groups = groups
+        self.running = running
+        self.meters = meters
+    }
+}
+
 public struct LeadQueuedMessage: Codable, Equatable, Sendable, Identifiable {
     public let id: Int
     public let text: String
@@ -2803,6 +2976,16 @@ public struct LeadPageRef: Codable, Equatable, Sendable {
         self.latest = latest
         self.options = options
         self.revision = revision
+    }
+}
+
+public struct SentSetup: Codable, Equatable, Sendable {
+    public let planning: String
+    public let communication: String
+
+    public init(planning: String, communication: String) {
+        self.planning = planning
+        self.communication = communication
     }
 }
 
@@ -2879,6 +3062,152 @@ public struct LeadWork: Codable, Equatable, Sendable {
         self.ms = ms
         self.parts = parts
         self.fold = fold
+    }
+}
+
+public struct LeadSetupAlternative: Codable, Equatable, Sendable {
+    public let key: String
+    public let name: String
+    public let microusd: Int?
+
+    public init(key: String, name: String, microusd: Int? = nil) {
+        self.key = key
+        self.name = name
+        self.microusd = microusd
+    }
+}
+
+public struct LeadSetup: Codable, Equatable, Sendable {
+    public let planning: String
+    public let communication: String
+    public let reason: String
+    public let signals: [String]
+    public let estimateMicrousd: Int?
+    public let alternatives: [LeadSetupAlternative]
+
+    public init(planning: String, communication: String, reason: String, signals: [String] = [], estimateMicrousd: Int? = nil, alternatives: [LeadSetupAlternative] = []) {
+        self.planning = planning
+        self.communication = communication
+        self.reason = reason
+        self.signals = signals
+        self.estimateMicrousd = estimateMicrousd
+        self.alternatives = alternatives
+    }
+}
+
+public struct LeadWorkflowSetup: Codable, Equatable, Sendable {
+    public let planning: String
+    public let communication: String
+    public let planningBy: String?
+    public let communicationBy: String?
+    public let from: String?
+    public let summary: String?
+
+    public init(planning: String, communication: String, planningBy: String? = nil, communicationBy: String? = nil, from: String? = nil, summary: String? = nil) {
+        self.planning = planning
+        self.communication = communication
+        self.planningBy = planningBy
+        self.communicationBy = communicationBy
+        self.from = from
+        self.summary = summary
+    }
+}
+
+public struct LeadWorkflowAlternative: Codable, Equatable, Sendable {
+    public let planning: String
+    public let communication: String
+    public let estimateMicrousd: Int?
+
+    public init(planning: String, communication: String, estimateMicrousd: Int? = nil) {
+        self.planning = planning
+        self.communication = communication
+        self.estimateMicrousd = estimateMicrousd
+    }
+}
+
+public struct LeadWorkflowChange: Codable, Equatable, Sendable {
+    public let card: Int
+    public let enabled: Bool
+    public let revision: Int
+    public let button: String
+    public let from: String
+    public let to: String
+    public let estimateMicrousd: Double?
+
+    public init(card: Int, enabled: Bool, revision: Int, button: String, from: String, to: String, estimateMicrousd: Double? = nil) {
+        self.card = card
+        self.enabled = enabled
+        self.revision = revision
+        self.button = button
+        self.from = from
+        self.to = to
+        self.estimateMicrousd = estimateMicrousd
+    }
+}
+
+public struct LeadWorkflowCostRange: Codable, Equatable, Sendable {
+    public let minMicrousd: Double
+    public let maxMicrousd: Double
+
+    public init(minMicrousd: Double, maxMicrousd: Double) {
+        self.minMicrousd = minMicrousd
+        self.maxMicrousd = maxMicrousd
+    }
+}
+
+public struct LeadWorkflowStep: Codable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let kind: String
+    public let uncappedAgents: [String]?
+    public let change: String?
+
+    public init(id: String, title: String, kind: String, uncappedAgents: [String]? = nil, change: String? = nil) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.uncappedAgents = uncappedAgents
+        self.change = change
+    }
+}
+
+public struct LeadWorkflowDraft: Codable, Equatable, Sendable {
+    public let requested: LeadWorkflowSetup?
+    public let setupFrom: String?
+    public let signals: [String]?
+    public let alternatives: [LeadWorkflowAlternative]?
+    public let change: LeadWorkflowChange?
+    public let kind: String
+    public let replaces: Double?
+    public let preset: String
+    public let planning: String
+    public let communication: String
+    public let planningBy: String
+    public let communicationBy: String
+    public let reason: String
+    public let costRange: LeadWorkflowCostRange
+    public let steps: [LeadWorkflowStep]
+    public let removed: [String]?
+    public let outside: [String]?
+
+    public init(requested: LeadWorkflowSetup? = nil, setupFrom: String? = nil, signals: [String]? = nil, alternatives: [LeadWorkflowAlternative]? = nil, change: LeadWorkflowChange? = nil, kind: String, replaces: Double? = nil, preset: String, planning: String, communication: String, planningBy: String, communicationBy: String, reason: String, costRange: LeadWorkflowCostRange, steps: [LeadWorkflowStep] = [], removed: [String]? = nil, outside: [String]? = nil) {
+        self.requested = requested
+        self.setupFrom = setupFrom
+        self.signals = signals
+        self.alternatives = alternatives
+        self.change = change
+        self.kind = kind
+        self.replaces = replaces
+        self.preset = preset
+        self.planning = planning
+        self.communication = communication
+        self.planningBy = planningBy
+        self.communicationBy = communicationBy
+        self.reason = reason
+        self.costRange = costRange
+        self.steps = steps
+        self.removed = removed
+        self.outside = outside
     }
 }
 
@@ -3158,7 +3487,9 @@ public struct LeadChatLink: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
+    public let setup: LeadSetup?
     public let workflow: Bool?
+    public let workflowDraft: LeadWorkflowDraft?
     public let taskHeadline: String?
     public let taskCurrent: String?
     public let taskNeed: LeadTaskNeed?
@@ -3175,8 +3506,10 @@ public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
     public let dismissable: Bool
     public let links: [LeadChatLink]
 
-    public init(workflow: Bool? = nil, taskHeadline: String? = nil, taskCurrent: String? = nil, taskNeed: LeadTaskNeed? = nil, id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+    public init(setup: LeadSetup? = nil, workflow: Bool? = nil, workflowDraft: LeadWorkflowDraft? = nil, taskHeadline: String? = nil, taskCurrent: String? = nil, taskNeed: LeadTaskNeed? = nil, id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+        self.setup = setup
         self.workflow = workflow
+        self.workflowDraft = workflowDraft
         self.taskHeadline = taskHeadline
         self.taskCurrent = taskCurrent
         self.taskNeed = taskNeed
@@ -3216,6 +3549,7 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
     public let updateTitle: String?
     public let earlierUpdate: Bool?
     public let automatic: Bool?
+    public let setup: SentSetup?
     public let id: Int
     public let role: String
     public let text: String
@@ -3225,11 +3559,12 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
     public let cards: [LeadChatCard]
     public let ask: LeadChatAsk?
 
-    public init(pageRefs: [LeadPageRef]? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, automatic: Bool? = nil, id: Int, role: String, text: String, activity: String? = nil, work: LeadWork? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil) {
+    public init(pageRefs: [LeadPageRef]? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, automatic: Bool? = nil, setup: SentSetup? = nil, id: Int, role: String, text: String, activity: String? = nil, work: LeadWork? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil) {
         self.pageRefs = pageRefs
         self.updateTitle = updateTitle
         self.earlierUpdate = earlierUpdate
         self.automatic = automatic
+        self.setup = setup
         self.id = id
         self.role = role
         self.text = text
@@ -3268,6 +3603,8 @@ public struct LeadPastConversation: Codable, Equatable, Sendable {
 }
 
 public struct LeadChatResponse: Codable, Equatable, Sendable {
+    public let leadId: String?
+    public let crew: LeadCrew?
     public let opening: String?
     public let version: Int
     public let room: String
@@ -3284,7 +3621,9 @@ public struct LeadChatResponse: Codable, Equatable, Sendable {
     public let earlier: [LeadEarlierConversation]?
     public let past: LeadPastConversation?
 
-    public init(opening: String? = nil, version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, recovery: String? = nil, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = [], earlier: [LeadEarlierConversation]? = nil, past: LeadPastConversation? = nil) {
+    public init(leadId: String? = nil, crew: LeadCrew? = nil, opening: String? = nil, version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, recovery: String? = nil, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = [], earlier: [LeadEarlierConversation]? = nil, past: LeadPastConversation? = nil) {
+        self.leadId = leadId
+        self.crew = crew
         self.opening = opening
         self.version = version
         self.room = room

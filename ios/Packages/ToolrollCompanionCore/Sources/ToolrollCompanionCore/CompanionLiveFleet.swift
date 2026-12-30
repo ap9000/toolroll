@@ -284,7 +284,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     }
 
     public var shelfLane: LiveShelfModel.Lane? {
-        .init(thread: .task(rootId ?? taskId), run: runId > 0 ? runId : nil, title: title, project: project,
+        .init(thread: .task(rootId ?? taskId), run: runId > 0 ? runId : nil, task: taskId, provider: provider, title: title, project: project,
               state: state, seen: seen, quiet: isQuietOrOffline, now: now,
               steps: plan?.items.map { .init($0.text, $0.status) } ?? [],
               startedAt: startedAt, activeStepAt: activeStepAt, signalAt: signalAt, endedAt: endedAt)
@@ -510,7 +510,7 @@ public extension DirectChatSummary {
             let title = titles?[index].title ?? step.title ?? (active ? card.activity : nil) ?? "Step \(index + 1)"
             return LiveShelfModel.Step(title, active ? "active" : step.state == "completed" ? "done" : step.state)
         }
-        return .init(thread: .direct(id), title: title, project: project, state: card.status == .asking ? "needs-you" : "working",
+        return .init(thread: .direct(id), provider: agent, title: title, project: project, state: card.status == .asking ? "needs-you" : "working",
                      now: card.activity ?? live?.activity, steps: steps, startedAt: live?.startedAt, signalAt: live?.signalAt)
     }
 }

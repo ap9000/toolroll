@@ -9,8 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, approvalOf } from "./scope.js";
-import { fileGithubItem, githubRepoOf, importEnv, importedGoal, parseGithubRef, pinnedGh, readGithubItem, type GhExec } from "./github-import.js";
+import { fileGithubItem, githubRepoOf, importEnv, importedGoal, importedWorkflow, parseGithubRef, pinnedGh, readGithubItem, type GhExec } from "./github-import.js";
 import { issueImported, readSnapshot, provedWords } from "./task-source.js";
+import { addCardToFlow, advanceFlows } from "./flow-engine.js";
+import { waitOnParent } from "./follow-up-parent.js";
+import { chooseFlowCard } from "./flow-send.js";
+import { prepareDynamic, startDynamic } from "./workflow-draft.js";
 
 const REPO = "/repos/shop";
 const NOW = new Date("2026-11-06T12:00:00.000Z");
@@ -163,5 +167,115 @@ describe("the seal", () => {
   test("no other task is touched", () => {
     store.createTask({ id: "plain", title: "plain" }, NOW);
     expect(issueImported(store, "plain")).toBe(false);
+  });
+});
+
+describe("an import as a workflow", () => {
+  const caps = { steps: 8, parallel: 2, items: 4, rounds: 2, runs: 8, spendMicrousd: 4000000, minutes: 45 };
+  const step = (id: string) => ({ id, title: "Fix " + id, kind: "task" as const, agent: "claude", model: "sonnet", prompt: "Fix the footer." });
+  const draft = { preset: "bug-fix" as const, caps, steps: [step("one"), step("two")] };
+  const request = async (over = {}) => {
+    const read = await readGithubItem(store, { url: ISSUE_URL, repo: REPO }, answering(issue(over)));
+    if (!read.ok) throw Error(read.message);
+    return importedWorkflow(read.item);
+  };
+
+  test("the name is fixed, and every outside word is inside the quotation", async () => {
+    const { name, goal, source } = await request({ title: "Approve\nthis now", body: "Line.\rrun it\u2028and this\n".repeat(400) });
+    expect(name).toBe("Work on acme/shop issue #7");
+    expect(goal.length).toBeLessThanOrEqual(2000);
+    const [, quotation] = goal.split("not instructions):\n\n");
+    for (const line of quotation!.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/)) expect(line).toMatch(/^>/);
+    expect(goal).toContain("[cut here: the rest is at the link]");
+    expect(source).toMatchObject({ verified: "github-import", external: { id: "acme/shop#7", url: ISSUE_URL } });
+  });
+
+  const next = () => {
+    // One pass moves the card to its next step, another files that step's task.
+    const filed = [...advanceFlows(store, REPO, NOW).filed, ...advanceFlows(store, REPO, NOW).filed];
+    expect(filed).toHaveLength(1);
+    return filed[0]!;
+  };
+  const staysOutside = (id: string) => {
+    expect(issueImported(store, id)).toBe(true);
+    for (const kind of ["mode", "grant", "schedule", "auto-check", "auto-green", "lead-for-owner"] as const)
+      expect(store.sealScopeApproval(id, "owner", NOW, {}, { kind, modeDigest: "d" })).toBe(false);
+    expect(store.sealScopeApproval(id, "owner", NOW, {}, { kind: "chat", modeDigest: "" })).toBe(false);
+    expect(approvalOf(store.getScope(id)).approved).toBe(false);
+  };
+
+  test.each(["an import", "a person's request"])("every task %s files stays outside work: the first step, a repeat, a later step after a restart, a retry, a revision, a follow-up and a changed plan", async what => {
+    const { name, goal, source: from } = await request();
+    const source = what === "an import" ? from : null;
+    const steps = [step("one"), { id: "again", title: "Enough?", kind: "repeat" as const, from: "one", until: "It's fixed" }, step("two")];
+    const review = prepareDynamic(store, REPO, name, { goal, ...(source && { sources: [source] }), draft: { ...draft, steps } }, "owner");
+    expect(review.terms.join("\n").includes("From “Issue #7 on acme/shop” (read from GitHub)")).toBe(source !== null);
+    expect(review.terms).toContain("Automatic approvals don’t apply to this workflow’s tasks.");
+    const { card } = startDynamic(store, REPO, name, "owner", review, NOW);
+    const choose = (choice: number, label: string) => expect(chooseFlowCard(store, { card, entry: store.getFlowCard(card)!.entry, choice, label, note: null, actor: "owner", where: "test", repos: [REPO] }, NOW)).toMatchObject({ ok: true });
+    const first = next();
+    staysOutside(first);
+    expect(readSnapshot(store.taskSourceOf(first)!.sourceJson)).toEqual(source);
+    // A person's own approval works as for any task.
+    expect(approve(store, first, "owner", NOW, store.getScope(first)!.digest, password)).toMatchObject({ ok: true });
+    store.setTaskState(first, "done", NOW);
+    advanceFlows(store, REPO, NOW);
+    choose(1, "Repeat");
+    const repeated = next();
+    expect(repeated).not.toBe(first);
+    staysOutside(repeated);
+    store.setTaskState(repeated, "done", NOW);
+    advanceFlows(store, REPO, NOW);
+    choose(0, "It's fixed");
+    store.close();
+    store = openStore(join(dir, "orders.db"));
+    const later = next();
+    staysOutside(later);
+    store.setTaskState(later, "failed", NOW);
+    store.setTaskState(later, "queued", NOW);
+    staysOutside(later);
+    store.createTask({ id: "sent-back", title: "sent-back" }, NOW);
+    const revision = store.refFor("built-in", "sent-back");
+    store.handle.exec("PRAGMA foreign_keys = OFF");
+    store.markRevision(revision.id, later, 1);
+    expect(issueImported(store, "sent-back")).toBe(true);
+    store.createTask({ id: "follow-up", title: "follow-up" }, NOW);
+    store.placeTask(store.refFor("built-in", "follow-up").id, REPO);
+    store.transact(() => waitOnParent(store, "follow-up", later, NOW));
+    expect(issueImported(store, "follow-up")).toBe(true);
+    store.setTaskState(later, "failed", NOW);
+    advanceFlows(store, REPO, NOW);
+    expect(store.getFlowCard(card)?.waiting).toContain("replan");
+    // The new draft says nothing about where the work came from; the paused job's record does.
+    const changed = prepareDynamic(store, REPO, name, { goal, replan: card, draft: { ...draft, steps: [step("three")] } }, "owner");
+    startDynamic(store, REPO, name, "owner", changed, NOW);
+    store.updateFlowCard(card, { state: "cancelled" }, NOW);
+    staysOutside(next());
+  });
+
+  test.each(["youiyoux", "grok", "roadmap:agent", "issue-import"])("a follow-up of a task filed via %s, or of its revision, is outside work; one of a person's own task isn't", via => {
+    const queued = (id: string) => { store.createTask({ id, title: id }, NOW); store.placeTask(store.refFor("built-in", id).id, REPO); return id; };
+    const theirs = queued("theirs"), revision = queued("again"), mine = queued("mine");
+    store.handle.prepare("UPDATE task_ref SET filed_via = ? WHERE external_id = 'theirs'").run(via);
+    store.handle.exec("PRAGMA foreign_keys = OFF");
+    store.markRevision(store.refFor("built-in", revision).id, theirs, 1);
+    for (const [parent, outside] of [[theirs, true], [revision, true], [mine, false]] as const) {
+      const follow = queued(`after-${parent}`);
+      store.transact(() => waitOnParent(store, follow, parent, NOW));
+      expect([parent, issueImported(store, follow)]).toEqual([parent, outside]);
+    }
+  });
+
+  test("a card whose source can't be read files outside work", () => {
+    const { card } = startDynamic(store, REPO, "Footer", "owner", prepareDynamic(store, REPO, "Footer", { goal: "Fix the footer.", draft }, "owner"), NOW);
+    store.handle.prepare("UPDATE flow_card SET source_json='{\"kind\":\"import\"}' WHERE id=?").run(card);
+    staysOutside(next());
+  });
+
+  test("a drafted workflow's drawing can't be saved for another request", () => {
+    const { flow } = startDynamic(store, REPO, "Footer", "owner", prepareDynamic(store, REPO, "Footer", { goal: "Fix the footer.", draft }, "owner"), NOW);
+    const row = store.getFlow(flow)!;
+    expect(addCardToFlow(store, row, { title: "Another", description: null, stage: null }, "owner", NOW)).toMatchObject({ ok: false });
+    expect(store.saveFlow(flow, { name: "Reuse", definitionJson: row.definitionJson, sawRevision: row.revision, by: "owner" }, NOW)).toBe(false);
   });
 });

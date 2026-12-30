@@ -34,7 +34,7 @@ export type LiveDevice = {
 };
 
 /** The rooms a phone may join: those it has screens for. Flows, team and the Live grid stay on the Mac. */
-export const LIVE_DEVICE_ROOMS: ReadonlySet<string> = new Set(["threads", "workspace", "summary", "task", "agent", "chat", "roadmap", "update"]);
+export const LIVE_DEVICE_ROOMS: ReadonlySet<string> = new Set(["threads", "workspace", "summary", "steps", "task", "agent", "chat", "roadmap", "update"]);
 
 /** A reader that takes the stream's SSE frames and hands each one on as a record (no buffering of its own: the
  * companion's watch buffer holds and charges what waits for the phone). */

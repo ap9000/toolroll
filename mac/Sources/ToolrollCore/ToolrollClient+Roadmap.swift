@@ -416,6 +416,15 @@ extension ToolrollClient {
         return try await send(req, as: DecideDeckResponse.self)
     }
 
+    public func requestPlanChanges(taskId: String, digest: String, note: String) async throws -> String {
+        let enc = Self.roadmapPathComponent(taskId)
+        return try await sendFormAct(
+            path: "/t/\(enc)/plan",
+            fields: [("note", note), ("digest", digest)],
+            defaultDone: "Sent back for a new plan."
+        )
+    }
+
     public func executeDecideChoice(
         card: DecideCard,
         choice: DecideChoice,
@@ -438,12 +447,7 @@ extension ToolrollClient {
             guard let taskId = choice.taskId, let digest = choice.digest, !trimmed.isEmpty else {
                 return DecideExecutionResult(ok: false, message: "Add a short note explaining what should change.")
             }
-            let enc = Self.roadmapPathComponent(taskId)
-            let words = try await sendFormAct(
-                path: "/t/\(enc)/plan",
-                fields: [("note", trimmed), ("digest", digest)],
-                defaultDone: "Sent back for a new plan."
-            )
+            let words = try await requestPlanChanges(taskId: taskId, digest: digest, note: trimmed)
             return DecideExecutionResult(ok: true, message: words)
 
         case "accept-result":

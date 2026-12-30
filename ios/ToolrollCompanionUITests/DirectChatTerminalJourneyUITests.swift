@@ -52,7 +52,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
             let threads = app.tabBars.buttons["Threads"].firstMatch
             XCTAssertTrue(threads.waitForExistence(timeout: 20))
             threads.tap()
-            waitFor("Check the discount helper").tap()
+            openSettledThread("Check the discount helper")
             let open = app.buttons["Open in Canvas"].firstMatch
             XCTAssertTrue(open.waitForExistence(timeout: 10))
             open.tap()
@@ -120,7 +120,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         let threads = app.tabBars.buttons["Threads"].firstMatch
         XCTAssertTrue(threads.waitForExistence(timeout: 20))
         threads.tap()
-        waitFor("Check the discount helper").tap()
+        openSettledThread("Check the discount helper")
         let open = app.buttons["Open in Canvas"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 10))
         let composer = app.textFields["Message"].firstMatch.exists ? app.textFields["Message"].firstMatch : app.textViews.firstMatch
@@ -189,7 +189,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         clearOfDock(row)
         let y = row.frame.midY
         row.tap()
-        waitFor("Needs your approval")
+        waitFor("Plan ready")
         waitFor("Make the refresh cookie strict")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -265,11 +265,9 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
 
         // Open Threads tab and verify both Direct Chats are listed.
         tabs.buttons["Threads"].tap()
-        let codexRow = element(containing: "Summarize the readme")
-        XCTAssertTrue(codexRow.waitForExistence(timeout: 15))
+        openSettledThread("Summarize the readme")
 
         // 1. Chat-only Direct Chat (Codex): Terminal button must be completely absent.
-        codexRow.tap()
         waitFor("README describes the Shop pricing helpers.", timeout: 10)
         XCTAssertFalse(app.buttons["direct.terminal"].exists, "Terminal button must be absent for chat-only Direct Chat")
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -355,8 +353,13 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
 
         // Check Threads list shows "Needs you" / "Claude · Needs you".
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        waitFor("Needs you, ", timeout: 10)
-        waitFor("Claude · Needs you", timeout: 10)
+        let waiting = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Check the discount helper' AND label CONTAINS 'Claude · Needs you · Claude is asking for permission'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 10))
+        // The list keeps its place, and the chat moved up into the first group: its title can be above the screen.
+        app.swipeDown()
+        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Needs you, '")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
+        XCTAssertLessThan(group.frame.minY, waiting.frame.minY)
 
         // Re-open chat, tap "Answer in terminal", answer "1" in terminal, return to Chat -> prompt cleared.
         element(containing: "Check the discount helper").tap()

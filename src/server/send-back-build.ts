@@ -9,6 +9,7 @@
 import { currentLocalOwner, withLocalAct } from "../local-owner.js";
 import { agentChangeToolsUnchanged, approve, approvalOf, canonicalProfileJson, spendingOnlyOnSuccess, freshnessFor, passwordlessSessionFor, ssoNowAvailable, withFreshness } from "../scope.js";
 import type { Store } from "../store.js";
+import { asksAPerson } from "../task-source.js";
 import { onlyBringsUpToDate } from "../revision-catch-up.js";
 import { landsOn } from "../merge-checklist.js";
 
@@ -41,7 +42,8 @@ export function revisionApproval(store: Store, by: string, now: Date): ((child: 
             const one = store.lookupRef(id);
             return one === null || one.plan !== null || store.latestPlanArtifact(one.id) !== null;
           });
-          if (sourceRef === null || (planned && !unchanged)) throw REVISION_NOT_SEALED;
+          // Someone else's words are read first, unless this only brings approved work up to date.
+          if (sourceRef === null || (planned || asksAPerson(store, child)) && !unchanged) throw REVISION_NOT_SEALED;
           // The child may resolve newer project defaults. A yes to the source terms never covers those.
           if (source === null || !approvalOf(source).approved || source.termsProblem != null || scope?.termsProblem != null
               || source.approvedProfile == null || scope?.profile == null

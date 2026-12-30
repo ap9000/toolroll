@@ -23,6 +23,7 @@ import { FLEXIBLE_SETTING_WORDS } from "../server/settings-sections.js";
 import { openStore, type Store } from "../store.js";
 import { admitBeginTurn, insertFakeLaunch, openFlexWorld, type FlexWorld, type FlexWorldShape } from "./_test-kit.js";
 import * as ans from "./answers.js";
+import { privateKeys } from "../../test/key-formats.js";
 import * as cust from "./custody.js";
 import * as fn from "./fence.js";
 import * as gw from "./git-workspace.js";
@@ -227,6 +228,12 @@ describe("Start card, Reply, End/Stop/Tidy, and Conversation", () => {
     expect(await s.tidyEndedFlexibleThreads(world.store, { now: new Date(NOW.getTime() + s.FLEXIBLE_ENDED_KEEP_MS + 60_000) })).toEqual({ tidied: 1, left: 0 });
     expect(s.FLEXIBLE_STOPPED_WORDS).toContain("stopped"); expect(s.FLEXIBLE_ENDED_WORDS).toContain("ended");
     expect((await s.stopFlexibleThreadsEverywhere(world.store, { reason: "test", thread: T1, clock: () => NOW })).survivors.length).toBe(0);
+  });
+
+  test.each(Object.entries(privateKeys))("a kept reply hides every line of a private key: %s", (name, make) => {
+    const { text } = make("kept " + name), lines = text.split("\n"), short = lines.with(-2, "aB3dEf7h");
+    for (const key of [lines, short, lines.map(line => "> " + line), lines.map(line => `\x1b[2m${line.slice(0, 9)}\u200b${line.slice(9)}\x1b[0m`)])
+      expect(s.hideKeys(["before", ...key, "after"].join("\n"))).toBe(["before", ...key.map(() => HIDDEN_LINE), "after"].join("\n"));
   });
 
   test("conversation quoting, hostile injection neutralised, wide UTF-8 JSONL cap, write-once & PEM hiding, live fallback", () => {

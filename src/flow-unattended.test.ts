@@ -253,10 +253,40 @@ describe("a scheduled card", () => {
 });
 
 describe("still a person's", () => {
+  test("a granted flow that also takes GitHub issues starts its schedule's cards, and asks about the issues", async () => {
+    const { flow, trigger } = scheduledFlow();
+    const issues = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "github", repo: "acme/shop", watch: "issues", from: "anyone" }, "alex", T0, dir, { ingress: "proved" });
+    if (!issues.ok) throw Error(issues.message);
+    expect(await sign(flow)).toMatchObject({ ok: true });
+    expect(store.scopeSealed((await fire(trigger, at(HOUR))).task!)).toBe(true);
+    const card = store.addFlowCard({ flow, title: "Refunds round wrong", description: null, stage: "update", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #12", url: null } }, at(HOUR));
+    advanceFlows(store, repo, at(HOUR));
+    expect(store.scopeSealed(store.getFlowCard(card)!.task!)).toBe(false);
+  });
+
+  test("a signed flow whose research comes before its build runs both on its own; the same flow unsigned asks before the build", async () => {
+    for (const signed of [true, false]) {
+      const flow = store.createFlow({ repo, name: `Upkeep ${signed}`, by: "alex", definitionJson: JSON.stringify(validateFlowDefinition({ version: 1, start: "look", stages: [
+        { id: "look", title: "Look", kind: "report", instructions: "Find what is outdated.", next: "update" },
+        { id: "update", title: "Update them", kind: "task", instructions: "Update these: {{stage.look}}", planning: "skip", next: "done" },
+        { id: "done", title: "Done", kind: "done" },
+      ] })) }, T0);
+      const made = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "schedule", schedule: "daily 09:00", title: "Weekly upkeep", description: null, zone: null }, "alex", T0, null);
+      if (!made.ok) throw Error(made.message);
+      if (signed) expect(await sign(flow)).toMatchObject({ ok: true });
+      const { card, task } = await fire(made.id, at(HOUR));
+      store.setTaskState(task!, "done", at(HOUR));
+      for (let pass = 0; pass < 3; pass++) advanceFlows(store, repo, at(HOUR));
+      const build = store.getFlowCard(card)!.task!;
+      expect(build).not.toBe(task);
+      expect([signed, store.taskSourceOf(build)?.sourceJson.includes('"read:step"'), store.scopeSealed(build)]).toEqual([signed, true, signed]);
+    }
+  });
+
   test("a card a person adds to a granted flow waits for approval", async () => {
     const { flow } = scheduledFlow();
     await sign(flow);
-    const added = addCardToFlow(store, store.getFlow(flow)!, { title: "Bump the linter", description: null, stage: "update" }, "alex", at(HOUR));
+    const added = addCardToFlow(store, store.getFlow(flow)!, { title: "Bump the linter", description: null, stage: "update", words: "own" }, "alex", at(HOUR));
     if (!added.ok) throw Error(added.message);
     advanceFlows(store, repo, at(HOUR));
     const task = store.getFlowCard(added.card)!.task!;
@@ -495,6 +525,34 @@ describe("a script schedule is pinned by its code, not its name", () => {
     expect(signed.grant.terms.triggers).toEqual([expect.objectContaining({ id: trigger, kind: "script", script: { provenance: 2, name: "issues", version: 1, digest: store.flowScript(repo, "issues")!.digest, file: null, files: [] } })]);
     expect(sealed(await fireScript(trigger, at(HOUR)))).toBe(true);
     expect(sealed(await fireScript(trigger, at(2 * HOUR)))).toBe(true);
+  });
+
+  test("the grant starts exactly what it was signed for: that card's task, not by another approval, and not what revises it", async () => {
+    for (const planning of ["skip", "required"] as const) {
+      const { flow, trigger } = scriptFlow(null, planning);
+      const signed = await sign(flow, { include: [trigger] });
+      if (!signed.ok) throw Error(signed.message);
+      const task = (await fireScript(trigger, at(HOUR)))!;
+      const basis = (kind: "mode" | "grant" | "schedule") => ({ kind, modeDigest: signed.grant.digest });
+      expect(store.sealScopeApproval(task, "alex", at(HOUR), {}, basis("mode"))).toBe(false);
+      expect(store.sealScopeApproval(task, "alex", at(HOUR), {}, basis("schedule"))).toBe(false);
+      if (planning === "required") {
+        const source = plannerContractOf(store, task);
+        if (!source.ok) throw Error("source");
+        expect(sealUnchangedPlanUnderMode(store, task, plannerSourceDigest(source.contract), 1, true, at(HOUR))).toBe(true);
+      }
+      expect(store.getScope(task)).toMatchObject({ approvalBasis: "grant", approvedBy: "alex" });
+      const next = `${task}-v2`, scope = store.getScope(task)!;
+      store.createTask({ id: next, title: "Again" }, at(HOUR));
+      const ref = store.refFor("built-in", next);
+      store.placeTask(ref.id, repo);
+      store.handle.exec("PRAGMA foreign_keys = OFF");
+      store.markRevision(ref.id, task, 1);
+      store.handle.exec("PRAGMA foreign_keys = ON");
+      store.saveScope({ ...scope, taskId: next, approvedAt: null, approvedBy: null, approvedDigest: null });
+      expect(store.sealScopeApproval(next, "alex", at(HOUR), {}, basis("grant"))).toBe(false);
+      store.archiveFlow(flow, "alex", at(HOUR));
+    }
   });
 
   test("another approver re-saving the script ends the grant, withdraws its queued work, and the next card waits", async () => {

@@ -501,7 +501,8 @@ function resolveWriteAuth(
       repos,
       includeUnscoped: remote.unrestricted,
       createdVia: fromMcp ? "mcp-person" : "cli",
-      provenance: fromMcp ? "agent" : "person",
+      // An item and its task aren't a person's own words when a remote session wrote or changed them, whoever's sign-in it holds.
+      provenance: "agent",
       now,
     };
     return {

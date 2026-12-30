@@ -1017,6 +1017,7 @@ export function RecipeEditorView({ view }: { view: BrowserRecipeEditorView }) {
         <input type="hidden" name="repo" value={view.repo} />
         <input type="hidden" name="source" value={view.source} />
         <input type="hidden" name="sourceRevision" value={String(view.sourceRevision)} />
+        {view.preview !== null && <input type="hidden" name="preview" value={view.preview} />}
         <input type="hidden" name="sourceFormat" value={view.sourceFormat} />
         <section className="card">
           <h2>The outcome</h2>

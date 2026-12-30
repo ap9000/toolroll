@@ -154,6 +154,8 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
   const confirmBlocked = primary?.kind === "confirm" && primary.irreversible && !armed;
   const shortcut = card.taskHeadline && card.kind === "control" && primary?.kind === "link" ? primary : null;
   const waits = !shortcut && card.state === "pending" && (primary !== null || card.dismissable);
+  // What a drafted workflow says about itself stays in view while its card can't be opened.
+  const says = waits || card.state === "pending" && card.kind === "action";
   const [kind, icon] = CARD_KIND[card.kind] ?? ["Action", "file"];
   const chip = cardChip(card);
   const [first, ...more] = shortcut ? [shortcut, ...card.links.filter(link => link.href !== shortcut.href)] : card.links;
@@ -165,8 +167,8 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
       : <KChip word={chip.word} tone={chip.tone} />}</>;
   return <li data-view="chat-card" data-action-card={card.id} data-card-kind={card.kind} data-card-state={card.state} className={cn("lc-card", waits && "open")}>
     {!waits && first !== undefined ? <a className="lc-card-row" href={first.href} title={first.label}>{head}</a> : <div className="lc-card-row">{head}</div>}
-    {(waits || card.said !== null || said !== null || card.note !== null || more.length > 0) && <div className="lc-card-more">
-      {waits && card.body.length > 0 && <CardBody blocks={card.body} className="lc-card-body" />}
+    {(waits || says && card.body.length > 0 || card.said !== null || said !== null || card.note !== null || more.length > 0) && <div className="lc-card-more">
+      {says && card.body.length > 0 && <CardBody blocks={card.body} className="lc-card-body" />}
       {card.said !== null && <p className={cn("lc-card-said", card.state === "refused" && "bad")}>{sentence(card.said)}</p>}
       {said !== null && <p className={cn("lc-card-said", !said.ok && "bad")} role={said.ok ? "status" : "alert"}>{said.ok ? said.words : `${said.words} Nothing changed.`}</p>}
       {card.note !== null && <p className="lc-card-note">{card.note}</p>}
@@ -193,10 +195,13 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
 export function ActionCards({ cards, csrf, onChanged, readOnly = false, look = "card" }: { cards: BrowserActionCard[]; csrf: string; onChanged: () => void; readOnly?: boolean; look?: "card" | "row" }) {
   const shown = (card: BrowserActionCard) => readOnly ? { ...card, primary: null, dismissable: false } : card;
   const present = useContext(PresentReview);
-  const workflow = (card: BrowserActionCard) => card.workflow && card.primary && !readOnly
-    ? <WorkflowButton key={card.id} proposal={card.id} changed={onChanged} present={present}
-      trigger={open => <ReplyLabel data-workflow={card.id} onClick={event => open(event.currentTarget)}><strong>{card.label}</strong><small>Review · Lead</small></ReplyLabel>} /> : null;
-  if (look === "row") return <ul className="lc-cards so-action-cards" aria-label="What the lead proposed">{cards.map(card => card.workflow && !readOnly ? <li key={card.id}>{workflow(card)}</li> : <ActionRow key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</ul>;
+  const workflow = (card: BrowserActionCard) => {
+    if (!card.workflow || !card.primary || readOnly) return null;
+    const open = <WorkflowButton key={card.id} proposal={card.id} changed={onChanged} present={present}
+      trigger={open => <ReplyLabel data-workflow={card.id} onClick={event => open(event.currentTarget)}><strong>{card.label}</strong><small>Review · Lead</small></ReplyLabel>} />;
+    return card.body.length ? <div key={card.id} className="lc-draft">{open}<CardBody blocks={card.body} className="lc-draft-said" /></div> : open;
+  };
+  if (look === "row") return <ul className="lc-cards so-action-cards" aria-label="What the lead proposed">{cards.map(card => workflow(card) ? <li key={card.id}>{workflow(card)}</li> : <ActionRow key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</ul>;
   return <div className="so-action-cards">{cards.map(card => workflow(card) ?? <ActionCard key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</div>;
 }
 

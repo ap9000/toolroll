@@ -1,3 +1,4 @@
+import enum ToolrollShared.SendSetup
 import Foundation
 import Observation
 import os
@@ -629,10 +630,33 @@ final class LeadChatModel {
 
     func prepareHomeDraft() { ensureBook() }
 
-    func askFromHome() {
-        open(.lead)
-        book.moveHomeDraftToLead()
-        flushSave()
+    func askFromHome() async -> String? {
+        ensureBook()
+        let words = homeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard app?.canRunActions == true, !words.isEmpty else { return "Offline. Draft not sent." }
+        guard words.count <= ChatLimits.maxCharacters else { return "Shorten your message to 2,000 characters." }
+        guard phase != .notApprover && phase != .unsupported,
+              thread != .lead || (chat?.canSend != false && !stale) else { return "Lead can’t receive messages right now." }
+        let target = ChatThread.lead.key
+        let pending = book.outbox.last { $0.threadKey == target && $0.text == words && $0.attachmentIds.isEmpty }
+        if pending?.state == .unconfirmed { return "Check delivery in Lead before sending again." }
+        let retry = pending?.state == .sending ? pending : nil
+        let entry = retry ?? ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: target,
+                                               text: words, createdAt: now(), attachments: [])
+        if retry == nil { book.send(entry); flushSave() }
+        let ticket = fence.ticket()
+        var saved: ChatOutboxEntry.State?
+        await deliver(entry.key) { saved = $0 }
+        guard fence.admits(ticket) else { return "The connection changed. Check Lead." }
+        switch saved ?? book.outbox.first(where: { $0.key == entry.key })?.state {
+        case .notSent(let reason): return reason
+        case .saved(_, let delivery):
+            if delivery?.state == .notSent || delivery?.state == .uncertain {
+                return delivery?.detail ?? "Check delivery in Lead."
+            }
+            return nil
+        default: return "Delivery hasn’t been confirmed. Check Lead."
+        }
     }
 
     var draft: String {
@@ -1885,13 +1909,15 @@ final class LeadChatModel {
         }
     }
 
-    func send() {
+    func send() { send(setup: nil) }
+
+    func send(setup: SendSetup?) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments
         guard !text.isEmpty || !files.isEmpty, text.count <= ChatLimits.maxCharacters, canSendNow, attachmentsReady else { return }
         ensureBook()
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: text, createdAt: now(),
-                                    attachments: files.compactMap(\.uploaded))
+                                    attachments: files.compactMap(\.uploaded), setup: setup)
         if !isWorking { asked = (entry.key, entry.createdAt) }
         book.send(entry, from: thread.key)
         book.setDraft("", for: thread.key)
@@ -1961,7 +1987,7 @@ final class LeadChatModel {
         flushSave()
     }
 
-    private func deliver(_ key: String) async {
+    private func deliver(_ key: String, saved: ((ChatOutboxEntry.State) -> Void)? = nil) async {
         guard let app, !inFlight.contains(key), let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
         let entry = book.outbox[index]
         guard entry.state == .sending else { return }
@@ -1980,9 +2006,11 @@ final class LeadChatModel {
         let scope = bookIdentity
         do {
             let ids = entry.attachmentIds
-            let result = try await app.chatFetch(scope: scope) { try await $0.chatSend(thread: target, text: entry.text, attachments: ids, idempotencyKey: entry.key) }
+            let result = try await app.chatFetch(scope: scope) { try await $0.chatSend(thread: target, text: entry.text, attachments: ids, idempotencyKey: entry.key, setup: entry.setup) }
             guard fence.admits(ticket) else { return }
-            update(key) { $0.state = .saved(message: result.message, delivery: result.delivery) }
+            let state = ChatOutboxEntry.State.saved(message: result.message, delivery: result.delivery)
+            update(key) { $0.state = state }
+            saved?(state)
             if visible { await refresh() }
             guard fence.admits(ticket) else { return }
         } catch {

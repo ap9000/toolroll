@@ -7,7 +7,8 @@
  */
 import { scanForSecrets } from "./evidence.js";
 import { HIDDEN_QUESTION, hiddenText, noticeQuestion } from "./helper-question.js";
-import { flowCardHref, type FlowAct } from "./flow-engine.js";
+import { flowCardHref, flowDefinitionOf, type FlowAct } from "./flow-engine.js";
+import { seesFlow } from "./flow-visible.js";
 import type { FlowCardRow, Store } from "./store.js";
 
 /** Everyone who may take part in a project's flows: approvers who can reach the project. */
@@ -41,7 +42,7 @@ export function notifyPeople(store: Store, card: FlowCardRow, people: Iterable<s
   if (flow === null) return [];
   const sent: string[] = [];
   for (const person of new Set(people)) {
-    if (person === actor || !store.accountCanAccess(person, flow.repo)) continue;
+    if (person === actor || !store.accountCanAccess(person, flow.repo) || !seesFlow(flow, person)) continue;
     const dedupeKey = `flow-card:${card.id}:${event.key}:${person}`;
     const hidden = noticeQuestion(store, dedupeKey) === null || hiddenText(event.subject, event.body);
     const queued = store.enqueueNotification({
@@ -64,6 +65,7 @@ export function cardFollowers(store: Store, card: FlowCardRow): string[] {
 export function assignFlowCard(store: Store, card: FlowCardRow, owner: string | null, actor: string, now: Date): FlowAct {
   const flow = store.getFlow(card.flow);
   if (flow === null || card.state !== "active") return { ok: false, message: "That card is finished." };
+  if (flowDefinitionOf(flow)?.dynamic) return { ok: false, message: "Only the person who approved this workflow can decide." };
   if (owner !== null && !flowPeople(store, flow.repo).includes(owner)) return { ok: false, message: `${owner} can't work on this project.` };
   if (owner === card.owner) return { ok: true, said: owner === null ? "It has no owner." : `${owner === actor ? "You already own" : `${owner} already owns`} it.`, card: card.id };
   store.setFlowCardOwner(card.id, owner, actor, now);
@@ -87,7 +89,7 @@ export function commentOnFlowCard(store: Store, card: FlowCardRow, author: strin
   if (body === "") return { ok: false, message: "Write something first." };
   if (body.length > 4000) return { ok: false, message: "Keep a comment under 4000 characters." };
   if (scanForSecrets(body).length > 0) return { ok: false, message: "That looks like a key or password. Keep secrets out of comments." };
-  const mentions = mentionsIn(body, flowPeople(store, flow.repo));
+  const mentions = mentionsIn(body, flowPeople(store, flow.repo).filter(name => seesFlow(flow, name)));
   const followers = cardFollowers(store, card);
   const id = store.transact(() => {
     const made = store.addFlowComment({ card: card.id, author, body, mentions }, now);

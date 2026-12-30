@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+import notify
 
 /// The phone's journeys against a seeded Mac (scripts/companion-e2e-mac.ts, "a"): real pairing (codes compared on the
 /// Mac), the passkey set up through the Mac's own checks (the authenticator is the DEBUG software passkey), then Wave 2
@@ -26,8 +27,7 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Turn on approvals")
         waitFor("How often should approvals ask?", timeout: 30)
         shot("03-approvals-policy-choice")
-        XCTAssertTrue(button("Ask once, then 1 hour").isSelected, "1 hour is the preselected default")
-        tap("Ask once, then 15 minutes")
+        XCTAssertTrue(button("Once per session").isSelected, "once per session is the preselected default")
         finishPairing()
         shot("04-paired-work")
     }
@@ -37,7 +37,7 @@ final class CompanionJourneyUITests: JourneyCase {
         // The Mac loads appearance after pairing. A previously paired account can already have a saved choice.
         let customize = app.staticTexts["Customize the look"]
         if customize.waitForExistence(timeout: 10) {
-            tap("Later")
+            tap("Skip")
             XCTAssertTrue(customize.waitForNonExistence(timeout: 10))
         }
         selectForYou()
@@ -57,14 +57,17 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     func openTask(_ title: String) {
-        let row = element(containing: title)
+        // The same title is also on the agent above the message box, where a tap steers it.
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'work.' AND label CONTAINS[c] %@", title)).firstMatch
         if !row.waitForExistence(timeout: 20) { tap("All"); _ = row.waitForExistence(timeout: 10) }
         row.scrollIntoViewIfNeeded(in: app)
-        // A row under the floating tab bar counts as hittable, but the bar takes the tap.
-        let bar = app.tabBars.firstMatch
-        for _ in 0..<3 where bar.exists && row.frame.maxY > bar.frame.minY {
-            app.swipeUp(velocity: .slow)
-        }
+        // A row under the tab bar, the message box or the agents above it counts as hittable, but they take the tap.
+        let agents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'agent.'")).firstMatch
+        let over = [app.tabBars.firstMatch, app.textFields["work.prompt"], app.textViews["work.prompt"], agents].filter(\.exists)
+        let clear = over.map(\.frame.minY).min() ?? app.frame.maxY
+        for _ in 0..<4 where row.frame.maxY > clear { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(row.exists && row.frame.midY < clear, "\(title) is still under the message box")
         row.tap()
     }
 
@@ -177,8 +180,9 @@ final class CompanionJourneyUITests: JourneyCase {
         let back = app.navigationBars.buttons.element(boundBy: 0)
         XCTAssertTrue(back.label.contains("For you"))
         back.tap()
-        waitFor("Needs you")
+        XCTAssertTrue(app.navigationBars["For you"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.tabBars.buttons["For you"].isSelected)
+        XCTAssertTrue(app.buttons["work.task.pick-retry-policy"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10), "For you lost its place")
     }
 
     func test02ReversibleAnswer() throws {
@@ -271,7 +275,7 @@ final class CompanionJourneyUITests: JourneyCase {
         openTask("Harden webhook delivery")
         tap("task.stages")
         waitFor("The project's checks run on the result")
-        tap("task.stages")
+        tap("Hide stages")
         waitGone("The project's checks run on the result")
         tap("Watch live output")
         tap("Output")
@@ -531,7 +535,7 @@ final class CompanionJourneyUITests: JourneyCase {
                 if brightness == previous && (dark ? brightness < 40 : brightness > 230) { break }
                 previous = brightness
             } while ContinuousClock.now < deadline
-            guard ContinuousClock.now < deadline else { XCTFail("Workflow appearance didn’t settle"); return }
+            guard ContinuousClock.now < deadline else { XCTFail("Workflow appearance didn’t settle: asked for \(dark ? "dark" : "light"), the device is \(device.appearance == .dark ? "dark" : "light")"); return }
             shot(name + (dark ? "-dark" : "-light"))
         }
     }
@@ -595,6 +599,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(prompt.waitForExistence(timeout: 20))
         prompt.tap()
         prompt.typeText("Check the return address")
+        tap("More")
         tap("workflow.open")
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Customer replies")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20))
@@ -1148,6 +1153,10 @@ final class CompanionJourneyUITests: JourneyCase {
 
     private func startExportChat(systemSheet: Bool = false, launching extra: [String] = []) {
         launchLocked((systemSheet ? ["--soft-passkey-sheet"] : []) + extra)
+        askForExportChat(systemSheet: systemSheet)
+    }
+
+    private func askForExportChat(systemSheet: Bool) {
         openLeadTab()
         sendDirectJourney("Ask Codex to check exports.")
         reveal("Start a chat with Codex", timeout: 45)
@@ -1159,9 +1168,11 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("I checked the rows.", timeout: 30)
     }
 
+    private var passkeySheet: XCUIElement { XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"] }
+
     /// iOS's own alert, standing in for the passkey sheet: it leaves the app inactive, and the passkey answers as it goes.
     private func answerPasskeySheet() {
-        let answer = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"]
+        let answer = passkeySheet
         XCTAssertTrue(answer.waitForExistence(timeout: 20))
         XCTAssertTrue(answer.wait(for: \.isHittable, toEqual: true, timeout: 10))
         answer.tap()
@@ -1635,28 +1646,97 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     func test12ApprovalsPolicyTightenFreelyLoosenWithPasskey() throws {
-        launchLocked(["--soft-passkey-decline-first"])
+        // Every passkey first shows iOS's own alert, so a change that saves without one never asked.
+        launchLocked(["--soft-passkey-decline-first", "--soft-passkey-sheet"])
         openSettings()
         tap("Approvals and safety")
-        let picker = button("Approvals:")
+        let picker = button("Passkey prompt")
         picker.scrollIntoViewIfNeeded(in: app)
-        XCTAssertTrue(picker.label.contains("Ask once every 15 minutes"), picker.label)
+        func says(_ choice: String, _ why: String) {
+            let shown = expectation(for: NSPredicate(format: "value == %@", choice), evaluatedWith: picker)
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 20), .completed, why)
+        }
+        says("Once per session", "the choice made at pairing")
         // Asking more often needs nothing.
         picker.tap()
         tap("Ask every time")
-        waitFor("Approvals: Ask every time")
+        says("Ask every time", "asking more often saves at once")
+        XCTAssertFalse(passkeySheet.exists, "asking more often needs no passkey")
         shot("30-policy-tightened")
         // Asking less often takes a live passkey: declined first, so nothing changes …
-        button("Approvals:").tap()
-        tap("Ask once every 8 hours")
-        RunLoop.current.run(until: Date().addingTimeInterval(3))
-        XCTAssertTrue(button("Approvals:").label.contains("Ask every time"), button("Approvals:").label)
+        picker.tap()
+        tap("Once per session")
+        answerPasskeySheet()
+        XCTAssertTrue(picker.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        says("Ask every time", "a declined passkey changes nothing")
         shot("31-policy-loosen-declined")
         // … then with the passkey it sticks.
-        button("Approvals:").tap()
-        tap("Ask once every 8 hours")
-        waitFor("Approvals: Ask once every 8 hours", timeout: 20)
+        picker.tap()
+        tap("Once per session")
+        answerPasskeySheet()
+        says("Once per session", "the passkey saved it")
         shot("32-policy-loosened-with-passkey")
+    }
+
+    /// One passkey opens a session for ordinary changes. This project has protected files, so a chat there still asks
+    /// for its own, and so do a secret and a release.
+    func test12dASessionStillAsksForSecretsAndReleases() throws {
+        launch(["-approvals.unlockOnOpen.v1", "<true/>", "--soft-passkey-sheet"])
+        answerPasskeySheet()
+        selectForYou()
+        let session = app.descendants(matching: .any)["session.indicator"].firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 20), "the passkey opened a session")
+        shot("33-session-unlocked")
+        askForExportChat(systemSheet: true)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        sendDirectJourney("How is the export check going? Check payments too.")
+        waitFor("Codex finished")
+        app.tabBars.buttons["Threads"].tap()
+        let field = app.secureTextFields["Payments key"], save = button("Save securely")
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        XCTAssertTrue(field.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        field.tap()
+        field.typeText(UUID().uuidString)
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        save.tap()
+        answerPasskeySheet()
+        waitFor("PAYMENTS_KEY", timeout: 30)
+        XCTAssertFalse(field.exists)
+
+        let world = try XCTUnwrap(try E2EMac.named("a").world)
+        let release = URL(fileURLWithPath: world).appendingPathComponent("toolroll/release-ready")
+        try Data("1".utf8).write(to: release, options: .atomic)
+        app.tabBars.buttons["For you"].tap()
+        XCTAssertTrue(session.waitForExistence(timeout: 20), "the session is still open")
+        openTask("Release 2.4.0")
+        tap("Approve release")
+        answerPasskeySheet()
+        // Protected files also ask for a second person.
+        waitFor("Your approval is recorded", timeout: 30)
+        shot("34-release-asked-again")
+
+        // Taken away again: it would lead For you in the journeys after this one.
+        try Data("0".utf8).write(to: release, options: .atomic)
+        waitUntilOff(release)
+
+        // Without protected files, the same session covers the same start: the chat opens with nothing to confirm.
+        let rules = URL(fileURLWithPath: world).appendingPathComponent("toolroll/protected")
+        try Data("0".utf8).write(to: rules, options: .atomic)
+        defer { try? Data("1".utf8).write(to: rules, options: .atomic) }
+        waitUntilOff(rules)
+        let threads = app.tabBars.buttons["Threads"]
+        askForExportChat(systemSheet: false)
+        XCTAssertTrue(threads.wait(for: \.isSelected, toEqual: true, timeout: 10), "the new chat opened")
+        waitFor("Compare totals")
+        XCTAssertFalse(passkeySheet.exists, "one passkey covers the session")
+        shot("35-session-covers-the-chat")
+    }
+
+    /// The seeded Mac writes "off" once it has taken something away.
+    private func waitUntilOff(_ file: URL) {
+        let off = expectation(for: NSPredicate { _, _ in (try? String(contentsOf: file, encoding: .utf8)) == "off" }, evaluatedWith: nil)
+        wait(for: [off], timeout: 10)
     }
 
     // MARK: Two Macs (scripts/companion-e2e-mac.ts "b", named "Studio B")
@@ -2307,6 +2387,18 @@ final class CompanionJourneyUITests: JourneyCase {
         let elements = app.descendants(matching: .any)
         let first = elements["for-you-listing-page"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 30))
+        // The plan and the task under it each show their own swipe actions, and neither opens.
+        for card in [first, elements["for-you-row-service-listings"].firstMatch] {
+            clearOfDock(card)
+            card.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5)))
+            XCTAssertTrue(app.buttons["Archive"].firstMatch.waitForExistence(timeout: 5), "\(card) doesn't swipe")
+            XCTAssertTrue(app.buttons["Delete"].firstMatch.exists)
+            card.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+            XCTAssertTrue(app.buttons["Archive"].firstMatch.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.tabBars.buttons["For you"].isSelected)
+        }
         first.press(forDuration: 0.8)
         XCTAssertTrue(app.navigationBars["1 selected"].waitForExistence(timeout: 5))
         let held = app.cells.containing(.any, identifier: "work.task.listing-page").firstMatch
@@ -2436,5 +2528,392 @@ final class CompanionJourneyUITests: JourneyCase {
         if !realWait("chat-resume", ["tax"], timeout: 240, from: at) { misses += 1 }
         shot("real-06-chat-resumed")
         XCTAssertEqual(misses, 0, "real-agent steps missed: see real-timings.txt and the real-* screenshots")
+    }
+}
+
+final class HomeJourneyUITests: JourneyCase {
+    private var taps = 0
+
+    private func open(_ state: String, draft: Bool = false) {
+        // A launch argument would fix the destination, and a tap on Task couldn't change it.
+        launch(["--demo", "--debug-state", state] + (draft ? ["--screen", "home-task"] : ["-home.destination", "lead"]))
+        taps = 0
+    }
+
+    private func press(_ id: String, scroll: Bool = true) {
+        let control = app.buttons[id].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 10), id)
+        if scroll && !control.isHittable { control.scrollIntoViewIfNeeded(in: app) }
+        var previous: CGRect?
+        func settled() -> Bool {
+            guard control.exists, control.isEnabled, control.isHittable else { previous = nil; return false }
+            let frame = control.frame
+            defer { previous = frame }
+            return !frame.isEmpty && previous == frame
+        }
+        let stable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in settled() }, object: nil)
+        guard XCTWaiter.wait(for: [stable], timeout: 10) == .completed else {
+            XCTFail("Control did not settle: \(id)")
+            return
+        }
+        control.tap()
+        taps += 1
+    }
+
+    /// Each card at 390 pt and default text, before any scroll: `id` has to end above the message box.
+    @discardableResult
+    private func openHero(_ state: String, _ id: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        launch(["--demo", "--debug-state", state, "--home-width-390", "-home.destination", "lead",
+                "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue])
+        taps = 0
+        let control = app.descendants(matching: .any)[id].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 10), id, file: file, line: line)
+        XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 10), id, file: file, line: line)
+        XCTAssertEqual(app.navigationBars["For you"].firstMatch.frame.width, 390, accuracy: 1, file: file, line: line)
+        let box = min(app.descendants(matching: .any)["work.prompt"].firstMatch.frame.minY, app.buttons["lead.model"].firstMatch.frame.minY)
+        XCTAssertLessThanOrEqual(control.frame.maxY, box, "\(id) is under the message box", file: file, line: line)
+        return control
+    }
+
+    private func assertInk(_ screenshot: XCUIScreenshot, contrast: Int = 100,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        guard let image = screenshot.image.cgImage else {
+            XCTFail("Missing screenshot", file: file, line: line)
+            return
+        }
+        let width = image.width, height = image.height
+        guard width > 0, height > 0 else { return XCTFail("Empty screenshot", file: file, line: line) }
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        pixels.withUnsafeMutableBytes { bytes in
+            let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                    bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        // An opaque toolbar can hide the label without changing its accessibility frame.
+        let background = Int(pixels.sorted()[pixels.count / 2])
+        let ink = pixels.count { abs(Int($0) - background) >= contrast }
+        XCTAssertGreaterThan(ink, min(width, 4 * height) * height / 25, "No visible lettering", file: file, line: line)
+    }
+
+    func testSlimHeader() {
+        for width in [390, 375, 320] {
+            for size in [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityExtraExtraExtraLarge] {
+                launch(["--demo", "--debug-state", "three", "--home-width-\(width)",
+                        "-UIPreferredContentSizeCategoryName", size.rawValue])
+                let place = "\(width), \(size.rawValue)"
+                let bar = app.navigationBars["For you"].firstMatch
+                let crew = bar.buttons["home.crew"].firstMatch
+                XCTAssertTrue(crew.waitForExistence(timeout: 10))
+                let count = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Crew, 3 waiting"), object: crew)
+                XCTAssertEqual(XCTWaiter.wait(for: [count], timeout: 5), .completed)
+                XCTAssertTrue(bar.buttons["Pages"].exists && bar.buttons["More"].exists)
+                XCTAssertEqual(bar.frame.width, CGFloat(width), accuracy: 1)
+                // One standard row, and the page's name is spoken, not drawn.
+                XCTAssertLessThanOrEqual(bar.frame.height, 54, place)
+                let title = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "For you"))
+                    .allElementsBoundByIndex.filter { bar.frame.contains($0.frame) }
+                XCTAssertFalse(title.isEmpty, "VoiceOver has no name for the screen at \(place)")
+                for name in title { XCTAssertLessThanOrEqual(name.frame.width, 1, "Drawn title at \(place)") }
+                let badge = crew.staticTexts["3"].firstMatch
+                XCTAssertTrue(badge.exists)
+                XCTAssertTrue(crew.frame.contains(badge.frame) && bar.frame.contains(badge.frame), "Clipped badge at \(place)")
+                assertInk(badge.screenshot(), contrast: 50)
+
+                let hero = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "work.task.")).firstMatch
+                XCTAssertTrue(hero.waitForExistence(timeout: 10))
+                XCTAssertGreaterThanOrEqual(hero.frame.minY, bar.frame.maxY)
+                XCTAssertLessThanOrEqual(hero.frame.minY - bar.frame.maxY, 56, "Empty space over the first card at \(place)")
+                let scope = app.staticTexts["home.scope"].firstMatch
+                XCTAssertEqual(scope.frame.minX, hero.frame.minX, accuracy: 2)
+                XCTAssertTrue(scope.frame.minY >= bar.frame.maxY && scope.frame.maxY <= hero.frame.minY)
+                assertInk(scope.screenshot(), contrast: 50)
+                let filter = app.segmentedControls.firstMatch
+                XCTAssertGreaterThanOrEqual(filter.frame.minX, scope.frame.maxX)
+                XCTAssertLessThanOrEqual(filter.frame.maxX, bar.frame.maxX)
+                shot("home-\(width)-\(size.rawValue)")
+                if width == 390 {
+                    app.swipeUp()
+                    XCTAssertEqual(bar.frame.height, 54, accuracy: 10, "The bar stays one row while scrolling")
+                    shot("home-\(width)-\(size.rawValue)-scrolled")
+                }
+            }
+        }
+    }
+
+    /// The gray level of a control's fill, just inside its leading edge.
+    private func fill(_ element: XCUIElement) -> Int {
+        guard let image = element.screenshot().image.cgImage else { return -1 }
+        var pixel: UInt8 = 0
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        let scale = CGFloat(image.width) / element.frame.width
+        context?.draw(image, in: CGRect(x: -4 * scale, y: -CGFloat(image.height) / 2, width: CGFloat(image.width), height: CGFloat(image.height)))
+        return Int(pixel)
+    }
+
+    func testForYouComposer() {
+        // Asked of the app: the simulator doesn't always follow the test's change to dark.
+        for scheme in ["light", "dark"] {
+            for width in [390, 320] {
+                launch(["--demo", "--debug-state", "quiet", "--home-width-\(width)", "--scheme", scheme, "-home.destination", "lead",
+                        "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue])
+                let place = "\(width), \(scheme)"
+                let lead = app.buttons["home.lead"].firstMatch, task = app.buttons["home.task"].firstMatch
+                XCTAssertTrue(lead.wait(for: \.isHittable, toEqual: true, timeout: 10))
+                XCTAssertTrue(lead.isSelected && !task.isSelected)
+                XCTAssertTrue(app.buttons["home.workflow"].firstMatch.isHittable)
+                let paper = scheme == "dark" ? 0 : 255
+                XCTAssertGreaterThan(abs(fill(lead) - paper), abs(fill(task) - paper) + 100, "The chosen chip is not the strongest at \(place)")
+
+                let model = app.buttons["lead.model"].firstMatch
+                let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "GPT-6.3 Astra, Auto"), object: model)
+                XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+                let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote,
+                    compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).pointSize, weight: .medium)
+                func whole(_ words: String) -> Bool {
+                    let text = model.staticTexts[words].firstMatch
+                    return text.exists && text.frame.width >= (words as NSString).size(withAttributes: [.font: font]).width - 1
+                }
+                XCTAssertTrue(whole(", Auto"), "The effort is cut at \(place)")
+                if width == 390 { XCTAssertTrue(whole("GPT-6.3 Astra"), "The model is cut at \(place)") }
+                shot("composer-\(width)-\(scheme)")
+            }
+        }
+        for (state, id) in [("failure", "work.task.t-check-failed"), ("merge-ready", "home.merge"), ("plan", "home.approve")] {
+            launch(["--demo", "--debug-state", state, "--home-width-390", "--scheme", "light", "-home.destination", "lead",
+                    "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue])
+            let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
+            XCTAssertTrue(prompt.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            let screen = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(prompt.frame.minY, screen.height * 0.68, "The message box takes the screen at the largest text")
+            let mode = app.descendants(matching: .any)["home.mode"].firstMatch
+            XCTAssertEqual(mode.value as? String, "Lead")
+            XCTAssertEqual(mode.frame.midY, app.buttons["home.send"].firstMatch.frame.midY, accuracy: 4)
+            shot("largest-" + state)
+            let button = app.descendants(matching: .any)[id].firstMatch
+            for _ in 0..<6 where !(button.exists && button.isHittable && button.frame.maxY <= prompt.frame.minY) { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(button.isHittable && button.frame.maxY <= prompt.frame.minY, "\(id) cannot be reached at the largest text")
+            shot("largest-" + state + "-action")
+        }
+    }
+
+    func testForYouModel() {
+        open("quiet")
+        press("lead.model")
+        press("lead.pick.codex-subscription.gpt-6.3-astra.high")
+        let menu = app.buttons["lead.model"].firstMatch
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "GPT-6.3 Astra, High"), object: menu)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
+        XCTAssertEqual(taps, 2)
+    }
+
+    func testForYouActions() {
+        open("three")
+        waitFor("Whole order")
+        shot("home-three")
+        press("question.submit")
+        waitFor("Answered: Whole order")
+        XCTAssertEqual(taps, 1)
+
+        openHero("three", "question.submit")
+        openHero("decision", "question.submit")
+        shot("home-question")
+        openHero("failure", "work.task.t-check-failed")
+        shot("home-failure")
+        openHero("quiet", "home.calm")
+        shot("home-quiet")
+        openHero("running", "agent.run-41")
+        XCTAssertTrue(app.descendants(matching: .any)["home.calm"].firstMatch.isHittable)
+        shot("home-running")
+
+        let approve = openHero("plan", "home.approve")
+        waitFor("Claude Opus 5.5 builds · Up to $2.00")
+        let edit = app.buttons["home.edit"].firstMatch
+        XCTAssertTrue(edit.isHittable)
+        XCTAssertEqual(approve.frame.midY, edit.frame.midY, accuracy: 2)
+        waitFor("People who return after a day may need to sign in again.")
+        shot("home-plan")
+        press("home.approve", scroll: false)
+        waitFor("build started")
+        XCTAssertEqual(taps, 1)
+
+        openHero("merge-ready", "home.merge")
+        shot("home-merge")
+        press("Checks and screenshots", scroll: false)
+        waitFor("Before and after")
+        XCTAssertEqual(taps, 1)
+        shot("home-merge-screenshots")
+
+        openHero("merge-ready", "home.merge")
+        press("home.merge", scroll: false)
+        waitFor("Squash-merges")
+        press("Merge pull request #42")
+        waitFor("Merged PR #42")
+        XCTAssertEqual(taps, 2)
+
+        for steer in [false, true] {
+            open("running")
+            press("agent.run-41")
+            if steer {
+                XCTAssertTrue(app.textFields["agent.note"].waitForExistence(timeout: 10))
+                app.typeText("Check the reconnect case first.")
+            }
+            press(steer ? "agent.send" : "agent.stop")
+            waitFor(steer ? "Note sent" : "Stop requested")
+            XCTAssertEqual(taps, 2)
+        }
+
+        open("quiet", draft: true)
+        waitFor("All quiet")
+        press("home.task")
+        press("home.send")
+        waitFor("Started · Open thread")
+        XCTAssertTrue(app.buttons["home.receipt"].exists)
+        XCTAssertEqual(taps, 2)
+    }
+
+    /// A swipe let go early opens and changes nothing, and the card's buttons then work one at a time.
+    func testCardButtonsAfterASwipeLetGo() {
+        for (state, id, button, result, quiet) in [
+            ("plan", "work.task.t-auth-refresh", "home.approve", "build started", "home.plan.note"),
+            ("plan", "work.task.t-auth-refresh", "home.edit", "Request changes", "home.receipt"),
+            ("decision", "work.task.t-refund-rounding", "question.submit", "Answered: Whole order", "home.plan.note"),
+            ("failure", "work.task.t-check-failed", "", "", ""),
+        ] {
+            let card = openHero(state, id)
+            let place = card.frame
+            for distance in [30.0, -30.0] {
+                let start = card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: distance, dy: 0)),
+                            withVelocity: .slow, thenHoldForDuration: 0.2)
+                // The system may keep the action's button out. A touch elsewhere puts the card back.
+                XCTAssertTrue(app.navigationBars["For you"].exists && card.exists, "A short drag opened \(state)")
+                if abs(card.frame.minX - place.minX) > 1 {
+                    XCTAssertTrue(app.buttons[distance > 0 ? "Pin" : "Archive"].firstMatch.exists, state)
+                    shot("swipe-let-go-\(state)-\(distance > 0 ? "right" : "left")")
+                    // Edit is pressed once the card is back, the others from here, where the touch may only put it back.
+                    if distance < 0, !button.isEmpty, button != "home.edit" { continue }
+                    app.staticTexts["home.scope"].firstMatch.tap()
+                }
+                let back = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in card.exists && abs(card.frame.minX - place.minX) < 1 }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [back], timeout: 5), .completed, "\(state) didn't go back")
+                XCTAssertFalse(app.staticTexts["Pinned"].exists, "A short drag pinned \(state)")
+            }
+            guard !button.isEmpty else { continue }
+            let aside = abs(card.frame.minX - place.minX) > 1
+            press(button, scroll: false)
+            if aside, !element(containing: result).waitForExistence(timeout: 3) {
+                XCTAssertTrue(card.exists && abs(card.frame.minX - place.minX) < 1, "\(button) neither worked nor put the card back")
+                press(button, scroll: false)
+            }
+            waitFor(result)
+            XCTAssertFalse(app.descendants(matching: .any)[quiet].firstMatch.exists, "\(button) also pressed its neighbour")
+            XCTAssertTrue(app.navigationBars["For you"].exists, "\(button) opened the card")
+        }
+        // Scrolling that starts on a card still scrolls.
+        launch(["--demo"])
+        let card = app.descendants(matching: .any)["work.task.t-auth-refresh"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let top = card.frame.minY
+        let start = card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -120)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(!card.exists || card.frame.minY < top - 60, "The page didn't scroll")
+        XCTAssertTrue(app.tabBars.buttons["For you"].isSelected)
+    }
+
+    func testWorkflowSteps() {
+        for (button, result) in [("step.output.t-live-watch", "Plan written"), ("step.stop.t-live-watch", "Stop requested"),
+                                 ("step.retry.t-restore-wipe", "Retrying build"), ("flow.approve", "Moved to Email it")] {
+            open("workflow")
+            waitFor("Tests failed")
+            shot("workflow-" + button)
+            press(button)
+            waitFor(result)
+            XCTAssertEqual(taps, 1)
+        }
+        open("workflow-merge")
+        waitFor("Squash-merges")
+        let button = app.buttons["Merge pull request #42"]
+        press("Merge pull request #42")
+        XCTAssertTrue(button.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(taps, 1)
+    }
+
+    func testWorkflowStepsWithTwoResults() {
+        open("workflow-two")
+        // The second step answers once the first is on screen.
+        waitFor("Cap message size and pace large replies")
+        notify_post("dev.toolroll.demo.step")
+        let merges = ["step.merge.t-frame-limits", "step.merge.t-restore-wipe"].map { app.buttons[$0].firstMatch }
+        XCTAssertTrue(app.staticTexts["Read 1"].waitForExistence(timeout: 10))
+        for merge in merges { XCTAssertTrue(merge.waitForExistence(timeout: 10)) }
+        let again = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.staticTexts["Read 1"])
+        again.isInverted = true
+        wait(for: [again], timeout: 4)
+        XCTAssertTrue(merges.allSatisfy(\.isHittable))
+        shot("workflow-two")
+    }
+
+    func testForYouReadsChangedTerms() {
+        openHero("replanned", "home.approve")
+        waitFor("People who return after a day may need to sign in again.")
+        pullToRefresh()
+        waitFor("People who return after two days may need to sign in again.")
+        waitFor("The plan changed. Review it again.")
+        XCTAssertFalse(app.staticTexts["People who return after a day may need to sign in again."].exists)
+        XCTAssertTrue(app.buttons["home.approve"].firstMatch.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        shot("home-replanned")
+    }
+
+    func testForYouReadsTermsAgainAfterAMiss() {
+        for (state, pulls) in [("unread,connected", true), ("saved,unreachable", false)] {
+            launch(["--demo", "--debug-state", state, "-home.destination", "lead"])
+            let approve = app.buttons["home.approve"].firstMatch
+            waitFor(pulls ? "Review plan" : "Try again")
+            let early = expectation(for: NSPredicate { _, _ in approve.exists && approve.isEnabled }, evaluatedWith: nil)
+            early.isInverted = true
+            wait(for: [early], timeout: 3)
+            if pulls { pullToRefresh() } else { tap("Try again") }
+            XCTAssertTrue(approve.wait(for: \.isEnabled, toEqual: true, timeout: 10), "\(state): Approve never came back")
+            shot("home-" + state)
+        }
+    }
+
+    func testForYouRefreshFindsAReadyMerge() {
+        open("landing")
+        waitFor("Open result")
+        let merge = app.buttons["home.merge"].firstMatch
+        XCTAssertFalse(merge.waitForExistence(timeout: 3))
+        pullToRefresh()
+        XCTAssertTrue(merge.waitForExistence(timeout: 10), "Merge never came")
+        shot("home-landing")
+    }
+
+    func testApprovalChoiceIsSpoken() {
+        for (minutes, choice) in [(60, "Once per session"), (0, "Ask every time")] {
+            launch(["--demo", "--debug-state", "connected,policy:\(minutes)", "--screen", "settings"])
+            tap("Approvals and safety")
+            let picker = button("Passkey prompt")
+            XCTAssertTrue(picker.waitForExistence(timeout: 10))
+            XCTAssertEqual(picker.value as? String, choice)
+        }
+    }
+
+    private func pullToRefresh() {
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+    }
+
+    func testForYouTaskForTheLead() {
+        open("lead-task", draft: true)
+        press("home.task")
+        XCTAssertTrue(app.buttons["home.task"].firstMatch.isSelected)
+        press("home.send")
+        waitFor("Sent · Open Lead")
+        XCTAssertFalse(app.buttons["home.send"].firstMatch.isEnabled, "The sent words can be sent again")
+        shot("home-lead-task")
+        press("home.receipt")
+        XCTAssertTrue(app.buttons["home.send"].firstMatch.waitForNonExistence(timeout: 10), "The Lead chat didn’t open")
     }
 }

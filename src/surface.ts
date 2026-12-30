@@ -211,7 +211,10 @@ const GUIDE_ROWS: readonly GuideRow[] = [
 
   { invocation: "task add", synopsis: "queue work", audience: "agent", agentMayInvoke: true, mutation: "keyed",
     positionals: [{ name: "title", required: true, meaning: "one line of what to do" }],
-    flags: [jsonFlag, dbFlag, keyFlag,
+    flags: [
+      { name: "planning", takesValue: true, meaning: "auto, preset or dynamic" },
+      { name: "communication", takesValue: true, meaning: "auto, isolated or crew" },
+      jsonFlag, dbFlag, keyFlag,
       { name: "goal", takesValue: true, meaning: "what to accomplish; also the manual-review acceptance criterion" },
       { name: "body", takesValue: true, meaning: "alias for --goal" },
       { name: "plan", takesValue: false, meaning: "request a plan before coding" },
@@ -226,7 +229,10 @@ const GUIDE_ROWS: readonly GuideRow[] = [
     notableReasons: ["duplicate", "usage", "unknown-task", "unauthenticated"] },
   { invocation: "task new", synopsis: "start a small task at a terminal: shows the exact terms, then Build now? is your approval", audience: "operator", agentMayInvoke: false, mutation: "unkeyed",
     positionals: [{ name: "words", required: false, meaning: "what should change" }],
-    flags: [dbFlag,
+    flags: [
+      { name: "planning", takesValue: true, meaning: "auto, preset or dynamic" },
+      { name: "communication", takesValue: true, meaning: "auto, isolated or crew" },
+      dbFlag,
       { name: "repo", takesValue: true, meaning: "the project" },
       { name: "as", takesValue: true, meaning: "the approver" },
       { name: "token", takesValue: true, meaning: "their password" },

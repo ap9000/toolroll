@@ -3,13 +3,14 @@
  * rules for answering. Trusted words are written here; everything from a record is quoted (findings.ts, handover-note.ts).
  * A problem here costs the brief these lines, never the build.
  */
+import { crewBrief, type CrewReceipt } from "./crew/delivery.js";
 import { attachFindings, BRIEF_FINDINGS, findingsBriefLines, undeliveredFindings } from "./findings.js";
 import { failingFirstOf } from "./failing-first.js";
 import { handoffBriefForTask, taskHandoffBriefForAgent } from "./agent-handoff.js";
 import { STEER_FINDINGS, STEER_HANDLED } from "./steer-mailbox.js";
 import type { Store } from "./store.js";
 
-export function followThroughBrief(store: Store, root: string, input: { taskId: string; taskRef: number; runId: number; newSession: boolean; steer: { folder: string; key: string } | null; now: Date }): string {
+export function followThroughBrief(store: Store, root: string, input: { crewReceipt?: CrewReceipt; taskId: string; taskRef: number; runId: number; newSession: boolean; steer: { folder: string; key: string } | null; now: Date }): string {
   const lines: string[] = [];
   try {
     // A resumed session remembers its own work; a fresh agent, whichever provider it is, starts from the HandoffBrief v2.
@@ -45,5 +46,6 @@ export function followThroughBrief(store: Store, root: string, input: { taskId: 
   } catch {
     return "";
   }
+  try { lines.push(...crewBrief(store, input.taskId, input.runId, input.steer?.folder, input.now, input.crewReceipt)); } catch { /* Chat never holds up a build. */ }
   return lines.length === 0 ? "" : `\n${lines.join("\n")}\n`;
 }

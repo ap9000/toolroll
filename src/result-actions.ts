@@ -13,7 +13,9 @@ import { modeFilingCoverage } from "./scope.js";
 import { recordRevisionOrigin } from "./route-store.js";
 import { onlyBringsUpToDate } from "./revision-catch-up.js";
 import { landsOn } from "./merge-checklist.js";
+import { ownWords } from "./flow-approved.js";
 import type { RevisionOrigin } from "./contracts/route-results.js";
+import { noteOriginOf, type TaskOriginCard, type TaskSourceSnapshot } from "./task-source.js";
 
 export type RevisionResult = { ok: true; id: string } | { ok: false; status: number; message: string };
 type RevisionInput = Parameters<typeof createResultRevision>[2];
@@ -74,7 +76,7 @@ export function requestResultChanges(store: Store, evidenceRoot: string, input: 
         const problem = feedbackImageProblem(store, evidenceRoot, run.id, input.image);
         if (problem !== null) return fail(409, problem);
       }
-      const noteId = earlier?.id ?? store.addDiffComment({ artifactId: artifact.id, runId: run.id, path, line, note: valid.note, author: input.actor, sourceKey, image: input.image ?? null }, now);
+      const noteId = earlier?.id ?? store.addDiffComment({ artifactId: artifact.id, runId: run.id, path, line, note: valid.note, author: input.actor, sourceKey, image: input.image ?? null, ...ownWords(input.words === "own" || input.origin === "person") }, now);
       if (noteId === null) return fail(409, "This feedback changed while saving. Your draft is unchanged; reopen the result.");
       if (earlier === null) markTypedByPerson(store, { comment: noteId }, input.actor, input.typedWords, now);
       const result = createResultRevision(store, evidenceRoot, { ...input, batch: [...new Set([...batch, noteId])].sort((a, b) => a - b).join(",") }, now);
@@ -94,6 +96,9 @@ export function createResultRevision(store: Store, evidenceRoot: string, input: 
   /** Who this revision comes from (results routing): each caller says it from its own trusted context, never from
    * `allowMode` or the actor's name. Only `person` counts against the model that built the result. */
   origin: RevisionOrigin;
+  /** From a workflow, an agent or a remote session: `own` when the notes are a person's own words. Left out, they are outside
+   * text (task-source.ts): no saved setting approves the revision, and it keeps where they came from. */
+  words?: "own"; noteSource?: TaskSourceSnapshot; card?: TaskOriginCard;
   /** Whether sealing an unapproved revision automatically queues a planner run (default true; false for Grok Bot so no spend happens without the person). */
   requestPlan?: boolean;
   /** Send back and build (everyday-8 #7): the caller's own approval of the sealed revision, in this same transaction,
@@ -236,7 +241,9 @@ export function createResultRevision(store: Store, evidenceRoot: string, input: 
       // Coverage first (cookie road only): its budget and escalated
       // posture ride the FILING so the digest binds them (surfaces
       // round 1, finding 2) — never a stamp after the fact.
-      const coverage = input.allowMode === true ? modeFilingCoverage(store, repo, input.actor, now) : null;
+      // A person's own, every note in it (Toolroll's reviewer's aside), or its automatic review; anyone else, and anyone not named here, is outside.
+      const outside = input.origin !== "automatic-review" && (input.words !== "own" && ownWords(input.origin === "person").words === undefined || comments.some(one => one.reviewerRun === null && !store.ownDiffComment(one.id)));
+      const coverage = input.allowMode === true && !outside ? modeFilingCoverage(store, repo, input.actor, now) : null;
       // ONE revision boundary (contract handoff task 2): the source's
       // goal, exclusions, touches, rubric, risk, quality, posture,
       // budget, overrides and pins are read from the SOURCE ROWS inside
@@ -254,6 +261,7 @@ export function createResultRevision(store: Store, evidenceRoot: string, input: 
           commentIds: comments.map(one => one.id),
           coverage,
           requestedBy: input.actor,
+          ...(outside ? { keeps: noteOriginOf(store, sourceTaskId, input.noteSource ?? (input.origin === "flow" ? "step" : "agent"), input.card ?? null) } : {}),
         },
         now,
       );

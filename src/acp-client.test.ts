@@ -78,6 +78,19 @@ describe("the ACP conversation, against real agents", () => {
     expect(acpParse(unechoed.retained())).toMatchObject({ promptConsumed: false, terminal: { failed: true, code: "model-unavailable" } });
   });
 
+  test("words and tools before the prompt are never shown as this turn's: only an answer proves the brief arrived", () => {
+    const conversation = createAcpConversation({ cwd: "<work>", prompt: "x", model: "google/gemini-2.5-flash", expect: OPENCODE });
+    const [init] = sent(conversation.start());
+    const [open] = sent(conversation.receive(answer(init!.id, opencode["initialize"])).send);
+    const [choose] = sent(conversation.receive(answer(open!.id, opencode["session/new"])).send);
+    const words = update(opencode["sessionId"], { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Welcome." } });
+    const tool = update(opencode["sessionId"], { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read" });
+    expect([words, tool].flatMap(one => conversation.receive(one).live)).toEqual([]);
+    conversation.receive(answer(choose!.id, opencode["set_config_option"]));
+    expect(conversation.phase()).toBe("prompt");
+    expect([words, tool].flatMap(one => conversation.receive(one).live)).toHaveLength(2);
+  });
+
   test("Gemini: an agent that can only set_model (nothing to observe) is refused before any prompt", () => {
     const model = gemini["session/new"].models.availableModels[1].modelId as string;
     const conversation = createAcpConversation({ cwd: "<work>", prompt: "x", model, expect: GEMINI });

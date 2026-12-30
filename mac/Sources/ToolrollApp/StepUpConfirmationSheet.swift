@@ -11,6 +11,9 @@ struct StepUpConfirmationSheet: View {
     let onTouchID: (() async -> String?)?
     let onSubmitPassword: (String) async -> String?
 
+    var embedded = false
+    var closeReview: (() -> Void)?
+
     @Environment(\.dismiss) private var dismiss
     @FocusState private var passwordFocused: Bool
     @State private var passwordDraft: String = ""
@@ -77,7 +80,7 @@ struct StepUpConfirmationSheet: View {
                                     errorMessage = err
                                 }
                             } else {
-                                dismiss()
+                                close()
                             }
                         }
                     } label: {
@@ -94,7 +97,7 @@ struct StepUpConfirmationSheet: View {
                 Spacer()
 
                 Button("Cancel") {
-                    dismiss()
+                    close()
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 .keyboardShortcut(.cancelAction)
@@ -108,18 +111,23 @@ struct StepUpConfirmationSheet: View {
             }
         }
         .padding(18)
-        .frame(minWidth: 460)
+        .frame(minWidth: embedded ? nil : 460)
         .background(ToolrollPalette.paper)
-        .onAppear {
+        .task {
+            if embedded { await Task.yield() }
             passwordFocused = true
         }
         .onChange(of: store.isCurrent(pressed)) {
             passwordDraft = ""
-            dismiss()
+            close()
         }
         .onDisappear {
             passwordDraft = ""
         }
+    }
+
+    private func close() {
+        if let closeReview { closeReview() } else { dismiss() }
     }
 
     private func submitPassword() {
@@ -135,7 +143,7 @@ struct StepUpConfirmationSheet: View {
                 errorMessage = err
                 passwordFocused = true
             } else {
-                dismiss()
+                close()
             }
         }
     }

@@ -34,7 +34,7 @@ import { withoutLeadTokenEnv } from "./names.js";
 export type BuiltinTool = { kind: "builtin"; spec: { name: "computer-use" }; call: (op?: Operation) => Promise<string> };
 type ExternalTool = { kind?: "external"; spec: ToolSpec; values: Record<string, string>; actions?: readonly string[] };
 
-export type RequestBroker = { kind: "request"; actions?: never; spec: { name: "toolroll-secrets" }; request: (args: unknown, active: () => boolean) => Promise<string>; definition: { name: string } };
+export type RequestBroker = { kind: "request"; actions?: never; spec: { name: "toolroll-secrets" | "toolroll-crew" }; definitions?: readonly { name: string }[]; request: (args: unknown, active: () => boolean, name?: string) => Promise<string>; definition: { name: string } };
 export type BrokeredTool = ExternalTool | BuiltinTool | RequestBroker;
 
 export type BrokerOptions = {
@@ -345,12 +345,12 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
       for (const message of messages.filter(isRequest)) {
         const id = message.id;
         if (message.method === "initialize") answers.push({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: tool.spec.name, version: "1" } } });
-        else if (message.method === "tools/list") answers.push({ jsonrpc: "2.0", id, result: { tools: "request" in tool ? [tool.definition] : viewTools } });
+        else if (message.method === "tools/list") answers.push({ jsonrpc: "2.0", id, result: { tools: "request" in tool ? tool.definitions ?? [tool.definition] : viewTools } });
         else if (message.method === "tools/call") {
           const params = message.params as { name?: unknown; arguments?: unknown } | undefined;
           if ("request" in tool) {
-            if (revoked || params?.name !== tool.definition.name) answers.push(rpcError(id, "unsupported_operation"));
-            else answers.push({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: await tool.request(params.arguments, () => !revoked) }] } });
+            if (revoked || typeof params?.name !== "string" || !(tool.definitions ?? [tool.definition]).some(d => d.name === params.name)) answers.push(rpcError(id, "unsupported_operation"));
+            else answers.push({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: await tool.request(params.arguments, () => !revoked, params.name) }] } });
             continue;
           }
           const op = operation.safeParse({ name: params?.name, arguments: params?.arguments ?? {} }).data;

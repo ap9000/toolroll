@@ -1,5 +1,7 @@
 import { validateTaskText } from "./task-text.js";
 import type { Filer } from "./approval-policy.js";
+import { remoteWords } from "./remote-run.js";
+import { keepAgentWords } from "./task-source.js";
 export { validateTaskText } from "./task-text.js";
 /**
  * The one door work enters through (Codex adoption review, finding 7).
@@ -202,7 +204,11 @@ export function fileTaskProposal(
   }
   const repo = checkRepo(input.repo, input.admittedRepos);
   if (!repo.ok) return repo;
-  const insert = () => insertProposal(store, input, repo.repo, now);
+  const insert = () => store.transact(() => {
+    const made = insertProposal(store, input, repo.repo, now);
+    if (made.ok && remoteWords()) keepAgentWords(store, made.id, now);
+    return made;
+  });
   // Mac uses a stable task ID for a Canvas batch. Recheck admission on every attempt.
   // A duplicate ID without a receipt for this exact filing is still a conflict.
   if (input.filedVia !== "console" || input.filedBy?.kind !== "person" || input.filedBy.name === null || repo.repo === undefined

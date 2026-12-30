@@ -838,13 +838,15 @@ export type ToolLaunchOptions = { requestBroker?: import("./tool-broker.js").Req
 
 /** The launch's broker, holding its tools' values; the agent gets only its address and token. */
 function brokerFor(launch: ToolLaunch, options: ToolLaunchOptions): Promise<ToolBroker> {
-  return startToolBroker(launch.tools.map(tool => tool.spec.name === "toolroll-secrets" && options.requestBroker ? options.requestBroker : tool.spec.name === "computer-use" && options.builtin ? options.builtin : ({ spec: tool.spec, values: tool.values, ...(options.enabledTools?.[tool.spec.name] === undefined ? {} : { actions: options.enabledTools[tool.spec.name]! }) })), options.broker);
+  return startToolBroker(launch.tools.map(tool => options.requestBroker && tool.spec.name === options.requestBroker.spec.name ? options.requestBroker : tool.spec.name === "computer-use" && options.builtin ? options.builtin : ({ spec: tool.spec, values: tool.values, ...(options.enabledTools?.[tool.spec.name] === undefined ? {} : { actions: options.enabledTools[tool.spec.name]! }) })), options.broker);
 }
 
 /** A private 0700 folder for one launch's files, and its cleanup with the broker's. */
-function launchFolder(broker: ToolBroker | null): { dir: string; cleanup: () => void } {
+function launchFolder(broker: ToolBroker | null, options: ToolLaunchOptions): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "so-tools-"));
   chmodSync(dir, 0o700);
+  if (broker && options.requestBroker?.spec.name === "toolroll-crew")
+    writeFileSync(join(dir, "crew.json"), JSON.stringify({ url: broker.url("toolroll-crew"), token: broker.token }), { mode: 0o600 });
   return { dir, cleanup: () => { broker?.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
@@ -858,7 +860,7 @@ export async function claudeToolArgs(launch: ToolLaunch, options: ToolLaunchOpti
   const broker = launch.tools.length === 0 ? null : await brokerFor(launch, options);
   const servers: Record<string, unknown> = {};
   for (const tool of launch.tools) servers[tool.spec.name] = { type: "http", url: broker!.url(tool.spec.name), headers: { Authorization: `Bearer ${broker!.token}` } };
-  const { dir, cleanup } = launchFolder(broker);
+  const { dir, cleanup } = launchFolder(broker, options);
   const file = join(dir, "mcp.json");
   writeFileSync(file, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
   return {
@@ -903,7 +905,7 @@ export async function codexToolArgs(launch: ToolLaunch, options: ToolLaunchOptio
   const argv: string[] = [];
   if (launch.tools.length === 0) return { argv, env: {}, omitEnv: [], cleanup: () => undefined };
   const broker = await brokerFor(launch, options);
-  const { dir, cleanup } = launchFolder(broker);
+  const { dir, cleanup } = launchFolder(broker, options);
   const launcher = options.launcher ?? toolLauncherPath(dir);
   const node = options.node ?? process.execPath;
   for (const tool of launch.tools) {
@@ -1021,7 +1023,7 @@ export async function prepareRunTools(
   store: Pick<Store, "projectTools" | "getRun" | "refById" | "getScope" | "toolSealFor" | "recordRunTools" | "orgPolicy">,
   runId: number,
   provider: ProviderId,
-  options: { phase?: string; home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; withheld?: Readonly<Record<string, string>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number },
+  options: { clock?: () => Date; phase?: string; home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; withheld?: Readonly<Record<string, string>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number },
 ): Promise<ToolLaunchArgs> {
   const launch = limitedTo(toolLaunchFor(store, runId, options.home), options.readOnly, options.withheld);
   const run = options.phase === "build" && !options.readOnly ? store.getRun(runId) : null;
@@ -1029,7 +1031,8 @@ export async function prepareRunTools(
   const key = task && store.getScope(task)?.computerUse
     ? { kind: "build" as const, runId } : null;
   return prepareLaunch(store, launch, provider, options, json => store.recordRunTools(runId, json, options.now),
-    key && store instanceof Store ? await computerTool(store, key, provider, options) : null);
+    key && store instanceof Store ? await computerTool(store, key, provider, options) : null,
+    task && !key && options.clock && store instanceof Store ? (await import("./crew/tools.js")).crewTools(store, runId, task, options.clock) : undefined);
 }
 
 /**
@@ -1090,7 +1093,7 @@ async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: Prov
   }
   if (requestBroker && !computer?.allow && !toolless && !launch.tools.some(t => t.spec.name === requestBroker.spec.name)) {
     offered.requestBroker = requestBroker;
-    const spec: ToolSpec = { name: requestBroker.spec.name, transport: "http", url: null, command: null, args: [], secrets: [], bearer: null, headerSecrets: {}, about: "Request a secret" };
+    const spec: ToolSpec = { name: requestBroker.spec.name, transport: "http", url: null, command: null, args: [], secrets: [], bearer: null, headerSecrets: {}, about: requestBroker.spec.name === "toolroll-crew" ? "Crew chat" : "Request a secret" };
     launch.tools.push({ digest: toolDigest(spec), values: {}, spec });
   }
   let launched: ToolLaunchArgs;
@@ -1105,6 +1108,8 @@ async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: Prov
   }
   // The run's own sign-ins end with it: the broker closes first, so nothing uses a token as it is revoked.
   const prepared: ToolLaunchArgs = revokes.length === 0 ? launched : { ...launched, cleanup: () => { launched.cleanup(); void revoke(); } };
+  if (offered.requestBroker?.spec.name === "toolroll-crew" && prepared.privateDir)
+    prepared.env["TOOLROLL_CREW_CONFIG"] = join(prepared.privateDir, "crew.json");
   const skipped = toolless
     ? [...launch.skipped, ...launch.tools.map(one => ({ name: one.spec.name, reason: unreachable }))]
     : launch.skipped;
@@ -1523,7 +1528,7 @@ export async function geminiToolArgs(launch: ToolLaunch, options: ToolLaunchOpti
   const machine = options.machine ?? geminiMachineSettings();
   if ("problem" in machine) return { argv: [...GEMINI_NO_TOOLS_ARGV], env: {}, omitEnv: [], cleanup: () => undefined };
   const broker = await brokerFor(launch, options);
-  const { dir, cleanup } = launchFolder(broker);
+  const { dir, cleanup } = launchFolder(broker, options);
   // Only the launch's own servers: this computer's other MCP servers (and the keys and headers they carry) never reach
   // a file the build can read — the allowlist below would keep them from loading anyway.
   const servers: Record<string, unknown> = {};
@@ -1553,7 +1558,7 @@ export async function geminiToolArgs(launch: ToolLaunch, options: ToolLaunchOpti
 export async function acpToolArgs(launch: ToolLaunch, options: ToolLaunchOptions & { launcher?: string; node?: string } = {}): Promise<ToolLaunchArgs> {
   if (launch.tools.length === 0) return { argv: [], env: {}, omitEnv: [], cleanup: () => undefined };
   const broker = await brokerFor(launch, options);
-  const { dir, cleanup } = launchFolder(broker);
+  const { dir, cleanup } = launchFolder(broker, options);
   const launcher = options.launcher ?? toolLauncherPath(dir);
   const node = options.node ?? process.execPath;
   const http: AcpMcpOffer["http"][number][] = [];
@@ -1586,7 +1591,7 @@ export const PI_TOOLS_FILE = "pi-tools.json";
 export async function piToolArgs(launch: ToolLaunch, options: ToolLaunchOptions & { extension?: string } = {}): Promise<ToolLaunchArgs> {
   if (launch.tools.length === 0) return { argv: [], env: {}, omitEnv: [], cleanup: () => undefined };
   const broker = await brokerFor(launch, options);
-  const { dir, cleanup } = launchFolder(broker);
+  const { dir, cleanup } = launchFolder(broker, options);
   const servers = launch.tools.map(tool => {
     const enabled = options.enabledTools?.[tool.spec.name];
     return { name: tool.spec.name, url: broker.url(tool.spec.name), token: broker.token, ...(enabled === undefined ? {} : { tools: [...enabled] }) };

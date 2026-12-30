@@ -8,8 +8,17 @@ import { approvePlan, planApprovalFor } from "../plan-approval.js";
  * `chat.proposal.confirm` through the shared door as this iPhone's own tap, approval cards only settled by an exact
  * passkey proof, `chat.proposal.dismiss`, and every adversarial road refused with nothing written.
  */
+import { setupKey } from "../task-setup.js";
+import { canvasProjectId } from "../canvas-reads.js";
+import { canvasIdKey } from "./canvas.js";
+import { createCompanionWork } from "./work.js";
+import { advanceFlows } from "../flow-engine.js";
+import type { LiveSteps } from "../contracts/workflow-steps.js";
 import { chatDestinations } from "./chat-destinations.js";
 import { workflowProject } from "../workflow-edit.js";
+import { createCompanionActions } from "./actions.js";
+import type { CompanionReadRuntime } from "./reads.js";
+import type { WorkflowReview } from "../workflow-start.js";
 import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { alertOpened } from "../thread-alerts.js";
 import { recordThreadOpening } from "../thread-opening.js";
@@ -369,6 +378,129 @@ describe("chat.proposal.confirm and dismiss", () => {
     expect(card?.canConfirm).not.toBe(true);
     expect(codeOf(() => chat.chatCardConfirm(phone, { card: id, idempotencyKey: KEY(56) }))).toBe("not_confirmable");
     expect(store.getLeadProposal(id)?.state).toBe("pending");
+  });
+
+  test("paired phones cannot spend a review after a limit edit or start the same job twice", async () => {
+    const runtime = { store, clock: () => T0, managedRepos: () => [REPO], visible: () => true, evidenceRoot: REPO } as unknown as CompanionReadRuntime;
+    const api = createCompanionActions({ runtime, workspaceLabel: () => "Shop" });
+    const left = await unlockedPhone("dev-left"), right = await unlockedPhone("dev-right");
+    const caps = { steps: 4, parallel: 1, items: 1, rounds: 1, runs: 2, spendMicrousd: 1000000, minutes: 30 };
+    const draft = { preset: "bug-fix", caps, steps: [{ id: "fix", title: "Repair", kind: "task", agent: "claude", model: "sonnet", prompt: "Fix the rounding." }] };
+    const target = { proposal: action("flow_create", { repo: REPO, name: "Returns", definition: { draft, goal: "Correct totals." } }) };
+    expect(cardsOf(harness(), left).find(c => c.id === target.proposal)).toMatchObject({ workflow: true, state: "pending",
+      workflowDraft: { planning: "dynamic", communication: "isolated", kind: "draft", costRange: { minMicrousd: 0, maxMicrousd: 1000000 } } });
+    const ready = async (phone: PairedDevicePrincipal, n: number, workflow: unknown = target) => {
+      const { digest, nonce, stamp } = api.workflowPreview(phone, { workflow }) as WorkflowReview;
+      const review = { workflow, digest, nonce };
+      const { challenge } = await api.approvalChallenge(phone, { ...review, verb: "flow", action: "workflow" }) as { challenge: string };
+      return { stamp, apply: async () => api.workflowConfirm(phone, { ...review, challenge, useFreshSession: true, idempotencyKey: KEY(n) }) };
+    };
+    const stale = await ready(left, 201);
+    const edit = await ready(right, 202, { ...target, stamp: stale.stamp, replace: { ...draft, caps: { ...caps, minutes: 45 } } });
+    await edit.apply();
+    await expect(stale.apply()).rejects.toThrow();
+    expect(store.listFlows([REPO])).toHaveLength(0);
+    const both = await Promise.all([ready(left, 203), ready(right, 204)]);
+    const answers = await Promise.allSettled(both.map(one => one.apply()));
+    expect(answers.filter(a => a.status === "fulfilled")).toHaveLength(1);
+    expect(store.flowCards(1, true)).toHaveLength(1);
+    expect(await api.flowCardRead(left, { flow: 1, card: 1 })).toMatchObject({ workflow: { entry: 1, state: "active", caps: { minutes: 45 }, paused: false } });
+    const work = createCompanionWork({ runtime });
+    const read = (phone: PairedDevicePrincipal) => api.flowCardRead(phone, { flow: 1, card: 1, steps: true }) as LiveSteps;
+    const task = advanceFlows(store, REPO, T0).filed[0]!;
+    const run = building(task), shown = read(left);
+    expect(shown.steps[0]).toMatchObject({ state: "running", actions: [{ method: "task.stop", tier: "none", task, run }] });
+    const step = { flow: 1, card: 1, step: "fix", entry: 1, version: shown.version };
+    const stop = (phone: PairedDevicePrincipal, key: number, id = task) =>
+      work.call(phone, "task.stop", { task: id, run, step, idempotencyKey: KEY(key) });
+    await expect(stop(left, 205, "t-1")).rejects.toMatchObject({ code: "stale_task" });
+    const locked = pairPhone("locked");
+    const stopped = await Promise.allSettled([stop(locked, 206), stop(right, 207)]);
+    expect(stopped.map(s => s.status)).toEqual(["fulfilled", "rejected"]);
+    expect(read(right).steps[0]).toMatchObject({ state: "stopped", actions: [] });
+  });
+
+  test("New task uses the paired Lead queue, preserving choices, origin and one receipt", async () => {
+    const runtime = { store, clock: () => T0, managedRepos: () => [REPO], visible: () => true, evidenceRoot: REPO } as unknown as CompanionReadRuntime;
+    const chat = harness(), work = createCompanionWork({ runtime, sendWorkflow: chat.sendWorkflow }), phone = pairPhone("setup");
+    const project = canvasProjectId(REPO, canvasIdKey(store));
+    const setup = { planning: "dynamic", communication: "isolated" };
+    const params = { ...setup, project, title: "Repair rounding", planFirst: false, idempotencyKey: KEY(220) };
+    const send = (changes = {}) => work.call(phone, "task.create", { ...params, ...changes });
+    await expect(send({ planning: "other" })).rejects.toMatchObject({ code: "invalid_params" });
+    expect(await send({ communication: "crew", idempotencyKey: KEY(221) })).toMatchObject({ queued: true, setup: { planning: "dynamic", communication: "crew" } });
+    const sent = await send() as { message: number };
+    expect(sent).toMatchObject({ setup, queued: true });
+    expect(new PersonalQueue(store).get(sent.message)?.context).toEqual({ setup, project: REPO });
+    expect(await send()).toMatchObject({ message: sent.message, replayed: true });
+    await expect(send({ planning: "preset" })).rejects.toMatchObject({ code: "idempotency_key_conflict" });
+  });
+
+  test("a project's default sends a new task to the Lead with its crew chat, but files it plainly for an app too old to read that answer", async () => {
+    store.recordInstallationFact(setupKey("alex", REPO), JSON.stringify({ setups: { project: { planning: "dynamic", communication: "crew" } } }), T0);
+    const runtime = { store, clock: () => T0, managedRepos: () => [REPO], visible: () => true, evidenceRoot: REPO } as unknown as CompanionReadRuntime;
+    const chat = harness(), work = createCompanionWork({ runtime, sendWorkflow: chat.sendWorkflow }), phone = pairPhone("default");
+    const project = canvasProjectId(REPO, canvasIdKey(store));
+    const send = (key: number, queued: boolean) => work.call(phone, "task.create", { project, title: "Repair rounding", planFirst: false, idempotencyKey: KEY(key) }, { queued });
+    const sent = await send(240, true) as { message: number };
+    expect(sent).toMatchObject({ queued: true, setup: { planning: "dynamic", planningBy: "project", communication: "crew", communicationBy: "project" } });
+    expect(new PersonalQueue(store).get(sent.message)?.context).toMatchObject({ setup: { planning: "dynamic", communication: "crew" } });
+    const queue = () => store.handle.prepare("SELECT COUNT(*) AS n FROM lead_queue").get()!["n"], before = queue();
+    // 0.9.264 and earlier need both of these to call the task filed.
+    expect(await send(241, false)).toMatchObject({ task: expect.stringMatching(/\S/), planning: false, replayed: false });
+    expect(queue()).toBe(before);
+  });
+
+  test("a project's default never turns a question into a workflow request; a choice on the message does", async () => {
+    store.recordInstallationFact(setupKey("alex", REPO), JSON.stringify({ setups: { project: { planning: "dynamic", communication: "isolated" } } }), T0);
+    const chat = harness(), phone = pairPhone("question"), project = canvasProjectId(REPO, canvasIdKey(store));
+    const say = async (key: number, more = {}) => {
+      const sent = await chat.chatSend(phone, { thread: { kind: "project", project }, text: "How is the build going?", idempotencyKey: KEY(key), ...more }) as { message: number };
+      return new PersonalQueue(store).get(sent.message)?.context;
+    };
+    expect(await say(230)).toEqual({ project: REPO });
+    expect(await say(231, { planning: "dynamic" })).toMatchObject({ project: REPO, setup: { planning: "dynamic" } });
+  });
+
+  test("two phones deciding one gate and retrying one failed build can advance each only once", async () => {
+    const runtime = { store, clock: () => T0, managedRepos: () => [REPO], visible: () => true, evidenceRoot: REPO } as unknown as CompanionReadRuntime;
+    const api = createCompanionActions({ runtime, workspaceLabel: () => "Shop" }), work = createCompanionWork({ runtime });
+    const left = await unlockedPhone("gate-left"), right = await unlockedPhone("gate-right");
+    const caps = { steps: 5, parallel: 1, items: 1, rounds: 1, runs: 3, spendMicrousd: 1000000, minutes: 30 };
+    const draft = { preset: "bug-fix", caps, steps: [{ id: "review", kind: "approval", title: "Begin repairs?" },
+      { id: "fix", title: "Repair", kind: "task", agent: "claude", model: "sonnet", prompt: "Fix the rounding." }] };
+    const workflow = { proposal: action("flow_create", { repo: REPO, name: "Returns", definition: { draft, goal: "Correct totals." } }) };
+    const { digest, nonce } = api.workflowPreview(left, { workflow }) as WorkflowReview;
+    const review = { workflow, digest, nonce };
+    const { challenge } = await api.approvalChallenge(left, { ...review, verb: "flow", action: "workflow" }) as { challenge: string };
+    await api.workflowConfirm(left, { ...review, challenge, useFreshSession: true, idempotencyKey: KEY(221) });
+    advanceFlows(store, REPO, T0);
+    const target = { flow: 1, card: 1 };
+    const read = () => api.flowCardRead(left, { ...target, steps: true }) as LiveSteps;
+    const step = { ...target, step: "review", entry: 1, version: read().version };
+    const gate = { ...target, step, decision: "approve", digest: (api.flowCardRead(left, target) as { digest: string }).digest };
+    const tap = async (p: PairedDevicePrincipal, n: number) => {
+      const { challenge } = await api.approvalChallenge(p, { ...gate, verb: "flow", action: "decide" }) as { challenge: string };
+      return () => api.flowCardDecide(p, { ...gate, challenge, useFreshSession: true, idempotencyKey: KEY(n) });
+    };
+    const taps = await Promise.all([tap(left, 222), tap(right, 223)]);
+    const results = await Promise.allSettled(taps.map(t => t()));
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const task = advanceFlows(store, REPO, T0).filed[0]!, run = building(task);
+    store.finishRun(run, { outcome: "failed", reason: "test timeout", now: T0 });
+    store.setTaskState(task, "failed", T0);
+    store.handle.prepare("UPDATE claim SET released_at=? WHERE lease_id='lease-1'").run(T0.toISOString());
+    advanceFlows(store, REPO, T0);
+    const failed = read();
+    expect(failed.replan).toBe("Replan dynamic workflow #1");
+    expect(failed.steps[1]?.actions).toMatchObject([{ method: "task.requeue", tier: "session", run }]);
+    const retry = (p: PairedDevicePrincipal, n: number) => work.call(p, "task.requeue", {
+      task, run, digest: store.getScope(task)!.digest, idempotencyKey: KEY(n), step: { ...target, step: "fix", entry: 2, version: failed.version } });
+    await expect(retry(pairPhone("gate-locked"), 224)).rejects.toThrow();
+    const retried = await Promise.allSettled([retry(left, 225), retry(right, 226)]);
+    expect(retried.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(read().steps[1]).toMatchObject({ state: "waiting", actions: [] });
+    expect(read().replan).toBeUndefined();
   });
 
   test("a workflow stays visible while the Lead replies and becomes read-only in history", () => {

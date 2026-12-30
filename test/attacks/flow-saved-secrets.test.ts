@@ -35,7 +35,7 @@ async function tokenOnly(argv: string[], options: Record<string, string>): Promi
 async function command(person: boolean, argv: string[], options: Record<string, string>): Promise<Answer> {
   const said: string[] = [], token = person ? plane.password : "remote-run-secret-0123456789abcdef";
   const run = () => runFlowsCommand(argv, new Map<string, string | true>([...Object.entries(options), ...argv[0] === "script" || argv[1] === "check" ? [] : [["yes", true] as const]]), { store, write: line => { said.push(line); }, json: true, clock: () => T0,
-    credentials: { name: "alex", token }, projects: [repo], configDir: plane.dir, evidenceRoot: plane.dir, triggerIo: plane.io, readInput: path => files.get(path)! });
+    credentials: { name: "alex", token }, viewer: "alex", projects: [repo], configDir: plane.dir, evidenceRoot: plane.dir, triggerIo: plane.io, readInput: path => files.get(path)! });
   await (person ? run() : withRemote({ account: "alex", scope: "act", tokenName: "ci", source: "api", secret: token, allows: () => true, lens: null, noteTask: () => {}, files: {} }, run));
   return JSON.parse(said.join("\n")) as Answer;
 }

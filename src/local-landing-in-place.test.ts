@@ -17,6 +17,8 @@ import { setOwnerMode } from "./owner-mode.js";
 import { verifyApproverStanding } from "./principal.js";
 import { asLocalOwner } from "./local-owner.js";
 import { keptHandoffOf, land, pendingLocalLandOf, queueLandWhenClean, readLanding, runPendingLocalLands } from "./local-landing.js";
+import type { Runner } from "./backend.js";
+import { run as execRun } from "./exec.js";
 
 test("clean checked-out main fast-forwards in place with no handoff command and no password in fast mode", async () => {
   const { dir, repo, evidenceRoot, store, password, taskId } = setupCompletedTask("so-land-clean-");
@@ -256,4 +258,24 @@ test("a pending Land persists local-owner authority & local_gen; disabling local
       store.close();
     }
   }
+});
+
+test("a project folder Git can't read is never called one that isn't on a branch", async () => {
+  const { repo, evidenceRoot, store, taskId } = setupCompletedTask("so-land-unread-");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  const refused = async (options: { git?: Runner } = {}) => {
+    const read = await readLanding(store, taskId, { repos: [repo] }, NOW, { root: evidenceRoot, ...options });
+    return read.ok ? null : { reason: read.reason, message: read.message };
+  };
+  try {
+    // On main, with a setting Toolroll won't run git under.
+    git("config", "include.path", "elsewhere");
+    expect(await refused()).toEqual({ reason: "git", message: expect.stringMatching(/^Toolroll couldn't read which branch your project folder is on: .*config includes another file/) });
+    git("config", "--unset", "include.path");
+    const stopped: Runner = async (file, args, options) => args.includes("symbolic-ref")
+      ? { code: 1, stdout: "", stderr: "", timedOut: true, notFound: false } : execRun(file, args, options);
+    expect(await refused({ git: stopped })).toEqual({ reason: "git", message: "Toolroll couldn't read which branch your project folder is on." });
+    git("checkout", "-q", "--detach");
+    expect(await refused()).toEqual({ reason: "destination", message: expect.stringContaining("isn't on a branch") });
+  } finally { store.close(); }
 });

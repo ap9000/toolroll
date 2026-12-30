@@ -1,7 +1,10 @@
 import AppKit
 import Testing
 import ToolrollCore
-import ToolrollShared
+import struct ToolrollShared.CanvasPageDetail
+import struct ToolrollShared.CanvasPageList
+import struct ToolrollShared.CanvasPageOption
+import struct ToolrollShared.CanvasPageSummary
 @testable import ToolrollApp
 
 @Test("A Canvas attachment is a 2x PNG capped at 8,000 pixels high")
@@ -21,5 +24,30 @@ func canvasPagePNG() throws {
         #expect(image.pixelsWide == 1440)
         if choice.key == "A" { #expect(image.pixelsHigh > 0 && image.pixelsHigh < 8000) }
         else { #expect(image.pixelsHigh == 8000) }
+    }
+}
+
+@MainActor
+extension AccountSwitchTests {
+    @Test("A task's result or failure sits above the project's pages", arguments: ["review", "failure"])
+    func taskNeedsComeBeforePages(state: String) async throws {
+        let page = CanvasPageSummary(slug: "layout", title: "Checkout layout", genre: "note", status: "active", updatedAt: "",
+                                     path: "docs/pages/layout.md", digest: "v1", threadIds: [], taskIds: ["totals"],
+                                     options: [], preview: "Show the total once.")
+        let list = CanvasPageList(project: .init(id: "shop", name: "Shop"), canEdit: false, pages: [page], total: 1)
+        var steps: [String: Any] = ["version": 1, "task": ["id": "totals", "title": "Round once at checkout", "state": "done"], "cards": []]
+        steps[state] = state == "review" ? ["run": 7, "receipt": "r", "source": "build", "accept": ["blockers": [String]()]]
+            : ["line": "The checks failed.", "failedInARow": 1]
+        let store = opened(["/engine/canvas/pages": ["data": try JSONEncoder().encode(list)], "/t/totals/steps": steps])
+        store.isSetupOpen = false
+        store.workRowsResponse = WorkRowsResponse(rows: [WorkRow(id: "totals", title: "Round once at checkout", status: .finished, word: "Done")])
+        store.selectedTaskId = "totals"
+        await store.loadSelectedTaskDetails(taskId: "totals")
+        let screen = Screen(TaskCockpitView(store: store))
+        defer { screen.close() }
+        let ask = state == "review" ? "Ready to review" : "Needs attention"
+        try await until("\(ask) and the page") { screen.frame(of: ask) != nil && screen.frame(of: "Checkout layout") != nil }
+        let need = try #require(screen.frame(of: ask)), card = try #require(screen.frame(of: "Checkout layout"))
+        #expect(need.minY >= card.maxY)
     }
 }

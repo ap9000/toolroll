@@ -254,6 +254,14 @@ const PATH_TYPE_NAMES = {
 
   // Central Lead chat & ChatCard
   "responses.leadChat": { rust: "LeadChat", swift: "LeadChatResponse" },
+  "responses.leadChat.choices[]": { rust: "LeadMessageSetup", swift: "LeadMessageSetup" },
+  "responses.leadChat.crew": { rust: "LeadCrew", swift: "LeadCrew" },
+  "responses.leadChat.crew.groups[]": { rust: "LeadCrewGroup", swift: "LeadCrewGroup" },
+  "responses.leadChat.crew.groups[].posts[]": { rust: "LeadCrewPost", swift: "LeadCrewPost" },
+  "responses.leadChat.crew.groups[].posts[].author": { rust: "LeadCrewAuthor", swift: "LeadCrewAuthor", kind: "tagged_union", tag: "kind" },
+  "responses.leadChat.crew.groups[].posts[].overlaps[]": { rust: "LeadCrewOverlap", swift: "LeadCrewOverlap" },
+  "responses.leadChat.crew.running[]": { rust: "LeadCrewTask", swift: "LeadCrewTask" },
+  "responses.leadChat.crew.meters[]": { rust: "LeadCrewMeter", swift: "LeadCrewMeter" },
   "responses.leadChat.queued[]": { rust: "LeadQueued", swift: "LeadQueuedMessage" },
   "responses.leadChat.earlier[]": { rust: "LeadEarlier", swift: "LeadEarlierConversation" },
   "responses.leadChat.past": { rust: "LeadPast", swift: "LeadPastConversation" },
@@ -263,6 +271,8 @@ const PATH_TYPE_NAMES = {
   "responses.leadChat.messages[].work.parts[]#work.calls[]": { rust: "LeadWorkCall", swift: "LeadWorkCall" },
   "responses.leadChat.messages[].cards[]": { rust: "LeadCard", swift: "LeadChatCard" },
   "responses.leadChat.messages[].cards[].taskNeed": { rust: "LeadTaskNeed", swift: "LeadTaskNeed" },
+  "responses.leadChat.messages[].cards[].setup": { rust: "LeadSetup", swift: "LeadSetup" },
+  "responses.leadChat.messages[].cards[].setup.alternatives[]": { rust: "LeadSetupAlternative", swift: "LeadSetupAlternative" },
   "responses.leadChat.messages[].cards[].card": { rust: "ChatCard", swift: "ChatCard" },
   "responses.leadChat.messages[].cards[].card.activity": { rust: "CardActivity", swift: "CardActivity" },
   "responses.leadChat.messages[].cards[].card.activity.unblock": { rust: "CardUnblock", swift: "CardUnblock" },
@@ -515,6 +525,8 @@ const PATH_TYPE_NAMES = {
   "responses.chatThread.items[]#message.blocks[]#list.items[].pieces[]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.cards[]": { rust: "LeadCard", swift: "LeadChatCard" },
   "responses.chatThread.items[]#message.cards[].taskNeed": { rust: "LeadTaskNeed", swift: "LeadTaskNeed" },
+  "responses.chatThread.items[]#message.cards[].setup": { rust: "LeadSetup", swift: "LeadSetup" },
+  "responses.chatThread.items[]#message.cards[].setup.alternatives[]": { rust: "LeadSetupAlternative", swift: "LeadSetupAlternative" },
   "responses.chatThread.items[]#message.cards[].card": { rust: "ChatCard", swift: "ChatCard" },
   "responses.chatThread.items[]#message.cards[].card.activity": { rust: "CardActivity", swift: "CardActivity" },
   "responses.chatThread.items[]#message.cards[].card.activity.unblock": { rust: "CardUnblock", swift: "CardUnblock" },
@@ -561,6 +573,18 @@ const PATH_TYPE_NAMES = {
   "requests.roadmapReorderProposal": { rust: "RoadmapReorderProposalRequest", swift: "RoadmapReorderProposalRequest" },
   "requests.roadmapBatch": { rust: "RoadmapBatchRequest", swift: "RoadmapBatchRequest" },
 };
+
+PATH_TYPE_NAMES["responses.leadChat.messages[].setup"] = { rust: "SentSetup", swift: "SentSetup" };
+PATH_TYPE_NAMES["responses.stepCards.setup"] = { rust: "ChosenSetup", swift: "ChosenSetup" };
+for (const parent of ["leadChat.messages[].cards[]", "chatThread.items[]#message.cards[]"]) {
+  const path = `responses.${parent}.workflowDraft`;
+  PATH_TYPE_NAMES[path] = { rust: "LeadWorkflowDraft", swift: "LeadWorkflowDraft" };
+  PATH_TYPE_NAMES[`${path}.requested`] = { rust: "LeadWorkflowSetup", swift: "LeadWorkflowSetup" };
+  PATH_TYPE_NAMES[`${path}.alternatives[]`] = { rust: "LeadWorkflowAlternative", swift: "LeadWorkflowAlternative" };
+  PATH_TYPE_NAMES[`${path}.change`] = { rust: "LeadWorkflowChange", swift: "LeadWorkflowChange" };
+  PATH_TYPE_NAMES[`${path}.costRange`] = { rust: "LeadWorkflowCostRange", swift: "LeadWorkflowCostRange" };
+  PATH_TYPE_NAMES[`${path}.steps[]`] = { rust: "LeadWorkflowStep", swift: "LeadWorkflowStep" };
+}
 
 for (const parent of ["resultDiff", "taskResult", "decideDeck.cards[]", "roadmapReorderProposal.card", "roadmapBatch.card", "chatTray.items[].card"]) {
   const path = `responses.${parent}.evidence`;

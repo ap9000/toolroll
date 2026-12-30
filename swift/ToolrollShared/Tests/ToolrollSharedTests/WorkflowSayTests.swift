@@ -53,6 +53,17 @@ import Testing
     var made: WorkflowSay.Made? { if case .made(let made) = say.phase { made } else { nil } }
 }
 
+/// SwiftUI builds its elements while something like VoiceOver reads the app. That is one switch for every test at once, so
+/// the last reader to finish turns it off.
+@MainActor enum AccessibilityReaders {
+    private static var count = 0
+    static func start() { count += 1; set() }
+    static func stop() { count -= 1; set() }
+    private static func set() {
+        NSApplication.shared.accessibilitySetValue(count > 0, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+    }
+}
+
 @MainActor struct WorkflowSayTests {
     @Test func everyReplyIsRead() throws {
         for name in ["message", "address", "approval", "choice", "question", "cant"] {
@@ -235,15 +246,14 @@ import SwiftUI
         let edit = try JSONDecoder().decode(WorkflowEdit.self, from: JSONEncoder().encode(reply))
         let sheet = WorkflowSheet(load: { _, _ in .example }, preview: { .example($0) }, confirm: { input, _ in .example(input) }, openEdit: { _, _ in edit },
                                   save: { [self] in saved = $0; return .example($0) }, say: said.say, workflowID: "returns")
-        // SwiftUI builds its elements once something like VoiceOver is there to read them.
-        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        AccessibilityReaders.start()
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: sheet)
         window.orderBack(nil)
     }
 
     func close() {
-        NSApplication.shared.accessibilitySetValue(false, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        AccessibilityReaders.stop()
         window.close()
     }
 

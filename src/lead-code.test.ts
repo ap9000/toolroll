@@ -2,6 +2,7 @@
  * Code reading for the Lead (requirements.md §4): list_files, search_code, read_code.
  * Tests run through the real off-loop dispatcher pipeline on temporary Git repositories only.
  */
+import { privateKeys } from "../test/key-formats.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -525,6 +526,71 @@ describe("search_code", () => {
 });
 
 describe("read_code", () => {
+  test("no line of a private key is read or found, from its first line, its middle or its last", async () => {
+    const files = Object.entries(privateKeys).map(([name, make], n) => {
+      const { text, body } = make("read " + name), lines = ["const before = 1;", ...text.split("\n"), "const after = 2;"];
+      return { name, body, lines, path: `src/kept-${n}.ts` };
+    });
+    const [putty, pem] = ["putty 3", "pem RSA "].map(name => files.find(one => one.name === name)!);
+    // Another kind's end line doesn't end a key, and a key with no end hides the rest of its file.
+    files.push({ ...putty!, name: "putty with another end", path: "src/mixed.ts", lines: putty!.lines.toSpliced(3, 0, pem!.lines.at(-2)!) });
+    files.push({ ...putty!, name: "unfinished", path: "src/open.ts", lines: putty!.lines.filter(line => !line.startsWith("Private-MAC")) });
+    for (const { path, lines } of files) writeFileSync(join(repo, path), lines.join("\n") + "\n");
+    git(repo, "add", "src");
+    git(repo, "commit", "-qm", "add samples");
+    for (const { name, path, body, lines } of files) {
+      const parts = body.flatMap(one => Array.from({ length: one.length - 7 }, (_, at) => one.slice(at, at + 8)));
+      const last = lines.findLastIndex(line => body.some(one => line.includes(one))) + 1, first = lines.findIndex(line => line.includes(body[0]!)) + 1;
+      for (const from of [1, 2, first, first + 1, last]) for (const count of [1, 60]) {
+        const read = await callCode("read_code", { repo: "r1", path, from, lines: count }), shown = JSON.stringify(read);
+        expect(read.ok).toBe(true);
+        expect.soft(parts.filter(part => shown.includes(part)), `${name} from ${from}, ${count} lines`).toEqual([]);
+        if (count === 60) expect.soft(shown.includes("const after"), `${name} from ${from}`).toBe(name !== "unfinished");
+      }
+      for (const one of body) {
+        const found = await callCode("search_code", { repo: "r1", text: one.slice(0, 6) });
+        expect.soft(JSON.stringify(found.ok && (found.body as { matches: unknown }).matches), name).not.toContain(one.slice(6, 14));
+      }
+    }
+    const around = await callCode("search_code", { repo: "r1", text: "const after" });
+    expect(around.ok && (around.body as { matches: { text: string }[] }).matches.filter(one => one.text === "const after = 2;")).toHaveLength(files.length - 1);
+  });
+
+  test("a key is found behind unseen characters, escapes and any grep settings, and a file too large to check shows no line", async () => {
+    const { text, body } = privateKeys["pem RSA "]!("behind"), putty = privateKeys["putty 3"]!("behind");
+    const unicode = (line: string) => Array.from(line, one => "\\u" + one.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+    const lines = text.split("\n"), first = lines[0]!, other = putty.text.split("\n");
+    const files: [path: string, lines: string[], body: string[]][] = [
+      ["src/nested/plain.txt", lines, body],
+      ["src/nested/unseen.txt", lines.with(0, first.slice(0, 14) + "\u200b" + first.slice(14)), body],
+      ["src/nested/escaped.txt", lines.with(0, unicode(first)), body],
+      ["src/nested/twice.txt", lines.with(0, unicode(unicode(first))), body],
+      ["src/nested/putty.txt", other.with(0, unicode(other[0]!)), putty.body],
+      ["src/nested/large.txt", [...lines, "x".repeat(CODE_LIMITS.readMaxBlobBytes)], body],
+    ];
+    for (const [path, key] of files) writeFileSync(join(repo, path), ["before = 1", ...key, "after = 2", ""].join("\n"));
+    git(repo, "add", "src");
+    git(repo, "commit", "-qm", "add samples");
+    for (const setting of ["color.grep", "color.ui"]) git(repo, "config", setting, "always");
+    git(repo, "config", "grep.fullName", "false");
+    git(repo, "config", "grep.lineNumber", "false");
+    for (const folder of ["", "src/nested"]) for (const [path, , secret] of files) for (const one of secret) {
+      const found = await callCode("search_code", { repo: "r1", text: one.slice(0, 6), folder });
+      expect(found.ok).toBe(true);
+      const { matches, redacted } = (found as { body: { matches: { path: string; text: string }[]; redacted: boolean } }).body;
+      expect.soft(matches.some(match => match.path === path), path).toBe(true);
+      expect.soft(JSON.stringify(matches), path).not.toContain(one.slice(6, 14));
+      expect(redacted).toBe(true);
+    }
+    const after = await callCode("search_code", { repo: "r1", text: "after = 2", folder: "src/nested" });
+    expect(after).toMatchObject({ ok: true, body: { matches: files.toSorted(([a], [b]) => a.localeCompare(b)).map(([path]) => ({ path, text: path.includes("large") ? "[not shown: this file wasn't checked for private keys]" : "after = 2" })) } });
+    for (const [path, , secret] of files) if (!path.includes("large")) {
+      const read = await callCode("read_code", { repo: "r1", path, from: 3, lines: 60 });
+      expect.soft(secret.filter(one => JSON.stringify(read).includes(one.slice(0, 12))), path).toEqual([]);
+      expect.soft(JSON.stringify(read), path).toContain("after = 2");
+    }
+  });
+
   test("reads committed lines with pagination, ignores working-tree changes, cuts long lines, names binaries, and shows symlinks without following", async () => {
     const manyLines = Array.from({ length: 12 }, (_, i) =>
       i === 4 ? `line ${i + 1}: ${"x".repeat(500)}` : `line ${i + 1}`,
@@ -565,6 +631,15 @@ describe("read_code", () => {
     expect((p1.body as { content: string }).content).not.toContain("WORKING TREE CORRUPTED");
     expect((p1.body as { content: string }).content).toContain("5: line 5:");
     expect((p1.body as { content: string }).content).toContain("…");
+
+    writeFileSync(join(repo, "src", "pgp-key.txt"), "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBFtotally\nFakeKeyBody\n-----END PGP PRIVATE KEY BLOCK-----\nafter\n");
+    git(repo, "add", "src/pgp-key.txt");
+    git(repo, "commit", "-qm", "add a PGP key");
+    for (const from of [1, 3]) {
+      const read = await callCode("read_code", { repo: "r1", path: "src/pgp-key.txt", from, lines: 6 });
+      expect(read).toMatchObject({ ok: true, body: { redacted: true, content: expect.stringContaining("6: after") } });
+      expect(JSON.stringify(read)).not.toMatch(/lQOYBF|FakeKeyBody/);
+    }
 
     const midKey = await callCode("read_code", { repo: "r1", path: "src/embedded-key.ts", from: 3, lines: 4 });
     expect(midKey.ok).toBe(true);

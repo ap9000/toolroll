@@ -75,7 +75,7 @@ actor DemoChatBook {
         return ChatNewResult(past: id)
     }
 
-    func send(_ thread: ChatThread, text: String, key idempotencyKey: String, attachments ids: [String] = []) throws -> ChatSendResult {
+    func send(_ thread: ChatThread, text: String, key idempotencyKey: String, attachments ids: [String] = [], setup: JobSetup? = nil) throws -> ChatSendResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = keys[idempotencyKey] {
             return ChatSendResult(message: id, key: idempotencyKey, replayed: true, delivery: ChatDelivery(state: .saved))
@@ -105,7 +105,7 @@ actor DemoChatBook {
             delivery = ChatDelivery(state: .waiting, detail: "Waiting for this answer (has files)")
         }
         list.append(PhoneChatMessage(id: id, role: .operatorRole, text: trimmed, createdAt: Self.now(), key: idempotencyKey,
-                                     delivery: delivery, attachments: shownAttachments))
+                                     delivery: delivery, attachments: shownAttachments, setup: setup?.chosen == nil ? nil : setup))
         threads[key] = list
         if joinsCurrent {
             pendingJoins[key, default: []].append((id: id, text: trimmed))
@@ -131,6 +131,16 @@ actor DemoChatBook {
         stoppedTurns.contains(turn)
     }
 
+    #if DEBUG
+    func holds(step: Int, _ key: String) -> Bool {
+        let cues = DemoCue.count
+        // A waiting message joins when its step ends, so after the cue it can't hold that step any longer.
+        return cues < Self.heldSteps && (step == cues + 1 || cues == 0 && pendingJoins[key]?.isEmpty == false)
+    }
+    #else
+    func holds(step: Int, _ key: String) -> Bool { false }
+    #endif
+
     /// Takes any waiting joinable messages at a step boundary and marks them answered by the running turn.
     func takeJoins(_ key: String, turn: Int) -> [(id: Int, text: String)] {
         guard replies[key]?.first?.turn == turn, !stoppedTurns.contains(turn) else { return [] }
@@ -141,7 +151,7 @@ actor DemoChatBook {
         list = list.map { message in
             guard takenIDs.contains(message.id) else { return message }
             return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, key: message.key,
-                                    delivery: ChatDelivery(state: .answered), attachments: message.attachments)
+                                    delivery: ChatDelivery(state: .answered), attachments: message.attachments, setup: message.setup)
         }
         threads[key] = list
         return taken
@@ -175,7 +185,7 @@ actor DemoChatBook {
         list = list.map { message in
             guard message.id == reply.asked || message.id == queue.first?.asked else { return message }
             return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, key: message.key,
-                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments)
+                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments, setup: message.setup)
         }
         list.append(PhoneChatMessage(id: nextId, role: .assistant, text: ChatReplyWords.stoppedNotice, createdAt: Self.now(),
                                      work: ChatWork(ms: max(1_000, now - reply.startedAt), parts: keptParts)))
@@ -197,10 +207,13 @@ actor DemoChatBook {
         list = list.map { message in
             guard message.id == reply.asked || message.id == queue.first?.asked else { return message }
             return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, key: message.key,
-                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments)
+                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments, setup: message.setup)
         }
+        let drafted = list.first { $0.id == reply.asked }?.setup?.planning == "dynamic"
         list.append(PhoneChatMessage(id: nextId, role: .assistant, text: reply.text, createdAt: Self.now(),
-                                     work: ChatWork(ms: now - reply.startedAt, parts: parts)))
+                                     work: ChatWork(ms: now - reply.startedAt, parts: parts),
+                                     cards: drafted ? [PhoneChatCard(id: DemoProposal.id, kind: "action", label: DemoProposal.title, state: "pending",
+                                                                     workflow: true, workflowDraft: DemoProposal().summary)] : []))
         nextId += 1
         threads[key] = list
     }
@@ -208,8 +221,15 @@ actor DemoChatBook {
     #if DEBUG
     /// `--lead-long-answer`, for screenshots and journeys: slower steps, and one that doesn't work.
     static let longAnswer = ProcessInfo.processInfo.arguments.contains("--lead-long-answer")
+    /// `--lead-hold-answer`, for journeys: the answer stays on its first step until it is stopped.
+    static let holdAnswer = ProcessInfo.processInfo.arguments.contains("--lead-hold-answer")
+    /// `--lead-hold-steps`, for journeys: "Reading 2 tasks", and a step a message waits in, last until the test's cue.
+    /// `--lead-hold-steps-after` holds the step after the cue too.
+    static let heldSteps = ProcessInfo.processInfo.arguments.contains("--lead-hold-steps-after") ? 2
+        : ProcessInfo.processInfo.arguments.contains("--lead-hold-steps") ? 1 : 0
     #else
     static let longAnswer = false
+    static let holdAnswer = false
     #endif
 
     /// The rows of a scripted answer after each of its steps, as the Mac would word them.
@@ -327,8 +347,24 @@ actor DemoChatBook {
         }
     }
 
+    #if DEBUG
+    func confirm(_ card: Int) {
+        if card == CrewSample.card { threads["lead"] = Self.crewSeed(on: true) }
+    }
+
+    private static func crewSeed(on: Bool) -> [PhoneChatMessage] {
+        let card = PhoneChatCard(id: CrewSample.card, kind: "action", label: CrewSample.title, state: on ? "confirmed" : "pending",
+                                 lines: CrewSample.lines, said: on ? "Crew chat is on." : nil, canConfirm: !on, actionLabel: on ? nil : "Turn on",
+                                 setup: CrewSample.setup)
+        return [PhoneChatMessage(id: 55, role: .operatorRole, text: CrewSample.question, createdAt: CrewSample.asked,
+                                 delivery: ChatDelivery(state: .answered)),
+                PhoneChatMessage(id: 56, role: .assistant, text: CrewSample.answer, createdAt: CrewSample.answered, cards: [card])]
+    }
+    #endif
+
     private static func leadSeed() -> [PhoneChatMessage] {
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("crew-card") { return crewSeed(on: false) }
         if ProcessInfo.processInfo.arguments.contains("--sample-project-card") {
             let projects = PhoneChatCard(id: 155, kind: "control", label: "Manage projects", state: "pending",
                                          destination: .screen(name: .projects))
@@ -517,6 +553,11 @@ extension DemoCompanionSource {
         return try await DemoChatBook.shared.send(thread, text: text, key: idempotencyKey, attachments: attachments)
     }
 
+    public func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String, setup: SendSetup?) async throws -> ChatSendResult {
+        try await Task.sleep(for: .milliseconds(250))
+        return try await DemoChatBook.shared.send(thread, text: text, key: idempotencyKey, attachments: attachments, setup: setup?.setup)
+    }
+
     public func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState {
         try await Task.sleep(for: .milliseconds(80))
         return try await DemoChatBook.shared.uploadBegin(promise)
@@ -579,10 +620,13 @@ extension DemoCompanionSource {
                     continuation.yield(turn("working", parts: currentParts, now: nowLabel))
                     // Sleep in short slices so Stop responds promptly without waiting a whole step.
                     let stepMs = DemoChatBook.longAnswer ? 4_500 : 1_400
-                    for _ in 0..<(stepMs / 100) {
+                    var slices = 0, held = false
+                    while slices < stepMs / 100 || held || DemoChatBook.holdAnswer {
+                        slices += 1
                         try? await Task.sleep(for: .milliseconds(100))
                         if Task.isCancelled { break }
                         if await DemoChatBook.shared.isStopped(reply.turn) { stopped = true; break }
+                        held = await DemoChatBook.shared.holds(step: index, key)
                     }
                     if Task.isCancelled || stopped { break }
                 }

@@ -1,3 +1,4 @@
+import enum ToolrollShared.SendSetup
 import AppKit
 import SwiftUI
 import ToolrollCore
@@ -1066,6 +1067,7 @@ struct CardOverlayView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .sendSetupMenu { _ = sendOverlayMessage(setup: $0) }
                 .disabled(
                     store.workDraft.isEmpty || store.workDraft.isSending
                         || (!store.leadChat.canSend && !store.activeProfile.isDemo)
@@ -1101,7 +1103,7 @@ struct CardOverlayView: View {
     }
 
     @discardableResult
-    func sendOverlayMessage() -> Task<Void, Never>? {
+    func sendOverlayMessage(setup: SendSetup? = nil) -> Task<Void, Never>? {
         let trimmed = store.workDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetProject = CardOverlayContextComposer.targetProject(
             explicitProject: explicitProject,
@@ -1113,7 +1115,7 @@ struct CardOverlayView: View {
             activeCard: activeItem,
             attachCardContext: attachCardContext
         )
-        let send = store.submitLeadDraft(store.homeDraft, text: contextualText, project: targetProject)
+        let send = store.submitLeadDraft(store.homeDraft, text: contextualText, project: targetProject, setup: setup)
         if send != nil, !sentInThisOpening {
             sentMessageBaselineId = store.leadChat.messages.last?.id ?? 0
             sentInThisOpening = true

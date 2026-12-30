@@ -71,6 +71,7 @@ import {
 } from "./roadmap-types.js";
 import type { Store } from "./store.js";
 import { ROADMAP_FILED_VIA_PREFIX, ROADMAP_VERIFIED_PREFIX } from "./task-source.js";
+import { remoteWords } from "./remote-run.js";
 
 export type RoadmapWriteContext = {
   actor: RoadmapActor;
@@ -1678,7 +1679,7 @@ export function previewRoadmapPromote(
   const checks: CheckLevel | null = input.checks !== undefined && input.checks !== null && isCheckLevel(input.checks) ? input.checks : null;
   const allowAdditionalTask = input.allowAdditionalTask === true;
   const rowProvenance = String(row["content_provenance"]) as RoadmapProvenance;
-  const contentProvenance = raiseProvenance(rowProvenance, input.proposerProvenance ?? "person");
+  const contentProvenance = raiseProvenance(rowProvenance, input.proposerProvenance ?? (remoteWords() ? "agent" : "person"));
   const createdVia = String(row["created_via"]) as RoadmapCreatedVia;
   const itemVersion = Number(row["version"]);
   const boardId = String(row["board_id"]);

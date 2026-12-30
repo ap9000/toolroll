@@ -1,5 +1,6 @@
 import struct ToolrollShared.TaskRecovery
 import Foundation
+import struct ToolrollShared.JobSetup
 import struct ToolrollShared.FeedbackNote
 
 /// Starting work and sending a result back from the phone (`work.v1`, src/companion/work.ts). Both end at a person's
@@ -90,6 +91,7 @@ public struct TaskCreateRequest: Codable, Equatable, Sendable {
     public let description: String?
     public let planFirst: Bool
     public let preset: String?
+    public var planning, communication: String?
     public let link: Link?
     public let idempotencyKey: String
 
@@ -105,7 +107,10 @@ public struct TaskCreateRequest: Codable, Equatable, Sendable {
 
     /// The same request with another key (only a new tap makes one).
     public func with(key: String) -> TaskCreateRequest {
-        TaskCreateRequest(project: project, title: title, description: description, planFirst: planFirst, preset: preset, link: link, idempotencyKey: key)
+        var copy = TaskCreateRequest(project: project, title: title, description: description, planFirst: planFirst, preset: preset, link: link, idempotencyKey: key)
+        copy.planning = planning
+        copy.communication = communication
+        return copy
     }
 
     /// Whether two requests ask for the same thing (the key aside): an unchanged retry reuses its key.
@@ -122,6 +127,28 @@ public struct TaskCreateResult: Codable, Equatable, Sendable {
     public let flow: Int?
     public let card: Int?
     public let flowHref: String?
+    public var queued: Bool?
+    public var message: Int?
+    public var project: String?
+    public var setup: JobSetup?
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        queued = try c.decodeIfPresent(Bool.self, forKey: .queued)
+        task = try c.decodeIfPresent(String.self, forKey: .task)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        planning = try queued == true ? false : c.decode(Bool.self, forKey: .planning)
+        replayed = try c.decode(Bool.self, forKey: .replayed)
+        preset = try c.decodeIfPresent(String.self, forKey: .preset)
+        flow = try c.decodeIfPresent(Int.self, forKey: .flow)
+        card = try c.decodeIfPresent(Int.self, forKey: .card)
+        flowHref = try c.decodeIfPresent(String.self, forKey: .flowHref)
+        if queued == true {
+            message = try c.decode(Int.self, forKey: .message)
+            project = try c.decode(String.self, forKey: .project)
+            setup = try c.decodeIfPresent(JobSetup.self, forKey: .setup)
+        }
+    }
 
     public init(
         task: String?,

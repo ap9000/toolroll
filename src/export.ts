@@ -23,7 +23,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 import type { Store } from "./store.js";
 import { agentSaidOf, planProblemsOf, SCHEMA_VERSION } from "./store.js";
 import { evidencePack } from "./evidence-pack.js";
-import { SECRET_PATTERNS } from "./evidence.js";
+import { redactKeys, redactKeyShapes } from "./secret-shapes.js";
 import { origin, readMonitoring } from "./monitoring-settings.js";
 import { readSsoSettings } from "./sso-settings.js";
 import { readEmailSettings } from "./email-settings.js";
@@ -86,29 +86,6 @@ export function categoryOf(table: string): string {
   return rules.find(([pattern]) => pattern.test(table))?.[1] ?? "other";
 }
 
-/** Extra shapes beside the evidence scanner's: this installation's own tokens and password hashes, and bearer headers. */
-const EXTRA_SHAPES: RegExp[] = [
-  /\bso_[a-f0-9]{12}_[A-Za-z0-9_-]{43}/g,
-  /\bsor_[a-f0-9]{12}_[A-Za-z0-9_-]{43}/g,
-  /\blt_[a-f0-9]{12}_[A-Za-z0-9_-]{43}/g,
-  /\bscrypt\$[^\s"',;]+/g,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi,
-  /\bsk-[A-Za-z0-9_-]{20,}/g,
-  /\bxapp-[A-Za-z0-9-]{10,}/g,
-  /\blin_(?:api|wh)_[A-Za-z0-9]{20,}/g,
-];
-/** A whole private key, header to footer (or to the end of the text): it goes first, before the scanner's header-only
- * shape can take the header and leave the key's body behind. */
-const PRIVATE_KEY_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
-const SHAPES: RegExp[] = [PRIVATE_KEY_BLOCK, ...SECRET_PATTERNS.map(({ pattern }) => new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`)), ...EXTRA_SHAPES];
-
-/** Every key- or token-shaped run in `text` replaced by "[redacted]". */
-export function redactKeyShapes(text: string): string {
-  let out = text;
-  for (const shape of SHAPES) out = out.replace(shape, "[redacted]");
-  return out;
-}
-
 /** Columns holding words an agent may have written (what it said on its way out; why its plan was refused): exported only
  * through their cleaned accessors, never as stored, so a value that reached the database some other way leaves cleaned. */
 const CLEANED_COLUMNS: Readonly<Record<string, (store: Store, runId: number) => string[] | null>> = Object.freeze({
@@ -117,7 +94,7 @@ const CLEANED_COLUMNS: Readonly<Record<string, (store: Store, runId: number) => 
 });
 
 function cleanValue(value: unknown): unknown {
-  if (typeof value === "string") return redactKeyShapes(value);
+  if (typeof value === "string") return redactKeys(value);
   if (value instanceof Uint8Array) return { base64: Buffer.from(value).toString("base64") };
   if (typeof value === "bigint") return value.toString();
   return value;
@@ -188,7 +165,7 @@ export function buildExport(store: Store, options: { who: string; now: Date; evi
     let name = fileName(family.root.id);
     for (let n = 2; names.has(name); n++) name = `${fileName(family.root.id)}-${n}`;
     names.add(name);
-    add(`evidence-packs/${name}.json`, Buffer.from(`${redactKeyShapes(JSON.stringify(pack, null, 2))}\n`, "utf8"));
+    add(`evidence-packs/${name}.json`, Buffer.from(`${redactKeyShapes(JSON.stringify(pack, (_name, value) => typeof value === "string" ? redactKeys(value) : value, 2))}\n`, "utf8"));
     packs++;
   }
 

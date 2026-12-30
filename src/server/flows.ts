@@ -1,4 +1,6 @@
+import { liveSteps, stepMatches } from "../workflow-steps-live.js";
 import { renewFlowAccess } from "../flow-access.js";
+import { seesFlow } from "../flow-visible.js";
 import { handlersOf } from './handler-registry.js';
 /** flows handlers, moved without changing their route bodies. */
 import { createHash } from "node:crypto";
@@ -19,6 +21,7 @@ import type {
   FlowsListRow,
 } from "../browser/views/extra-types.js";
 import { resolveAgentAuthority } from "../agentconfig.js";
+import { phoneFlowCard, phoneFlowCardWire } from "../companion/flow-card.js";
 import { confirmWorkflow, previewWorkflow, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { workflowTries } from "../workflow-try.js";
@@ -26,7 +29,7 @@ import { EditProblem, saveCanvas, saveWorkflowEdit, workflowEdit, workflowProjec
 import { LIMITS } from "../decision.js";
 import { run as execRun } from "../exec.js";
 import { setFlowSecret } from "../flow-actions.js";
-import { asksAgain } from "../flow-approved.js";
+import { asksAgain, ownWords } from "../flow-approved.js";
 import { addCardToFlow, advanceFlows, cancelFlowCard, decideFlowCard, flowDefinitionOf, moveCardInFlow } from "../flow-engine.js";
 import { starterOf, startersFor } from "../flow-starters.js";
 import { BLANK, GALLERY, GALLERY_GROUPS, galleryAdmitsAnyone, galleryDefaults, galleryDiagram, galleryTemplateOf, galleryToolsOf, OUTDATED_COMMANDS, previewGallery, SEND_RESULT, sendsAlready, useGalleryTemplate, type GalleryAnswers, type GalleryPreview, type GalleryTemplate, type GalleryTool } from "../flow-gallery.js";
@@ -53,6 +56,7 @@ import { agoWords } from "../lead-voice.js";
 import { connectionsOf } from "../mcp-connect.js";
 import { authorizedProject, projectName } from "../project.js";
 import { projectToolsOf } from "../project-tools.js";
+import { copySource, editedSource } from "../recipe-origin.js";
 import { createWorkflowPreview, exportRecipe, findRecipe, importRecipe, launchWorkflow, prepareRecipeRun, RECIPE_INPUT_LIMIT, RecipeError, recipeAnswersFromForm, recipeFromForm, recipeScheduleWords, saveWorkflowRecipe, starterRecipes, workflowPreview, workflowSteps, type Recipe, type WorkflowPreview } from "../recipes.js";
 import { isAlive as runnerAlive } from "../runner.js";
 import { ACCEPTANCE_LIMITS } from "../scope.js";
@@ -106,10 +110,14 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
 
   /** One segment of the path the route's pattern admitted ("/flows/1/cards/2/move" → 2 is "1", 4 is "2"). */
   const pathPart = (url: URL, index: number): string => url.pathname.split("/")[index] ?? "";
-  /** A flow the caller may see: active, in a visible project. */
-  const visibleFlow = (id: number) => {
+  const projectFlow = (id: number) => {
     const flow = store.getFlow(id);
     return flow === null || flow.state !== "active" || !visible(flow.repo) ? null : flow;
+  };
+  /** A flow the caller may see: active, in a visible project, and theirs if it was drafted for one person. */
+  const visibleFlow = (who: Who, id: number) => {
+    const flow = projectFlow(id);
+    return flow !== null && seesFlow(flow, who.name) ? flow : null;
   };
   /** A subagent the caller may see: not removed, in a visible project the account can access. */
   const visibleSubagent = (who: Who, id: number) => {
@@ -212,7 +220,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       body: html``,
       chrome: chromeFor(project, "flows"),
       workspace: {
-        view: flowsListViewData(store, flows, projects, picks, url.searchParams.get("problem"), url.searchParams.get("project") ?? open, clock()),
+        view: flowsListViewData(store, who.name, flows, projects, picks, url.searchParams.get("problem"), url.searchParams.get("project") ?? open, clock()),
       },
     });
   }
@@ -253,7 +261,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         const flowId = Number(url.searchParams.get("flow"));
         const cardId = Number(url.searchParams.get("card"));
         if (!Number.isSafeInteger(flowId) || !Number.isSafeInteger(cardId)) return sendJson(response, 400, { said: "Specify flow and card." });
-        const flow = visibleFlow(flowId);
+        const flow = visibleFlow(who, flowId);
         if (!flow || !person.repos.includes(flow.repo)) return sendJson(response, 404, { said: "Workflow not found." });
         const definition = flowDefinitionOf(flow);
         const card = store.getFlowCard(cardId);
@@ -282,7 +290,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         const flowId = Number(body.get("flow"));
         const cardId = Number(body.get("card"));
         if (!Number.isSafeInteger(flowId) || !Number.isSafeInteger(cardId)) return sendJson(response, 400, { said: "Specify flow and card." });
-        const flow = visibleFlow(flowId);
+        const flow = visibleFlow(who, flowId);
         if (!flow || !person.repos.includes(flow.repo)) return sendJson(response, 404, { said: "Workflow not found." });
         const definition = flowDefinitionOf(flow);
         if (!definition) return sendJson(response, 409, { said: "This workflow cannot be read." });
@@ -300,6 +308,18 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       }
       const workflow: unknown = JSON.parse(body.get("workflow") ?? "null");
       if (body.has("act") && body.has("step")) throw Error("Choose one workflow action.");
+      if (body.get("step") === "steps") {
+        const flow = visibleFlow(who, Number(body.get("flow")));
+        if (!flow || !person.repos.includes(flow.repo)) throw Error("This workflow is unavailable.");
+        return sendJson(response, 200, liveSteps(store, clock(), person.name, flow.id, Number(body.get("card")), workflow));
+      }
+      if (body.get("step") === "card") {
+        const flow = Number(body.get("flow")), card = Number(body.get("card"));
+        const view = Number.isSafeInteger(flow) && Number.isSafeInteger(card)
+          && phoneFlowCard(store, flow, card, person, person.repos, options.configDir ?? null);
+        if (!view || !view.workflow) throw Error("This workflow is unavailable.");
+        return sendJson(response, 200, phoneFlowCardWire(view));
+      }
       if (body.get("act") === "say") return sendJson(response, 200, tries.say(person, workflow));
       if (body.get("act") === "save" || body.get("step") === "save") {
         if (body.has("workflow") && (body.has("edit") || body.has("project") || body.has("id") || body.has("revision"))) throw Error("Choose one workflow.");
@@ -327,19 +347,19 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     if ([...url.searchParams.keys()].length > 0) return sendJson(response, 400, checkEngineResponse("refusal", { error: "request" }));
     response.setHeader("cache-control", "no-store");
     return sendJson(response, 200, checkEngineResponse("automations", { version: ENGINE_API_VERSION, canAct: who.via === "cookie" && who.role === "approver",
-      automations: automationsOf(store, store.listFlows(consoleProjects()), clock()) }));
+      automations: automationsOf(store, store.listFlows(consoleProjects()), clock(), who.name) }));
   }
 
   async function flowInsightsRead(ctx: HandlerContext): Promise<void> {
-    const { url, response } = ctx;
-    const flow = visibleFlow(Number(pathPart(url, 2)));
+    const { url, who, response } = ctx;
+    const flow = visibleFlow(who, Number(pathPart(url, 2)));
     if (flow === null) return sendJson(response, 404, { said: "No such flow in your projects." });
     return sendJson(response, 200, flowInsights(store, flow, clock(), Math.min(90, Math.max(1, Number(url.searchParams.get("days")) || 30))));
   }
 
   async function flowRunRead(ctx: HandlerContext): Promise<void> {
-    const { url, response } = ctx;
-    const flow = visibleFlow(Number(pathPart(url, 2)));
+    const { url, who, response } = ctx;
+    const flow = visibleFlow(who, Number(pathPart(url, 2)));
     if (flow === null) return sendJson(response, 404, { said: "No such flow in your projects." });
     const card = store.getFlowCard(Number(pathPart(url, 4)));
     const run = card === null || card.flow !== flow.id ? null : store.flowStepRun(card.id, Number(pathPart(url, 5)));
@@ -350,7 +370,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   // A flow as a file (flow-share.ts): zones, paths, trigger settings and scripts; never secrets, addresses, names or cards.
   async function flowExportFile(ctx: HandlerContext): Promise<void> {
     const { url, who, response } = ctx;
-    const flow = visibleFlow(Number(pathPart(url, 2)));
+    const flow = visibleFlow(who, Number(pathPart(url, 2)));
     if (flow === null) return refuse(response, who, 404, "No such flow in your projects.", "/flows");
     let exported: ReturnType<typeof exportFlow>;
     try { exported = exportFlow(store, flow, options.configDir ?? null); }
@@ -361,7 +381,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
 
   async function flowPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response } = ctx;
-    const flow = visibleFlow(Number(pathPart(url, 2)));
+    const flow = visibleFlow(who, Number(pathPart(url, 2)));
     if (flow === null) return refuse(response, who, 404, "No such flow in your projects.", "/flows");
     const selected = Number(url.searchParams.get("card")), start = Number(url.searchParams.get("start"));
     const view = flowView(store, flow, { name: who.name, approver: who.via === "cookie" && who.role === "approver" }, Number.isSafeInteger(selected) && selected > 0 ? selected : null,
@@ -491,6 +511,8 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       if (sourceRevision !== null && !/^[1-9][0-9]{0,8}$/.test(sourceRevision)) throw new RecipeError("Choose a valid workflow version.");
       let recipe = preview === null ? findRecipe(store, who.name, project, url.searchParams.get("recipe") ?? "", sourceRevision === null ? undefined : Number(sourceRevision))
         : { id: preview.source, revision: 1, repo: project, document: preview.document, digest: preview.digest, author: who.name };
+      // These open on their own words, so no preview can speak for them.
+      if (token !== null && (shown === "new" || shown === "from-task")) throw new RecipeError("Open this page without a preview.", 400);
       if (shown === "new") {
         const starter = starterRecipes().find(one => one.id === "small-feature")!;
         recipe = { ...starter, id: "custom", document: { ...starter.document, name: "", description: "", goal: "", outOfScope: null, acceptance: [] } };
@@ -504,7 +526,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         const id = url.searchParams.get("task") ?? "";
         const ref = store.lookupRef(id), task = store.getTask(id), scope = store.getScope(id);
         if (ref?.repo !== project || task === null || scope === null) throw new RecipeError("No scoped task in this project.", 404);
-        recipe = { id: "task-copy", revision: 1, repo: project, digest: "", author: who.name, document: {
+        recipe = { id: copySource(store, id), revision: 1, repo: project, digest: "", author: who.name, document: {
           format: "standing-orders-recipe", version: 1, name: task.title, description: "Scope and success checks copied from a task. Dependencies, budgets, agents, and approvals use the new work's settings.", goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, acceptance: scope.acceptance,
           planning: "auto", deliverable: ref.deliverable === "report" ? "report" : "branch", schedule: null, costCeilingUsd: null,
         } };
@@ -531,7 +553,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         response.setHeader("Content-Disposition", 'attachment; filename="toolroll-recipe.json"');
         return respond(response, 200, "application/json; charset=utf-8", exportRecipe(recipe.document));
       }
-      if (shown === "start" || shown === "new" || shown === "edit" || shown === "from-task") return sendRecipe(recipeEditorViewData(recipe, project, revision, null, undefined, shown === "new" || shown === "from-task" || (shown === "start" && recipe.repo !== null) || recipe.document.version === 2 || url.searchParams.get("purpose") === "recipe"));
+      if (shown === "start" || shown === "new" || shown === "edit" || shown === "from-task") return sendRecipe(recipeEditorViewData(recipe, project, revision, null, undefined, shown === "new" || shown === "from-task" || (shown === "start" && recipe.repo !== null) || recipe.document.version === 2 || url.searchParams.get("purpose") === "recipe", token ?? ""));
       return refuse(response, who, 404, "No workflow screen here.", "/recipes");
     } catch (error) {
       if (error instanceof RecipeError) return refuse(response, who, error.status, error.message, "/recipes");
@@ -779,15 +801,16 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
 
   /** What every change to one flow starts from: its form, the flow (else the editor hears 404), and how a change settles. Null once answered.
    * `inPlace`: a terminal client's act (the Mac app) hears `{ outcome, words }` as its other acts do, never the canvas's
-   * view; it shapes only the answer, read after every decision. */
-  function openFlowChange(ctx: HandlerContext, inPlace = false) {
+   * view; it shapes only the answer, read after every decision.
+   * `stops`: archiving and cancelling a card stay open to whoever approves on the project; the answer shows nothing more. */
+  function openFlowChange(ctx: HandlerContext, { inPlace = false, stops = false } = {}) {
     const { url, who, response, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.flows);
     const now = clock();
     const answer = (status: number, payload: Record<string, unknown>) => sendJson(response, status, !inPlace ? payload
       : { outcome: status < 400 && payload["ok"] === true ? "done" : "refused", words: typeof payload["said"] === "string" ? payload["said"] : "" });
     const projects = consoleProjects();
-    const flow = visibleFlow(Number(pathPart(url, 2)));
+    const flow = stops ? projectFlow(Number(pathPart(url, 2))) : visibleFlow(who, Number(pathPart(url, 2)));
     if (flow === null) { answer(404, { ok: false, said: "No such flow in your projects." }); return null; }
     const definition = flowDefinitionOf(flow);
     const dir = options.configDir ?? null;
@@ -798,7 +821,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const settle = (said: string, extra: Record<string, unknown> = {}) => {
       // Move what can move right away (a message, a decision's next zone); workers file and run the tasks.
       try { advanceFlows(store, flow.repo, now, { evidenceRoot }); } catch { /* the next worker pass retries */ }
-      return answer(200, inPlace ? { ok: true, said } : { ok: true, said, view: viewNow(), ...extra });
+      return answer(200, inPlace || !seesFlow(flow, who.name) ? { ok: true, said } : { ok: true, said, view: viewNow(), ...extra });
     };
     return { body, now, answer, projects, flow, definition, dir, viewNow, settle, inPlace };
   }
@@ -806,7 +829,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   type FlowAction = "save" | "cards" | "archive" | "scripts" | "linear-key" | "hooks-address" | "secrets" | "triggers" | "unattended" | "unattended-off" | "browser" | "browser-off";
   const flowAct = (action: FlowAction) => async (ctx: HandlerContext): Promise<void> => {
     const { who, response } = ctx;
-    const change = openFlowChange(ctx);
+    const change = openFlowChange(ctx, { stops: action === "archive" });
     if (change === null) return;
     const { body, now, answer, flow, definition, dir, settle } = change;
     if (action === "triggers") {
@@ -901,19 +924,24 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     }
     // Adding a card.
     if (definition === null) return answer(409, { ok: false, said: "This flow's drawing can't be read. Save it again from the editor." });
-    const added = addCardToFlow(store, flow, { title: body.get("title"), description: body.get("description"), stage: body.get("stage") }, who.name, now);
+    const added = addCardToFlow(store, flow, { title: body.get("title"), description: body.get("description"), stage: body.get("stage"), ...ownWords(who.via === "cookie") }, who.name, now);
     return added.ok ? settle("Card added.") : answer(400, { ok: false, said: added.message });
   };
 
   type CardVerb = "move" | "decide" | "choose" | "cancel" | "comment" | "assign" | "watch";
   const cardAct = (verb: CardVerb) => async (ctx: HandlerContext): Promise<void> => {
     const { url, who } = ctx;
-    const change = openFlowChange(ctx);
+    const change = openFlowChange(ctx, { stops: verb === "cancel" });
     if (change === null) return;
     const { body, now, answer, projects, flow, definition, settle } = change;
     if (definition === null) return answer(409, { ok: false, said: "This flow's drawing can't be read. Save it again from the editor." });
     const target = store.getFlowCard(Number(pathPart(url, 4)));
     if (target === null || target.flow !== flow.id) return answer(404, { ok: false, said: "That card isn't in this flow." });
+    if (definition.dynamic && (verb === "choose" || verb === "decide") && body.get("entry") !== String(target.entry))
+      return answer(409, { ok: false, said: "This step changed. Review it again." });
+    const guardStep = <T>(run: () => T) => !body.has("step") ? run() : store.transact(() =>
+      stepMatches(store, clock(), who.name, body.get("step"), verb === "choose" ? "flow.card.choose" : "flow.card.decide",
+        { flow: flow.id, card: target.id }) ? run() : { ok: false as const, message: "The step changed. Refresh the workflow." });
     if (verb === "move") {
       if (!definition.stages.some(one => one.id === body.get("stage"))) return answer(400, { ok: false, said: "Choose a step in this workflow." });
       const moved = moveCardInFlow(store, target, body.get("stage") ?? "", who.name, now);
@@ -927,14 +955,14 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       // The visit the page showed. An older app names none: its yes can't be for a result that changed since it was asked.
       const named = /^[1-9][0-9]{0,9}$/.test(body.get("entry") ?? "") ? Number(body.get("entry")) : null;
       if (named === null && decision === "approve" && asksAgain(store, target)) return answer(409, { ok: false, said: "The result changed. Update the Mac app, or approve in the browser." });
-      const decided = decideFlowCard(store, { card: target.id, ...(named === null ? {} : { entry: named }), decision, note, actor: who.name, repos: projects, evidenceRoot, draft: body.get("draft"), where: "the console" }, now);
+      const decided = guardStep(() => decideFlowCard(store, { card: target.id, ...(named === null ? {} : { entry: named }), decision, note, ...ownWords(who.via === "cookie"), actor: who.name, repos: projects, evidenceRoot, draft: body.get("draft"), where: "the console" }, now));
       return decided.ok ? settle(decided.said) : answer(409, { ok: false, said: decided.message });
     }
     if (verb === "choose") {
       // "Person chooses": one of the zone's options (by its place and words), or a reply that becomes the note.
       const choice = /^[0-9]$/.test(body.get("choice") ?? "") ? Number(body.get("choice")) : null;
-      const chosen = chooseFlowCard(store, { card: target.id, ...(/^[1-9][0-9]{0,9}$/.test(body.get("entry") ?? "") ? { entry: Number(body.get("entry")) } : {}), choice,
-        ...(choice !== null && body.get("label") !== null ? { label: body.get("label")! } : {}), note: choice === null ? body.get("note") : null, actor: who.name, where: "Toolroll", repos: projects, evidenceRoot }, now);
+      const chosen = guardStep(() => chooseFlowCard(store, { card: target.id, ...(/^[1-9][0-9]{0,9}$/.test(body.get("entry") ?? "") ? { entry: Number(body.get("entry")) } : {}), choice,
+        ...(choice !== null && body.get("label") !== null ? { label: body.get("label")! } : {}), note: choice === null ? body.get("note") : null, ...ownWords(who.via === "cookie"), actor: who.name, where: "Toolroll", repos: projects, evidenceRoot }, now));
       return chosen.ok ? settle(chosen.said) : answer(409, { ok: false, said: chosen.message });
     }
     if (verb === "comment") {
@@ -957,7 +985,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   const triggerAct = (verb: TriggerVerb) => async (ctx: HandlerContext): Promise<void> => {
     const { url, who } = ctx;
     const localAct = LOCAL_TRIGGER_ACTS[verb];
-    const change = openFlowChange(ctx, localAct !== undefined && requestContext.getStore()?.terminalAct === true);
+    const change = openFlowChange(ctx, { inPlace: localAct !== undefined && requestContext.getStore()?.terminalAct === true });
     if (change === null) return;
     const { body, now, answer, flow, dir, viewNow, settle, inPlace } = change;
     const trigger = store.getFlowTrigger(Number(pathPart(url, 4)));
@@ -1038,6 +1066,8 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const { who, request, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.recipes);
     const project = projectOf(who, request);
+    // A token's request is a machine's; a signed-in browser's is its person's.
+    const machine = who.via !== "cookie";
     try {
       if (project === null || project === undefined || !visible(project)) throw new RecipeError("Open a project first.", 403);
       for (const field of ["repo", "projectRevision", "preview", "source", "sourceRevision", "document", "recipe", "recipeRevision", "purpose", "next"] as const) if (body.getAll(field).length > 1) throw new RecipeError(`Duplicated ${field} field.`);
@@ -1062,7 +1092,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         const recipe = findRecipe(store, who.name, project, id, Number(version));
         if (recipe === null || recipe.repo === null) throw new RecipeError("This workflow is not available in this project.", 404);
         try {
-          const preview = prepareRecipeRun(store, who.name, project, id, Number(version), recipeAnswersFromForm(body.sent), now);
+          const preview = prepareRecipeRun(store, who.name, project, id, Number(version), recipeAnswersFromForm(body.sent), now, machine);
           return redirect(response, `/recipes/preview?preview=${preview.token}`);
         } catch (error) {
           if (!(error instanceof RecipeError)) throw error;
@@ -1071,33 +1101,33 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       }
       if (step === "import") {
         const document = importRecipe(body.get("document") ?? "");
-        return sendScreen(response, 200, { title: "Imported workflow", body: html``, chrome: chromeFor(project, "flows"), workspace: { view: recipeEditorViewData({ id: "imported", revision: 1, repo: project, document, digest: "", author: who.name }, project, revision, null, undefined, true) } });
+        return sendScreen(response, 200, { title: "Imported workflow", body: html``, chrome: chromeFor(project, "flows"), workspace: { view: recipeEditorViewData({ id: "imported", revision: 1, repo: project, document, digest: "", author: who.name }, project, revision, null, undefined, true, "") } });
       }
       if (step === "preview") {
         const purpose = body.get("purpose") ?? "workflow";
         if (!["recipe", "workflow"].includes(purpose)) throw new RecipeError("Choose whether to save or start this workflow.");
-        const source = body.get("source") ?? "custom";
+        const { source, agent } = editedSource(store, who.name, project, { preview: body.get("preview"), source: body.get("source") ?? "custom" }, now);
         const sourceVersion = body.get("sourceRevision") ?? "1";
         if (!/^[1-9][0-9]{0,8}$/.test(sourceVersion)) throw new RecipeError("Choose a valid workflow version.");
-        const original = ["custom", "imported", "task-copy"].includes(source) ? null : findRecipe(store, who.name, project, source, Number(sourceVersion));
-        if (original === null && !["custom", "imported", "task-copy"].includes(source)) throw new RecipeError("That workflow version is not available in this project.", 404);
+        const original = ["custom", "imported", "task-copy", "own-copy"].includes(source) ? null : findRecipe(store, who.name, project, source, Number(sourceVersion));
+        if (original === null && !["custom", "imported", "task-copy", "own-copy"].includes(source)) throw new RecipeError("That workflow version is not available in this project.", 404);
         let document;
         try { document = recipeFromForm(body.sent); }
         catch (error) {
           if (!(error instanceof RecipeError)) throw error;
           const fallback = original ?? { ...starterRecipes().find(one => one.id === "small-feature")!, id: source };
-          return sendScreen(response, error.status, { title: "Customize workflow", body: html``, chrome: chromeFor(project, "flows"), workspace: { view: recipeEditorViewData(fallback, project, revision, error.message, body.sent, purpose === "recipe") } });
+          return sendScreen(response, error.status, { title: "Customize workflow", body: html``, chrome: chromeFor(project, "flows"), workspace: { view: recipeEditorViewData(fallback, project, revision, error.message, body.sent, purpose === "recipe", body.get("preview")) } });
         }
-        const preview = createWorkflowPreview(store, who.name, project, document, source, now);
+        const preview = createWorkflowPreview(store, who.name, project, document, source, now, machine || agent);
         return redirect(response, `/recipes/preview?preview=${preview.token}${purpose === "recipe" || document.version === 2 ? "&purpose=recipe" : ""}`);
       }
       const token = body.get("preview") ?? "";
       if (step === "save") {
         if (body.has("next") && body.get("next") !== "use") throw new RecipeError("Choose a valid workflow destination.");
-        const saved = saveWorkflowRecipe(store, who.name, project, token, now);
+        const saved = saveWorkflowRecipe(store, who.name, project, token, now, machine);
         return redirect(response, body.get("next") === "use" ? `/recipes/run?recipe=${saved.id}&revision=${saved.revision}&saved=1` : `/recipes/preview?preview=${token}`);
       }
-      const made = launchWorkflow(store, who.name, project, token, now, who.via === "cookie");
+      const made = launchWorkflow(store, who.name, project, token, now, who.via === "cookie", machine);
       if (rootMode) store.upsertProject(project, projectName(project), now);
       if (made.taskId !== null) {
         const context = requestContext.getStore(); if (context !== undefined) context.createdTask = made.taskId;
@@ -1329,6 +1359,7 @@ function nextTriggerWords(at: string, now: Date): string {
 
 function flowsListViewData(
   store: Store,
+  viewer: string,
   flows: readonly FlowRow[],
   projects: readonly string[],
   canCreate: boolean,
@@ -1337,13 +1368,13 @@ function flowsListViewData(
   now: Date,
 ): BrowserFlowsListView {
   const scope = filter !== null && projects.includes(filter) ? filter : null;
-  const shown = scope === null ? flows : flows.filter(one => one.repo === scope);
+  const shown = flows.filter(one => (scope === null || one.repo === scope) && seesFlow(one, viewer));
   const showProject = scope === null && projects.length > 1;
   const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
   const grouped = new Map<AutomationGroup, FlowsListRow[]>([["needs", []], ["running", []], ["on", []], ["paused", []]]);
 
   for (const flow of shown) {
-    const { automation: facts, firstWaiting, button, active } = automationFacts(store, flow, now);
+    const { automation: facts, firstWaiting, button, active } = automationFacts(store, flow, now, viewer);
     const { trouble, starts, waiting } = facts;
     const next = active.map(one => one.nextAt).filter((one): one is string => one !== null).sort()[0];
     const nextWords = next !== undefined && active.length > 0 && waiting === 0 ? `Next ${nextTriggerWords(next, now)}` : null;
@@ -1686,9 +1717,11 @@ function recipeEditorViewData(
   recipe: Recipe,
   repo: string,
   projectRevision: number,
-  problem: string | null = null,
-  values?: URLSearchParams,
-  creator = false,
+  problem: string | null,
+  values: URLSearchParams | undefined,
+  creator: boolean,
+  /** The preview it was opened on ("" for none), or null when an older page didn't say. */
+  preview: string | null,
 ): BrowserRecipeEditorView {
   const d = recipe.document;
   const value = (name: string, fallback: string) => values?.get(name) ?? fallback;
@@ -1731,6 +1764,7 @@ function recipeEditorViewData(
     problem,
     source: recipe.id,
     sourceRevision: recipe.revision,
+    preview,
     sourceFormat: value("sourceFormat", String(d.version)),
     initial: {
       name: value("name", d.name),

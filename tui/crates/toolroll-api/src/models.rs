@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "649bbed819557e0f7c3bda9da9d4325baf8ba8d3a7515d56220d5d356cbc4933";
+    "f652dd79fe24c0c728807240390ad5b18c214910c6977d6d05531a1b76b6cf74";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -800,6 +800,15 @@ pub struct StepDecision {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ChosenSetup {
+    pub planning: String,
+    pub communication: String,
+    pub by: String,
+    pub you: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepTask {
     pub id: String,
     pub root: String,
@@ -1181,6 +1190,8 @@ pub struct StepCards {
     pub opening: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_overlap: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<ChosenSetup>,
     pub version: u32,
     pub task: StepTask,
     pub chain: String,
@@ -1697,6 +1708,84 @@ pub struct ModelsRead {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum LeadCrewAuthor {
+    Person { name: String },
+    Lane { lane: String },
+    Workflow { card: i64, step: String },
+    Lead {},
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadCrewOverlap {
+    pub lane: String,
+    pub path: String,
+    pub post: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadCrewPost {
+    pub replies: i64,
+    pub active_files: Vec<String>,
+    pub id: i64,
+    pub board: i64,
+    pub seq: i64,
+    pub kind: String,
+    pub body: String,
+    pub files: Vec<String>,
+    pub thread_root: Option<i64>,
+    pub to_lane: Option<String>,
+    pub at: String,
+    pub author: LeadCrewAuthor,
+    pub overlaps: Vec<LeadCrewOverlap>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadCrewGroup {
+    pub board: i64,
+    pub job: String,
+    pub posts: Vec<LeadCrewPost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadCrewTask {
+    pub board: i64,
+    pub task: String,
+    pub run: i64,
+    pub provider: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadCrewMeter {
+    pub board: i64,
+    pub job: String,
+    pub total_microusd: Option<i64>,
+    pub task_microusd: Option<i64>,
+    pub chatter_microusd: Option<i64>,
+    pub context_percent: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadCrew {
+    pub lead_id: String,
+    pub next: i64,
+    pub more: bool,
+    pub next_job: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i64>,
+    pub groups: Vec<LeadCrewGroup>,
+    pub running: Vec<LeadCrewTask>,
+    pub meters: Vec<LeadCrewMeter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeadQueued {
     pub id: i64,
@@ -1712,6 +1801,13 @@ pub struct LeadPageRef {
     pub latest: bool,
     pub options: bool,
     pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SentSetup {
+    pub planning: String,
+    pub communication: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1755,6 +1851,109 @@ pub struct LeadWork {
     pub parts: Vec<LeadWorkPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fold: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadSetupAlternative {
+    pub key: String,
+    pub name: String,
+    pub microusd: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadSetup {
+    pub planning: String,
+    pub communication: String,
+    pub reason: String,
+    pub signals: Vec<String>,
+    pub estimate_microusd: Option<i64>,
+    pub alternatives: Vec<LeadSetupAlternative>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadWorkflowSetup {
+    pub planning: String,
+    pub communication: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub communication_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadWorkflowAlternative {
+    pub planning: String,
+    pub communication: String,
+    pub estimate_microusd: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadWorkflowChange {
+    pub card: i64,
+    pub enabled: bool,
+    pub revision: i64,
+    pub button: String,
+    pub from: String,
+    pub to: String,
+    pub estimate_microusd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadWorkflowCostRange {
+    pub min_microusd: f64,
+    pub max_microusd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadWorkflowStep {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncapped_agents: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadWorkflowDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<LeadWorkflowSetup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signals: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternatives: Option<Vec<LeadWorkflowAlternative>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<LeadWorkflowChange>,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<f64>,
+    pub preset: String,
+    pub planning: String,
+    pub communication: String,
+    pub planning_by: String,
+    pub communication_by: String,
+    pub reason: String,
+    pub cost_range: LeadWorkflowCostRange,
+    pub steps: Vec<LeadWorkflowStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1927,7 +2126,11 @@ pub struct LeadLink {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<LeadSetup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_draft: Option<LeadWorkflowDraft>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_headline: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1969,6 +2172,8 @@ pub struct LeadMessage {
     pub earlier_update: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SentSetup>,
     pub id: i64,
     pub role: String,
     pub text: String,
@@ -2000,6 +2205,10 @@ pub struct LeadPast {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadChat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew: Option<LeadCrew>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<String>,
     pub version: u32,

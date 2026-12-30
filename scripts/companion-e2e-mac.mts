@@ -63,6 +63,7 @@ mkdirSync(join(dir, "evidence"));
 const repo = realpathSync(join(dir, "app"));
 const { checkedEnv } = await import("./e2e-kit.mjs");
 const { linkShopTasks } = await import("../ios/scripts/for-you-journey.js");
+const { offerRelease } = await import("../ios/scripts/release-journey.js");
 const fixtureGit = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args],
   { cwd: repo, env: checkedEnv(), encoding: "utf8" }).trim();
 fixtureGit("init", "-q", "-b", "main");
@@ -80,7 +81,8 @@ const added = addApprover(store, name, ago(600), undefined, undefined, {}, passw
 if (!added.ok) throw new Error(`approver: ${added.reason}`);
 for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "e2e", ago(600));
 store.recordProviderBilling("claude", "subscription", ago(600));
-store.setApprovalRules(repo, { protectedPaths: ["security/**"], protectProject: false, notRequester: false }, name, ago(600));
+const protect = (paths: string[], at: Date) => store.setApprovalRules(repo, { protectedPaths: paths, protectProject: false, notRequester: false }, name, at);
+protect(["security/**"], ago(600));
 store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 200, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, name, ago(600));
 
 /** A task with an approved plan and a live build attempt (its lease lasts a day, so nothing sweeps it mid-journey). */
@@ -484,6 +486,29 @@ watchFile(questions, { interval: 100, persistent: false }, () => {
   if (asked === prompts.length) unwatchFile(questions);
 });
 server.on("close", () => unwatchFile(questions));
+// A waiting release leads For you, so it is offered only when a journey asks for it, and taken away after. "off" tells it.
+const releases = join(dir, "release-ready");
+writeFileSync(releases, "");
+let offered: string | undefined;
+watchFile(releases, { interval: 100, persistent: false }, () => {
+  const wanted = readFileSync(releases, "utf8");
+  if (wanted === "1") offered ??= offerRelease(store, repo, name);
+  if (wanted !== "0" || !offered) return;
+  if (!store.cancelTask(offered, serverClock()).ok) throw Error("The release is still waiting");
+  writeFileSync(releases, "off");
+});
+server.on("close", () => unwatchFile(releases));
+// A journey can take the project's protected files away for a moment. "off" tells it the Mac has.
+const rules = join(dir, "protected");
+writeFileSync(rules, "");
+watchFile(rules, { interval: 100, persistent: false }, () => {
+  const wanted = readFileSync(rules, "utf8");
+  if (wanted === "1") protect(["security/**"], serverClock());
+  if (wanted !== "0") return;
+  protect([], serverClock());
+  writeFileSync(rules, "off");
+});
+server.on("close", () => unwatchFile(rules));
 
 server.listen(port, "127.0.0.1", () => {
   const address = server.address();

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum SharedDemoFixtures {
     public static let workspaceLabel = "Demo workspace"
@@ -23,7 +24,8 @@ public enum SharedDemoFixtures {
         if let url = Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Resources/DemoFixtures")
             ?? Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "DemoFixtures")
             ?? Bundle.module.url(forResource: name, withExtension: "json") {
-            return try Data(contentsOf: url)
+            let data = try Data(contentsOf: url)
+            return try HomeSample.current?.data(name, from: data) ?? data
         }
         throw FixtureError.missing("Missing demo fixture: \(name)")
     }
@@ -86,4 +88,109 @@ public enum SharedDemoFixtures {
         LiveRecord(kind: .done, stepId: "d2", ok: true),
         LiveRecord(kind: .say, text: ["Running the full suite once more before handing it to checks."]),
     ]
+}
+
+public enum HomeSample: String, Sendable {
+    case decision, plan, failure, merge, running, quiet, three, workflow, workflowMerge = "workflow-merge"
+    /// Two results of one workflow wait to be merged. Its first step says how often it was read.
+    case workflowTwo = "workflow-two"
+    /// A plan that changes, with its ask, once the first one has been read.
+    case replanned
+    /// A project whose default sends a task to the Lead.
+    case leadTask = "lead-task"
+    /// A plan saved by an earlier launch: `unread` misses its first read, `saved` starts without the Mac.
+    case unread, saved
+    /// A result whose pull request becomes ready to merge while its ask stays the same.
+    case landing
+
+    /// How often the sample's changing step was read in this process.
+    private static let reads = OSAllocatedUnfairLock(initialState: 0)
+
+    public static let current: Self? = {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--debug-state"), args.indices.contains(i + 1) {
+            let state = args[i + 1].split(separator: ",").first.map(String.init) ?? ""
+            return Self(rawValue: state == "merge-ready" ? "merge" : state)
+        }
+        #endif
+        return nil
+    }()
+
+    public var shelf: LiveShelfModel {
+        guard self == .running, let lane = LiveShelfModel.Lane(thread: .task(SharedDemoFixtures.runningTask),
+            run: SharedDemoFixtures.runningRun, provider: "Codex", title: "Show live output", project: "toolroll",
+            state: "working", now: "Running tests") else { return LiveShelfModel([]) }
+        return LiveShelfModel([lane])
+    }
+
+    public func data(_ name: String, from data: Data) throws -> Data {
+        typealias Fixture = SharedDemoFixtures
+        typealias Object = [String: Any]
+        if name == "steps-" + Fixture.decideTask, self == .replanned {
+            guard Self.reads.withLock({ $0 += 1; return $0 }) > 1 else { return data }
+            return Data(String(decoding: data, as: UTF8.self).replacingOccurrences(of: "after a day may need", with: "after two days may need")
+                .replacingOccurrences(of: "7a4e91c0b2f38411aa02c9d1e4f50b77", with: "8b5f02d1c3a49522bb13dae2f5a61c88").utf8)
+        }
+        // The first read is the saved copy.
+        if name == "steps-" + Fixture.decideTask, self == .unread, Self.reads.withLock({ $0 += 1; return $0 }) == 2 {
+            throw URLError(.timedOut)
+        }
+        guard var object = try JSONSerialization.jsonObject(with: data) as? Object else { return data }
+        if name == "steps-" + Fixture.doneTask, self == .workflow {
+            object["headline"] = "Tests failed"
+            object["retry"] = ["run": 33, "digest": "demo-retry"] as Object
+            if var task = object["task"] as? Object {
+                task["state"] = "failed"
+                object["task"] = task
+            }
+        } else if name == "steps-" + Fixture.doneTask, self == .workflowTwo {
+            object["headline"] = "Read \(Self.reads.withLock { $0 += 1; return $0 })"
+            object["finish"] = ["step": "merge", "canAct": true, "canMerge": true, "run": 33, "pr": 43,
+                                "method": "squash", "base": "main", "label": "Merge", "state": "ready"]
+        } else if name == "steps-" + Fixture.reviewTask, self != .landing || Self.reads.withLock({ $0 += 1; return $0 }) > 1 {
+            object["finish"] = ["step": "merge", "canAct": true, "canMerge": true, "run": 38, "pr": 42,
+                                "method": "squash", "base": "main", "label": "Merge", "state": "ready"]
+        } else if name == "work-rows", let rows = object["rows"] as? [Object], var extra = rows.first {
+            var selected = rows.filter { row in
+                switch row["id"] as? String {
+                case Fixture.decideTask: [.plan, .three, .replanned, .unread, .saved].contains(self)
+                case Fixture.reviewTask: self == .merge || self == .three || self == .landing
+                case Fixture.runningTask: self == .running
+                default: true
+                }
+            }
+            if self == .decision || self == .three || self == .failure {
+                let failed = self == .failure
+                let id = failed ? "t-check-failed" : Fixture.questionTask
+                let title = failed ? "Fix the checkout total" : Fixture.questionTitle
+                let group = failed ? "unblock" : "decide"
+                let line = failed ? "The checkout test failed." : Fixture.question.sentence
+                var need: Object = ["id": id, "title": title, "group": group, "age": "1h", "state": "needs",
+                    "ask": failed ? "wrong" : "answer", "line": line, "href": "/t/" + id]
+                if failed {
+                    extra["status"] = ["label": "Failed", "tone": "problem", "token": "assignment-failed"]
+                    extra["word"] = ["word": "Failed", "tone": "failed"]
+                    extra["problem"] = line
+                } else {
+                    extra["word"] = ["word": "Question", "tone": "ask"]
+                    need["question"] = ["id": 77, "text": line, "recap": "", "options": []] as Object
+                }
+                extra.merge(need) { _, new in new }
+                extra["need"] = need
+                extra["chip"] = failed ? "Failed" : "Question"
+                extra["detail"] = line
+                selected.insert(extra, at: 0)
+            }
+            if self == .replanned, let i = selected.firstIndex(where: { $0["id"] as? String == Fixture.decideTask }), var need = selected[i]["need"] as? Object {
+                need["at"] = Self.reads.withLock { $0 } == 0 ? "2026-11-27T09:12:00.000Z" : "2026-11-27T10:30:00.000Z"
+                selected[i]["need"] = need
+            }
+            object["rows"] = selected
+            object["needsCount"] = selected.filter { $0["rank"] as? Int == 0 }.count
+            object["needs"] = []
+            object["groups"] = []
+        } else { return data }
+        return try JSONSerialization.data(withJSONObject: object)
+    }
 }

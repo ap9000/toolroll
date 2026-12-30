@@ -25,6 +25,7 @@ import { isSecretPath } from "./panels.js";
 import { folderAnswers } from "./folder-gate.js";
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import { ENV } from "./remote-main.js";
+import { privateKeyLines } from "./secret-shapes.js";
 import { TRUSTED_MAIN_ACTION, trustedRemoteIdentity, type Store } from "./store.js";
 import { checkoutGit, recordedCommonDir, refusal, resolveGitExecutable } from "./teardown-git.js";
 import type { Runner } from "./worktree.js";
@@ -51,6 +52,8 @@ export const CODE_LIMITS = Object.freeze({
   searchPageSize: 30,
   searchMaxMatches: 500,
   searchMaxPerFile: 20,
+  /** A search reads the files it found this much of, to know which lines are inside a private key. */
+  searchMaxReadBytes: 32 * 1024 * 1024,
   searchLineMaxChars: 240,
   readDefaultLines: 200,
   readMaxLines: 400,
@@ -243,6 +246,7 @@ type GitRunOpts = {
   timeoutMs: number;
   deadline: number;
   maxBuffer: number;
+  stdin?: string;
   signal?: AbortSignal | undefined;
   onChildSpawn?: ((pid: number) => void) | undefined;
   onChildExit?: ((pid: number) => void) | undefined;
@@ -317,7 +321,7 @@ function makeBufferInner(
       const child = spawn(gitBin, [...args], {
         cwd: options?.cwd,
         env: childEnv,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [options?.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
       });
@@ -394,6 +398,9 @@ function makeBufferInner(
         finish(null, null);
       });
       child.once("close", (code, signal) => finish(code, signal));
+      // A Git that ends without reading its input says so with its exit code.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(options?.stdin);
     });
   };
 }
@@ -485,6 +492,7 @@ async function runGitBuffer(
     timeoutMs: Math.max(1, Math.min(opts.timeoutMs, remaining)),
     maxBuffer: opts.maxBuffer,
     processGroup: true,
+    ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
     ...(opts.signal === undefined ? {} : { signal: opts.signal }),
   });
 
@@ -856,21 +864,47 @@ async function regularPathsInCommit(
   commit: string,
   paths: readonly string[],
   opts: GitRunOpts,
-): Promise<Set<string> | null> {
-  const allowed = new Set<string>();
+): Promise<Map<string, RawTreeEntry> | null> {
+  const allowed = new Map<string, RawTreeEntry>();
   const chunkSize = 100;
   for (let i = 0; i < paths.length; i += chunkSize) {
     const chunk = paths.slice(i, i + chunkSize);
-    const ran = await runGitBuffer(project, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", ...chunk], {
+    const ran = await runGitBuffer(project, ["--literal-pathspecs", "ls-tree", "-l", "-z", commit, "--", ...chunk], {
       ...opts,
       maxBuffer: 512 * 1024,
     });
     if (!ran.ok || ran.status !== 0) return null;
-    for (const entry of parseLsTreeEntries(ran.stdout, false)) {
-      if (entry.mode === "100644" || entry.mode === "100755") allowed.add(entry.path);
+    for (const entry of parseLsTreeEntries(ran.stdout, true)) {
+      if (entry.mode === "100644" || entry.mode === "100755") allowed.set(entry.path, entry);
     }
   }
   return allowed;
+}
+
+/** The lines private keys take up in each of these files, read whole in one call. Null for a file that wasn't read. */
+async function privateKeysIn(project: OpenedProject, files: ReadonlyMap<string, RawTreeEntry>, opts: GitRunOpts): Promise<Map<string, Set<number> | null> | null> {
+  const asked = new Map<string, number>();
+  let room = CODE_LIMITS.searchMaxReadBytes;
+  for (const { oid, bytes } of files.values()) {
+    if (asked.has(oid) || bytes > CODE_LIMITS.readMaxBlobBytes || bytes > room) continue;
+    asked.set(oid, bytes);
+    room -= bytes;
+  }
+  const keys = new Map<string, Set<number>>();
+  if (asked.size > 0) {
+    const ran = await runGitBuffer(project, ["cat-file", "--batch"], {
+      ...opts, stdin: [...asked.keys()].join("\n") + "\n", maxBuffer: CODE_LIMITS.searchMaxReadBytes + asked.size * 128,
+    });
+    if (!ran.ok || ran.status !== 0) return null;
+    let at = 0;
+    for (const [oid, bytes] of asked) {
+      const head = `${oid} blob ${bytes}\n`, from = at + head.length, to = from + bytes;
+      if (ran.stdout.toString("latin1", at, from) !== head || ran.stdout[to] !== 0x0a) return null;
+      keys.set(oid, privateKeyLines(ran.stdout.toString("utf8", from, to)));
+      at = to + 1;
+    }
+  }
+  return new Map([...files].map(([path, { oid }]) => [path, keys.get(oid) ?? null]));
 }
 
 async function leadSearchCode(
@@ -990,18 +1024,27 @@ async function leadSearchCode(
   // Filter out symlinks (120000) and non-regular tree entries: git grep can match symlink target strings.
   const uniquePaths = [...new Set(rawMatches.map(one => one.path))];
   const regular = uniquePaths.length === 0
-    ? new Set<string>()
+    ? new Map<string, RawTreeEntry>()
     : await regularPathsInCommit(project, pinned.commit, uniquePaths, gitOpts);
   if (regular === null) return { ok: false, message: "Could not verify matched files." };
   if ([...overflowedPerFile].some(path => regular.has(path))) {
     capped = true;
   }
 
+  const keysIn = await privateKeysIn(project, regular, gitOpts);
+  if (keysIn === null) return { ok: false, message: "Could not verify matched files." };
+
   let redacted = false;
   const cleanMatches: { path: string; line: number; text: string; cut?: true }[] = [];
   for (const match of rawMatches) {
     if (!regular.has(match.path)) continue;
-    const rawSecret = scanForSecrets(match.text).length > 0;
+    const keyLines = keysIn.get(match.path) ?? null;
+    if (keyLines === null) {
+      cleanMatches.push({ path: match.path, line: match.line, text: "[not shown: this file wasn't checked for private keys]" });
+      redacted = true;
+      continue;
+    }
+    const rawSecret = keyLines.has(match.line - 1) || scanForSecrets(match.text).length > 0;
     const cut = match.text.length > CODE_LIMITS.searchLineMaxChars;
     let shown = cut ? `${match.text.slice(0, CODE_LIMITS.searchLineMaxChars)}…` : match.text;
     if (rawSecret || scanForSecrets(shown).length > 0) {
@@ -1182,20 +1225,8 @@ async function leadReadCode(
     };
   }
 
-  // Track PEM private-key blocks across the whole file so starting mid-block never leaks key body lines.
-  const keyLines = new Set<number>();
-  let inPrivateKey = false;
-  for (let i = 0; i < allLines.length; i++) {
-    const line = allLines[i]!;
-    if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(line)) {
-      inPrivateKey = true;
-      keyLines.add(i);
-    } else if (inPrivateKey) {
-      keyLines.add(i);
-      if (/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(line)) inPrivateKey = false;
-    }
-  }
-
+  // Judged on the whole file: a read that starts inside a private key sees nothing that says so.
+  const keyLines = privateKeyLines(allLines.join("\n"));
   const rawSlice = allLines.slice(from - 1, from - 1 + requested).map((line, idx) =>
     keyLines.has(from - 1 + idx) ? "[redacted: private-key detected on this line]" : line,
   );

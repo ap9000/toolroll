@@ -7,6 +7,7 @@ import { KButton, KDisclose, KField, KFilter, KIcon, KLinkButton, KNote, KNotice
 import { draftsEnded, pageRequest } from "./canvas/page-drafts.js";
 import { move } from "./canvas/pane.js";
 import { createLazyStyleLoader } from "./lazy-style.js";
+import { Changed, DraftBody, wholeReview, type DraftReview } from "./workflow-draft.js";
 import { whenHydrated } from "./render-env.js";
 
 declare const __SO_WORKFLOW_PICKER_CSS__: string | undefined;
@@ -15,7 +16,11 @@ export const ensureStyles = createLazyStyleLoader(() => typeof __SO_WORKFLOW_PIC
 const styled = () => new Promise<void>(resolve => whenHydrated(() => setTimeout(resolve, 0))).then(ensureStyles);
 export { move };
 type Props = { trigger?: HTMLElement; project?: string | null; proposal?: number; close?: () => void; changed?: () => void };
-function Review({ review }: { review: WorkflowReview }) {
+function Review({ review }: { review: DraftReview }) {
+  if (review.workflowDraft) return <>
+    <DraftBody review={review} card={review.workflowDraft} />
+    {!review.nonce && <KNote>Demo only</KNote>}
+  </>;
   const rows = review.rows?.every(r => ["fact", "note", "step", "branch"].includes(r.kind)) ? review.rows : [];
   const facts = rows.filter(row => row.kind === "fact");
   const steps = rows.filter(row => row.kind === "step" || row.kind === "branch");
@@ -53,28 +58,31 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
   const [field, highlight] = useState<number>();
   const [dismissing, setDismissing] = useState(false);
   const [retrying, retry] = useState(false);
-  const [review, present] = useState<WorkflowReview>();
+  const [review, present] = useState<DraftReview>();
   const [done, finish] = useState<WorkflowResult>();
   const [busy, wait] = useState(true);
   const [error, fail] = useState("");
   const request = useRef(0);
-  const read = async <T,>(path: string, set: (data: T) => void, fields?: Record<string, string>) => {
+  const read = async <T,>(path: string, set: (data: T, more: (fields: Record<string, string>) => Promise<{ ok: true; data: T } | { ok: false }>) => unknown, fields?: Record<string, string>) => {
     const id = ++request.current;
     wait(true); fail(""); highlight(undefined);
-    try {
+    const ask = async (fields?: Record<string, string>): Promise<{ ok: true; data: T } | { ok: false }> => {
       const [response] = await Promise.all([pageRequest("/engine/workflows" + path, { cache: "no-store", headers: keyed({ accept: "application/json" }),
         ...(fields ? { method: "POST", body: new URLSearchParams({ csrf, ...fields }) } : {}) }), styled()]);
       if (response.status === 403 && !response.headers.get("content-type")?.includes("application/json")) {
         if (id === request.current) fail("Sign in fully to use workflows.");
-        return;
+        return { ok: false };
       }
       const data = await response.json();
-      if (id !== request.current) return;
-      if (response.ok) set(data);
-      else {
-        if (fields?.step === "preview" && Number.isInteger(data.field) && row?.questions[data.field] !== undefined) highlight(data.field);
-        fail(data.said || "Sign in fully to use workflows.");
-      }
+      if (id !== request.current) return { ok: false };
+      if (response.ok) return { ok: true, data };
+      if (fields?.step === "preview" && Number.isInteger(data.field) && row?.questions[data.field] !== undefined) highlight(data.field);
+      fail(data.said || "Sign in fully to use workflows.");
+      return { ok: false };
+    };
+    try {
+      const reply = await ask(fields);
+      if (reply.ok) await set(reply.data, ask);
     } catch {
       await styled();
       if (id === request.current) fail(fields?.step === "confirm" ? "The reply was lost. Check Workflows before trying again." : "Couldn’t reach Toolroll. Check your connection and try again.");
@@ -90,7 +98,19 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
     show(offset && list?.project === page.project ? { ...page, rows: [...list.rows, ...page.rows.filter(r => !list.rows.some(old => old.id === r.id))] } : page));
   const target = (item = row, values = answers): WorkflowSelection => proposal ? { proposal }
     : { project: list!.project, id: item!.id, revision: item!.revision, answers: values };
-  const preview = (item = row, values = answers) => read("", present, { step: "preview", workflow: JSON.stringify(target(item, values)) });
+  const preview = (item = row, values = answers) => {
+    const workflow = target(item, values);
+    return read<WorkflowReview>("", async (first, more) => {
+      const id = request.current;
+      try {
+        const whole = await wholeReview(first, cursor => more({ step: "preview", workflow: JSON.stringify({ ...workflow, cursor }) }));
+        if (whole && id === request.current) present(whole);
+      } catch (error) {
+        if (!(error instanceof Changed)) throw error;
+        if (id === request.current) fail(error.message);
+      }
+    }, { step: "preview", workflow: JSON.stringify(workflow) });
+  };
   useEffect(() => {
     const clear = () => { ++request.current; show(undefined); pick(undefined); present(undefined); close?.(); };
     window.addEventListener(draftsEnded, clear);

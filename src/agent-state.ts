@@ -8,6 +8,7 @@ import { agentFactsFor, agentGroupOf, type AgentFacts } from "./agents-board.js"
 import { stuckSince } from "./agent-board.js";
 import { wasInterrupted } from "./run-ending.js";
 import { flowDefinitionOf } from "./flow-engine.js";
+import { seesFlow } from "./flow-visible.js";
 import type { Store } from "./store.js";
 import { runActivityOf } from "./task-activity.js";
 import { prefetchResultRuns, workStateRows, type WorkStateRow } from "./work-index.js";
@@ -198,7 +199,7 @@ export function projectStates(store: Store, access: WorkSummaryAccess, account: 
     FROM flow_card c WHERE c.flow = ? AND c.state = 'active' AND ${waits} ORDER BY entered_at DESC, c.id DESC LIMIT ?`);
   for (const flow of reader.listFlows(repos)) {
     const definition = flowDefinitionOf(flow);
-    if (definition === null) continue;
+    if (definition === null || !seesFlow(flow, account)) continue;
     const zones = definition.stages.filter(one => one.kind === "approval" || one.kind === "choose").map(one => one.id);
     const asking = definition.stages.filter(one => one.kind === "skill").map(one => one.id);
     if (zones.length + asking.length === 0) continue;

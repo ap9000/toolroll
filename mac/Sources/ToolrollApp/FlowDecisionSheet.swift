@@ -8,6 +8,7 @@ struct FlowDecisionSheet: View {
     let session: FlowDecisionSession
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
+    @State private var reads = WorkflowStepReads()
     @State private var draft = ""
     @State private var sending = false
     @State private var submitProblem: String?
@@ -17,7 +18,7 @@ struct FlowDecisionSheet: View {
     private var card: FlowDecisionCard { session.card }
 
     var body: some View {
-        let skillSize = card.ask == .none && store.client != nil && !store.activeProfile.isDemo
+        let skillSize = card.progress == nil && card.ask == .none && store.client != nil && !store.activeProfile.isDemo
         Group {
             if let liveSkillSession {
                 SkillThreadWorkspaceView(
@@ -49,15 +50,67 @@ struct FlowDecisionSheet: View {
                     },
                     onClose: { dismiss() }
                 )
+            } else if let progress = card.progress {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+                        HStack {
+                            Button("Close") { store.flowDecision = nil }
+                            Spacer()
+                            Button("Refresh") {
+                                Task {
+                                    await store.openFlowDecision(href: "/flows/\(session.flow.id)?card=\(card.id)")
+                                    reads = WorkflowStepReads()
+                                }
+                            }
+                        }
+                        header
+                        WorkflowSteps(progress, reads: reads, read: load, act: act)
+                        decisionBody
+                    }.padding(DesignTokens.spaceMd)
+                }
+                .safeAreaInset(edge: .bottom) {
+                    let merges = reads.merges(progress)
+                    VStack(alignment: .leading) {
+                        if store.isLocalSession, let client = store.client {
+                            ForEach(merges) { job in
+                                if let finish = job.finish {
+                                    let inline = merges.count == 1 && card.ask == .none
+                                    if !inline { Text(verbatim: job.title).font(DesignTokens.typeHeadline) }
+                                    HomeMerge(store: store, client: client, task: job.id, title: job.title, finish: finish, embedded: inline,
+                                              merged: { reads.reload(job.id) })
+                                        .id(job.id)
+                                }
+                            }
+                        }
+                        if card.ask != .none { controls }
+                    }.disabled(sending).padding(DesignTokens.spaceMd).frame(maxWidth: .infinity).background(DesignTokens.surfaceWindow)
+                }
             } else if skillSize {
                 ScrollView { decisionBody }
             } else {
                 decisionBody
             }
         }
+        .background(DesignTokens.surfaceWindow)
         .frame(minWidth: skillSize ? 820 : nil, idealWidth: skillSize ? 960 : nil,
                minHeight: skillSize ? 560 : nil, idealHeight: skillSize ? 680 : nil)
         .task(id: session.id) { await readSkill() }
+    }
+
+    private func load(_ id: String) async throws -> WorkflowSteps.Job {
+        guard let client = store.client, isCurrent(client) else { throw CancellationError() }
+        let steps = try await client.fetchSteps(taskId: id)
+        guard isCurrent(client), steps.task.id == id else { throw CancellationError() }
+        return .init(id: id, title: steps.task.title, state: steps.headline ?? steps.task.state ?? "Unknown",
+                     output: steps.cards.filter { $0.state == "done" || $0.state == "stuck" || $0.state == "current" }.map(\.sentence), done: steps.task.state == "done",
+                     run: steps.liveRun, retry: steps.retry, finish: steps.movedToRoadmap == nil ? steps.finish : nil)
+    }
+
+    private func act(_ job: WorkflowSteps.Job) async throws -> String {
+        guard let client = store.client, isCurrent(client), store.isLocalSession else { throw CancellationError() }
+        if let run = job.run { return try await client.stopTask(taskId: job.id, runId: run) }
+        guard let retry = job.retry else { throw CancellationError() }
+        return try await client.retryTask(taskId: job.id, runId: retry.run, digest: retry.digest)
     }
 
     private func isCurrent(_ client: ToolrollClient) -> Bool {
@@ -84,7 +137,7 @@ struct FlowDecisionSheet: View {
 
     private var decisionBody: some View {
         VStack(alignment: .leading, spacing: 16) {
-            header
+            if card.progress == nil { header }
             if let draftCard = card.draft, case .decide = card.ask {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(draftCard.title.isEmpty ? "Draft" : draftCard.title)
@@ -131,11 +184,11 @@ struct FlowDecisionSheet: View {
                 .padding(10)
                 .background(ToolrollPalette.danger.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
             }
-            controls
+            if card.progress == nil { controls }
         }
-        .padding(22)
-        .frame(width: 520)
-        .background(ToolrollPalette.ground)
+        .padding(card.progress == nil ? DesignTokens.spaceXl : 0)
+        .frame(width: card.progress == nil ? 520 : nil)
+        .background(card.progress == nil ? ToolrollPalette.ground : .clear)
         .disabled(sending)
         .interactiveDismissDisabled(sending)
         .onChange(of: session.id, initial: true) { _, _ in
@@ -171,8 +224,9 @@ struct FlowDecisionSheet: View {
             let feedback = FeedbackNote(note)
             FeedbackCount(feedback)
             HStack {
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                if card.progress == nil {
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
                 Spacer()
                 Button("Send back") { send { await store.decideFlow(session, decision: .sendBack, note: note, draft: nil, from: $0) } }
                     .buttonStyle(KitButtonStyle(.ghost))

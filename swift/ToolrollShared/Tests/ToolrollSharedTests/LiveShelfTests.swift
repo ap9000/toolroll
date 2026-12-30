@@ -1,9 +1,16 @@
 import Observation
+import SwiftUI
 import XCTest
 @testable import ToolrollShared
+import ToolrollSharedUI
 
 final class LiveShelfTests: XCTestCase {
     typealias Lane = LiveShelfModel.Lane
+
+    /// The frame around the app is measured on SwiftUI's drawing thread. This stops compiling if it needs the main one again.
+    func testTheAppsFrameNeedsNoMainThread() async {
+        await Task.detached { _ = EmptyView().liveShelfBounds() }.value
+    }
 
     func testAttentionAndCountsFollowTheSnapshot() throws {
         for seen: Bool? in [nil, false, true] {
@@ -11,6 +18,8 @@ final class LiveShelfTests: XCTestCase {
             let duplicate = try XCTUnwrap(Lane(thread: .task("plan"), title: "Ship", project: "Shop"))
             let live = try XCTUnwrap(Lane(thread: .task("a"), title: "Build", project: "App", state: "working",
                                           signalAt: "2026-11-01T11:02:00.123Z"))
+            let next = try XCTUnwrap(Lane(thread: live.thread, run: 7, task: "revision", title: "Build", project: "App", state: "working"))
+            XCTAssertEqual(LiveShelfModel([live, next, next, waiting]).agents, [next, live])
             let model = LiveShelfModel([live, waiting], fallback: [duplicate])
             XCTAssertEqual(model.summary, "1 live · 1 project")
             let only = LiveShelfModel([waiting])

@@ -1,3 +1,7 @@
+import type { queueWorkflow as QueueWorkflow } from "./workflow-submission.js";
+import { needsWorkflow, readSetup, workflowRoute } from "./task-setup.js";
+import type { ImportedWorkflow, ResolvedSetup } from "./contracts/workflow-draft.js";
+import { workflowLaunch } from "./workflow-budget.js";
 import { fetchLocalSkillBundle, pluginLeftOutLines } from "./plugin-bundle-source.js";
 import { RECOMMENDED_PLUGINS, recommendedPlugin } from "./recommended-plugins.js";
 import { installSkillBundle, listSkillBundles, removeSkillBundle, rollbackSkillBundle, sweepSkillBundleUpdates } from "./skill-library.js";
@@ -305,6 +309,7 @@ import { ask as promptAsk, askHidden as promptHidden, confirm as promptConfirm, 
 import type { LeadCliSeams } from "./lead-cli.js";
 import { liveTerminalWanted, processTerminal } from "./lead-cli-live.js";
 import { verifyApproverByPassword as approverByPassword, verifyApproverStanding } from "./principal.js";
+import { keepAgentWords } from "./task-source.js";
 import { activeRemote, REMOTE_MESSAGES, REMOTE_REFUSED_FLAGS, REMOTE_SCOPES, RemoteRefusal, remoteAllows, remoteLensOf, remoteProjectOf, remoteRowOf, remoteSecret, reproveRemote, withRemote, type Principal, type RemoteRun, type RemoteSource } from "./operate-remote.js";
 import { projectAuthority } from "./project-access.js";
 import { authorizedProject, canonicalProject, projectName, resolveCeiling, type ProjectCeiling } from "./project.js";
@@ -409,7 +414,7 @@ import { resumeAllowedReleases } from "./release-next.js";
 import { RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
 import { closeStillRestarting, noteRestarted, noteStillRestarting, STILL_RESTARTING_AFTER_MS } from "./builder-notice.js";
 import { sweepOrphanedReleases } from "./release-resume.js";
-import { fileGithubItem, readGithubItem } from "./github-import.js";
+import { fileGithubItem, importedWorkflow, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
 import { eligibleModelChangeTasks, proposeNetworkChanges, rerouteReplyWords, rerouteWaitingTasks, routeChangeOf, routeLegacyPlans } from "./route-change.js";
@@ -593,6 +598,8 @@ export const TASK_ADD_HELP = `toolroll task add "<title>" [options]
 
   --goal <text>       what the task should accomplish (--body is an alias)
   --plan              request a plan before coding
+  --planning <mode>   auto or preset for standalone tasks
+  --communication <mode>  auto or isolated for standalone tasks
   --just-code         skip planning
   --repo <folder>     the task's repository
   --builder <p:m>     choose one of this project's configured or fallback builders
@@ -1122,7 +1129,7 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "max", "cap", "probe", "kind", "expires", "cmd", "since", "repair-model",
   "choose", "choice", "claim", "revision", "note", "max-open-decisions", "name", "days", "publication", "auto-approve", "review-auto", "port", "host", "allow-host",
   "for", "tick-every", "bridge-every", "reconcile-every", "incarnation",
-  "say", "ceiling-usd", "cap-usd",
+  "say", "ceiling-usd", "cap-usd", "planning", "communication",
   // Plan again (task plan --incident): the planning incident the terminal read.
   "incident",
   // task land --into <branch> (everyday-8 #1).
@@ -1183,7 +1190,7 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   // evals compare: comma-separated arms (lead,claude,codex,neon).
   "arms",
   // roadmap: board/item filtering, fields, dependencies, links, and promotion options.
-  "board", "column", "priority", "due", "parent", "schema", "where", "q", "before", "add", "blocks", "relates", "relation", "planning", "deliverable", "inbox", "status-sync", "field", "fields-json",
+  "board", "column", "priority", "due", "parent", "schema", "where", "q", "before", "add", "blocks", "relates", "relation", "planning", "communication", "deliverable", "inbox", "status-sync", "field", "fields-json",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "plan", "just-code", "committee", "allow-paid-committee",
@@ -1666,7 +1673,7 @@ export async function runOperateAs(
   if ([...parsed.flags.keys()].some(name => REMOTE_REFUSED_FLAGS.has(name))) return refuse("usage", REMOTE_MESSAGES.credential);
 
   const allows = (repo: string | null) => remoteAllows(store, principal, repo);
-  const project = remoteProjectOf(store, { allows }, scope, parsed.positional, parsed.repoList, row.invocation, parsed.flags, opts.files ?? {});
+  const project = remoteProjectOf(store, { allows, viewer: principal.account }, scope, parsed.positional, parsed.repoList, row.invocation, parsed.flags, opts.files ?? {});
   if (!project.ok) return refuse(project.reason, project.message);
   if (!adapterPolicy({ caller: "bearer", capability: proved.scope, token: true }, undefined, source => source === "adapter" && (project.repo === null || allows(project.repo))).ok) return refuse("forbidden", REMOTE_MESSAGES.no);
   if (root === "canvas") {
@@ -3449,7 +3456,8 @@ async function tickCommand(
     // Budgets are dollars: work that runs only on subscriptions passes (see Store.budgetGate).
     // Each provider as it bills now.
     // An ACP agent bills as its declaration for the exact model it would run on this runner.
-    const sealedModel = store.getScope(id)?.approvedProfile?.model ?? null;
+    const dispatchScope = store.getScope(id);
+    const sealedModel = dispatchScope?.approvedProfile?.model ?? null;
     // A paid fallback entry is a dollar spend whatever its provider's current setting says.
     const budgeted = budgetHold(ref.id, fallback?.paid === true ? [{ provider: spec.provider, billing: "api-key" as const }] : [...new Set([spec.provider, ...skipProviders])].map(provider =>
       isAcpProvider(provider) || provider === "pi" ? store.agentFor(provider, provider === spec.provider ? spec.model ?? sealedModel : sealedModel, runner) : store.agentsFor([provider])[0]!));
@@ -3458,6 +3466,20 @@ async function tickCommand(
       continue;
     }
 
+    // A drafted workflow's own limits, before the claim: waiting for its other runs, or for a person to look at a
+    // limit, costs the task no attempt. The same check runs again in the write that starts the agent.
+    if (ref.workflowTask) {
+      const limit = await writeOrWait(store, () => store.transact(() => workflowLaunch(store, ref.id, wantsPlan ? "planner" : wantsScout ? "scout" : "builder", spec.provider, spec.model, clock())));
+      if (limit.held && limit.reason !== null) {
+        dispatched.push({ id, outcome: "skipped", reason: "workflow-budget", detail: limit.reason });
+        continue;
+      }
+    }
+
+    const taskAllowance = ref.workflowTask
+      ? MONEY_CAPABILITIES[spec.provider].nativeDollarCapFlag === null ? null
+        : Math.min(dispatchScope?.budgetMicrousd ?? Infinity, budgeted.remainingMicrousd ?? Infinity)
+      : budgeted.remainingMicrousd;
     // PLANE-ENFORCED QUIET (release-quiet.ts): a build or research waits while a release check runs on this Mac — before
     // the day's start is reserved below, so waiting spends nothing. The claim refuses the same fact in its transaction.
     if (!wantsPlan && runningReleaseCheck(store, clock(), ref.id) !== null) {
@@ -3651,7 +3673,7 @@ async function tickCommand(
       let outcome: Awaited<ReturnType<typeof planTask>>;
       try {
         outcome = await planTask(store, {
-          ...(budgeted.remainingMicrousd === null ? {} : { maxBudgetUsd: Math.max(1, budgeted.remainingMicrousd) / 1_000_000 }),
+          ...(taskAllowance === null || !Number.isFinite(taskAllowance) ? {} : { maxBudgetUsd: Math.max(1, taskAllowance) / 1_000_000 }),
           taskId: id,
           taskTitle: store.getTask(id)?.title ?? id,
           taskRef: ref.id,
@@ -3895,7 +3917,7 @@ async function tickCommand(
         .map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
       budgetGate = null; // this scout's spend counts toward the next check
       const scouted = await scoutTask(store, {
-        ...(budgeted.remainingMicrousd === null ? {} : { maxBudgetUsd: Math.max(1, budgeted.remainingMicrousd) / 1_000_000 }),
+        ...(taskAllowance === null || !Number.isFinite(taskAllowance) ? {} : { maxBudgetUsd: Math.max(1, taskAllowance) / 1_000_000 }),
         taskId: id,
         taskTitle: store.getTask(id)?.title ?? id,
         goal: scopeRow?.goal ?? "",
@@ -4168,7 +4190,7 @@ async function tickCommand(
     // installation backstop, the smaller of the two. A provider that
     // cannot hold a cap does not run capped work (ruling 3: enforce only
     // explicit budgets; never pretend).
-    const scopeBudget = store.getScope(id)?.budgetMicrousd ?? null;
+    const scopeBudget = ref.workflowTask && MONEY_CAPABILITIES[spec.provider].nativeDollarCapFlag === null ? null : store.getScope(id)?.budgetMicrousd ?? null;
     const backstop = store.getSpendDefaults()?.buildPerRunMicrousd ?? null;
     // v105: what's left of a monthly budget caps a provider that can hold a cap (the rest stop at the gate above).
     const budgetLeft = budgeted.remainingMicrousd !== null && MONEY_CAPABILITIES[spec.provider].nativeDollarCapFlag !== null ? Math.max(1, budgeted.remainingMicrousd) : null;
@@ -4651,6 +4673,7 @@ async function briefCommand(
     evidenceRoot: context.evidenceRoot,
     access: { principal: "operator", repos: lens, includeUnplaced: lens === null },
     viewer: viewerAccount === null || viewerAcct === null ? null : { name: viewerAccount, approver: viewerAcct.role === "approver" && viewerAcct.revokedAt === null },
+    draftsOf: draftViewer(context),
     project: canonicalFilterRepo,
     limit: 50,
   });
@@ -11515,20 +11538,41 @@ function taskAction(
   }
 }
 
+/** A remote session's words aren't its person's own, whoever's sign-in it holds (task-source.ts). Call in the transaction that
+ * writes them, before anything can approve the task. */
+function keepRemoteWords<T extends { ok: boolean; task?: { id: string } }>(store: Store, now: Date, written: T): T {
+  if (activeRemote() !== null && written.ok && written.task !== undefined) keepAgentWords(store, written.task.id, now);
+  return written;
+}
+
 async function addTask(
   positional: readonly string[],
   flags: Map<string, string | true>,
   context: Context,
   /** Filed by `task new` after it couldn't build now: its reply never sends the person back to `task new`. */
   fromNew = false,
+  filingPerson?: string,
 ): Promise<number> {
   const { store, write, json, now } = context;
   if (!fromNew) {
-    const allowed = new Set(["goal", "body", "plan", "just-code", "committee", "allow-paid-committee", "repo", "id", "replaces", "checks", "report", "backend", "builder", "reviewer", "json", "db", "key", "as", "token"]);
+    const allowed = new Set(["planning", "communication", "goal", "body", "plan", "just-code", "committee", "allow-paid-committee", "repo", "id", "replaces", "checks", "report", "backend", "builder", "reviewer", "json", "db", "key", "as", "token"]);
     for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task add", "usage", `--${name} is not a task add option.`, EXIT.usage);
   }
   const title = positional.join(" ").trim();
   if (title === "") return fail(write, json, "task add", "usage", "a task needs a title", EXIT.usage);
+  const askedRepo = text(flags, "repo");
+  const validationRepo = askedRepo === undefined ? null : canonicalProject(askedRepo) ?? resolve(askedRepo);
+  // Any other option says how to file this one, and a workflow takes a person who can approve it: then the project's
+  // default doesn't reach it, and only a workflow asked for by name is refused.
+  const plain = [...flags.keys()].every(name => WORKFLOW_FLAGS.has(name));
+  const askedActor = plain && askedRepo && !context.principal && !machineActing() && !currentLocalOwner()
+    ? filingPerson ?? text(flags, "as") ?? savedLoginName(context) ??
+      (personAtTerminal(context) ? soloOperatorOf(store) : null) : null;
+  const { setup, problem: invalid } = readSetup(store, flags.get("planning"), flags.get("communication"),
+    validationRepo && askedActor && store.accountCanAccess(askedActor, validationRepo)
+      ? { repo: validationRepo, actor: askedActor } : undefined);
+  if (invalid) return fail(write, json, "task add", "usage", invalid, EXIT.usage);
+  const chosen = readSetup(store, flags.get("planning"), flags.get("communication")).setup;
   const wantsCommittee = flags.has("committee");
   const allowPaidCommittee = flags.has("allow-paid-committee");
   if (allowPaidCommittee && !wantsCommittee) return fail(write, json, "task add", "usage", "--allow-paid-committee requires --committee", EXIT.usage);
@@ -11566,13 +11610,26 @@ async function addTask(
   if (badText !== null) return fail(write, json, "task add", badText.reason, badText.message, EXIT.usage);
 
   const backendName = text(flags, "backend") ?? BUILT_IN;
+  if ((flags.has("planning") || flags.has("communication")) && backendName !== BUILT_IN) return fail(write, json, "task add", "usage", "External trackers cannot save these settings.", EXIT.usage);
   if (proposal !== undefined && backendName !== BUILT_IN) return fail(write, json, "task add", "usage", "--goal, --body, --plan and --just-code require the built-in backend", EXIT.usage);
   const builderRaw = text(flags, "builder");
   const reviewerRaw = text(flags, "reviewer");
   if ((builderRaw !== undefined || reviewerRaw !== undefined) && backendName !== BUILT_IN) {
     return fail(write, json, "task add", "usage", "--builder and --reviewer require the built-in backend", EXIT.usage);
   }
-  const validationRepo = text(flags, "repo") === undefined ? null : (canonicalProject(text(flags, "repo")!) ?? resolve(text(flags, "repo")!));
+  const message = [title, goal].filter(Boolean).join("\n\n");
+  const { workflow, otherwise } = workflowRoute(store, { planning: flags.get("planning"), communication: flags.get("communication"), setup, preset: false, text: plain ? message : "" });
+  if (setup && workflow) {
+    if (currentLocalOwner()) return fail(write, json, "task add", "unauthenticated", "Sign in as an approver to request a workflow.", EXIT.refused);
+    if (validationRepo === null || !plain)
+      return fail(write, json, "task add", "usage", "Choose a project with --repo and use only a title and goal for a workflow.", EXIT.usage);
+    const queued = await requestWorkflow(flags, context, validationRepo, askedActor, message, setup, now);
+    if (queued.ok) return succeed(write, json, "task add", { queued: true, messageId: queued.message, thread: queued.thread, setup }, () => ["Sent to the Lead for review."]);
+    // `task new` files nothing on a wrong password, whatever the default (newTaskCommand).
+    const unproved = fromNew && queued.reason === "unauthenticated" && (flags.has("token") || !passwordFreeOwner(store));
+    if (!otherwise || queued.sent || unproved) return fail(write, json, "task add", queued.reason, queued.message, EXIT.refused);
+    if (!json) write(`${queued.message} Filing it as one task instead.`);
+  }
   let builderAgent: { provider: string; model: string } | undefined;
   let reviewerAgent: { provider: string; model: string } | undefined;
   if (builderRaw !== undefined) {
@@ -11663,10 +11720,7 @@ async function addTask(
   // first attempt created — which is precisely the retry idempotency exists to
   // make safe. The inner createTask takes no key of its own, so only this
   // outer result is recorded, and only when it succeeded.
-  const outcome = store.replay(
-    mutationFrom(flags, now),
-    "task add",
-    () => {
+  const file = () => {
       if (store.getTask(id) !== null) return { ok: false as const };
       // The deliverable rides the SAME transaction as the filing (v4
       // review, finding 2): a crash can never leave a scout ask as a
@@ -11701,9 +11755,14 @@ async function addTask(
           ...(reviewerAgent === undefined ? {} : { reviewerAgent }),
         }, now),
       };
-    },
-    result => result.ok,
-  );
+  };
+  const outcome = store.replay(mutationFrom(flags,now),"task add",()=>{
+    const made=store.transact(()=>keepRemoteWords(store,now,file()));
+    return made.ok ? { ...made, ...(chosen && { setup: chosen }) } : made;
+  },result=>result.ok);
+  if (outcome.ok && JSON.stringify(outcome.setup ?? null) !== JSON.stringify(chosen ?? null))
+    return fail(write,json,"task add","changed","This key was used with different settings.",EXIT.refused);
+
 
   if (!outcome.ok) {
     if ("reason" in outcome && "message" in outcome && typeof outcome.message === "string") return fail(write, json, "task add", outcome.reason, outcome.message, EXIT.usage);
@@ -11765,6 +11824,7 @@ async function addTask(
     "task add",
     {
       task: outcome.task,
+      ...(outcome.setup && { setup: outcome.setup }),
       ...(wantsCommittee ? { planMode: "committee" as const } : {}),
       ...(replaces === undefined ? {} : { replaces }),
       repo: placedIn === undefined ? null : resolve(placedIn),
@@ -12597,6 +12657,28 @@ function askTask(positional: readonly string[], flags: Map<string, string | true
 async function leadCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
   const { store, write, json } = context;
   const [action, ...extra] = positional;
+  if (action === "pins" || action === "pin" || action === "unpin" || action === "reorder-pins") {
+    const command = "lead " + action;
+    if (machineActing() || activeRemote() || context.principal || store.isDemo())
+      return fail(write,json,command,"refused","Use your personal sign-in on this installation.",EXIT.refused);
+    const requestId=text(flags,"key");
+    if (action === "pins" ? extra.length : !requestId || (action === "reorder-pins" ? extra.length !== 2 : extra.length !== 1))
+      return fail(write,json,command,"usage","Use lead pins, lead pin|unpin <id> --key <key>, or lead reorder-pins <old,order> <new,order> --key <key>.",EXIT.usage);
+    const acting=await askCredentials(flags,context);
+    const registry=await loadRepos(registryPathOf(context)).catch(()=>({error:"unavailable"}));
+    if (!acting || "error" in registry) return fail(write,json,command,"refused","Sign in and check the project list.",EXIT.refused);
+    const proof=approverByPassword(store,acting.name,acting.token,registry.repos,"personal");
+    if (!proof.ok) return fail(write,json,command,"refused","Sign in as an approver.",EXIT.refused);
+    const { TeamLeads }=await import("./team-leads.js");
+    const team=new TeamLeads(store,()=>registry.repos);
+    const reply=team.execute({name:proof.who.name,generation:proof.who.generation},
+      action==="pins" ? {operation:"pins",args:{}} : action==="reorder-pins"
+        ? {operation:action,args:{requestId,expected:extra[0]!.split(","),leadIds:extra[1]!.split(",")}}
+        : {operation:"pin",args:{requestId,leadId:extra[0],pinned:action==="pin"}},context.clock());
+    if (!reply.ok) return fail(write,json,command,reply.code,reply.message,EXIT.refused);
+    const result=reply.result as {pins:import("./crew/pins.js").Pin[]};
+    return succeed(write,json,command,result,()=>result.pins.length ? result.pins.map(p=>terminalText(p.name+" · "+p.leadId)) : ["No pinned Leads."]);
+  }
   if (action === "say") return leadSayCommand(extra, flags, context);
   if (action === "cache") return leadCacheCommand(extra, flags, context);
   const command = "lead token";
@@ -13575,7 +13657,11 @@ async function chatCommand(flags: Map<string, string | true>, context: Context):
     if ("error" in loaded) return fail(write, json, "chat", "registry", "the enrolled-project registry could not be read — name projects with --repo", EXIT.refused);
     repos = loaded.repos;
   }
+  // Only what the person chose for this message: a project's default waits until work is drafted or filed.
+  const { setup, problem } = readSetup(store, flags.get("planning"), flags.get("communication"));
+  if (problem) return fail(write, json, "chat", "usage", problem, EXIT.usage);
   const result = await runLeadCli({
+    ...(setup && { setup }),
     store,
     databaseFile: context.databaseFile,
     write,
@@ -13595,6 +13681,23 @@ async function chatCommand(flags: Map<string, string | true>, context: Context):
     ...(context.leadSeams === undefined && liveTerminalWanted(json, process.env, process.stdout.isTTY === true, () => underAgent(process.env)) ? { liveTerminal: processTerminal() } : {}),
   });
   return result.code;
+}
+
+/** What a drafted workflow can take from `task add` and `task new`. */
+const WORKFLOW_FLAGS: ReadonlySet<string> = new Set(["planning", "communication", "as", "token", "key", "repo", "json", "db", "goal", "body"]);
+
+/** Send a workflow request to the person's own Lead conversation, as that person, with their password. */
+async function requestWorkflow(flags: Map<string, string | true>, context: Context, repo: string, asked: string | null, message: string, setup: ResolvedSetup, now: Date,
+  imported?: ImportedWorkflow): Promise<ReturnType<typeof QueueWorkflow> | { ok: false; sent?: boolean; reason: string; message: string }> {
+  const { store } = context;
+  const acting = context.principal || currentActor()?.lead || currentActor()?.grok || activeRemote() || currentLocalOwner() ? null : await askCredentials(flags, context);
+  const enrolled = await loadRepos(join(dirname(context.databaseFile), "repos.json")).catch(() => ({ error: "unreadable" }));
+  if ("error" in enrolled || !enrolled.repos.includes(repo)) return { ok: false, reason: "registry", message: "Choose an enrolled project for this workflow." };
+  const person = acting && approverByPassword(store, acting.name, acting.token, enrolled.repos, "personal");
+  if (!person?.ok || asked && person.who.name !== asked) return { ok: false, reason: "unauthenticated", message: "Sign in as an approver to request a workflow." };
+  // It loads the Lead, which `status` and `task list` never need.
+  const { queueWorkflow } = await import("./workflow-submission.js");
+  return store.transact(() => queueWorkflow(store, person.who, repo, message, setup, now, text(flags, "key"), imported));
 }
 
 /**
@@ -13725,7 +13828,7 @@ async function flowsCommand(positional: readonly string[], flags: Map<string, st
   const acting = writes && !flags.has("help") ? await askCredentials(flags, context) : null;
   const dir = dirname(context.databaseFile);
   return runFlowsCommand(positional, flags, {
-    store, write: context.write, json: context.json, clock: context.clock, credentials: acting, projects, configDir: dir, evidenceRoot: context.evidenceRoot,
+    store, write: context.write, json: context.json, clock: context.clock, credentials: acting, viewer: draftViewer(context), projects, configDir: dir, evidenceRoot: context.evidenceRoot,
     ...(remote === null ? {} : { readInput: (path: string) => remoteFile(remote, path) }),
     ...(context.flowFetch === undefined ? {} : { fetchFlow: context.flowFetch }),
     // "Check now": the same io the worker's pass checks triggers with.
@@ -17188,6 +17291,7 @@ async function moveToRoadmapCommand(positional: readonly string[], flags: Map<st
     taskIds: ids,
     itemId,
     reason,
+    words: "own", // refuseMachineTidy: only a person's own sign-in comes this far
     digest,
     requireDigest: ids.length > 1 || digest !== null,
   });
@@ -17750,6 +17854,18 @@ async function newTaskCommand(positional: readonly string[], flags: Map<string, 
   const answerBuild = (built: FastBuild): number => built.ok
     ? succeed(write, json, command, { task: built.taskId }, () => [`Building ${built.taskId}. It starts next.`])
     : fail(write, json, command, built.reason, built.message, EXIT.refused);
+  const setupRepo = text(flags, "repo");
+  const owner = name ?? soloOperatorOf(store);
+  const project = setupRepo && (canonicalProject(setupRepo) ?? resolve(setupRepo));
+  // A drafted workflow is approved with a password, which the terminal UI's local owner hasn't got: their project's
+  // default doesn't stand in the way of filing. One asked for by name is refused by `task add`, with the reason.
+  const plain = [...flags.keys()].every(flag => WORKFLOW_FLAGS.has(flag));
+  const setupFor = (person: string | null) => readSetup(store, flags.get("planning"), flags.get("communication"),
+    plain && local === null && project && person && store.accountCanAccess(person, project) ? { actor: person, repo: project } : undefined);
+  const asksWorkflow = (person: string | null) => !flags.has("from") && needsWorkflow(setupFor(person).setup, positional.join(" "));
+  const { problem } = setupFor(owner);
+  if (problem && !flags.has("from")) return fail(write, json, command, "usage", problem, EXIT.usage);
+  if (asksWorkflow(owner)) return addTask(positional, flags, context, true, owner ?? undefined);
   const pressed = text(flags, "build");
   if (pressed !== undefined) {
     if (local === null) return fail(write, json, command, "person-only", "--build is the terminal UI's own.", EXIT.refused);
@@ -17781,6 +17897,12 @@ async function newTaskCommand(positional: readonly string[], flags: Map<string, 
     if (!proved.ok) return fail(write, json, command, "unauthenticated", "That username and password didn't work. Nothing was filed.", EXIT.refused);
     token = given;
     facts.freshAt = clock().getTime();
+    // Who it is wasn't known until now, so neither was their project's default.
+    if (person !== owner) {
+      const { problem: unavailable } = setupFor(person);
+      if (unavailable) return fail(write, json, command, "usage", unavailable, EXIT.usage);
+      if (asksWorkflow(person)) return addTask(positional, new Map([...flags, ["as", person], ["token", given]]), context, true, person);
+    }
   }
   const prepared = name === undefined || token === undefined ? { eligible: false as const, reason: "password" as const }
     : await prepareFastStart(store, { actor: name, repo: placed, title: words, via: local === null ? "cli" : "terminal-ui", password: facts }, clock());
@@ -17791,7 +17913,7 @@ async function newTaskCommand(positional: readonly string[], flags: Map<string, 
   }
   if (!prepared.eligible) {
     write(`${fastRefusalWords(prepared.reason)} Filing it for a plan.`);
-    return addTask([words], flags, context, true);
+    return addTask([words], flags, context, true, name);
   }
   write("Build approves exactly this:");
   write("");
@@ -17842,6 +17964,24 @@ async function importTaskCommand(url: string, flags: Map<string, string | true>,
   for (const line of read.item.body.split(/\r?\n/)) write(`  > ${line}`);
   write("");
   if (!(await (context.easySeams?.confirm ?? confirm)("Add this task? You approve its plan before anything builds."))) { write("Nothing filed."); return EXIT.refused; }
+  const owner = actor ?? soloOperatorOf(store);
+  // The item's own words never choose a workflow: only the person, or their project's default. One a default asks for and
+  // can't have is filed the ordinary way, saying so.
+  const asked = readSetup(store, flags.get("planning"), flags.get("communication"));
+  if (asked.problem) return fail(write, json, command, "usage", asked.problem, EXIT.usage);
+  const choice = readSetup(store, flags.get("planning"), flags.get("communication"),
+    currentLocalOwner() === null && owner && store.accountCanAccess(owner, placed) ? { actor: owner, repo: placed } : undefined);
+  if (choice.setup && needsWorkflow(choice.setup, "")) {
+    const again = await readGithubItem(store, { url, repo: placed }, context.easySeams?.github ?? {});
+    if (!again.ok) return fail(write, json, command, again.reason, again.message, EXIT.refused);
+    if (again.item.head !== read.item.head || again.item.title !== read.item.title || again.item.body !== read.item.body)
+      return fail(write, json, command, "head-moved", "The item changed. Read it again.", EXIT.refused);
+    const imported = importedWorkflow(again.item);
+    const queued = await requestWorkflow(flags, context, placed, owner, `${imported.name}\n\n${again.item.url}`, choice.setup, clock(), imported);
+    if (queued.ok) return succeed(write, json, command, { queued: true, messageId: queued.message, thread: queued.thread, setup: choice.setup }, () => ["Sent to the Lead for review."]);
+    if (needsWorkflow(asked.setup, "")) return fail(write, json, command, queued.reason, queued.message, EXIT.refused);
+    write(`${queued.message} Filing it as one task instead.`);
+  }
   const filed = await fileGithubItem(store, { url, repo: placed, actor: actor ?? "cli", shownHead: read.item.head }, clock(), context.easySeams?.github ?? {});
   if (!filed.ok) return fail(write, json, command, filed.reason, filed.message, EXIT.refused);
   return succeed(write, json, command, { task: filed.taskId }, () => [`Filed ${filed.taskId}. Its plan is ready for you to approve.`]);
@@ -18860,6 +19000,10 @@ function soloOperatorOf(store: Store): string | null {
   const operators = store.accountFacts().filter(one => store.isInstanceOperator(one.name)).map(one => one.name);
   return operators.length === 1 ? operators[0]! : null;
 }
+
+/** Whose drafted workflows a read here may name: the remote person's, the acting lead's person, else this computer's
+ * remembered login. A local shell with none of them is nobody's. */
+const draftViewer = (context: Context): string | null => activeRemote()?.account ?? currentActor()?.account ?? savedLoginName(context);
 
 /** The name of this machine's remembered login, or null (it names; it never proves anything here). */
 function savedLoginName(context: Context): string | null {
@@ -21804,6 +21948,7 @@ function needsCommand(positional: readonly string[], flags: Map<string, string |
     evidenceRoot: context.evidenceRoot,
     access: { principal: "operator", repos: lens, includeUnplaced: lens === null },
     viewer: viewerName === null || viewerAcct === null ? null : { name: viewerName, approver: viewerAcct.role === "approver" && viewerAcct.revokedAt === null },
+    draftsOf: draftViewer(context),
     project,
     limit,
   });

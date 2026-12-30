@@ -28,6 +28,12 @@
  * tap: its key and the request's hash are claimed and settled in the same transaction as the filing, so a replay with
  * the same words returns the same task and the same key with other words is refused.
  */
+import { TeamLeads } from "../team-leads.js";
+import { phoneCrew } from "../crew/phone.js";
+import { crewRequests, type CrewRequest } from "../crew/wire.js";
+import { resolvedSetup } from "../contracts/workflow-draft.js";
+import { readSetup, workflowRoute } from "../task-setup.js";
+import { stepMatches } from "../workflow-steps-live.js";
 import { withActor } from "../actor.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { closedQuestionWords, hasForbiddenControls, validateNote } from "../decision.js";
@@ -38,7 +44,7 @@ import { fileReadGithubItem, parseGithubRef, readGithubItem, type ImportDeps } f
 import type { VerifiedApprover } from "../principal.js";
 import { projectName } from "../project.js";
 import { fileTaskProposal } from "../proposal.js";
-import { newTaskWorkflows, saveTaskWorkflows, startTaskWorkflow, taskPreset } from "../new-task-workflows.js";
+import { taskSetupSelection, newTaskWorkflows, saveTaskWorkflows, startTaskWorkflow, taskPreset } from "../new-task-workflows.js";
 import { createResultRevision } from "../result-actions.js";
 import { planSourceOf } from "../local-owner-acts.js";
 import { requirementsFromEditor } from "../task-projection.js";
@@ -66,7 +72,7 @@ import type { PairedDevicePrincipal } from "./daemon.js";
 import { canRetryBuildReview, retryBuildReview } from "../build-review.js";
 import { requestFollowUpChecks } from "../result-follow-ups.js";
 import { currentFinding, isTaskChange, taskChangeBinding } from "./task-change.js";
-import { authorizePhoneChange, familyNeedsLive, phoneAct, taskNeedsLive, workflowNeedsLive } from "./phone-policy.js";
+import { authorizePhoneChange, familyNeedsLive, phoneAct, protectedProject, taskNeedsLive, workflowNeedsLive } from "./phone-policy.js";
 import { parseRoadmapPromoteFields } from "./roadmap-promote-input.js";
 import { DURABLE_RECEIPTS_PER_DEVICE } from "./store.js";
 
@@ -75,13 +81,15 @@ export const CompanionWorkError = EngineError;
 export type CompanionWorkError = EngineError;
 
 export interface CompanionWorkHandlers {
-  call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** `queued`: false for an app too old to read that its task went to the Lead (daemon.ts QUEUED_TASK_FEATURE). */
+  call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>, reads?: { queued: boolean }) => Promise<unknown>;
 }
 
 type CompanionWorkRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "managedRepos" | "familyOf" | "runVisible"> & Partial<Pick<ServerRuntime, "admissionList">>;
 
 export interface CompanionWorkDeps {
   runtime: CompanionWorkRuntime;
+  sendWorkflow?: ReturnType<typeof import("./chat.js").createCompanionChat>["sendWorkflow"];
   /** Test seam over the GitHub read (a stand-in gh). */
   github?: ImportDeps;
   nowMs?: () => number;
@@ -222,9 +230,9 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   // ---- task.create -------------------------------------------------------------------------------------------------
 
-  async function create(principal: PairedDevicePrincipal, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async function create(principal: PairedDevicePrincipal, params: Record<string, unknown>, readsQueued = true): Promise<Record<string, unknown>> {
     // 1. Parameters and words, before anything is read or written.
-    onlyKeys(params, ["project", "title", "description", "planFirst", "preset", "link", "idempotencyKey"]);
+    onlyKeys(params, ["project", "title", "description", "planFirst", "preset", "link", "idempotencyKey", "planning", "communication"]);
     const key = keyOf(params);
     const projectId = stringOf(params, "project", true);
     const planFirst = params["planFirst"];
@@ -258,15 +266,26 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       // As the console's import: the link's text is the plan to approve; there is no code-reading choice for it.
       refuse("invalid_params", "A task from a link is planned from its text.");
     }
-    if (preset !== null && (link !== null || planFirst)) refuse("invalid_params", "A workflow has its own steps. Start it from a title, without a link or a plan.");
-    // 2. Who and where.
+    const message = [title, description].filter(Boolean).join("\n\n");
     admit(principal);
-    approverOf(principal);
+    const person = approverOf(principal);
     const repo = projectNamed(principal, projectId);
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.create", repo, title, description, planFirst, preset: preset?.start ?? null, link }));
+    const asked = params["planning"] === undefined && params["communication"] === undefined ? undefined :
+      { planning: params["planning"] ?? "auto", communication: params["communication"] ?? "auto" };
+    const hash = sha256(JSON.stringify({ v: 1, method: "task.create", repo, title, description, planFirst, preset: preset?.start ?? null, link, setup: asked }));
     // 3. The receipt: the same key and request is the same task.
     const replay = receiptOf(principal, key, "task.create", hash);
     if (replay !== null) return replay;
+    let selected;
+    try { selected = taskSetupSelection(store, person, repo, preset); }
+    catch { return refuse("not_filed", "This workflow changed. Choose it again."); }
+    // A link or "plan first" says how to file this one: the project's default doesn't reach it, and only a workflow the
+    // person asked for by name is refused below.
+    const plain = link === null && !planFirst;
+    const { setup, problem } = readSetup(store, params["planning"], params["communication"], plain || preset ? selected : undefined);
+    if (problem) refuse("invalid_params", problem);
+    const { workflow, otherwise } = workflowRoute(store, { planning: params["planning"], communication: params["communication"], setup, preset: preset !== null, text: plain ? message : "" });
+    if ((preset !== null || workflow) && (link !== null || planFirst)) refuse("invalid_params", "A workflow has its own steps. Start it from a title, without a link or a plan.");
     // 4. Limits on new filings only.
     take(writeLimits, principal);
     const actor = principal.accountName;
@@ -286,24 +305,32 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         const filed = fileReadGithubItem(store, read, { repo, actor }, runtime.clock());
         if (!filed.ok) return refuse("not_filed", filed.message);
         store.recordAction({ at: runtime.clock().toISOString(), actor, repo, taskId: filed.taskId, runId: null, action: "task filed from iPhone", outcome: "filed", source: "work", detail: `device ${principal.deviceId}` });
-        return { task: filed.taskId, title: filed.item.title, planning: planningOf(filed.taskId) };
+        return { task: filed.taskId, title: filed.item.title, planning: planningOf(filed.taskId), ...(setup && { setup }) };
       });
     }
 
-    return claimAndFile(principal, key, "task.create", hash, defer => {
+    const file = (workflow: boolean, setup: ReturnType<typeof readSetup>["setup"]) => claimAndFile(principal, key, "task.create", hash, defer => {
       const who = approverOf(principal);
       if (!canSee(principal, repo)) refuse("not_found", "No such project.");
       const now = runtime.clock();
+      if (workflow) {
+        if (preset) taskSetupSelection(store, who, repo, preset);
+        if (!deps.sendWorkflow) return refuse("not_filed", "The Lead is unavailable.");
+        const queued = deps.sendWorkflow(principal, { thread: { kind: "project", project: projectId }, text: message,
+          idempotencyKey: key }, defer, setup);
+        return { title, setup, queued: true, message: queued["message"], project: projectId };
+      }
       if (preset !== null) {
         // Its own steps file the work, so no task is filed beside it.
         const started = startTaskWorkflow(store, who, repo, preset, title, description, now, terms => {
           const use = authorizePhoneChange(store, principal, "task.create", params, repo, now, workflowNeedsLive(store, repo, terms));
           if (use) defer(() => use.committed(runtime.clock()));
-        });
+        }, setup);
         if (!started.ok) return refuse("not_filed", started.message);
         store.recordAction({ at: now.toISOString(), actor, repo, taskId: null, runId: null, action: "workflow started from iPhone", outcome: "started", source: "work",
           detail: `device ${principal.deviceId} · preset ${preset.id} flow #${started.flowId} card #${started.cardId}` });
-        return { title, planning: false, preset: preset.id, flow: started.flowId, card: started.cardId, flowHref: started.href };
+        const kept = store.getFlowCard(started.cardId)?.outputs["__setup"];
+        return { title, ...(setup && { setup: kept ? resolvedSetup.parse(JSON.parse(kept)) : setup }), planning: false, preset: preset.id, flow: started.flowId, card: started.cardId, flowHref: started.href };
       }
       // Without reading code first, the words are the terms to approve (the title, when there is no description), so
       // the filing lands at its approval as the console's Build offer does; with it, the planner writes them.
@@ -321,9 +348,14 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         detail: `device ${principal.deviceId}`,
       });
       return {
-        task: filed.id, title, planning: planningOf(filed.id),
+        task: filed.id, title, ...(setup && { setup }), planning: planningOf(filed.id),
       };
     });
+    if (!otherwise) return file(workflow, setup);
+    if (!readsQueued) return file(false, otherwise.setup);
+    // Refused, the first try left nothing behind; the second makes every check of its own again.
+    try { return file(true, setup); }
+    catch (error) { if (error instanceof EngineError) return file(false, otherwise.setup); throw error; }
   }
 
   // ---- task.revise -------------------------------------------------------------------------------------------------
@@ -418,7 +450,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const ids: number[] = [];
       notes.forEach((one, index) => {
         const sourceKey = commentSourceKey(who.name, sha256(`phone-revise\0${principal.deviceId}\0${key}\0${index}`).slice(0, 32))!;
-        const inserted = store.addDiffComment({ artifactId: terminal!.id, runId: run, path: one.path, line: one.line, note: one.note, author: who.name, sourceKey, image: null }, now);
+        const inserted = store.addDiffComment({ artifactId: terminal!.id, runId: run, path: one.path, line: one.line, note: one.note, author: who.name, words: "own", sourceKey, image: null }, now);
         const id = inserted ?? store.diffCommentBySourceKey(sourceKey)?.id ?? null;
         if (id === null) refuse("idempotency_key_conflict", "This was already sent with different details. Check the task on your Mac.");
         ids.push(id!);
@@ -527,7 +559,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   function prepareTaskControl(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: string, keys: readonly string[],
     parse: () => Record<string, unknown>) {
-    onlyKeys(params, ["task", ...keys, "idempotencyKey", ...(isTaskChange(method) ? ["challenge", "assertion", "useFreshSession"] : [])]);
+    const step = params["step"];
+    onlyKeys(params, ["task", ...keys, ...(method === "task.stop" || method === "task.requeue" ? ["step"] : []), "idempotencyKey", ...(isTaskChange(method) ? ["challenge", "assertion", "useFreshSession"] : [])]);
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
     if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
@@ -540,12 +573,15 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       return ref === null || ref.repo === null || !canSee(principal, ref.repo) ? refuse("not_found", NO_TASK) : ref as TaskRef & { repo: string };
     };
     const ref = inView();
-    const hash = sha256(JSON.stringify({ v: 1, method, task, ...fields }));
+    const hash = sha256(JSON.stringify({ v: 1, method, task, ...fields, step }));
     const replay = receiptOf(principal, key, method, hash);
     if (replay === null) take(method === "task.archive" || method === "task.delete" ? filingLimits : writeLimits, principal);
     const commit = (act: TaskAct) => replay ?? claimAndFile(principal, key, method, hash, defer => {
       sameApprover(principal, who);
       const ref = inView();
+      if (step !== undefined && (method === "task.stop" || method === "task.requeue") &&
+        !stepMatches(store, runtime.clock(), who.name, step, method, { task, run: Number(params["run"]), digest: String(params["digest"]) }))
+        refuse("stale_task", "The step changed. Refresh the workflow.");
       // Family changes authorize once the archive guard has the full set of affected projects.
       // Stopping never waits for a passkey, on protected work too.
       if (method !== "task.stop" && method !== "task.archive" && method !== "task.restore" && method !== "task.delete")
@@ -580,7 +616,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     });
   }
 
-  const controls: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Record<string, unknown>> = {
+  const controls: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>, guard?: () => void) => Record<string, unknown>> = {
     "task.archive": (p, params) => changeFamily(p, params, "task.archive"),
     "task.restore": (p, params) => changeFamily(p, params, "task.restore"),
     "task.delete": (p, params) => changeFamily(p, params, "task.delete"),
@@ -610,7 +646,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       }, ({ who, task, ref, now }) => {
         // A phone's retry is never a person's new act: it doesn't renew a fast start's window (only the person's own
         // tap on their Mac or a linked chat does).
-        const requeued = store.requeueTask(task, who.name, now, undefined, pins, { renewsFastStart: false });
+        const requeued = store.requeueTask(task, who.name, now, undefined, { ...pins, workflowReport: params["step"] !== undefined && ref.deliverable === "report" }, { renewsFastStart: false });
         if (!requeued.ok) refuse(requeued.reason === "stale" ? "stale_task" : "refused", requeued.reason === "stale" ? "This task changed since you read it. Refresh and try again." : `Couldn't retry this task (${requeued.reason}).`);
         const noteFiled = note !== null && store.fileSteerNote(task, verifiedAuthor(who.name), note, now).ok;
         store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId: pins.run, action: "retried from iPhone", outcome: "requeued", source: "work", detail: `device ${principal.deviceId}` });
@@ -750,15 +786,16 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         return { task, declined: true };
       }));
     },
-    "task.steer": (principal, params) => {
+    "task.steer": (principal, params, guard) => {
       let runId: number | null = null, note = "";
-      return taskControl(principal, params, "task.steer", ["run", "note"], () => {
+      return taskControl(principal, params, "task.steer", guard ? ["board", "run", "note"] : ["run", "note"], () => {
         runId = params["run"] === undefined || params["run"] === null ? null : idOf(params, "run", "run must be a run id");
         const checked = validateNote(stringOf(params, "note", true)!);
         note = checked.ok ? checked.note : refuse("invalid_note", checked.problem);
         noSecrets(note);
         return { run: runId, note };
       }, ({ who, task, ref, now, key }) => {
+        guard?.();
         if (runId !== null) {
           const run = store.getRun(runId);
           if (run === null || run.taskRef !== ref.id) refuse("not_found", "That run is not part of this task.");
@@ -780,9 +817,10 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         return { task, run: null, noteId: (filed as { id: number }).id };
       });
     },
-    "task.stop": (principal, params) => {
+    "task.stop": (principal, params, guard) => {
       let runId = 0;
-      return taskControl(principal, params, "task.stop", ["run"], () => ({ run: runId = idOf(params, "run", "run must be a run id") }), ({ who, task, ref, now, defer }) => {
+      return taskControl(principal, params, "task.stop", guard ? ["board", "run"] : ["run"], () => ({ run: runId = idOf(params, "run", "run must be a run id") }), ({ who, task, ref, now, defer }) => {
+        guard?.();
         const asked = requestTaskStop(store, { taskId: task, runId, by: verifiedAuthor(who.name), via: "phone", deferSignal: defer }, now);
         if (!asked.ok) {
           const words: Record<string, string> = {
@@ -947,10 +985,10 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       return newTaskWorkflows(store, approverOf(p), repo, params.before);
     },
     "task.workflows.save": (p, params) => {
-      onlyKeys(params, ["project", "all", "digest", "starts", "idempotencyKey"]);
+      onlyKeys(params, ["project", "all", "digest", "starts", "setups", "idempotencyKey"]);
       admit(p);
       const key = keyOf(params), method = "task.workflows.save";
-      const hash = sha256(JSON.stringify([method, params.project, params.all, params.digest, params.starts]));
+      const hash = sha256(JSON.stringify([method, params.project, params.all, params.digest, params.starts, ...(params.setups === undefined ? [] : [params.setups])]));
       const replay = receiptOf(p, key, method, hash);
       if (replay) return replay;
       take(filingLimits, p);
@@ -960,7 +998,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         if (!store.isInstanceOperator(who.name)) refuse("not_operator", "Only a workspace operator can change New task.");
         const use = authorizePhoneChange(store, p, method, params, params.all === true ? null : repo, now);
         if (use) defer(() => use.committed(runtime.clock()));
-        return saveTaskWorkflows(store, who, repo, params.all, params.digest, params.starts, now);
+        return saveTaskWorkflows(store, who, repo, params.all, params.digest, params.starts, now, params.setups);
       });
     },
     "task.projects": projects, "task.link.read": linkRead, "task.create": create, "task.revise": revise, "decision.answer": answerDecision, ...controls,
@@ -1123,8 +1161,41 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     return { access, writeCtx };
   }
 
-  return { call: async (principal, method, params) => {
+  return { call: async (principal, method, params, reads) => {
     phoneAct(method, params);
+    const actions = { "lead.pins.read":"pins", "lead.pins.set":"pin", "lead.pins.reorder":"reorder-pins", "lead.crew.read":"crew" } as const;
+    if (Object.hasOwn(actions, method)) return gate.guarded(principal, () => {
+      const op = actions[method as keyof typeof actions], who = approverOf(principal);
+      const input = { ...params };
+      if (op === "pin" || op === "reorder-pins") {
+        if ("requestId" in input) return refuse("invalid_params","Use one request key.");
+        input.requestId = keyOf(params);
+        delete input.idempotencyKey;
+      }
+      const team = new TeamLeads(store, () => who.repos.filter(repo => canSee(principal, repo)), {
+        beforeChange: () => { admit(principal); take(writeLimits, principal); },
+        runVisible: run => asAccount(principal, () => runtime.runVisible(run)),
+      });
+      const result = team.execute({ name:who.name, generation:who.generation }, { operation:op, args:input }, runtime.clock());
+      if (!result.ok) return refuse(result.code,result.message);
+      if (op === "pin" || op === "reorder-pins") deps.onMutated?.();
+      return result.result;
+    });
+    if (Object.hasOwn(crewRequests, method)) return gate.guarded(principal, () => phoneCrew(store, method as keyof CrewRequest, params, runtime.clock, {
+      who: () => approverOf(principal), visible: repo => canSee(principal, repo), runVisible: run => runtime.runVisible(run),
+      control: (act, fields, guard) => controls[act]!(principal, fields, guard),
+      authorize: (repo, defer) => {
+        const use = authorizePhoneChange(store, principal, method, params, repo, runtime.clock(), protectedProject(store, repo));
+        if (use) defer(() => use.committed(runtime.clock()));
+      },
+      write: (key, hash, act) => {
+        const replay = receiptOf(principal, key, method, hash);
+        if (replay) return replay;
+        take(writeLimits, principal);
+        return claimAndFile(principal, key, method, hash, act);
+      },
+    }));
+    if (method === "task.create") return create(principal, params, reads?.queued !== false);
     return (methods[method] ?? (() => refuse("route_not_allowed", "Not allowed")))(principal, params);
   } };
 }

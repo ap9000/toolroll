@@ -655,3 +655,24 @@ test("New task uses the project settings proof and starts only the displayed ver
   expect(store.flowCards(flow!.id, false)).toHaveLength(2);
   expect(store.listTasks()).toEqual([]);
 });
+
+test.each([["auto", "auto"], ["auto", "crew"], ["dynamic", "auto"], ["dynamic", "crew"]] as const)(
+  "on the web a project default of %s planning and %s chat never refuses a task or a workflow that didn't ask for it", async (planning, communication) => {
+    const cookie = await login("alex", password);
+    const { csrf } = await page(cookie);
+    const read = async () => JSON.parse((await serverRequest(server, "/engine/workflows/presets?newTask=1&project=" + encodeURIComponent(repo), { host, cookie })).body).newTask as ReturnType<typeof import("./new-task-workflows.js").newTaskWorkflows>;
+    expect((await post({ cookie }, "/settings/models/agent", new URLSearchParams({ csrf, password, scope: repo, digest: (await read()).digest,
+      "new-task": JSON.stringify({ all: false, starts: [], setups: { project: { planning, communication } } }) }))).location).toContain("said=");
+    expect((await read()).projectSetup).toEqual({ planning, communication });
+    const add = (more: Record<string, string>) => post({ cookie }, "/tasks/add", new URLSearchParams({ csrf, title: "Round to cents", repo, plain: "1", ...more }));
+    const once = { "filing-key": "a".repeat(32) };
+    const filed = await add(once);
+    expect(filed).toMatchObject({ status: 303, location: expect.stringMatching(/^\/t\//) });
+    expect(await add(once)).toEqual(filed);
+    expect(store.listTasks()).toHaveLength(1);
+    expect((await add({ preset: "bug-fix" })).location).toMatch(/^\/flows\/\d+\?card=/);
+    // Asked for by name, it is still refused.
+    expect((await add({ planning: "dynamic" })).status).toBeGreaterThanOrEqual(400);
+    expect((await add({ communication: "crew" })).status).toBe(409);
+    expect(store.listTasks()).toHaveLength(1);
+  });

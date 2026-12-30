@@ -1,3 +1,5 @@
+import enum ToolrollShared.HomeSample
+import struct ToolrollShared.DemoProposal
 import struct ToolrollShared.TaskRecovery
 import CryptoKit
 import Foundation
@@ -249,7 +251,20 @@ final class CompanionAppState {
         }
     }
 
+    #if DEBUG
+    /// The demo's stand-in for the Mac's idle limit, in seconds (`--screen unlocked:45`).
+    @ObservationIgnored private var demoIdle: TimeInterval?
+    #endif
+
     func touched() {
+        #if DEBUG
+        if isDemoMode, let demoIdle {
+            // As on the Mac, a touch moves an open window and never opens a closed one.
+            guard approvalsUnlockedUntil(now: Date()) != nil else { return }
+            passkeyStatus = passkeyStatus?.with(freshUntil: ISO8601DateFormatter().string(from: Date().addingTimeInterval(demoIdle)))
+            return
+        }
+        #endif
         guard isActive, supportsChangeSessions, !alwaysAsk, let session = sessions.active, !session.lockOwed,
               passkeyStatus?.freshUntil != nil, UIApplication.shared.applicationState == .active else { return }
         let now = ContinuousClock.now
@@ -553,7 +568,7 @@ final class CompanionAppState {
         }
         if DebugScrollBench.isEnabled {
             startScrollBench()
-        } else if args.contains("--demo") {
+        } else if args.contains("--demo") || HomeSample.current != nil {
             enterDemoMode()
         } else if protectedData.available {
             restoreSavedWorkspace()
@@ -573,12 +588,13 @@ final class CompanionAppState {
             let payload = text
             Task { @MainActor [weak self] in self?.startPairing(payload: payload) }
         }
-        if isDemoMode, debugScreen == "unlocked" {
+        if isDemoMode, let screen = debugScreen, screen.split(separator: ":").first == "unlocked" {
             debugScreen = nil
-            applyOneDebugState("unlocked")
+            applyOneDebugState(screen)
         }
         if let i = args.firstIndex(of: "--debug-state"), i + 1 < args.count {
             applyDebugState(args[i + 1])
+            if isDemoMode, CompanionDemoFlow.read.card.progress != nil { flowDecision = CompanionDemoFlow.read }
         }
         #endif
         let owner = WeakOwner(self)
@@ -1617,6 +1633,9 @@ final class CompanionAppState {
     /// Retry from the status line: reconnect, then reload what's on screen.
     func retry() async {
         cancelRetry()
+        #if DEBUG
+        if isDebugFrozen, HomeSample.current == .saved { connection = .connected }
+        #endif
         if await reconnect(quiet: false) { refreshTick += 1 }
     }
 
@@ -2165,14 +2184,16 @@ final class CompanionAppState {
         catch let error as CompanionRPCError { throw workflowIssue(error) }
     }
 
+    @ObservationIgnored private var demoProposal = DemoProposal()
+
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
-        if usesDemoData { return .example(input) }
+        if usesDemoData { return input.proposal == DemoProposal.id ? demoProposal.preview(input) : .example(input) }
         do { return try await fetch { try await $0.workflowPreview(input) } }
         catch let error as CompanionRPCError where input.edit != nil || input.change != nil || error.code == "refused" { throw workflowIssue(error) }
     }
 
     func workflowConfirm(_ input: WorkflowInput, _ review: WorkflowReview) async throws -> WorkflowResult {
-        if usesDemoData { return .example(input) }
+        if usesDemoData { return input.proposal == DemoProposal.id ? demoProposal.confirm(input) : .example(input) }
         // A change to a saved workflow says whether it can have been saved. A start keeps its own words.
         let changes = input.edit != nil || input.change != nil
         let ticket = sessions.ticket()
@@ -2463,7 +2484,7 @@ final class CompanionAppState {
         } else {
             guard read.row?.id == id, EngineLink(read.row?.href) == .task(id) else { return false }
             store.taskBox(id).setRow(read.row)
-            store.taskBox(id).setSteps(Loadable(value: read.steps, phase: read.steps == nil ? .failed("No such task.") : .loaded))
+            store.taskBox(id).setSteps(Loadable(value: read.steps, phase: read.steps == nil ? .failed("No such task.") : .loaded), asked: read.row?.need?.asked)
         }
         return true
     }
@@ -2505,7 +2526,8 @@ final class CompanionAppState {
         }
     }
 
-    func loadSteps(_ task: String, quiet: Bool = false) async {
+    func loadSteps(_ task: String, quiet: Bool = false, asked: String? = nil) async {
+        let asked = asked ?? store.taskBox(task).row?.need?.asked
         let started = epoch, demo = isDemoMode, holdScope = currentScrollScope
         let seq = nextReadSequence()
         if !quiet { _ = store.taskBox(task).setStepsPhase(.loading) }
@@ -2521,7 +2543,7 @@ final class CompanionAppState {
                 || CompanionUrgentChange.stepsRequiresImmediateApply(current: current.value, next: captured)
             let apply: @MainActor () -> Void = { [weak self] in
                 guard let self, started == self.epoch, demo == self.isDemoMode else { return }
-                let changed = self.store.taskBox(task).setSteps(Loadable(value: captured, phase: .loaded))
+                let changed = self.store.taskBox(task).setSteps(Loadable(value: captured, phase: .loaded), asked: asked)
                 self.noteSuccess(changed: changed)
             }
             if immediate {
@@ -5249,7 +5271,7 @@ final class CompanionAppState {
                 )
                 for row in rows.rows {
                     let box = liveStore.taskBox(row.id)
-                    if let steps = try? CompanionDemoFixtures.steps(task: row.id) { _ = box.setSteps(Loadable(value: steps, phase: .loaded)) }
+                    if let steps = try? CompanionDemoFixtures.steps(task: row.id) { _ = box.setSteps(Loadable(value: steps, phase: .loaded), asked: HomeSample.current == nil ? row.need?.asked : nil) }
                     if let diff = try? CompanionDemoFixtures.diff(task: row.id) { _ = box.setDiff(Loadable(value: diff, phase: .loaded)) }
                 }
             }
@@ -5278,7 +5300,8 @@ final class CompanionAppState {
             passkeyStatus = DemoCompanionSource.demoPasskeyStatus
             connection = .connected
         case "unlocked":
-            let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(15 * 60))
+            demoIdle = parts.count > 1 ? TimeInterval(parts[1]) : nil
+            let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(demoIdle ?? 15 * 60))
             passkeyStatus = (passkeyStatus ?? DemoCompanionSource.demoPasskeyStatus).with(freshUntil: until)
         case "locked":
             lockState = .covered
@@ -5336,6 +5359,10 @@ final class CompanionAppState {
             let on = state == "commands-on"
             let commands = CommandSettings(on: on, projects: on ? [.init(id: "shop", name: "Storefront and checkout", on: false)] : [])
             passkeyStatus = PasskeyStatus(registered: true, count: 1, enrollmentOpen: false, rpId: "toolroll.dev", commands: commands)
+        case "policy":
+            let minutes = parts.count > 1 ? Int(parts[1]) ?? 60 : 60
+            passkeyStatus = PasskeyStatus(registered: true, count: 1, enrollmentOpen: false, rpId: "toolroll.dev", windowMinutes: minutes,
+                                          policy: PhoneApprovalPolicy(minutes: minutes, source: "phone", words: ""))
         case "live-question", "closed-question":
             let closed = state == "closed-question"
             let task = closed ? "t-frame-limits" : "t-live-watch"

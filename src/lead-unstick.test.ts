@@ -95,6 +95,14 @@ test("stuck work gets one more try with the lead's note, on the same approval, a
   expect(store.getTask("stuck")!.state).toBe("failed");
 });
 
+test("a stalled workflow step waits for a person even when the Lead could retry ordinary work", () => {
+  file("workflow");
+  stall("workflow");
+  store.handle.prepare("UPDATE task_ref SET filed_via='flow:1:1' WHERE id=?").run(store.lookupRef("workflow")!.id);
+  expect(tryStuckWorkAgain(store, who, "workflow", null, at(31)).ok).toBe(false);
+  expect(store.getTask("workflow")?.state).toBe("failed");
+});
+
 test("stuck planning gets one more try and approves nothing", () => {
   file("plan-it", true);
   stall("plan-it", true);

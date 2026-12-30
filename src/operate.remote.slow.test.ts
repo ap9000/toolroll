@@ -479,6 +479,12 @@ describe("runOperateAs", () => {
     await notFoundLikeMissing(id => ["flows", ...action.split(" "), id], String(hidden));
   });
 
+  it.each(["show", "export", "edit", "card add"])("hides a workflow drafted for someone else in flows %s", async action => {
+    const drafted = flowFor(A);
+    store.handle.prepare("UPDATE flow SET owner = 'alex', definition_json = json_set(definition_json, '$.dynamic', json('{}')) WHERE id = ?").run(drafted);
+    await notFoundLikeMissing(id => ["flows", ...action.split(" "), id], String(drafted));
+  });
+
   it.each(["pause", "resume", "remove"])("checks trigger ownership before flows trigger %s", async action => {
     const flowA = flowFor(A), flowB = flowFor(B), anotherA = flowFor(A, "Another inbox");
     const hidden = triggerFor(flowB), mismatch = triggerFor(anotherA), own = triggerFor(flowA);

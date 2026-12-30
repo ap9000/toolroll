@@ -1,6 +1,12 @@
 import struct ToolrollShared.AlertTarget
 import struct ToolrollShared.TaskRecovery
+import enum ToolrollShared.SendSetup
+import struct ToolrollShared.JobSetup
 import Foundation
+import notify
+import os
+import struct ToolrollShared.CrewCall
+import struct ToolrollShared.CrewResult
 import struct ToolrollShared.WorkflowList
 import struct ToolrollShared.WorkflowEdit
 import struct ToolrollShared.WorkflowInput
@@ -206,6 +212,7 @@ public protocol CompanionDataSource: Sendable {
     func teamLeads() async throws -> TeamLeadsRead
     /// `team.lead.create.v1`: a new lead with a name and projects (their phone ids).
     func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated
+    func crewChat(_ request: CrewCall) async throws -> CrewResult
     func chatRead(thread: ChatThread) async throws -> PhoneChat
     func earlierChat(thread: ChatThread, before: Int) async throws -> PhoneChat
     /// `chat.send`: `idempotencyKey` is made on the tap and reused for every retry of that tap.
@@ -216,6 +223,7 @@ public protocol CompanionDataSource: Sendable {
     // MARK: Lead chat attachments (chat.attach.v1)
     /// `chat.send` with uploaded attachments (their Mac ids, in order).
     func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult
+    func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String, setup: SendSetup?) async throws -> ChatSendResult
     func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState
     func chatUploadPart(uploadId: String, offset: Int, data: Data) async throws -> ChatUploadPartResult
     func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult
@@ -460,10 +468,16 @@ public extension CompanionDataSource {
     func chatNew(thread: ChatThread) async throws -> ChatNewResult {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to start a new conversation here.")
     }
+    func crewChat(_ request: CrewCall) async throws -> CrewResult { throw URLError(.unsupportedURL) }
     func teamLeads() async throws -> TeamLeadsRead { TeamLeadsRead() }
     func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Add a lead on your Mac.")
     }
+    func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String, setup: SendSetup?) async throws -> ChatSendResult {
+        guard setup == nil else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "This conversation can’t use a setup. Try a Lead chat.") }
+        return try await chatSend(thread: thread, text: text, attachments: attachments, idempotencyKey: idempotencyKey)
+    }
+
     func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
         guard attachments.isEmpty else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Attachments need a newer Toolroll on your Mac.") }
         return try await chatSend(thread: thread, text: text, idempotencyKey: idempotencyKey)
@@ -1190,13 +1204,16 @@ public struct LiveCompanionSource: CompanionDataSource {
         /// Present only with attachments (an older Mac refuses the field).
         let attachments: [String]?
 
-        private enum CodingKeys: String, CodingKey { case thread, text, idempotencyKey, attachments }
+        private enum CodingKeys: String, CodingKey { case thread, text, idempotencyKey, attachments, planning, communication }
+        var setup: JobSetup?
 
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(thread, forKey: .thread)
             try c.encode(text, forKey: .text)
             try c.encode(idempotencyKey, forKey: .idempotencyKey)
+            try c.encodeIfPresent(setup?.planning, forKey: .planning)
+            try c.encodeIfPresent(setup?.communication, forKey: .communication)
             if let attachments, !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
         }
     }
@@ -1210,6 +1227,11 @@ public struct LiveCompanionSource: CompanionDataSource {
     private struct UploadPartParams: Encodable, Sendable { let uploadId: String; let offset: Int; let data: String }
     private struct AttachmentReadParams: Encodable, Sendable { let id: String; let offset: Int; let length: Int; let variant: ChatAttachmentVariant }
     private struct Cancelled: Decodable, Sendable { let cancelled: Bool? }
+
+    public func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String, setup: SendSetup?) async throws -> ChatSendResult {
+        let params = ChatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey, attachments: attachments, setup: setup?.setup)
+        return try await client.call("chat.send", params: params)
+    }
 
     public func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
         try await client.call("chat.send", params: Self.chatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey, attachments: attachments))
@@ -1256,6 +1278,16 @@ public struct LiveCompanionSource: CompanionDataSource {
             throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Couldn't load earlier messages.")
         }
         return page
+    }
+
+    public func crewChat(_ request: CrewCall) async throws -> CrewResult {
+        do {
+            return try await client.call(request.method, params: request.params)
+        } catch let error as CompanionRPCError where request.params.idempotencyKey != nil {
+            var result = CrewResult()
+            result.said = error.message
+            return result
+        }
     }
 
     public func chatRead(thread: ChatThread) async throws -> PhoneChat {
@@ -1545,7 +1577,8 @@ public struct DemoCompanionSource: CompanionDataSource {
         case .archived: rows = all.rows
         case .completed: rows = all.rows.filter { $0.rank == 3 }
         }
-        let asks = [CompanionDemoFlow.need] + (await DemoDirectChatBook.shared.turbo.needs)
+        let asks = all.needs.contains { $0.key == .decide }
+            ? [CompanionDemoFlow.need] + (await DemoDirectChatBook.shared.turbo.needs) : []
         let needs = all.needs.map { group in
             group.key == .decide ? NeedGroup(key: group.key, label: group.label, count: group.count + asks.count, rows: asks + group.rows) : group
         }
@@ -1556,6 +1589,9 @@ public struct DemoCompanionSource: CompanionDataSource {
     }
 
     public func taskSteps(task: String) async throws -> StepCards {
+        #if DEBUG
+        if HomeSample.current == .workflowTwo, task == CompanionDemoFixtures.doneTask { try await DemoCue.first() }
+        #endif
         try await Task.sleep(for: latency)
         #if DEBUG
         if let saved = SavedReads.read("steps", as: StepCards.self), saved.task.id == task { return saved }
@@ -1941,3 +1977,21 @@ public extension CompanionDataSource {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Earlier messages are unavailable.")
     }
 }
+
+#if DEBUG
+/// A UI test says when the demo may go on, once it has read what is on screen.
+enum DemoCue {
+    private static let given = OSAllocatedUnfairLock(initialState: 0)
+    private static let listening: Bool = {
+        var token: Int32 = 0
+        return notify_register_dispatch("dev.toolroll.demo.step", &token, .main) { _ in given.withLock { $0 += 1 } } == NOTIFY_STATUS_OK
+    }()
+
+    static var count: Int { listening ? given.withLock { $0 } : .max }
+
+    /// `--debug-state workflow-two`: the second step's Mac answers on the first cue.
+    static func first() async throws {
+        while count < 1 { try await Task.sleep(for: .milliseconds(20)) }
+    }
+}
+#endif

@@ -227,6 +227,8 @@ export async function main(
   if (argv[0] === "internal" && argv[1] === "chat-turn") return (await import("./agent-thread/chat-turn.js")).runChatTurnCommand(argv.slice(2));
   // A detached per-run agent host (run-host.ts): owns the agent's stdio, egress proxy and timeouts so updates never kill live runs.
   if (argv[0] === "internal" && argv[1] === "run-host") return (await import("./run-host.js")).runHostCommand(argv.slice(2));
+  if (argv[0]?.startsWith("board.")) argv = ["board", argv[0].slice(6), ...argv.slice(1)];
+  if (argv[0] === "board") return (await import("./crew/cli.js")).crewCommand(argv.slice(1), write);
   const quick = quickAnswer(argv);
   if (quick !== null) {
     write(quick);

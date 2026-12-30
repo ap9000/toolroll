@@ -109,6 +109,12 @@ struct AgentsModelsView: View {
                     if chat?.thread.taskId == nil { roleRows(settings) }
                     if leadOnly {
                         Section {
+                            if appState.offersTaskWorkflows {
+                                let scope = appState.chatScope
+                                PhoneTaskSettings(lead: true, app: appState) {
+                                    try await appState.chatFetch(scope: scope) { try await $0.workProjects() }.projects
+                                }.id(scope).id("leadSetup")
+                            }
                             NavigationLink("Agents & Models…") {
                                 AgentsModelsView(appState: appState, project: project).id(appState.chatScope)
                             }
@@ -340,8 +346,9 @@ private extension AgentSettings.Choice {
     }
 }
 
-private struct AgentMark: View {
+struct AgentMark: View {
     let id: String?
+    var size: CGFloat = 24
 
     var body: some View {
         Group {
@@ -351,7 +358,7 @@ private struct AgentMark: View {
                 Image(systemName: Vocabulary.Symbols.agents)
             }
         }
-        .frame(width: 24, height: 24)
+        .frame(width: size, height: size)
         .foregroundStyle(.primary)
         .accessibilityHidden(true)
     }
@@ -548,24 +555,29 @@ private struct ModelList: View {
 
 struct PhoneLeadModel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working
+        lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working &&
+            lhs.onDemand == rhs.onDemand
     }
 
     let app: CompanionAppState
     let project: String
     let pairing: String?
     let working: Bool
+    /// Reads nothing until it's opened. Otherwise it reads once its first frame is up.
+    var onDemand = false
     @State private var read: AgentSettings?
     @State private var saving = false
     @State private var problem: String?
     @State private var visible = false
+    @State private var open = false
 
     var body: some View {
         let role = read?.roles.first { $0.role == "lead" }
         let groups = read?.groups(for: "lead", search: "") ?? []
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
             LeadModelMenu(groups.map { .init($0.provider, $0.label, $0.options) },
-                          digest: read?.digest, current: role?.selection, unavailable: role?.effortUnavailable == true, working: working) { selection in
+                          digest: read?.digest, current: role?.selection, unavailable: role?.effortUnavailable == true, working: working,
+                          presented: onDemand ? $open : nil, failure: problem) { selection in
                 guard let read, let role, !saving, pairing == app.chatScope else { return }
                 let auto = selection.effort == "auto" && role.effort == nil && role.effortUnavailable != true
                 let change = ModelChange(settings: read, role: "lead", provider: selection.provider,
@@ -591,7 +603,7 @@ struct PhoneLeadModel: View, Equatable {
                 }
             }
             .equatable()
-            .disabled(saving || !app.canRunActions || (read?.canChange != true && !app.isDemoMode))
+            .disabled(saving || !app.canRunActions || (!app.isDemoMode && (onDemand ? read?.canChange == false : read?.canChange != true)))
             if let problem {
                 Button { Task { await load() } } label: {
                     Label(problem + " Reload", systemImage: "arrow.clockwise")
@@ -600,10 +612,12 @@ struct PhoneLeadModel: View, Equatable {
             }
         }
         .afterLeadFrame($visible)
-        .task(id: [String(visible), String(app.leadSettingsRevision), String(app.canRunActions)]) {
-            if visible && app.canRunActions && !saving { await load(refresh: false) }
+        .task(id: [String(wanted), String(app.leadSettingsRevision), String(app.canRunActions)]) {
+            if wanted && app.canRunActions && !saving { await load(refresh: false) }
         }
     }
+
+    private var wanted: Bool { onDemand ? open || read != nil || app.isDemoMode : visible }
 
     private func load(refresh: Bool = true) async {
         guard pairing == app.chatScope else { return }

@@ -5,6 +5,7 @@ import { withRunActivity } from "./task-activity.js";
 import { endedInterrupted } from "./run-ending.js";
 import { cleanupTemporaryCheckout, HANDOFF_HOLD } from "./checkout-hold.js";
 import { TEXT_LIMITS } from "./text-limits.js";
+import { workflowLaunch } from "./workflow-budget.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems } from "./harness-problems.js";
 import type { HarnessProblemKind } from "./contracts/harness-problem.js";
@@ -2697,6 +2698,11 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
     spec = { provider: independent.provider, model: independent.model };
     effort = defaultEffortFor("review", independent.tier);
   }
+  // A drafted workflow's budget, before the review spends one of its attempts: it waits here and is asked again.
+  const reviewed = store.lookupRef(request.taskId);
+  const limit = reviewed?.workflowTask ? store.transact(() => workflowLaunch(store, reviewed.id, "reviewer", spec.provider, spec.model, clock())) : null;
+  if (limit?.held) return { kind: "done", report: null };
+  if (limit != null && limit.reason !== null) return notReviewed(`the review could not start (${limit.reason})`);
   const admitted = store.transact(() => {
     const outcome = store.admitReview(request.id, {
       runner: options.runner, token: options.token, provider: spec.provider, model: spec.model,

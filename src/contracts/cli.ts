@@ -13,6 +13,7 @@ import { CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
 import { ENVELOPE_VERSION, envelopeJson, type EnvelopePayload } from "../envelope.js";
 import { parseContract } from "./contract.js";
+import { resolvedSetup } from "./workflow-draft.js";
 import { taskNowSchema, int, list, LISTED_TASK_STATES, nullable, rows, str } from "./task-fields.js";
 import { healthSnapshotSchema } from './health.js';
 
@@ -221,6 +222,8 @@ export const COMMAND_OUTPUTS = {
     answers("task add", { task: taskSchema, repo: nullable(str) }),
     // Filed in an external backend: its id there, and the local mirror when one was made.
     answers("task add", { id: str, backend: str, mirror: str.optional() }),
+    // Sent to the Lead as a workflow: its message there. No task yet.
+    answers("task add", { queued: z.literal(true), messageId: int, thread: nullable(int), setup: resolvedSetup }),
   ]),
   "canvas list": answers("canvas list", CANVAS_OUTPUTS.canvas_list_screens.shape),
   "canvas pins": answers("canvas pins", CANVAS_OUTPUTS.canvas_read_pins.shape),

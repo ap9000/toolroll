@@ -14,6 +14,7 @@
  * after parsing (flows.ts, flow-triggers.ts, flow-share.ts), each with a path-named error.
  */
 
+import { workflowDraft, type WorkflowDraft } from "./workflow-draft.js";
 import { z } from "zod";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { limited, toModelSchema, versioned, type ContractOptions } from "./contract.js";
@@ -172,6 +173,7 @@ const flowOptionSchema = z.strictObject({
 
 export const FLOW_DEFINITION_VERSION = 1;
 const definitionOf = (instructions: z.ZodString) => versioned(FLOW_DEFINITION_VERSION, {
+  dynamic: workflowDraft.optional(),
   start: stageRef,
   stages: z.array(z.discriminatedUnion("kind", zoneSchemas(instructions))).min(1).max(FLOW_ZONES_MAX),
   options: z.array(flowOptionSchema).max(FLOW_OPTIONS_MAX).optional(),
@@ -188,7 +190,7 @@ type RequiredKeys<T> = { [K in keyof T]-?: Record<never, never> extends Pick<T, 
 type Everywhere<U, K extends PropertyKey> = U extends unknown ? (K extends RequiredKeys<U> ? true : false) : never;
 /** A union's members as one object type: a key every member requires stays required, any other is optional. What code
  * that reads any zone (`stage.limit?.to`) works with; the schema itself stays a union. */
-export type Widened<U> = { [K in AnyKey<U> as [Everywhere<U, K>] extends [true] ? K : never]: ValueAt<U, K> }
+type Widened<U> = { [K in AnyKey<U> as [Everywhere<U, K>] extends [true] ? K : never]: ValueAt<U, K> }
   & { [K in AnyKey<U> as [Everywhere<U, K>] extends [true] ? never : K]?: Exclude<ValueAt<U, K>, undefined> };
 type Flat<T> = { [K in keyof T]: T[K] };
 
@@ -200,7 +202,7 @@ export type FlowLimit = z.infer<typeof limitMove>;
 /** One zone of any kind (the union, widened: see Widened). */
 export type FlowStage = Flat<Widened<z.infer<typeof flowStageSchema>>>;
 export type FlowOption = z.infer<typeof flowOptionSchema>;
-export type FlowDefinition = { version: typeof FLOW_DEFINITION_VERSION; start: string; stages: FlowStage[]; options?: FlowOption[] };
+export type FlowDefinition = { version: typeof FLOW_DEFINITION_VERSION; start: string; stages: FlowStage[]; dynamic?: WorkflowDraft; options?: FlowOption[] };
 
 // ------------------------------------------------------------------ steps (and the flow file's zones)
 

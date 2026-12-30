@@ -43,12 +43,12 @@ import { spawnSync } from "node:child_process";
 import { processIdentity } from "./process-identity.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, linkSync, readSync, unlinkSync, lstatSync, openSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { Runner } from "./backend.js";
 import { liveInstallOwner, ownerMode, ownerModeSetting } from "./owner-mode.js";
 import { run as execRun } from "./exec.js";
-import { hardenedGit } from "./teardown-git.js";
+import { hardenedGit, refusal } from "./teardown-git.js";
 import type { Store } from "./store.js";
 import { assignmentOf, resultSessionAllowed } from "./assignment.js";
 import { projectCheckSet, quickVerifyKey } from "./check-levels.js";
@@ -57,6 +57,7 @@ import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "
 import { asLocalOwner, localActNow, localBindingStands, localModeOn, LOCAL_OWNER_LAPSED } from "./local-owner.js";
 import { publishingOf } from "./pull-request-flow.js";
 import { readGit, wholeChangeBaseOf } from "./task-base.js";
+import { lockCheckout } from "./git-views.js";
 import { catchUpConflictOf } from "./revision-catch-up.js";
 import { usesPasskeyLease, verifyBoundPhoneAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
 import { passkeyProofDetail } from "./companion/webauthn.js";
@@ -287,7 +288,7 @@ async function inProgressOpsOf(git: Git, repo: string): Promise<{ ok: true; ops:
   return { ok: true, ops };
 }
 
-async function dirtyFilesOf(git: Git, repo: string): Promise<{ ok: true; files: string[] } | { ok: false }> {
+async function dirtyFilesOf(git: Git, repo: string): Promise<{ ok: true; files: string[]; ops: string[] } | { ok: false }> {
   const status = await git(["status", "--porcelain=v1", "-z", "--untracked-files=normal"]);
   if (status.code !== 0) return { ok: false };
   const parts = status.stdout.split("\0");
@@ -304,7 +305,7 @@ async function dirtyFilesOf(git: Git, repo: string): Promise<{ ok: true; files: 
   const ops = await inProgressOpsOf(git, repo);
   if (!ops.ok) return { ok: false };
   for (const label of ops.ops) if (!files.includes(label)) files.push(label);
-  return { ok: true, files };
+  return { ok: true, files, ops: ops.ops };
 }
 
 type InPlaceGitState = {
@@ -325,8 +326,8 @@ type InPlaceGitState = {
 const gitBusy = { ok: false, reason: "busy", message: "Git is busy in this project folder. Try again in a moment." } as const;
 const activeLocks = new Set<string>();
 
-// Windows has no flock, and a small container may have no Perl. Landing there rests on git's own locks and the
-// in-process lock, as it did before flock.
+// Windows has no flock, and a small container may have no Perl. There, SQLite's lock keeps other processes out (locked),
+// and HEAD.lock rests on git's own rules.
 const PERL = "/usr/bin/perl";
 const hasFlock = () => process.platform !== "win32" && existsSync(PERL);
 
@@ -437,7 +438,7 @@ async function inspectInPlaceState(git: Git, project: { repo: string; common: st
   const indexMatchesCommit = (await git(["diff-index", "--cached", "--quiet", commit])).code === 0;
   const worktreeMatchesCommit = (await git(["diff-index", "--quiet", commit])).code === 0;
   const dirty = await dirtyFilesOf(git, project.repo);
-  const ops = await inProgressOpsOf(git, project.repo);
+  const ops = dirty.ok ? dirty : await inProgressOpsOf(git, project.repo);
   return {
     refSymbolic,
     refReadable,
@@ -563,14 +564,12 @@ async function uncheckedFiles(git: Git, repo: string, from: string, to: string) 
 /** Files Git doesn't track where the update would write: Git replaces an ignored one without asking, so they are named
  * and nothing is written. A tracked file the update itself moves or removes is not in the way. */
 export async function untrackedInTheWay(git: Git, repo: string, from: string, to: string) {
-  const names = async (filter: string) => {
-    const read = await git(["diff", "--name-only", "--no-renames", `--diff-filter=${filter}`, "-z", from, to]);
-    // A name that isn't plain text can't be looked up exactly, so nothing is written.
-    return read.code === 0 && !read.stdout.includes("\uFFFD") ? read.stdout.split("\0").filter(name => name !== "") : null;
-  };
-  const added = await names("A"), removed = await names("D");
   const failed = () => refuse("git", "Couldn’t check the files in your project folder.");
-  if (added === null || removed === null) return failed();
+  const read = await git(["diff", "--name-status", "--no-renames", "--diff-filter=AD", "-z", from, to]);
+  // A name that isn't plain text can't be looked up exactly, so nothing is written.
+  if (read.code !== 0 || read.stdout.includes("\uFFFD")) return failed();
+  const added: string[] = [], removed: string[] = [], listed = read.stdout.split("\0");
+  for (let at = 0; at + 1 < listed.length; at += 2) (listed[at] === "A" ? added : removed).push(listed[at + 1]!);
   const at = (path: string) => {
     try { return lstatSync(join(repo, path)); }
     catch (error) { const code = (error as NodeJS.ErrnoException).code; if (code === "ENOENT" || code === "ENOTDIR") return null; throw error; }
@@ -799,6 +798,11 @@ async function destinationOf(store: Store, project: { repo: string; common: stri
   // Nothing recorded: propose the branch the project's folder stands on. It is only a proposal: the person sees it, and
   // their yes records exactly it.
   const head = await git(["symbolic-ref", "-q", "HEAD"]);
+  // Git says "not on a branch" with a 1 and no words. Anything else is a read that failed, and says nothing of a branch.
+  if (head.code !== 0 && (head.code !== 1 || head.timedOut || head.notFound)) {
+    const why = refusal(head);
+    return refuse("git", `Toolroll couldn't read which branch your project folder is on${why === null ? "" : `: ${why}`}.`);
+  }
   const ref = head.stdout.trim();
   if (head.code !== 0 || !ref.startsWith("refs/heads/") || !landableBranch(ref.slice("refs/heads/".length))) {
     return refuse("destination", "Your project folder isn't on a branch Toolroll can land on. Name one: --into <branch>.");
@@ -1272,19 +1276,25 @@ function standing(store: Store, authority: LandAuthority, repo: string): { ok: t
 
 // Serialize the whole intent, including the windows before and after HEAD.lock when Git needs to take it itself.
 const projectLocks = new Set<string>();
-async function locked<T>(repo: string, body: () => Promise<T>): Promise<T | typeof gitBusy> {
+export async function locked<T>(repo: string, body: () => Promise<T>): Promise<T | typeof gitBusy> {
   const common = commonDirOf(repo);
   if (!common || projectLocks.has(common)) return gitBusy;
-  let fd: number | null = null;
-  if (hasFlock()) {
-    try { fd = openSync(common, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
-    catch { return gitBusy; }
-  }
   projectLocks.add(common);
+  let release: (() => void) | null = null;
   try {
-    if (fd !== null && !tryLock(fd)) return gitBusy;
-    return await body();
-  } finally { projectLocks.delete(common); if (fd !== null) closeSync(fd); }
+    try { release = await lockProject(common); } catch { /* it can't be taken here: nothing is touched without it */ }
+    return release === null ? gitBusy : await body();
+  } finally { projectLocks.delete(common); release?.(); }
+}
+
+/** The system's own lock on a project, across processes and let go when its holder dies: flock on its git folder or,
+ * without flock, SQLite's on a small file of Toolroll's own. Never waits: throws or answers null when it isn't free. */
+async function lockProject(common: string): Promise<(() => void) | null> {
+  if (!hasFlock()) return lockCheckout(realpathSync(homedir()), `landing:${common}`, 0);
+  const fd = openSync(common, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  if (tryLock(fd)) return () => closeSync(fd);
+  closeSync(fd);
+  return null;
 }
 
 /**

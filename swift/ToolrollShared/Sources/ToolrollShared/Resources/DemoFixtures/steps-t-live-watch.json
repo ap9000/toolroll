@@ -1,7 +1,8 @@
 {
   "version": 1,
   "task": {"id": "t-live-watch", "root": "t-live-watch", "title": "Show live output for a running build", "state": "running", "project": "/Users/someone/toolroll"},
-  "chain": "plan-first", "headline": "Building", "liveRun": 41, "latestRun": 41, "models": null,
+  "chain": "plan-first", "headline": "Building",
+  "setup": {"planning": "dynamic", "communication": "crew", "by": "Alex", "you": true}, "liveRun": 41, "latestRun": 41, "models": null,
   "steer": {"canSteer": true, "pause": true, "stopRun": 41, "stopLabel": "Stop"},
   "cards": [
     {"key": "plan", "label": "Plan", "state": "done", "mark": "done", "sentence": "Plan written by Claude",

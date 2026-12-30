@@ -1,3 +1,5 @@
+import { connectJobChat } from "../task-setup.js";
+import { Crew } from "../crew/board.js";
 /**
  * Lead chat from a paired iPhone (ADR 0006, Slice 1): the send's validation order and limits (F6), its durable receipt
  * (F5), threads and viewers (F8), whole-record byte bounds (F7), and the queued turn's authority and provenance (F2, F3).
@@ -133,6 +135,18 @@ describe("chat.send: the order of checks (F6)", () => {
     store.handle.prepare("UPDATE lead_queue SET status = 'running' WHERE message = ?").run(a);
     expect(chat.chatQueuedRemove(phone, { thread: LEAD, message: a })).toBe(false);
   });
+  test("a message keeps the setup its sender chose, and shows nothing for one left to the Lead", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a"), other = pairPhone("dev-b");
+    const with_ = (n: number, setup: object) => (chat.chatSend(phone, { thread: LEAD, text: `m${n}`, idempotencyKey: KEY(n), ...setup }) as { message: number }).message;
+    const chosen = with_(1, { planning: "dynamic", communication: "isolated" });
+    const auto = with_(2, { planning: "auto", communication: "auto" });
+    const plain = with_(3, {});
+    // Another of the person's phones reads the same.
+    const read = chat.chatRead(other, { thread: LEAD }) as { messages: { id: number; setup?: unknown }[] };
+    expect(new Map(read.messages.map(one => [one.id, one.setup]))).toEqual(new Map([
+      [chosen, { planning: "dynamic", communication: "isolated" }], [auto, undefined], [plain, undefined]]));
+  });
   test("each refusal writes no row and starts no session", () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");
@@ -248,6 +262,7 @@ describe("chat.send: the durable receipt (F5)", () => {
     const phone = pairPhone("dev-a");
     send(chat, phone, "hello", KEY(1));
     const before = counts();
+    expect(codeOf(()=>chat.chatSend(phone,{thread:LEAD,text:"hello",idempotencyKey:KEY(1),communication:"isolated"}))).toBe("idempotency_key_conflict");
     expect(codeOf(() => send(chat, phone, "hello again", KEY(1)))).toBe("idempotency_key_conflict");
     expect(codeOf(() => send(chat, phone, "hello", KEY(1), { kind: "task", task: "t-1" }))).toBe("idempotency_key_conflict");
     expect(counts()).toEqual(before);
@@ -255,6 +270,21 @@ describe("chat.send: the durable receipt (F5)", () => {
 });
 
 describe("threads and who reads them (F8)", () => {
+  test("fixed settings survive queuing without changing the person's words", () => {
+    const { chat } = harness(), phone=pairPhone("setup");
+    connectJobChat(store, () => {});
+    const settings={planning:"preset",communication:"crew"};
+    const sent=chat.chatSend(phone,{thread:LEAD,text:"Review both changes",idempotencyKey:KEY(1),...settings}) as {message:number};
+    expect(chat.chatRead(phone,{thread:LEAD})).toMatchObject({messages:[{id:sent.message,text:"Review both changes",setup:settings}]});
+    const crew=new Crew(store), thread=store.liveLeadThreadFor("alex")!.id;
+    const board=crew.register({thread,repo:REPO,owner:"alex",card:1,title:"Launch review",tasks:["t-1","t-2"]},clock());
+    store.handle.prepare("UPDATE crew_board SET enabled=1 WHERE id=?").run(board);
+    const outcome=crew.post(board,{kind:"person",name:"alex"},{kind:"question",body:"What changed?",files:[],replyTo:null,toLane:null},"one",clock());
+    if (!outcome.ok) throw Error(outcome.message);
+    expect(chat.chatRead(phone,{thread:LEAD})).toMatchObject({leadId:"lead:"+thread,crew:{groups:[{job:"Launch review",posts:[{body:"What changed?"}]}]}});
+    expect(chat.chatRead(phone,{thread:LEAD,crewCursor:outcome.post.id})).toMatchObject({crew:{groups:[]}});
+    expect(codeOf(()=>chat.chatSend(phone,{thread:LEAD,text:"No",idempotencyKey:KEY(2),communication:"other"}))).toBe("invalid_params");
+  });
   test("a task's thread is its family's own: the one the console's task chat speaks in", () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");

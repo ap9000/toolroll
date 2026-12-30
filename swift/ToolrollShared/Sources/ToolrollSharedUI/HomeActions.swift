@@ -20,7 +20,7 @@ public struct HomeReply: View {
             }
             QuestionAnswers(question.options.map {
                 .init($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
-            }, note: $note) { id in
+            }, note: $note, direct: true, compact: true) { id in
                 guard let option = question.options.first(where: { $0.id == id }) else { return }
                 if option.reversible { send(option, note) } else { pending = option }
             }

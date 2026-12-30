@@ -57,7 +57,7 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
       if (!source || !who.repos.includes(source.repo) || !store.accountCanAccess(who.name, source.repo)) throw Error("A start needs another project.");
       project = " in " + flowReviewLabel(projectName(source.repo));
     }
-    const source = flowReviewLabel(id === pressed && config.kind === "button" ? config.label : describeTrigger(config, store)) + project;
+    const source = flowReviewLabel(id === pressed && config.kind === "button" ? config.label : describeTrigger(config, store, who.name)) + project;
     const details = !flow || id === pressed ? notes : watches;
     if (!flow && config.kind !== "button") start = source;
     else if (!flow || id === pressed) details.push("Using · " + source);
@@ -125,6 +125,12 @@ export function changeReadableOnPhone(store: Store, who: VerifiedApprover, actio
 /** Team reviews use the same complete terms through the shared chat confirmation door. */
 export function workflowDraftTerms(store: Store, who: VerifiedApprover, action: SharedAction, phone: boolean, rows?: WorkflowReviewRow[]) {
   const create = action.operation === "flow_create";
+  if (create && action.state["compiled"]) {
+    const title = flowReviewLabel(String(action.request["name"])), lines = action.terms;
+    if (unsafeOnPhone([title, ...lines])) throw Error(changed);
+    rows?.push(...lines.map(text => ({ kind: "step" as const, label: "", text })));
+    return { title, button: String(action.state["chatButton"] ?? "Approve"), lines, exact: action.request };
+  }
   const flow = create ? undefined : store.getFlow(Number(action.request["flow"]))!;
   const definition = flow ? flowDefinitionOf(flow) : action.request["definition"] as FlowDefinition;
   if (!definition) throw Error(changed);

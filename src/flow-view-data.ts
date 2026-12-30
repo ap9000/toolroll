@@ -1,5 +1,7 @@
+import { workflowProgress } from "./workflow-progress.js";
 import { HIDDEN_QUESTION, flaggedQuestion } from "./helper-question.js";
 import { flowAccess } from "./flow-access.js";
+import { seesFlow } from "./flow-visible.js";
 /**
  * Pure non-HTML flow list, automation, and wait projections shared by the engine API,
  * Home asks, and the console flows renderer.
@@ -42,17 +44,17 @@ import { workflowProject } from "./workflow-edit.js";
 import type { FlowCardRow, FlowRow, FlowTriggerRow, Store, SubagentQuestionRow } from "./store.js";
 
 /** One trigger's few words: a button's press, else its headline (what the Flows list and the Mac app both show). */
-function oneTriggerWords(store: Store, trigger: FlowTriggerRow): string | null {
+function oneTriggerWords(store: Store, trigger: FlowTriggerRow, viewer: string): string | null {
   const config = triggerConfigOf(trigger);
   if (config === null) return null;
-  return config.kind === "button" ? `When someone presses ${config.label}` : triggerHeadline(config, store).name;
+  return config.kind === "button" ? `When someone presses ${config.label}` : triggerHeadline(config, store, viewer).name;
 }
 
 /** What starts a flow, in a few words: its active triggers, else the paused ones, else that cards are added by hand. */
-function triggerWords(store: Store, triggers: readonly FlowTriggerRow[]): string {
+function triggerWords(store: Store, triggers: readonly FlowTriggerRow[], viewer: string): string {
   const shown = triggers.filter(one => one.state === "active");
   const pick = shown.length > 0 ? shown : triggers.filter(one => one.state === "paused");
-  const words = pick.flatMap(one => { const said = oneTriggerWords(store, one); return said === null ? [] : [said]; });
+  const words = pick.flatMap(one => { const said = oneTriggerWords(store, one, viewer); return said === null ? [] : [said]; });
   if (words.length === 0) return "Cards added by hand";
   return words.length === 1 ? words[0]! : `${words[0]!} and ${words.length - 1} more`;
 }
@@ -63,7 +65,7 @@ const AUTOMATIONS_MAX = 100;
 const AUTOMATION_OUTCOME_MAX = 200;
 
 /** One trigger as the Mac app's Automations screen reads it (contracts/engine-api.ts automationsSchema). */
-export type AutomationTrigger = {
+type AutomationTrigger = {
   id: number; kind: string; words: string; state: "active" | "paused"; nextAt: string | null; lastAt: string | null; lastOutcome: string | null;
   failures: number; canPress: boolean; canCheck: boolean; label: string | null; questions: string[] | null; resumeRunsNow: boolean;
 };
@@ -85,7 +87,7 @@ function nightlyHealthOf(store: Store, flow: FlowRow): string | null {
 
 /** What the store knows about one flow now: its row's facts (the HTML row and the JSON both read these), and what the
  * HTML row also needs (the first card waiting, the button to start, the trigger that failed or ran last). */
-export function automationFacts(store: Store, flow: FlowRow, now: Date) {
+export function automationFacts(store: Store, flow: FlowRow, now: Date, viewer: string) {
   const cards = store.flowCards(flow.id, false);
   const definition = flowDefinitionOf(flow);
   const kindOf = (card: FlowCardRow) => definition?.stages.find(one => one.id === card.stage)?.kind ?? "";
@@ -101,7 +103,7 @@ export function automationFacts(store: Store, flow: FlowRow, now: Date) {
     const state = one.state === "active" ? "active" as const : "paused" as const;
     const nextAt = isoOrNull(one.nextAt);
     return {
-      id: one.id, kind: one.kind, words: oneTriggerWords(store, one) ?? one.kind, state, nextAt, lastAt: isoOrNull(one.lastAt),
+      id: one.id, kind: one.kind, words: oneTriggerWords(store, one, viewer) ?? one.kind, state, nextAt, lastAt: isoOrNull(one.lastAt),
       lastOutcome: one.lastOutcome === null ? null : one.lastOutcome.slice(0, AUTOMATION_OUTCOME_MAX), failures: one.failures,
       canPress: canPressTrigger(one), canCheck: state === "active" && config !== null && canCheckTrigger(config),
       label: config?.kind === "button" ? config.label : null, questions: config?.kind === "button" ? [...config.questions] : null,
@@ -109,15 +111,15 @@ export function automationFacts(store: Store, flow: FlowRow, now: Date) {
     };
   });
   const automation: Automation = {
-    id: flow.id, name: flow.name, project: projectName(flow.repo) || null, group, starts: triggerWords(store, triggers), nextAt: next === undefined ? null : isoOrNull(next),
+    id: flow.id, name: flow.name, project: projectName(flow.repo) || null, group, starts: triggerWords(store, triggers, viewer), nextAt: next === undefined ? null : isoOrNull(next),
     waiting: waiting.length, inProgress: cards.length, trouble, triggers: wire,
   };
   return { automation, firstWaiting: waiting[0] === undefined ? null : { card: waiting[0], kind: kindOf(waiting[0]) }, button, active };
 }
 
-/** Every flow given, as the Flows list groups it, for GET /engine/automations: at most AUTOMATIONS_MAX, newest first. */
-export function automationsOf(store: Store, flows: readonly FlowRow[], now: Date): Automation[] {
-  return flows.slice(0, AUTOMATIONS_MAX).map(flow => automationFacts(store, flow, now).automation);
+/** Every flow given that this person may see, as the Flows list groups it, for GET /engine/automations: at most AUTOMATIONS_MAX, newest first. */
+export function automationsOf(store: Store, flows: readonly FlowRow[], now: Date, viewer: string): Automation[] {
+  return flows.filter(flow => seesFlow(flow, viewer)).slice(0, AUTOMATIONS_MAX).map(flow => automationFacts(store, flow, now, viewer).automation);
 }
 
 /** Why a card waits on this person now (docs/plans/home-other-asks.md part 4, v2.3). */
@@ -250,8 +252,10 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
         image: item.shot === null || content.shots === null ? null : { src: `/r/${content.shots.run}/evidence/${item.shot}`, caption: itemCaption(index + 1, item) } })) }) });
     const browserWait = browserWaitOn(card, stage, browser);
     return {
+      ...(selectedCard === card.id && definition && !hidden && viewer.approver
+        ? { progress: workflowProgress(store, flow, card, definition, viewer.name) } : {}),
       id: card.id, entry: card.entry, title: card.title, description: card.description, stage: card.stage, state: card.state,
-      waiting: hidden ? HIDDEN_QUESTION : card.state === "active" && card.task !== null && (stage?.kind === "task" || stage?.kind === "report")
+      waiting: hidden ? HIDDEN_QUESTION : !definition?.dynamic && card.state === "active" && card.task !== null && (stage?.kind === "task" || stage?.kind === "report")
         ? canReadTask ? flowCardTaskLine(store, card.task, taskRepo!, now, secretsFor(taskRepo!)) : "Task unavailable"
         : browserWait ? card.waiting!.replace(/ Approve it with: toolroll flows browser \d+ on$/, "") : card.waiting === null ? null : toPerson(card.waiting, viewer.name),
       ...(browserWait ? { browserWait: true as const } : {}),
@@ -295,8 +299,8 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
   const triggers: BrowserFlowTrigger[] = store.flowTriggers(flow.id).map(trigger => {
     const config = triggerConfigOf(trigger);
     return {
-      id: trigger.id, kind: trigger.kind, words: config === null ? "This trigger can't be read." : describeTrigger(config, store),
-      ...(config === null ? { name: "Trigger", detail: "Can't be read" } : triggerHeadline(config, store)),
+      id: trigger.id, kind: trigger.kind, words: config === null ? "This trigger can't be read." : describeTrigger(config, store, viewer.name),
+      ...(config === null ? { name: "Trigger", detail: "Can't be read" } : triggerHeadline(config, store, viewer.name)),
       zone: title(config?.zone ?? definition?.start ?? ""), zoneId: config?.zone ?? definition?.start ?? "", ...(config?.zone ? {} : { followsStart: true as const }), state: trigger.state, status: trigger.lastOutcome, statusLink: planeStatusLink(config, trigger.lastOutcome), statusAt: trigger.lastAt, failing: trigger.failures > 0,
       button: config?.kind === "button" ? { label: config.label, questions: config.questions } : null,
       hook: config !== null && takesDeliveries(config) ? hookView(trigger, config, setup.dir) : null,
@@ -316,7 +320,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
       kinds: FLOW_TRIGGER_KINDS.map(kind => ({ kind, label: FLOW_TRIGGER_WORDS[kind] })),
       githubRepo: githubRepoOf(store, flow.repo), linearKey: readLinearKey(setup.dir) !== null, hooksBase: readHooksBase(setup.dir), hooksPath: HOOK_PATH,
       mailbox: mailboxReady(setup.dir) ? googleConnected(setup.dir)?.address ?? readEmailSettings(setup.dir)?.from ?? null : null,
-      otherFlows: store.listFlows(setup.repos).filter(one => one.id !== flow.id).map(one => ({ id: one.id, name: one.name, zones: (flowDefinitionOf(one)?.stages ?? []).map(stage => ({ id: stage.id, title: stage.title })) })),
+      otherFlows: store.listFlows(setup.repos).filter(one => one.id !== flow.id && seesFlow(one, viewer.name)).map(one => ({ id: one.id, name: one.name, zones: (flowDefinitionOf(one)?.stages ?? []).map(stage => ({ id: stage.id, title: stage.title })) })),
     },
     startTrigger: setup.startTrigger ?? null,
     me: viewer.name,

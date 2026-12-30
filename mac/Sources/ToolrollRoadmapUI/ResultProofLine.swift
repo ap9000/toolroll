@@ -1,20 +1,23 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 public struct ResultProofLine: View {
     let client: ToolrollClient
     let task: String
     let run: Int
+    let figure: HomeFigure?
 
-    public init(client: ToolrollClient, task: String, run: Int) {
+    public init(client: ToolrollClient, task: String, run: Int, figure: HomeFigure? = nil) {
         self.client = client
         self.task = task
         self.run = run
+        self.figure = figure
     }
 
     public var body: some View {
-        ProofDisclosure(client: client, task: task, run: run)
+        ProofDisclosure(client: client, task: task, run: run, figure: figure)
             .id("\(ObjectIdentifier(client))-\(task)-\(run)")
     }
 }
@@ -23,6 +26,7 @@ private struct ProofDisclosure: View {
     let client: ToolrollClient
     let task: String
     let run: Int
+    let figure: HomeFigure?
     @State private var open = false
     @State private var result: TaskResultResponse?
     @State private var failed = false
@@ -35,7 +39,8 @@ private struct ProofDisclosure: View {
     }
 
     var body: some View {
-        DisclosureGroup("Checks and screenshots", isExpanded: $open) {
+        VStack(alignment: .leading, spacing: 0) {
+            ResultEvidenceToggle($open, figure: figure)
             if open {
                 VStack(alignment: .leading, spacing: 8) {
                     if let result {
@@ -65,6 +70,7 @@ private struct ProofDisclosure: View {
                 }
                 .buttonStyle(.link)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, DesignTokens.spaceMd)
                 .task(id: failed) {
                     guard !failed else { return }
                     let read = try? await client.fetchTaskResult(taskId: task, runId: run)

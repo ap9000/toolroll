@@ -2,6 +2,7 @@
  * A preview freezes the exact copy to file; its durable receipt makes a retry
  * after a lost response return the same task or flow, even after a restart.
  * A repeating recipe (v115) makes a scheduled flow whose schedule starts paused. */
+import { agentActing, keepAgent, keptSource, madeBy, outsideRecipe, postedSource } from "./recipe-origin.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { Store } from "./store.js";
 import { TEMPLATES } from "./templates.js";
@@ -199,13 +200,13 @@ export function resolveRecipe(document: RecipeDocument, answers: RecipeAnswers):
 }
 
 /** Only the stored definition supplies scope; form answers cannot replace it. */
-export function prepareRecipeRun(store: Store, actor: string, repo: string, id: string, revision: number, answers: RecipeAnswers, now: Date): WorkflowPreview {
+export function prepareRecipeRun(store: Store, actor: string, repo: string, id: string, revision: number, answers: RecipeAnswers, now: Date, agent = agentActing()): WorkflowPreview {
   repo = recipeProject(repo);
   return store.transact(() => {
     access(store, actor, repo, true);
     const recipe = findRecipe(store, actor, repo, id, revision);
     if (recipe === null || recipe.repo === null) throw new RecipeError("This recipe is not available in this project.", 404);
-    return createWorkflowPreview(store, actor, repo, resolveRecipe(recipe.document, answers), recipe.id, now);
+    return createWorkflowPreview(store, actor, repo, resolveRecipe(recipe.document, answers), recipe.id, now, agent);
   });
 }
 
@@ -237,7 +238,7 @@ function readRecipe(row: Record<string, unknown>): Recipe {
 export function savedRecipes(store: Store, actor: string, repo: string): Recipe[] {
   repo = recipeProject(repo);
   access(store, actor, repo);
-  return store.handle.prepare(`SELECT r.* FROM workflow_recipe r WHERE repo=? AND revision=(SELECT MAX(revision) FROM workflow_recipe WHERE id=r.id) ORDER BY (SELECT MAX(p.created_at) FROM workflow_preview p WHERE p.repo=r.repo AND p.source=r.id AND (p.task_id IS NOT NULL OR p.routine_id IS NOT NULL OR p.flow_id IS NOT NULL)) DESC, created_at DESC, id LIMIT 100`).all(repo).map(readRecipe);
+  return store.handle.prepare(`SELECT r.* FROM workflow_recipe r WHERE repo=? AND revision=(SELECT MAX(revision) FROM workflow_recipe WHERE id=r.id) ORDER BY (SELECT MAX(p.created_at) FROM workflow_preview p WHERE p.repo=r.repo AND p.source IN (r.id, 'agent:' || r.id) AND (p.task_id IS NOT NULL OR p.routine_id IS NOT NULL OR p.flow_id IS NOT NULL)) DESC, created_at DESC, id LIMIT 100`).all(repo).map(readRecipe);
 }
 export function findRecipe(store: Store, actor: string, repo: string | null, id: string, revision?: number): Recipe | null {
   const starter = starterRecipes().find(one => one.id === id);
@@ -249,7 +250,7 @@ export function findRecipe(store: Store, actor: string, repo: string | null, id:
     : store.handle.prepare("SELECT * FROM workflow_recipe WHERE repo=? AND id=? AND revision=?").get(repo, id, revision);
   return row === undefined ? null : readRecipe(row);
 }
-export function createWorkflowPreview(store: Store, actor: string, repo: string, document: RecipeDocument, source: string, now: Date): WorkflowPreview {
+export function createWorkflowPreview(store: Store, actor: string, repo: string, document: RecipeDocument, source: string, now: Date, agent = agentActing()): WorkflowPreview {
   repo = recipeProject(repo);
   const parsed = parseRecipe(document);
   if (!/^[a-z0-9-]{1,48}$/.test(source)) throw new RecipeError("Unknown recipe source.");
@@ -260,7 +261,7 @@ export function createWorkflowPreview(store: Store, actor: string, repo: string,
     if (Number(count?.n) >= 30) throw new RecipeError("You have 30 open previews. Use one or let it expire before making another.", 429);
     const token = randomBytes(16).toString("hex");
     store.handle.prepare("INSERT INTO workflow_preview(token,actor,repo,document,digest,source,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?)")
-      .run(token, actor, repo, JSON.stringify(parsed), recipeDigest(parsed), source, now.toISOString(), new Date(now.getTime() + 30 * 60_000).toISOString());
+      .run(token, actor, repo, JSON.stringify(parsed), recipeDigest(parsed), madeBy(source, agent), now.toISOString(), new Date(now.getTime() + 30 * 60_000).toISOString());
     return workflowPreview(store, actor, repo, token)!;
   });
 }
@@ -271,7 +272,7 @@ export function workflowPreview(store: Store, actor: string, repo: string, token
   if (row === undefined) return null;
   const document = importRecipe(String(row.document));
   if (recipeDigest(document) !== row.digest) throw new RecipeError("This preview has changed. Make a fresh preview.", 409);
-  return { token, actor, repo, document, digest: String(row.digest), source: String(row.source), expiresAt: String(row.expires_at), taskId: row.task_id as string | null, flowId: row.flow_id == null ? null : Number(row.flow_id), savedId: row.saved_id as string | null, savedRevision: row.saved_revision as number | null };
+  return { token, actor, repo, document, digest: String(row.digest), source: postedSource(String(row.source)), expiresAt: String(row.expires_at), taskId: row.task_id as string | null, flowId: row.flow_id == null ? null : Number(row.flow_id), savedId: row.saved_id as string | null, savedRevision: row.saved_revision as number | null };
 }
 function currentPreview(store: Store, actor: string, repo: string, token: string): WorkflowPreview {
   access(store, actor, repo, true);
@@ -279,7 +280,7 @@ function currentPreview(store: Store, actor: string, repo: string, token: string
   if (preview === null) throw new RecipeError("No preview in this project. Preview the workflow again.", 404);
   return preview;
 }
-export function launchWorkflow(store: Store, actor: string, repo: string, token: string, now: Date, operatorFiling: boolean): { taskId: string | null; flowId: number | null } {
+export function launchWorkflow(store: Store, actor: string, repo: string, token: string, now: Date, operatorFiling: boolean, agent = agentActing()): { taskId: string | null; flowId: number | null } {
   repo = recipeProject(repo);
   return store.transact(() => {
     const preview = currentPreview(store, actor, repo, token);
@@ -288,12 +289,15 @@ export function launchWorkflow(store: Store, actor: string, repo: string, token:
     const d = preview.document;
     if (d.version === 2) throw new RecipeError("Answer the recipe questions and preview the filled-in work before creating it.", 409);
     const provenance = `recipe:${preview.savedId ?? preview.source}`;
+    if (agent) keepAgent(store, token);
     let taskId: string | null = null, flowId: number | null = null;
     if (d.schedule === null) {
       const made = fileTaskProposal(store, { id: `workflow-${token}`, title: d.name, repo, goal: d.goal, outOfScope: d.outOfScope, touches: d.touches, acceptance: d.acceptance, planning: d.planning, deliverable: d.deliverable, filedVia: provenance, filedBy: { name: actor, kind: "person" as const }, admittedRepos: [repo] }, now);
       if (!made.ok) throw new RecipeError(made.message, made.reason === "backlog-full" ? 429 : 400);
       taskId = made.id;
-      if (operatorFiling) applyModeToNewFiling(store, taskId, actor, now);
+      const outside = outsideRecipe(store, repo, keptSource(store, token));
+      if (outside !== null) store.recordTaskSource(taskId, outside, outside.sourceJson, now);
+      else if (operatorFiling) applyModeToNewFiling(store, taskId, actor, now);
     } else {
       const slug = d.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "workflow";
       // A scheduled flow whose schedule starts paused: nothing repeats until a person turns it on.
@@ -307,12 +311,13 @@ export function launchWorkflow(store: Store, actor: string, repo: string, token:
     return { taskId, flowId };
   });
 }
-export function saveWorkflowRecipe(store: Store, actor: string, repo: string, token: string, now: Date): Recipe {
+export function saveWorkflowRecipe(store: Store, actor: string, repo: string, token: string, now: Date, agent = agentActing()): Recipe {
   repo = recipeProject(repo);
   return store.transact(() => {
     const preview = currentPreview(store, actor, repo, token);
     if (preview.savedId !== null) return findRecipe(store, actor, repo, preview.savedId, preview.savedRevision!)!;
     if (preview.expiresAt <= now.toISOString()) throw new RecipeError("This preview expired. Preview it again before saving.", 409);
+    if (agent) keepAgent(store, token);
     const id = randomBytes(12).toString("hex");
     store.handle.prepare("INSERT INTO workflow_recipe(id,revision,repo,document,digest,author,created_at) VALUES (?,1,?,?,?,?,?)").run(id, repo, JSON.stringify(preview.document), preview.digest, actor, now.toISOString());
     store.handle.prepare("UPDATE workflow_preview SET saved_id=?,saved_revision=1 WHERE token=?").run(id, token);

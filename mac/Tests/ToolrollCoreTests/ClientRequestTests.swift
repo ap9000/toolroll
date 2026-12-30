@@ -238,6 +238,22 @@ struct ClientRequestTests {
             [("title", "Fix local filing"), ("planning-policy", "choice"), ("plain", "1"), ("filing-key", filingKey)] + planning)
     }
 
+    @Test("A task the Lead takes on lands on its chat and counts as sent; the same page without a project doesn't")
+    func filingToTheLead() async throws {
+        let server = StubServer { _, index in
+            StubReply(status: 303, body: Data(), headers: ["Location": index == 0 ? "/chat?project=%2Frepo" : index == 1 ? "/chat" : "/login?project=%2Frepo"])
+        }
+        let (client, _) = client(server)
+        let reply = try await client.fileTask(title: "Split the export", project: "/repo", body: "", planFirst: false, key: filingKey,
+                                              setup: JobSetup(planning: "dynamic", communication: "crew"))
+        #expect(reply.leadProject == "/repo" && reply.taskId == nil && reply.flowHref == nil && reply.message == "Sent to the Lead.")
+        for _ in 0..<2 {
+            await #expect(throws: ToolrollClientError.self) {
+                _ = try await client.fileTask(title: "Split the export", project: "/repo", body: "", planFirst: false, key: filingKey)
+            }
+        }
+    }
+
     @Test("Starting a workflow lands on its run, so no task is named")
     func presetFiling() async throws {
         let server = StubServer { _, _ in StubReply(status: 303, body: Data(), headers: ["Location": "/flows/12?card=48"]) }

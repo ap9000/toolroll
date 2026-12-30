@@ -33,7 +33,7 @@ import { canonical, fencedGradeRunner, gradeHeld, MAX_CASE_FILE_BYTES, type Grad
 import { CASE_ID, FIXTURE_PATH } from "./evals.js";
 import { scanForSecrets } from "./evidence.js";
 import { OVERFLOW_CODE } from "./exec.js";
-import { redactKeyShapes } from "./export.js";
+import { redactKeyShapes } from "./secret-shapes.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import type { Store } from "./store.js";
 import { viewedGitSync } from "./teardown-git.js";

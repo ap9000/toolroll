@@ -70,6 +70,24 @@ test("step cards scan check levels and follow-ups together once per request, inc
   expect(reads).toBe(2);
 });
 
+test("step cards read a task's stops once, and look for a workflow's setup only on a task a workflow filed", () => {
+  build({ authMode: "subscription", costUsd: null, spend: null });
+  const family = store.taskFamilyOf(`t-${serial}`, null, true)!, db = store.handle, prepare = db.prepare.bind(db), sent: string[] = [];
+  db.prepare = sql => {
+    const statement = prepare(sql);
+    for (const name of ["get", "all"] as const) {
+      const run = statement[name].bind(statement) as (...params: unknown[]) => never;
+      statement[name] = ((...params: unknown[]) => { sent.push(sql); return run(...params); }) as never;
+    }
+    return statement;
+  };
+  withWorkReads(() => stepCardsOf({ store, family, now: AT, evidenceRoot: dir, access: { principal: "operator", repos: null, includeUnplaced: true } }));
+  const times = (words: RegExp) => sent.filter(sql => words.test(sql)).length;
+  expect(times(/^SELECT \* FROM run_stop WHERE run = /)).toBe(1);
+  expect(times(/^SELECT \* FROM run_stop WHERE task_ref = /)).toBe(1);
+  expect(times(/^SELECT filed_via FROM task_ref/)).toBe(0);
+});
+
 test("an API-key build priced from its tokens shows that spend, on the web and on the step card", () => {
   const ref = build({ authMode: "api-key", costUsd: null, spend: { microusd: 1_234_567, billing: "api-key" }, tokens: [12_000, 3_000] });
   const runs = store.runsFor(ref);

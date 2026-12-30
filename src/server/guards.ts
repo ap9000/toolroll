@@ -1,6 +1,7 @@
 import { syncProjectIdentities, type ProjectIdentities } from "../project-identity.js";
 import { OWNER_ACTIONS,sharedActionPayload } from '../chat-actions.js';
 import { CONSOLE_FORMS,readForm,type FormFieldOf,type FormView } from "../contracts/console-api.js";
+import { seesFlow } from "../flow-visible.js";
 import { accountAccessOf, type TaskFamily } from "../store.js";
 
 import { timingSafeEqual } from "node:crypto";
@@ -244,7 +245,11 @@ export function createSharedGuards(runtime: GuardsRuntime) {
       case 'run': return runRepo(id);
       case 'decision': return runRepo(runtime.store.getDecision(id)?.run);
       case 'incident': return runRepo(runtime.store.openIncidents().find(one => one.id === id)?.run);
-      case 'flow': return runtime.store.getFlow(id)?.repo ?? null;
+      case 'flow': {
+        const flow = runtime.store.getFlow(id);
+        // Archiving a workflow and cancelling its card stay open to whoever approves on the project.
+        return flow !== null && (seesFlow(flow, who.name) || body !== null && /\/(?:archive|cancel)$/.test(url.pathname)) ? flow.repo : null;
+      }
       case 'proposal': case 'coding': return runtime.actionTarget(url, who, request, body === null ? null : readForm(body, CONSOLE_FORMS.ledgerTarget)).repo;
       case 'conversation': return projectOf(who, request) ?? null;
       case 'adapter': throw new Error('A console route cannot delegate project admission to a protocol adapter');

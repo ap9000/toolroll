@@ -4,6 +4,9 @@
  * same act), the per-tap receipt (a replay is the same task, other words with the same key are refused), the limits, and
  * the GitHub link read through this Mac's own gh.
  */
+import { Crew } from "../crew/board.js";
+import { advanceFlows } from "../flow-engine.js";
+import { connectJobChat, setupKey } from "../task-setup.js";
 import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { sendFinding, escalateFindingToPerson } from "../findings.js";
 import { createHash } from "node:crypto";
@@ -13,7 +16,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { canvasProjectId } from "../canvas-reads.js";
 import { flowFromSteps } from "../flows.js";
-import type { newTaskWorkflows } from "../new-task-workflows.js";
+import { legacyWorkflowPresets, type newTaskWorkflows } from "../new-task-workflows.js";
+import { verifyApproverByPassword } from "../principal.js";
 import { revisionSourceOf } from "../result-review.js";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Artifact, type Store } from "../store.js";
@@ -22,6 +26,8 @@ import type { PairedDevicePrincipal } from "./daemon.js";
 import { activatePendingDevice, DURABLE_RECEIPTS_PER_DEVICE, IDEMPOTENCY_MAX_PER_DEVICE, loadOrCreateCompanionHostKeys, pruneDeviceIdempotency, revokePairedDeviceRecord, savePendingDevice, sweepCompanionRecords } from "./store.js";
 import { CompanionWorkError, createCompanionWork, PHONE_ACCEPTANCE, WORK_NOT_APPROVER } from "./work.js";
 import type { GhExec } from "../github-import.js";
+import { compileWorkflowDraft, presetDraft } from "../workflow-draft.js";
+import { workflowPresetSummaries } from "../workflow-presets.js";
 
 const T0 = new Date("2026-11-29T09:00:00.000Z");
 const KEY = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -96,9 +102,11 @@ describe("task.create", () => {
   test("files the task as the console's planned filing, by the phone's person, waiting for approval; a replay is the same task", async () => {
     const work = harness();
     const alex = pairPhone("dev-alex", "alex");
-    const params = { project: idOf(repo), title: "Show totals with tax", planFirst: true, idempotencyKey: KEY(1) };
+    const params = { project: idOf(repo), title: "Show totals with tax", communication:"isolated", planFirst: true, idempotencyKey: KEY(1) };
     const made = await work.call(alex, "task.create", params) as { task: string; planning: boolean; replayed: boolean };
-    expect(made).toMatchObject({ planning: true, replayed: false });
+    expect(made).toMatchObject({ planning: true, replayed: false, setup:{planning:"auto",communication:"isolated"} });
+    expect(await codeOf(()=>work.call(alex,"task.create",{ ...params,communication:"auto" }))).toBe("idempotency_key_conflict");
+    expect(await codeOf(()=>work.call(alex,"task.create",{ ...params,communication:"crew" }))).toBe("idempotency_key_conflict");
     const ref = store.lookupRef(made.task)!;
     expect(ref.repo).toBe(repo);
     expect(ref.plan).toBe("requested");
@@ -454,6 +462,33 @@ test("New task choices belong to one operator, require an unlocked phone and com
   expect(tasks()).toBe(1);
 });
 
+test("a saved workflow keeps its own choices when a person overrides them for one task", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex"), project = idOf(repo), chats: boolean[] = [];
+  connectJobChat(store, job => { chats.push(job.enabled); });
+  const definitionJson = JSON.stringify(flowFromSteps(["fix", "check"].map(id => ({ id, title: id, kind: "task" as const, instructions: "Fix {{card.title}}" })), null));
+  const id = "saved-" + store.createFlow({ repo, name: "Totals", by: "alex", definitionJson }, T0);
+  const read = () => work.call(alex, "task.workflows", { project }) as Promise<ReturnType<typeof newTaskWorkflows>>;
+  const before = await read(), start = before.choices.find(c => c.id === id)!.start!;
+  await unlockPhone(store, clock, alex);
+  const projectSetup = { planning: "preset", communication: "isolated" }, own = { planning: "auto", communication: "crew" };
+  await work.call(alex, "task.workflows.save", { project, all: false, starts: [start], digest: before.digest,
+    setups: { project: projectSetup, workflows: [{ start, setup: own }] }, idempotencyKey: KEY(601) });
+  const saved = await read(), shown = saved.choices.find(c => c.id === id)!;
+  expect(shown).toMatchObject({ name: "Totals", setup: own, setupFrom: "Totals" });
+  const file = (n: number, choice = {}) => work.call(alex, "task.create", { project, title: "Round totals " + n, planFirst: false, preset: shown.start, idempotencyKey: KEY(n), ...choice });
+  // Nothing chosen for this task: the workflow's own choice beats the project's, which fills in only what it leaves open.
+  expect(await file(602)).toMatchObject({ setup: { planning: "preset", planningBy: "project", communication: "crew", communicationBy: "workflow" } });
+  expect(chats).toEqual([true]);
+  const mine = await file(603, { communication: "isolated" }) as { setup: Record<string, unknown> };
+  expect(mine.setup).toMatchObject({ planning: "preset", planningBy: "project", communication: "isolated" });
+  expect(mine.setup).not.toHaveProperty("communicationBy");
+  expect(chats).toEqual([true]);
+  const after = await read();
+  expect(after.choices.find(c => c.id === id)).toEqual(shown);
+  expect(after.projectSetup).toEqual(projectSetup);
+  expect(await file(604)).toMatchObject({ setup: { communication: "crew", communicationBy: "workflow" } });
+});
+
 test("only the displayed workflow and version can start, even with duplicated names, edits and lost access", async () => {
   const work = harness(), alex = pairPhone("dev-alex", "alex"), project = idOf(repo);
   const create = (name: string, path = repo) => store.createFlow({ repo: path, name, by: "alex", definitionJson }, T0);
@@ -485,8 +520,20 @@ test("only the displayed workflow and version can start, even with duplicated na
   expect(store.saveFlow(first, { name: "Renamed", by: "alex", definitionJson, sawRevision: 1 }, T0)).toBe(true);
   expect(await start()).toMatchObject({ flow: first, replayed: true });
   expect(await codeOf(() => start({ ...ask, idempotencyKey: KEY(508) }))).toBe("not_filed");
+  const renamed = await read();
+  const savedStart = renamed.choices.find(c => c.id === id)!.start!;
+  const projectSetup = { planning: "dynamic", communication: "isolated" };
+  const setup = { planning: "preset", communication: "auto" };
+  await work.call(alex, "task.workflows.save", { project, all: false, digest: renamed.digest, starts: [savedStart],
+    setups: { project: projectSetup, workflows: [{ start: savedStart, setup }] }, idempotencyKey: KEY(601) });
   const edited = await read();
-  expect(edited.choices.find(c => c.id === id)?.name).toBe("Renamed");
+  expect(edited.projectSetup).toEqual(projectSetup);
+  expect(edited.choices.find(c => c.id === id)).toMatchObject({ name: "Renamed", setup, setupFrom: "Renamed" });
+  expect(await start({ ...ask, preset: savedStart, idempotencyKey: KEY(602) })).toMatchObject({
+    flow: first, setup: { planning: "preset", planningBy: "workflow", from: "Renamed", communicationBy: "project" },
+  });
+  expect(await codeOf(() => work.call(alex, "task.create", { ...ask, preset: savedStart, planning: "dynamic", idempotencyKey: KEY(603) }))).toBe("not_filed");
+  expect((await read()).choices.find(c => c.id === id)?.setup).toEqual(setup);
   expect(await codeOf(() => work.call(alex, "task.workflows.save", { project, all: false, digest: edited.digest, starts: [item.start], idempotencyKey: KEY(509) }))).toBe("stale");
   for (let i = 0; i < 101; i++) create("Other project only", other);
   const page = await read();
@@ -500,6 +547,86 @@ test("only the displayed workflow and version can start, even with duplicated na
   expect(missing.choices.find(c => c.id === id)?.start).toBeUndefined();
   expect(await codeOf(() => start({ ...ask, preset: edited.choices.find(c => c.id === id)?.start, idempotencyKey: KEY(510) }))).toBe("not_filed");
   expect(tasks()).toBe(0);
+});
+
+test.each([["auto", "auto"], ["auto", "crew"], ["dynamic", "auto"], ["dynamic", "crew"]] as const)(
+  "a saved default of %s planning and %s chat never refuses a task or a workflow from a phone that sends neither", async (planning, communication) => {
+    const work = harness(), alex = pairPhone("dev-alex", "alex"), project = idOf(repo);
+    const read = () => work.call(alex, "task.workflows", { project }) as Promise<ReturnType<typeof newTaskWorkflows>>;
+    const two = "saved-" + store.createFlow({ repo, name: "Totals", by: "alex", definitionJson: JSON.stringify(flowFromSteps(
+      ["fix", "check"].map(id => ({ id, title: id, kind: "task" as const, instructions: "Fix {{card.title}}" })), null)) }, T0);
+    await unlockPhone(store, clock, alex);
+    await work.call(alex, "task.workflows.save", { project, all: false, digest: (await read()).digest, starts: [], setups: { project: { planning, communication } }, idempotencyKey: KEY(630) });
+    const ask = { project, title: "Round totals", planFirst: false, idempotencyKey: KEY(631) };
+    const made = await work.call(alex, "task.create", ask) as { task: string; planning: boolean };
+    expect(made).toMatchObject({ planning: false, replayed: false });
+    expect(await work.call(alex, "task.create", ask)).toMatchObject({ task: made.task, replayed: true });
+    expect(tasks()).toBe(1);
+    const start = (id: string) => read().then(page => page.choices.find(c => c.id === id)!.start!);
+    const crewed = await work.call(alex, "task.create", { ...ask, preset: await start(two), idempotencyKey: KEY(632) }) as { card: number };
+    expect(await work.call(alex, "task.create", { ...ask, preset: await start("bug-fix"), idempotencyKey: KEY(636) })).toMatchObject({ preset: "bug-fix", flow: expect.any(Number) });
+    expect(await work.call(alex, "task.create", { ...ask, preset: "bug-fix", idempotencyKey: KEY(633) })).toMatchObject({ flow: expect.any(Number) });
+    // Asked for by name, it is still refused.
+    expect(await codeOf(() => work.call(alex, "task.create", { ...ask, planning: "dynamic", idempotencyKey: KEY(634) }))).not.toBe("ok");
+    expect(await codeOf(() => work.call(alex, "task.create", { ...ask, communication: "crew", idempotencyKey: KEY(635) }))).toBe("not_filed");
+    expect(tasks()).toBe(1);
+    // The default of crew chat isn't only allowed: the workflow with two agents really got one. One agent has nobody to message.
+    expect(store.handle.prepare("SELECT card FROM crew_board WHERE enabled = 1").all().map(row => row["card"])).toEqual(communication === "crew" ? [crewed.card] : []);
+  });
+
+test("a project's workflow default leaves plan first and links alone; asking for a workflow with either is refused", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex"), project = idOf(repo);
+  store.recordInstallationFact(setupKey("alex", repo), JSON.stringify({ setups: { project: { planning: "dynamic", communication: "isolated" } } }), T0);
+  const ask = { project, title: "Round totals for each file", planFirst: true, idempotencyKey: KEY(620) };
+  const { task } = await work.call(alex, "task.create", ask) as { task: string };
+  expect(store.getTask(task)).not.toBeNull();
+  expect(await codeOf(() => work.call(alex, "task.create", { ...ask, planning: "dynamic", idempotencyKey: KEY(621) }))).toBe("invalid_params");
+  const link = { project, planFirst: false, link: { url: "https://github.com/acme/none/issues/7", head: null } };
+  expect(await codeOf(() => work.call(alex, "task.create", { ...link, idempotencyKey: KEY(622) }))).toBe("bad_link");
+  expect(await codeOf(() => work.call(alex, "task.create", { ...link, planning: "dynamic", idempotencyKey: KEY(623) }))).toBe("invalid_params");
+});
+
+test("a saved workflow with one agent starts without a default crew chat, one with two agents starts with it, and a person can ask for it either way", async () => {
+  const work = harness(), alex = pairPhone("dev-one", "alex"), project = idOf(repo);
+  store.createFlow({ repo, name: "Totals", by: "alex", definitionJson: JSON.stringify(flowFromSteps([
+    { id: "fix", title: "Fix", kind: "task", instructions: "Fix {{card.title}}" }], null)) }, T0);
+  await unlockPhone(store, clock, alex);
+  const read = await work.call(alex, "task.workflows", { project }) as ReturnType<typeof newTaskWorkflows>;
+  await work.call(alex, "task.workflows.save", { project, all: false, digest: read.digest, starts: [], setups: { project: { planning: "auto", communication: "crew" } }, idempotencyKey: KEY(639) });
+  const preset = read.choices.find(c => c.name === "Totals")!.start!;
+  const start = async (n: number, more = {}) => await work.call(alex, "task.create", { project, title: "Round totals", planFirst: false, preset, idempotencyKey: KEY(n), ...more }) as { card: number; setup: object };
+  const boards = () => store.handle.prepare("SELECT card FROM crew_board").all().map(row => row["card"]);
+  const made = await start(640);
+  expect(boards()).toEqual([]);
+  expect(made.setup).toMatchObject({ communication: "auto" });
+  expect(JSON.parse(store.getFlowCard(made.card)!.outputs["__setup"]!)).toMatchObject({ communication: "auto" });
+  const asked = await start(641, { planning: "preset", communication: "crew" });
+  expect(boards()).toEqual([asked.card]);
+  store.createFlow({ repo, name: "Totals and tests", by: "alex", definitionJson: JSON.stringify(flowFromSteps(["Fix", "Test"].map(title =>
+    ({ id: title.toLowerCase(), title, kind: "task" as const, instructions: title + " {{card.title}}" })), null)) }, T0);
+  const pair = (await work.call(alex, "task.workflows", { project }) as ReturnType<typeof newTaskWorkflows>).choices.find(c => c.name === "Totals and tests")!.start!;
+  const two = await start(642, { preset: pair });
+  expect(two.setup).toMatchObject({ communication: "crew" });
+  expect(boards()).toEqual([asked.card, two.card]);
+});
+
+test("a saved workflow started with crew chat has one crew, and the phone's switch is the same switch", async () => {
+  const work = harness(), alex = pairPhone("dev-crew", "alex"), project = idOf(repo);
+  store.createFlow({ repo, name: "Totals", by: "alex", definitionJson: JSON.stringify(flowFromSteps([
+    { id: "fix", title: "Fix", kind: "task", instructions: "Fix {{card.title}}" }], null)) }, T0);
+  await unlockPhone(store, clock, alex);
+  const preset = (await work.call(alex, "task.workflows", { project }) as ReturnType<typeof newTaskWorkflows>).choices.find(c => c.name === "Totals")!.start!;
+  const ask = { project, title: "Round totals", planFirst: false, preset, planning: "preset", communication: "crew", idempotencyKey: KEY(620) };
+  const made = await work.call(alex, "task.create", ask) as { card: number };
+  expect(await work.call(alex, "task.create", ask)).toMatchObject({ card: made.card, replayed: true });
+  const board = () => store.handle.prepare("SELECT id,card,enabled,title,lead_thread_id AS thread FROM crew_board").all();
+  expect(board()).toEqual([{ id: 1, card: made.card, enabled: 1, title: "Totals", thread: store.liveLeadThreadFor("alex")!.id }]);
+  const [task] = advanceFlows(store, repo, T0).filed;
+  expect(new Crew(store).boardOf({ lane: task! })).toBe(1);
+  await work.call(alex, "crew.board.configure", { board: 1, enabled: false, idempotencyKey: KEY(621) });
+  expect(board()).toMatchObject([{ enabled: 0 }]);
+  expect(new Crew(store).boardOf({ card: made.card })).toBeNull();
+  expect(store.getFlowCard(made.card)).toMatchObject({ state: "active", task });
 });
 
 test("an older phone must prove a customized preset, including a fresh passkey for a protected project", async () => {
@@ -538,6 +665,54 @@ test("a hidden namesake neither displaces the built-in nor starts through an old
   const result = await start(read.choices.find(one => one.id === "bug-fix")!.start!, 604) as { flow: number };
   expect(result.flow).not.toBe(flow);
   expect(store.getFlow(result.flow)?.name).toBe("Bug Fix");
+});
+
+test("a workflow the Lead drafted is never a New task choice, for its owner or another approver", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex"), bea = pairPhone("dev-bea", "bea"), project = idOf(repo);
+  const target = { id: "claude", name: "Claude", model: "sonnet", models: ["sonnet"] };
+  const draft = presetDraft("bug-fix", target);
+  draft.steps[0]!.title = "Trace the payroll gap";
+  const compiled = compileWorkflowDraft(draft, [target]);
+  if (!compiled.ok) throw Error(JSON.stringify(compiled.errors));
+  const drafted = ["Payroll rescue", "Bug Fix"].map(name =>
+    store.createFlow({ repo, by: "bea", name, definitionJson: JSON.stringify(compiled.definition) }, T0));
+  const ordinary = store.createFlow({ repo, by: "bea", name: "Weekly totals",
+    definitionJson: JSON.stringify(flowFromSteps([{ title: "Check totals", kind: "report", instructions: "Read the receipt" }])) }, T0);
+  const id = "saved-" + drafted[0];
+  for (const actor of ["alex", "bea"]) store.recordInstallationFact(setupKey(actor, repo), JSON.stringify({ ids: [id] }), T0);
+  for (const phone of [alex, bea]) {
+    const read = await work.call(phone, "task.workflows", { project }) as ReturnType<typeof newTaskWorkflows>;
+    expect.soft(read.choices.find(c => c.id === id)).toEqual({ id, name: "Unavailable workflow", summary: "", problem: "A saved workflow is unavailable in this project." });
+    expect.soft(read.choices.some(c => c.id === "saved-" + drafted[1])).toBe(false);
+    expect.soft(read.defaults[2]).toBe("bug-fix");
+    expect.soft(JSON.stringify(read)).not.toMatch(/Payroll rescue|Trace the payroll gap/);
+    const shared = read.choices.find(c => c.id === "saved-" + ordinary);
+    expect(shared).toMatchObject({ name: "Weekly totals", summary: "Check totals" });
+    expect(shared?.start).toBeDefined();
+  }
+  const viewer = verifyApproverByPassword(store, "alex", token, [repo]);
+  if (!viewer.ok) throw Error("alex");
+  expect(legacyWorkflowPresets(store, viewer.who, repo)).toEqual(workflowPresetSummaries());
+});
+
+test("a draft that shares a built-in's name replaces it neither as the New Task default nor for an older phone", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex"), project = idOf(repo);
+  await unlockPhone(store, clock, alex);
+  const target = { id: "claude", name: "Claude", model: "sonnet", models: ["sonnet"] };
+  const compiled = compileWorkflowDraft(presetDraft("bug-fix", target), [target]);
+  if (!compiled.ok) throw Error(JSON.stringify(compiled.errors));
+  const draft = (name: string) => store.createFlow({ repo, by: "bea", name, definitionJson: JSON.stringify(compiled.definition) }, new Date(T0.getTime() + 60_000));
+  const customized = store.createFlow({ repo, by: "alex", name: "Bug Fix", definitionJson: JSON.stringify(flowFromSteps([
+    { title: "Check totals", kind: "task", instructions: "Read the receipt" }])) }, T0);
+  const drafts = [draft("Bug Fix"), draft("New Feature")];
+  const read = await work.call(alex, "task.workflows", { project }) as ReturnType<typeof newTaskWorkflows>;
+  expect.soft(read.defaults[2]).toBe("saved-" + customized);
+  const start = (preset: string, key: number) => work.call(alex, "task.create",
+    { project, planFirst: false, title: "Tax discrepancy", preset, idempotencyKey: KEY(key) }).catch((error: { code?: string }) => ({ flow: error.code })) as Promise<{ flow: number }>;
+  expect.soft((await start("bug-fix", 610)).flow).toBe(customized);
+  const made = (await start("new-feature", 611)).flow;
+  expect.soft(store.getFlow(Number(made) || 0)).toMatchObject({ name: "New Feature", owner: "alex" });
+  for (const id of drafts) expect(store.flowCards(id, true)).toHaveLength(0);
 });
 
 test("New task warns when a card can finish or take action without a person deciding", async () => {

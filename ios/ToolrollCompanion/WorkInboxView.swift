@@ -1,4 +1,6 @@
 import SwiftUI
+import struct ToolrollShared.HomePriority
+import struct ToolrollShared.LiveShelfModel
 import UIKit
 import ToolrollCompanionCore
 import enum ToolrollShared.HostBadgePolicy
@@ -54,11 +56,10 @@ enum WorkFilter: String, CaseIterable, Identifiable {
 struct WorkInboxView: View {
     @Bindable var appState: CompanionAppState
     @State private var selection = ThreadPicker()
-    #if DEBUG
-    @State private var filter: WorkFilter = DebugScrollBench.isEnabled ? .all : .needsYou
-    #else
-    @State private var filter: WorkFilter = .needsYou
-    #endif
+    @State private var filter: WorkFilter = .all
+    @State private var interacting = false
+    @State private var editing = false
+    @State private var finishItem: FinishSheetItem?
     @State private var showSettings = false
     @State private var showDeck = false
     @State private var showCanvas = false
@@ -70,7 +71,6 @@ struct WorkInboxView: View {
     @FocusState private var promptFocused: Bool
     @State private var filingPrompt = ""
     @State private var filingScope: String?
-    @State private var focusedCard: String?
     @State private var homeReceipt: (scope: String, task: String, title: String, version: String?, id: UUID)?
     @State private var leadFigure: (key: String, image: HomeFigure)?
     @State private var showActivity = false
@@ -79,14 +79,13 @@ struct WorkInboxView: View {
     @State private var activityRetry = 0
     @State private var activityCached = false
     @Environment(\.scenePhase) private var scenePhase
-    @State private var deck: [DecideCard] = []
-    @State private var deckScope: String?
     /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
     @State private var canvasDebugProject: CanvasProject?
     @State private var canvasDebugScreen: String?
     @State private var showScanner = false
     @State private var path: [Route] = []
     @State private var refreshed = 0
+    @State private var stepsRefresh = StepsRefresh()
     @State private var confirmRemove = false
     @State private var pairedFromHere = false
     @State private var showAllMacs = false
@@ -120,8 +119,33 @@ struct WorkInboxView: View {
 
     private var page: Loadable<InboxPage> { appState.inbox(filter.view) }
 
+    #if DEBUG
+    private static let homeTestWidth = [320, 375, 390].first { ProcessInfo.processInfo.arguments.contains("--home-width-\($0)") }.map { CGFloat($0) }
+    #endif
+
+    /// One slim line over the first card. A section header, because a row's rounded corners would cut into the words.
+    private var scopeLine: some View {
+        HStack(spacing: DesignTokens.spaceSm) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: [headerTitle, headerSubtitle].compactMap { $0 }.joined(separator: "\u{a0}· "))
+                    .font(DesignTokens.typeFootnote).foregroundStyle(.secondary).lineLimit(2)
+                    .accessibilityIdentifier("home.scope")
+                SessionIndicator().dynamicTypeSize(...DynamicTypeSize.xLarge)
+            }
+            Spacer(minLength: 0)
+            if !appState.isTerminal, !appState.isOffline || filter == .archived { filterControl }
+        }
+        .foregroundStyle(DesignTokens.textPrimary)
+        // Stops growing where the bar above it does, so the filter stays on screen.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .frame(minHeight: DesignTokens.targetTouch)
+        .textCase(nil)
+        .background { DisableListPrefetch().allowsHitTesting(false).accessibilityHidden(true) }
+        .listRowInsets(EdgeInsets())
+    }
+
     private var listHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Section {
             if let notice = appState.notice, appState.isPaired {
                 MacNoticeCard(text: notice) { appState.notice = nil }
             }
@@ -138,14 +162,14 @@ struct WorkInboxView: View {
                 terminalCard
             } else {
                 if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
-                if !appState.isOffline || filter == .archived { filterControl }
+                if isStatusNarrowed, !appState.isOffline || filter == .archived { statusFilterLine }
             }
-        }
-        .background { DisableListPrefetch().allowsHitTesting(false).accessibilityHidden(true) }
+        } header: { scopeLine }
         .buttonStyle(.borderless)
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets())
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: DesignTokens.spaceSm, trailing: 0))
         .listRowBackground(Color.clear)
+        .listSectionSpacing(DesignTokens.spaceXs)
     }
 
     private struct Display {
@@ -162,8 +186,8 @@ struct WorkInboxView: View {
     }
 
     private func selectionBars(_ display: Display) -> ThreadSelectionBars {
-        ThreadSelectionBars(app: appState, picker: selection, title: navigationTitleText,
-                            targets: selection.active ? selectionTargets(display) : [], keyboardVisible: promptFocused,
+        ThreadSelectionBars(app: appState, picker: selection, title: "For you",
+                            targets: selection.active ? selectionTargets(display) : [], showsTitle: false, keyboardVisible: promptFocused,
                             place: filter.rawValue) { promptFocused = false }
     }
 
@@ -220,6 +244,11 @@ struct WorkInboxView: View {
                         }
                     }
                 }
+                .homeTracking($interacting)
+                .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { _ in editing = true }
+                .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidEndEditingNotification)) { _ in editing = false }
+                .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { _ in editing = true }
+                .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) { _ in editing = false }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
                 .listSectionSpacing(.compact)
@@ -227,7 +256,7 @@ struct WorkInboxView: View {
                 .onChange(of: filter, initial: true) { _, next in appState.activeWorkView = next.view }
                 .onChange(of: appState.chatScope) { _, _ in folds = ForYouFolds() }
                 .onChange(of: page.value?.groups?.groups ?? [], initial: true) { _, groups in folds.keep(groups) }
-                .contentMargins(.top, 12, for: .scrollContent)
+                .contentMargins(.top, 0, for: .scrollContent)
                 .contentMargins(.bottom, 12, for: .scrollContent)
                 .environment(\.showsStaleData, appState.isOffline)
                 .refreshable {
@@ -243,15 +272,12 @@ struct WorkInboxView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
-            .softTopScrollEdge()
-            .composerBar {
+            .softTopScrollEdge(toolbarBackdrop: false)
+            .composerBar(softEdge: true) {
                 if !appState.isTerminal && !selection.active {
-                    HomeWorkComposer(
-                        chat: appState.leadChat,
-                        canStartWork: canStartWork,
-                        promptFocused: $promptFocused,
-                        startTask: startTask
-                    )
+                    HomeWorkComposer(app: appState, chat: appState.leadChat, canStartWork: canStartWork,
+                                     promptFocused: $promptFocused, openRun: openWorkflowRun)
+                        .id([appState.chatScope, appState.workProject?.id])
                 }
             }
             .onDisappear { promptFocused = false }
@@ -269,8 +295,6 @@ struct WorkInboxView: View {
             .sensoryFeedback(.success, trigger: refreshed)
             .modifier(CountDownFeedback(count: appState.needsCount ?? 0, muted: appState.archiveVisibility.refreshing))
             .navigationBarTitleDisplayMode(.inline)
-            .modifier(NavigationBarSubtitle(text: selection.active ? nil : headerSubtitle))
-            .modifier(WorkTitleMenu(enabled: !selection.active && hasTitleMenu) { titleMenuItems })
             .modifier(selectionBars(shown))
             .rowActionDialogs(rowDialogs, app: appState)
             .toolbar { if !selection.active { workToolbar } }
@@ -321,6 +345,15 @@ struct WorkInboxView: View {
             // DEBUG only, for screenshots: `--screen settings` opens Settings once.
             .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; promptFocused = false; showSettings = true } }
             #endif
+            .sheet(item: $finishItem) { item in
+                FinishSheet(appState: appState, request: item.request)
+                    .onDisappear {
+                        let id = item.request.task
+                        if let scope = appState.chatScope, let notice = appState.notice(for: id), notice.kind == .confirmed {
+                            homeReceipt = (scope, id, appState.taskBox(id).row?.title ?? id, nil, notice.id)
+                        }
+                    }
+            }
             .sheet(isPresented: $showActivity) {
                 activitySheet
             }
@@ -405,6 +438,11 @@ struct WorkInboxView: View {
             }
             .onChange(of: showScanner) { _, shown in if shown { pairedFromHere = true } }
         }
+        #if DEBUG
+        .frame(width: appState.isDemoMode ? Self.homeTestWidth : nil)
+        // UIKit measures the title's margin from the window edge, so a narrow test screen has to start there.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #endif
         .environment(\.openRoute, { route in
             // A send-back's revision takes the diff's place: Back goes to the task, not to drafts already sent.
             if case .diff = path.last { path.removeLast() }
@@ -590,10 +628,6 @@ struct WorkInboxView: View {
         !appState.isOffline && !appState.isTerminal && (appState.workProjectChoices.count >= 2 || appState.workProject != nil)
     }
 
-    private var hasTitleMenu: Bool {
-        canFilterProjects || appState.hasSeveralMacs
-    }
-
     private var showsMacAsTitle: Bool {
         if !appState.isPaired && !appState.isDemoMode { return false }
         if appState.isTerminal || appState.connection == .connecting { return true }
@@ -618,7 +652,6 @@ struct WorkInboxView: View {
         guard appState.isPaired || appState.isDemoMode else { return nil }
         if appState.isTerminal { return "Not connected" }
         if appState.isOffline {
-            // The project in view stays the title (it can't change until the Mac is back); the Mac and why sit here.
             let state = appState.isRestartingUpdate ? "Restarting…" : appState.isReconnecting ? "Reconnecting…" : "Can't reach"
             return appState.isDemoMode ? state : "\(appState.workspaceLabel) · \(state)"
         }
@@ -629,15 +662,6 @@ struct WorkInboxView: View {
         if appState.isDemoMode { return "Demo" }
         if appState.hasSeveralMacs && !showsMacAsTitle { return appState.workspaceLabel }
         return nil
-    }
-
-    private var navigationTitleText: String {
-        if #available(iOS 26.0, *) { return headerTitle }
-        guard let subtitle = headerSubtitle else { return headerTitle }
-        if appState.isReconnecting && !appState.isOffline && !appState.isDemoMode {
-            return subtitle
-        }
-        return "\(headerTitle) · \(subtitle)"
     }
 
     @ViewBuilder private var titleMenuItems: some View {
@@ -698,9 +722,14 @@ struct WorkInboxView: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if !appState.isTerminal {
-                PhoneWorkflowToolbarButton(app: appState, presented: $showWorkflows)
-                PagesButton(app: appState)
+                HomeCrewTitleSlot(count: appState.needsCount) {
+                    promptFocused = false
+                    appState.leadChat.open(.lead)
+                }
+                PagesButton(app: appState).accessibilityLabel("Pages")
                 Menu("More", systemImage: "ellipsis") {
+                    if canStartWork { Button("New task", systemImage: "square.and.pencil", action: startTask) }
+                    if appearance.swipeToDecide, (appState.needsCount ?? 0) > 1 { reviewAll }
                     if allowsSelection {
                         Button("Select", systemImage: "checkmark.circle") { selection.enter() }
                             .disabled(!appState.canSelectThreads)
@@ -726,13 +755,9 @@ struct WorkInboxView: View {
                             }
                         }
                     }
+                    titleMenuItems
                     Section("Tools") {
-                        if appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true {
-                            Button("Workflows", systemImage: "arrow.triangle.branch") {
-                                promptFocused = false
-                                showWorkflows = true
-                            }
-                        }
+                        PhoneWorkflowToolbarButton(app: appState, presented: $showWorkflows)
                         if appState.supportsPhoneTerminals {
                             Button("Terminals", systemImage: "terminal") {
                                 promptFocused = false
@@ -746,7 +771,8 @@ struct WorkInboxView: View {
                         Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
                     }
                 }
-                .accessibilityValue(moreMenuValue)
+                .accessibilityLabel("More")
+                .accessibilityValue([headerTitle, headerSubtitle, moreMenuValue].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
             } else {
                 Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
             }
@@ -772,7 +798,8 @@ struct WorkInboxView: View {
                 }
             }
         }
-        for section in display.sections where !collapsedSectionNames.contains(section.title(below: groups)) {
+        for section in display.sections
+        where (section.waiting && !isStatusNarrowed) || !collapsedSectionNames.contains(section.title(below: groups)) {
             for entry in section.entries {
                 switch entry {
                 case .task(let row): targets.append(.task(appState.taskBox(row.id).row ?? row))
@@ -786,8 +813,7 @@ struct WorkInboxView: View {
     private struct WorkSection {
         let name: String
         var waiting = false
-        var reviewAll = false
-        let entries: [NeedsEntry]
+        var entries: [NeedsEntry]
         var pinnedNeeds = 0
 
         func title(below groups: ForYou?) -> String {
@@ -845,7 +871,6 @@ struct WorkInboxView: View {
             let at = groups.first?.waiting == true ? 1 : 0
             groups.insert(WorkSection(name: "Pinned", entries: pinned), at: at)
         }
-        if waitingCount > 1 { groups[0].reviewAll = page.groups == nil }
         return groups
     }
 
@@ -877,6 +902,24 @@ struct WorkInboxView: View {
         .listRowBackground(ToolrollTheme.surface)
     }
 
+    @ViewBuilder private func askRow(_ need: NeedRow) -> some View {
+        if selection.active {
+            VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+                Text(verbatim: need.title).font(DesignTokens.typeHeadline)
+                if let line = need.line { Text(verbatim: line).font(DesignTokens.typeFootnote).foregroundStyle(.secondary) }
+            }
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch, alignment: .leading)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("work.request." + need.id)
+            .listRowInsets(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
+            .themedRowSurface()
+            .tag(need.listKey)
+        } else {
+            askLink(need)
+        }
+    }
+
     private func askLink(_ need: NeedRow) -> some View {
         let archived = filter == .archived
         return NeedOnlyRow(
@@ -892,6 +935,7 @@ struct WorkInboxView: View {
                 return await appState.openFlowDecision(need)
             }
         )
+        .buttonStyle(.borderless)
         .listRowBackground(ToolrollTheme.surface)
         .modifier(ListActions(app: appState, id: need.listKey, title: need.title, link: appState.listURL(need.href),
                               archived: archived, canFile: appState.supportsLists,
@@ -900,40 +944,6 @@ struct WorkInboxView: View {
                               dialogs: rowDialogs) {
             RequestCommands(appState: appState, need: need)
         } preview: { EmptyView() })
-    }
-
-    /// Linked tasks as one item each (ForYouView.swift), a section to a group.
-    private func upFirst(_ forYou: ForYou, rows: [String: WorkRow]) -> some View {
-        ForEach(forYou.groups, id: \.id) { group in
-            let first = group.id == forYou.groups.first?.id
-            Section {
-                ForEach(groupedItems(group, in: rows)) { entry in
-                    let item = entry.item, row = entry.row
-                    if selection.active {
-                        if let row { selectionRow(row) }
-                        else { inactiveGroupItem(item, group: group) }
-                    } else {
-                        ForYouItemView(item, of: group, lead: first, folds: $folds, act: { openTask(group.id) }, open: openLink)
-                            .listRowInsets(EdgeInsets(top: item == .head ? 14 : 4, leading: 16, bottom: item == .head ? 16 : 4, trailing: 16))
-                            .modifier(GroupedRowActions(app: appState, row: row, dialogs: rowDialogs,
-                                                        select: allowsSelection ? { selection.enter("task:" + $0) } : nil,
-                                                        open: openTask) { row, run in
-                                watchTarget = LiveWatchTarget(taskId: row.id, run: run, title: row.title)
-                            })
-                            .listRowBackground(ToolrollTheme.surface)
-                    }
-                }
-            } header: {
-                if first {
-                    HStack {
-                        Text(verbatim: forYou.labels.first)
-                        Spacer()
-                        if !selection.active, appearance.swipeToDecide, forYou.count > 1 { reviewAll }
-                    }
-                }
-            }
-            .textCase(nil)
-        }
     }
 
     private func inactiveGroupItem(_ item: ForYouItem, group: ForYouGroup) -> some View {
@@ -1004,7 +1014,7 @@ struct WorkInboxView: View {
         let entries = section.entries
         let count = groups?.others(apart: section.pinnedNeeds, shown: entries.count) ?? entries.count
         let sectionTitle = section.title(below: groups)
-        let hasHeader = !sectionTitle.isEmpty || section.waiting || (appearance.swipeToDecide && section.reviewAll)
+        let hasHeader = !sectionTitle.isEmpty || section.waiting
         let expanded = hasHeader ? sectionExpansionBinding(for: sectionTitle) : .constant(true)
         let rowSurface = ToolrollTheme.surface
         return Section {
@@ -1016,20 +1026,8 @@ struct WorkInboxView: View {
                     case .ask(let need):
                         if let id = need.turboThread {
                             turboLink(need, id: id).disabled(selection.active).selectionDisabled(selection.active)
-                        } else if selection.active {
-                            VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-                                Text(verbatim: need.title).font(DesignTokens.typeHeadline)
-                                if let line = need.line { Text(verbatim: line).font(DesignTokens.typeFootnote).foregroundStyle(.secondary) }
-                            }
-                            .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch, alignment: .leading)
-                            .contentShape(Rectangle())
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("work.request." + need.id)
-                            .listRowInsets(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
-                            .themedRowSurface()
-                            .tag(need.listKey)
                         } else {
-                            askLink(need)
+                            askRow(need)
                         }
                     }
                 }
@@ -1042,9 +1040,6 @@ struct WorkInboxView: View {
                         count: count,
                         isExpanded: expanded
                     )
-                    if !selection.active && appearance.swipeToDecide && section.reviewAll {
-                        reviewAll
-                    }
                 }
             }
         }
@@ -1093,18 +1088,14 @@ struct WorkInboxView: View {
     }
 
     private var filterControl: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Picker("Show", selection: scope) {
-                Text("Needs you").tag(WorkFilter.needsYou)
-                Text("All").tag(WorkFilter.all)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityHint(appState.needsCount.map { "\($0) waiting" } ?? "")
-            .frame(minHeight: 44)
-            if isStatusNarrowed {
-                statusFilterLine
-            }
+        Picker("Show", selection: scope) {
+            Text("Needs you").tag(WorkFilter.needsYou)
+            Text("All").tag(WorkFilter.all)
         }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityHint(appState.needsCount.map { "\($0) waiting" } ?? "")
     }
 
     private var statusFilterLine: some View {
@@ -1134,11 +1125,19 @@ struct WorkInboxView: View {
     @ViewBuilder
     private func content(_ display: Display, hasChats: Bool) -> some View {
         if let value = display.page {
-            let sections = display.sections
+            // Selecting keeps the cards, so the one under the finger stays where it is.
+            let front = !isStatusNarrowed
+            let sections = front ? display.sections.compactMap { section -> WorkSection? in
+                guard !section.waiting else { return nil }
+                guard section.name == "Pinned" else { return section }
+                var remaining = section
+                remaining.entries.removeAll(where: isWaiting)
+                return remaining.entries.isEmpty ? nil : remaining
+            } : display.sections
             let groups = filter == .needsYou || filter == .all ? value.groups : nil
-            if selection.active && sections.isEmpty && groups == nil && !hasChats {
+            if selection.active && display.sections.isEmpty && groups == nil && !hasChats {
                 ContentUnavailableView("No threads to select", systemImage: "tray").selectionDisabled()
-            } else if sections.isEmpty && groups == nil && value.next == nil && !hasChats {
+            } else if !front && sections.isEmpty && groups == nil && value.next == nil && !hasChats {
                 if let failure = page.failure {
                     failedState(failure)
                 } else if page.phase == .loaded {
@@ -1155,7 +1154,9 @@ struct WorkInboxView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                if let groups { upFirst(groups, rows: display.rows) }
+                if front {
+                    frontCards(display, page: value)
+                }
                 ForEach(sections, id: \.name) { section in
                     workSection(section, below: groups)
                 }
@@ -1170,75 +1171,103 @@ struct WorkInboxView: View {
         }
     }
 
-    private func decisionDeck(_ entries: [NeedsEntry]) -> some View {
-        let current = entries.first { $0.id == focusedCard } ?? entries.first
-        return Section {
-            HomePager(entries, selection: $focusedCard) { entry in
-                switch entry {
-                case .task(let row): decisionLink(row, visible: current?.id == entry.id)
+    private func isWaiting(_ entry: NeedsEntry) -> Bool {
+        if case .task(let row) = entry { return row.isWaiting }
+        return true
+    }
+
+    private func frontCards(_ display: Display, page: InboxPage) -> some View {
+        let groups = page.groups?.groups ?? []
+        let pinned = display.sections.first { $0.name == "Pinned" }?.entries.filter(isWaiting) ?? []
+        let entries = page.waitingRows.prefix(groups.count).map(NeedsEntry.task) + pinned
+            + (display.sections.first(where: \.waiting)?.entries ?? [])
+        let lanes = PhoneLiveShelf(app: appState).feed.agents
+        return HomeStack(entries, lanes: lanes, paused: interacting || editing || promptFocused, priority: { item in
+            switch item {
+            case .task(let row):
+                let group = groups.first { $0.id == row.id }
+                return HomePriority(item.id, ask: row.need?.ask?.rawValue ?? group?.kind.rawValue,
+                                    at: item.raisedAt ?? group?.at, question: row.need?.question != nil,
+                                    blocked: row.kind == .unblock || row.check == .failed || row.problem != nil, review: row.kind == .review)
+            case .ask(let need):
+                return HomePriority(item.id, ask: need.ask?.rawValue, at: need.at, question: need.question != nil)
+            }
+        }) { item, first in
+            Section {
+                switch item {
+                case .task(let row):
+                    let group = groups.first { $0.id == row.id }
+                    let target = ThreadTarget.task(appState.taskBox(row.id).row ?? row)
+                    let eligible = target.item(demo: appState.usesDemoData) != nil
+                    decisionLink(row, visible: first, group: group?.id)
+                        .tag(target.id)
+                        .selectionDisabled(!eligible)
+                        .opacity(selection.active && !eligible ? 0.5 : 1)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(!first && row.need?.question != nil ? DesignTokens.surfaceQuestion : ToolrollTheme.surface)
+                    if let group {
+                        ForEach(groupedItems(group, in: display.rows).dropFirst()) { entry in
+                            if selection.active {
+                                if let row = entry.row { selectionRow(row) }
+                                else { inactiveGroupItem(entry.item, group: group) }
+                            } else {
+                                ForYouItemView(entry.item, of: group, lead: false, folds: $folds,
+                                               act: { openTask(group.id) }, open: openLink)
+                                    .modifier(GroupedRowActions(app: appState, row: entry.row, dialogs: rowDialogs,
+                                        select: allowsSelection ? { selection.enter("task:" + $0) } : nil,
+                                        open: openTask) { task, run in
+                                            watchTarget = LiveWatchTarget(taskId: task.id, run: run, title: task.title)
+                                        })
+                            }
+                        }
+                    }
                 case .ask(let need):
                     if let id = need.turboThread {
-                        turboLink(need, id: id).card()
+                        turboLink(need, id: id).disabled(selection.active).selectionDisabled(selection.active)
                     } else {
-                        NeedOnlyRow(need: need, onOpenTask: { openTask($0) }, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
-                            .card()
+                        askRow(need)
                     }
                 }
+            } header: {
+                if case .task = item, appState.lists[item.filingKey] == .pinned {
+                    Text("Pinned").font(DesignTokens.typeFootnote.weight(.semibold)).foregroundStyle(DesignTokens.textSecondary)
+                        .textCase(nil).accessibilityAddTraits(.isHeader)
+                }
             }
-            .task(id: deckKey(entries)) {
-                deck = []
-                guard let scope = appState.chatScope, !appState.isOffline,
-                      entries.contains(where: { if case .task = $0 { true } else { false } }) else { return }
-                let read = try? await appState.chatFetch(scope: scope) { try await $0.decideDeck() }
-                guard !Task.isCancelled, scope == appState.chatScope else { return }
-                deckScope = scope
-                deck = read?.cards ?? []
-            }
-            .buttonStyle(.plain)
             .listRowSeparator(.hidden)
-            .listSectionSeparator(.hidden)
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
+            .listRowBackground(ToolrollTheme.surface)
         }
+        .id([appState.chatScope, appState.workProject?.id, filter.rawValue])
     }
 
-    private func deckKey(_ entries: [NeedsEntry]) -> [String] {
-        [appState.chatScope ?? "", String(appState.isOffline)] + entries.flatMap { entry -> [String] in
-            var key = [entry.id, entry.raisedAt ?? ""]
-            if case .task(let row) = entry {
-                key += [row.title, row.group.rawValue, row.need?.action?.href ?? "", row.check?.rawValue ?? ""]
-            }
-            return key
-        }
-    }
-
-    private func decisionLink(_ row: WorkRow, visible: Bool) -> some View {
+    private func decisionLink(_ row: WorkRow, visible: Bool, group: String?) -> some View {
         let loaded = appState.steps(row.id)
         let steps = row.homeSteps(loaded.value)
+        // Nothing can be approved, answered or merged on terms that were read for an earlier ask.
+        let reads = row.kind == .review || row.need?.ask == .answer || row.need?.ask == .approve
+        let stepsAsked = appState.taskBox(row.id).stepsAsked
+        let current = !reads || stepsAsked == row.need?.asked
         let diff = appState.diff(row.id).value
         let tile = appState.liveTile(for: row.id)
         let action = row.kind == .review ? "Open result" : row.kind == .decide
             ? ([.approve, nil].contains(row.need?.ask) ? "Review plan" : row.kind.word(for: row)) : "Open task"
         let terms = steps?.waitingTerms
-        let card = deckScope == appState.chatScope ? deck.first { $0.taskId == row.id } : nil
-        let preview = card?.homePreview(task: row.id, title: row.title, at: row.need?.at,
-                                        result: row.kind == .review, run: steps?.review?.run ?? row.need?.action?.homeRun)
         let issue = row.checkIssue(steps)
         let blockers = steps?.review?.accept?.blockers ?? []
         let problem = row.problem ?? blockers.first
-        let failed = issue == .failed || preview?.facts.contains("Checks failed") == true
+        let failed = issue == .failed
         let build = steps?.cards?.first { $0.key == .build && $0.state == .done }?.sentence
         let outcome = row.kind == .review ? build : terms?.decision?.summary.first
         let message = failed ? "Review the failed checks before continuing." : "Check the latest result."
         let answer = row.need?.question?.text ?? problem
-            ?? (failed || issue != nil ? message : preview?.summary ?? outcome ?? row.askLine)
-        var facts = preview?.facts ?? []
-        if facts.isEmpty, let files = terms?.rows.first(where: { $0.label == "Files" })?.words {
+            ?? (failed || issue != nil ? message : outcome ?? row.askLine)
+        var facts = [String]()
+        if let files = terms?.rows.first(where: { $0.label == "Files" })?.words {
             facts.append(files)
         }
         if let run = steps?.review?.run { facts.append("Build #\(run)") }
         let failures = failed ? steps?.cards?.filter { $0.key == .checks && $0.state == .stuck }.map(\.sentence) ?? [] : []
-        let warnings = (preview?.caveats ?? []) + blockers.filter { $0 != answer }
+        let warnings = blockers.filter { $0 != answer }
         let failedTask = row.workStatus(steps: steps) == .failed
         let decision = HomeDecision(kind: failedTask || row.kind == .unblock || problem != nil ? .attention : .decision,
                                     summary: answer, facts: facts, caveats: warnings, check: issue,
@@ -1251,40 +1280,87 @@ struct WorkInboxView: View {
         let key = ResultEvidenceDisplay.loadKey(scope: scope, task: row.id, run: run, latestRun: steps?.latestRun, supported: showFigure)
         let inline = scope != nil && loaded.failure == nil && appState.canRunActions &&
             InboxActions.available(appState, row: row, steps: steps)
-        return VStack(alignment: .leading, spacing: 0) {
-            Button { openTask(row.id) } label: {
-                HomeDecisionLabel(title: row.title, decision: decision, action: inline ? nil : action,
-                                  metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline, pr: decision.pr),
-                                  tone: failed || failedTask ? .failed : .needs, ready: row.kind == .review,
-                                  figure: leadFigure?.key == key ? leadFigure?.image : nil,
-                                  paper: .clear,
-                                  raised: ToolrollTheme.raised)
-            }
-            .accessibilityIdentifier("work.task.\(row.id)")
-            .modifier(WorkRowPeekContextMenu(
-                appState: appState, row: row, steps: steps, liveTile: tile,
-                onOpen: { openTask(row.id) },
-                onWatchLive: { runId in watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title) }
-            ))
-            if inline, let scope, let details = steps {
-                InboxActions(appState: appState, row: row, steps: details, scope: scope) { version, id in
-                    homeReceipt = (scope, row.id, row.title, version, id)
-                }
-                .disabled(!visible)
-                .id([scope, row.id, details.task.id, details.waitingTerms?.key ?? "", String(details.question?.id ?? 0)])
-                .padding([.horizontal, .bottom], 16)
-            }
-            if showFigure, let run {
-                ResultEvidenceSection(appState: appState, task: row.id, run: run, latestRun: run, onDemand: true).id(key)
-                    .padding([.horizontal, .bottom], 16)
-            }
+        let offer = steps.flatMap { cards in
+            FinishOffer.from(cards.finish, task: row.id, review: cards.review, behind: cards.behindMain,
+                             phoneMerge: appState.supportsChangeSessions || appState.isDemoMode)
         }
-        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
-        .task(id: visible ? deckKey([.task(row)]) : []) {
-            guard visible, !appState.isOffline else { return }
-            await appState.loadSteps(row.id, quiet: true)
-            guard !Task.isCancelled, row.kind == .review, scope == appState.chatScope else { return }
-            await appState.loadDiff(row.id, quiet: true)
+        let merge = steps?.finish?.step == "merge" && offer?.isAct == true && loaded.failure == nil &&
+            row.movedToRoadmap == nil && steps?.movedToRoadmap == nil && appState.canRunActions
+        let ready = merge && steps?.finish?.anyway == nil && !failed && !failedTask && problem == nil
+        let heading = (ready ? "Ready to merge · " : inline && terms != nil ? "Plan ready · " : "") + row.title
+        let label = HomeDecisionLabel(title: heading, decision: decision, action: inline || merge ? nil : action, lead: visible,
+                                      metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline, pr: decision.pr),
+                                      tone: failed || failedTask ? .failed : .needs, ready: ready,
+                                      compactPlan: inline && terms != nil && problem == nil && issue == nil && !failedTask,
+                                      paper: .clear)
+        let name = group.map { "for-you-" + $0 } ?? "work.task." + row.id
+        func actions(_ part: RowActionPart) -> WorkRowPeekContextMenu {
+            WorkRowPeekContextMenu(
+                appState: appState, row: row, steps: current ? steps : nil, liveTile: tile, dialogs: rowDialogs, part: part,
+                onOpen: { openTask(row.id) },
+                onWatchLive: { runId in watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title) },
+                select: allowsSelection ? { selection.enter("task:" + row.id) } : nil
+            )
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            if selection.active {
+                label.accessibilityIdentifier(name)
+            } else {
+                Button { openTask(row.id) } label: { label }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(name)
+                    .modifier(actions(.hold))
+            }
+            // While selecting, a tap anywhere on the card picks it.
+            Group {
+                if merge, case .act(let label, let request, _, let detail) = offer {
+                    VStack(alignment: .leading) {
+                        if let detail { Text(verbatim: detail).font(DesignTokens.typeCallout) }
+                        CardActionRow {
+                            Button(label) {
+                                guard scope == appState.chatScope, appState.steps(row.id).value == steps,
+                                      appState.latestInbox(appState.activeWorkView).value?.waitingRows.contains(where: { $0.id == row.id && $0.need == row.need }) == true else {
+                                    appState.notice = "The result changed. Review it again."
+                                    return
+                                }
+                                finishItem = FinishSheetItem(request: request)
+                            }.buttonStyle(ThemeButtonStyle()).accessibilityIdentifier("home.merge")
+                                .environment(\.toolrollButtonAccent, ready ? DesignTokens.statusDone : DesignTokens.tintAction)
+                            Button("Open result") { openTask(row.id) }.buttonStyle(ThemeButtonStyle(.secondary))
+                        }
+                    }.padding([.horizontal, .bottom], DesignTokens.spaceLg)
+                }
+                if inline, let scope, let details = steps {
+                    InboxActions(appState: appState, row: row, steps: details, scope: scope) { version, id in
+                        homeReceipt = (scope, row.id, row.title, version, id)
+                    }
+                    .id([scope, row.id, details.task.id, String(details.question?.id ?? 0)])
+                    .padding([.horizontal, .bottom], DesignTokens.spaceLg)
+                }
+                if showFigure, let run {
+                    ResultEvidenceSection(appState: appState, task: row.id, run: run, latestRun: run, onDemand: true,
+                                          figure: leadFigure?.key == key ? leadFigure?.image : nil).id(key)
+                        .padding(.horizontal, DesignTokens.spaceLg).padding(.bottom, DesignTokens.spaceXs)
+                }
+            }
+            .disabled(!current)
+            .opacity(selection.active ? 0.5 : 1)
+            .allowsHitTesting(!selection.active)
+            .accessibilityHidden(selection.active)
+        }
+        // Inside the swipe: a borderless style around a row's swipe actions keeps the list from ever starting them.
+        .buttonStyle(.borderless)
+        .modifier(actions(.swipe))
+        .task(id: [scope, row.id, row.need?.asked, stepsAsked, String(appState.isOffline), String(appState.refreshTick), String(refreshed)]) {
+            // One read for each refresh or reconnect, so a failed one is tried again then and never in a loop.
+            let refresh = [scope, String(appState.refreshTick), String(refreshed)]
+            guard !appState.isOffline, reads, steps == nil || !current || stepsRefresh.read[row.id, default: refresh] != refresh else {
+                if !appState.isOffline { stepsRefresh.read[row.id] = refresh }
+                return
+            }
+            let asked = row.need?.asked
+            await appState.loadSteps(row.id, quiet: true, asked: asked)
+            if !Task.isCancelled || appState.taskBox(row.id).stepsAsked == asked { stepsRefresh.read[row.id] = refresh }
         }
         .task(id: key) {
             guard showFigure, let run, leadFigure?.key != key,
@@ -1497,6 +1573,8 @@ struct WorkInboxView: View {
             canvasDebugProject = parts.count >= 2 ? CanvasProject(id: parts[1], name: parts.count >= 3 ? parts[2] : "toolroll", hasCanvas: true) : nil
             canvasDebugScreen = parts.count >= 4 ? parts[3...].joined(separator: ":") : nil
             promptFocused = false; showCanvas = true
+        case "home-task":
+            if appState.isDemoMode { appState.leadChat.homeDraft = "Show live output for a running build" }
         case "all":
             appState.leadChat.selectTab(.work)
             filter = .all
@@ -1574,65 +1652,157 @@ struct WorkInboxView: View {
     }
 }
 
+/// The refresh each row's steps were last read for. Nothing draws from it.
+private final class StepsRefresh { var read: [String: [String?]] = [:] }
+
 /// Isolated home composer so typing into `chat.homeDraft` does not redraw the Work inbox list.
 private struct HomeWorkComposer: View {
+    let app: CompanionAppState
     @Bindable var chat: LeadChatModel
     let canStartWork: Bool
     @FocusState.Binding var promptFocused: Bool
-    let startTask: () -> Void
-    @Environment(\.toolrollAppearance) private var appearance
+    let openRun: (String) -> Void
+    @AppStorage("home.destination") private var mode = "lead"
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var promptWidth: CGFloat = 108
+    @State private var form: NewTaskModel?
+    @State private var sending = false
+    @State private var problem: String?
+    @State private var receipt: String?
+    @State private var receiptProject: String?
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 4) {
-            if canStartWork {
-                Button(action: startTask) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.body.weight(.medium))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+        let lanes = PhoneLiveShelf(app: app).feed.agents
+        let scope = app.chatScope
+        VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+            HomeAgents(lanes) { lane, note in
+                guard scope == app.chatScope, app.canRunActions, PhoneLiveShelf(app: app).feed.agents.contains(where: { $0.id == lane.id && $0.thread == lane.thread && $0.task == lane.task })
+                else { throw CompanionMacRoutingError.notActive }
+                switch lane.thread {
+                case .task(let root):
+                    let id = lane.task ?? root
+                    guard let run = lane.run else { throw ApprovalLocalRefusal("Open this task to check the current run.") }
+                    if let note { _ = try await app.steerTask(taskId: id, run: run, note: note) }
+                    else { _ = try await app.stopTask(taskId: id, run: run) }
+                case .direct(let id):
+                    if let note { _ = try await chat.sendDirect(note, thread: id, scope: scope) }
+                    else { try await app.chatFetch(scope: scope) { try await $0.directStop(id) } }
+                    await chat.readDirectList(pushed: true)
                 }
-                .accessibilityLabel("New task")
-                .accessibilityHint("Opens this draft in New task")
+                return note == nil ? "Stop requested" : "Note sent"
             }
-            TextField("Plan, ask, build…", text: $chat.homeDraft,
-                      prompt: Text("Plan, ask, build…").foregroundColor(ToolrollTheme.muted), axis: .vertical)
-                .focused($promptFocused)
-                .textFieldStyle(.plain)
-                .accessibilityIdentifier("work.prompt")
-                .lineLimit(1...4)
-                .padding(.vertical, 10)
-                .frame(minHeight: 44)
-                .padding(.horizontal, 8)
-            if promptFocused {
-                Button { promptFocused = false } label: {
-                    Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+            if let receipt {
+                Button(receipt.isEmpty ? "Sent · Open Lead" : "Started · Open thread") {
+                    if receipt.isEmpty { chat.open(receiptProject.map { .project($0) } ?? .lead) } else { openRun(receipt) }
                 }
-                .accessibilityLabel("Dismiss keyboard")
+                .padding(.horizontal, DesignTokens.spaceMd).frame(minHeight: DesignTokens.targetTouch)
+                .homeSolid(DesignTokens.Radius.field, field: false).accessibilityIdentifier("home.receipt")
             }
-            Button {
-                promptFocused = false
-                chat.askFromHome()
-            } label: {
-                let empty = chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(empty ? ToolrollTheme.muted : appearance.onTint)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(empty ? ToolrollTheme.raised : appearance.tint))
-                    .animation(.snappy(duration: 0.18), value: empty)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            if let problem {
+                Text(verbatim: problem).font(DesignTokens.typeFootnote).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, DesignTokens.spaceMd).padding(.vertical, DesignTokens.spaceSm)
+                    .homeSolid(DesignTokens.Radius.field, field: false)
             }
-            .accessibilityLabel("Ask the lead")
-            .accessibilityHint("Review your message in Lead before sending")
+            VStack(spacing: 0) {
+                // The largest text keeps the choices on Send's own line, so the cards keep the screen.
+                let slim = typeSize.isAccessibilitySize
+                if !slim { projectPicker }
+                if mode == "workflow", let form, let project = form.project {
+                    TaskWorkflowField(form.workflows, project: project, source: app.taskSource(form.projects), customize: nil)
+                        .task(id: project) { await form.loadPresets(app: app) }
+                }
+                HStack(spacing: DesignTokens.spaceXs) {
+                    TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
+                        .focused($promptFocused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
+                        .lineLimit(1...(slim ? 2 : 4)).frame(minWidth: slim ? nil : promptWidth, minHeight: DesignTokens.targetTouch)
+                    if promptFocused {
+                        Button { promptFocused = false } label: {
+                            Image(systemName: "keyboard.chevron.compact.down").frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
+                        }.accessibilityLabel("Dismiss keyboard")
+                    }
+                    if !slim { modelChip(scope).layoutPriority(1) }
+                }
+                HStack(spacing: DesignTokens.spaceXs) {
+                    if canStartWork { HomeModes($mode).layoutPriority(slim ? 1 : 0) }
+                    if slim {
+                        modelChip(scope)
+                        projectPicker.lineLimit(1).homeControlSize("Project")
+                    }
+                    Spacer(minLength: 0)
+                    Button { send(scope) } label: {
+                        Image(systemName: "arrow.up.circle.fill").font(.title).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
+                    }
+                    .layoutPriority(1)
+                    .accessibilityLabel("Send").accessibilityIdentifier("home.send")
+                    .disabled(!app.canRunActions || chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              (mode != "lead" && (!canStartWork || form?.verified != true)) ||
+                              (mode == "workflow" && form?.preset == nil))
+                }
+            }
+            .padding(.horizontal, DesignTokens.spaceMd).padding(.vertical, DesignTokens.spaceXs)
+            .composerFill().disabled(sending)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(ToolrollTheme.ink)
-        .padding(5)
-        .composerFill()
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .onAppear { app.shelfHosts += 1 }
+        .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
+        .task(id: [mode, String(canStartWork)]) {
+            problem = nil
+            guard mode != "lead", canStartWork else { return }
+            let model = form ?? NewTaskModel(scope: scope, cached: app.workProjectChoices, selected: app.workProject?.id)
+            if !model.verified { await model.load(app: app) }
+            guard !Task.isCancelled else { return }
+            model.plainTask = mode == "task"
+            form = model
+            if case .unavailable(let why) = model.phase { problem = why }
+            else if !model.verified { problem = model.refreshFailure ?? "Couldn’t load projects. Choose Task again." }
+        }
+        .padding(.horizontal, DesignTokens.spaceLg).padding(.vertical, DesignTokens.spaceXs)
+    }
+
+    @ViewBuilder private func modelChip(_ scope: String?) -> some View {
+        if mode == "lead" && (app.supportsModels || app.isDemoMode) {
+            PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: true)
+        }
+    }
+
+    @ViewBuilder private var projectPicker: some View {
+        if mode != "lead", let form, form.project != nil, form.projects.count > 1, app.workProject == nil {
+            Picker("Project", selection: Bindable(form).project) {
+                ForEach(form.projects) { Text(verbatim: $0.name).tag(Optional($0.id)) }
+            }
+        }
+    }
+
+    private func send(_ scope: String?) {
+        guard !sending, scope == app.chatScope else { return }
+        sending = true
+        promptFocused = false
+        receipt = nil
+        receiptProject = nil
+        problem = nil
+        let text = chat.homeDraft
+        Task {
+            defer { sending = false }
+            guard scope == app.chatScope else { return }
+            if mode == "lead" {
+                problem = await chat.askFromHome()
+                guard problem == nil else { return }
+                receipt = ""
+            } else if let form {
+                let words = HomeTaskPrompt(text)
+                form.title = words.title
+                form.details = words.details
+                form.plainTask = mode == "task"
+                guard form.plainTask || form.preset != nil, let made = await form.file(app: app) else {
+                    problem = form.problem ?? "Check the project and task details."
+                    return
+                }
+                if made.queued == true { receiptProject = made.project }
+                receipt = made.task.map { "/t/" + $0 } ?? made.flowHref ?? (made.queued == true ? "" : nil)
+                await app.loadInbox(app.activeWorkView, quiet: true)
+            }
+            if scope == app.chatScope, receipt != nil, chat.homeDraft == text { chat.homeDraft = "" }
+        }
     }
 }
 
@@ -2205,7 +2375,7 @@ struct NeedOnlyRow: View {
             HomeDecisionLabel(title: need.title, decision: decision, action: nil,
                               metadata: WorkMetadata(nil, project: need.project, age: need.age),
                               tone: need.ask == .wrong ? .failed : .needs,
-                              paper: ToolrollTheme.surface, raised: ToolrollTheme.raised)
+                              paper: ToolrollTheme.surface)
                 .overlay(alignment: .topTrailing) {
                     RowPin(pinned).padding(.top, 2)
                 }
@@ -2328,6 +2498,7 @@ struct WorkRowPeekContextMenu: ViewModifier {
     let liveTile: LiveFleetTile?
     var listState: ListState? = nil
     var dialogs: RowActionDialogs? = nil
+    var part = RowActionPart.all
     let onOpen: () -> Void
     let onWatchLive: (Int) -> Void
     var onFiled: (() -> Void)? = nil
@@ -2346,6 +2517,7 @@ struct WorkRowPeekContextMenu: ViewModifier {
             app: appState,
             id: id,
             title: row.title,
+            part: part,
             link: appState.handoffURL(task: row.id),
             archived: archived,
             pinnedOverride: listState.map { $0 == .pinned },
@@ -2523,30 +2695,6 @@ private struct CountDownFeedback: ViewModifier {
     }
 }
 
-/// The navigation title opens a menu for projects, Macs, or both; otherwise it is plain text.
-private struct WorkTitleMenu<Items: View>: ViewModifier {
-    let enabled: Bool
-    @ViewBuilder let items: () -> Items
-
-    func body(content: Content) -> some View {
-        // An empty menu still draws its arrow. Beside the list, adding or removing it leaves the rows alone.
-        content.background { if enabled { Color.clear.toolbarTitleMenu { items() } } }
-    }
-}
-
-private struct NavigationBarSubtitle: ViewModifier {
-    let text: String?
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.navigationSubtitle(Text(verbatim: text ?? ""))
-        } else {
-            content
-        }
-    }
-}
-
-
 /// Only the visible task's current steps can supply a question or a plan to sign.
 private struct InboxActions: View {
     let appState: CompanionAppState
@@ -2554,9 +2702,10 @@ private struct InboxActions: View {
     let steps: StepCards
     let scope: String
     let showNotice: (String?, UUID) -> Void
-    @State private var expanded = false
     @State private var sending = false
     @State private var previousNotice: UUID?
+    @State private var previousPlan: ApprovalTerms?
+    @State private var stale = false
 
     static func available(_ state: CompanionAppState, row: WorkRow, steps: StepCards?) -> Bool {
         guard let steps, !steps.approvesRelease else { return false }
@@ -2575,22 +2724,28 @@ private struct InboxActions: View {
         VStack(alignment: .leading, spacing: 12) {
             if sending, let notice = appState.notice(for: row.id), notice.id != previousNotice, notice.kind == .confirmed {
                 Text(verbatim: notice.text).font(.callout)
-            } else if !expanded {
-                Button(steps.waitingTerms == nil ? "Answer" : "Review plan") { expanded = true }
-                    .buttonStyle(ThemeButtonStyle())
             } else if let terms = steps.waitingTerms {
                 let notice = appState.notice(for: row.id)
-                let changed = notice?.shownTerms.map { ApprovalTermsChange.changedLabels(old: $0, new: terms) } ?? []
+                let before = previousPlan ?? notice?.shownTerms
+                let changed = before.map { ApprovalTermsChange.changedLabels(old: $0, new: terms) } ?? []
                 if let notice, notice.kind != .confirmed {
                     Text(verbatim: notice.text).font(.subheadline).foregroundStyle(ToolrollTheme.danger)
                 }
-                TaskPlanView(terms: terms, cards: steps, changed: changed)
-                Button(steps.task.state == "done" ? "Approve plan" : "Approve and build") {
-                    submit(version: "Version \(terms.key.prefix(12))") {
-                        await appState.approveAndBuild(taskId: row.id, terms: terms, note: nil)
-                    }
+                if notice?.kind != .changed && (stale || !changed.isEmpty || (before != nil && before?.key != terms.key)) {
+                    Text("The plan changed. Review it again.").font(.subheadline).foregroundStyle(ToolrollTheme.danger)
                 }
-                .buttonStyle(ThemeButtonStyle(busy: sending))
+                TaskPlanView(terms: terms, cards: steps, changed: changed, cardTitle: row.title)
+                HomePlanActions { note in
+                    submit(version: nil) { await appState.planDifferently(taskId: row.id, cards: steps, note: note) }
+                } approve: {
+                    Button(steps.task.state == "done" ? "Approve plan" : "Approve and build") {
+                        submit(version: "Version \(terms.key.prefix(12))") {
+                            await appState.approveAndBuild(taskId: row.id, terms: terms, note: nil)
+                        }
+                    }
+                    .buttonStyle(ThemeButtonStyle(busy: sending)).accessibilityIdentifier("home.approve")
+                }
+                .id(terms.key)
             } else if let question = steps.question {
                 if row.need?.question?.text != question.text { Text(verbatim: question.text).font(.headline) }
                 HomeReply(question) { option, note in
@@ -2602,6 +2757,7 @@ private struct InboxActions: View {
             }
         }
         .disabled(sending || appState.actionInFlight)
+        .onChange(of: steps.waitingTerms) { old, _ in previousPlan = old }
     }
 
     private func submit(version: String?, action: @escaping @MainActor () async -> Bool) {
@@ -2610,12 +2766,17 @@ private struct InboxActions: View {
         sending = true
         Task {
             defer { sending = false }
-            guard scope == appState.chatScope, appState.canRunActions, !appState.actionInFlight,
-                  appState.steps(row.id).value == steps, appState.steps(row.id).failure == nil else { return }
-            let sent = await action()
+            guard scope == appState.chatScope, appState.canRunActions, !appState.actionInFlight else { return }
+            guard appState.steps(row.id).value == steps, appState.steps(row.id).failure == nil,
+                  appState.latestInbox(appState.activeWorkView).value?.waitingRows.contains(where: { $0.id == row.id && $0.need == row.need }) == true else {
+                if steps.waitingTerms != nil { stale = true }
+                else { appState.notice = "This task changed. Review it again." }
+                await appState.loadSteps(row.id, quiet: true)
+                return
+            }
+            _ = await action()
             guard scope == appState.chatScope else { return }
             if let notice = appState.notice(for: row.id), notice.id != previousNotice { showNotice(version, notice.id) }
-            if sent { expanded = false }
         }
     }
 }

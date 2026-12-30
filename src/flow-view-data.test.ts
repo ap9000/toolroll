@@ -18,6 +18,13 @@ test("agent cards read live task progress and keep the task link", () => {
   fixture.checkpoint(["completed", "completed", "current", "pending", "pending", "pending"]);
   const shown = view();
   expect(shown.cards[0]).toMatchObject({ waiting: "Building · step 3 of 6", task: { id: fixture.id, href: `/t/${fixture.id}` } });
+  const selected = (name: string, approver = true) => flowView(store, store.getFlow(fixture.flow)!, { name, approver }, fixture.card).cards[0];
+  expect(selected("alex")).toMatchObject({ progress: { steps: [{ tasks: [fixture.id] }], spent: null } });
+  store.stampProviderStart(fixture.run, now);
+  store.recordUsage(fixture.run, { costUsd: 0.125 });
+  expect(selected("alex")).toMatchObject({ progress: { spent: 125000, partial: false } });
+  expect(selected("alex", false)).not.toHaveProperty("progress");
+  expect(selected("sam")).not.toMatchObject({ progress: expect.anything() });
   expect(store.getFlowCard(fixture.card)!.waiting).toBe("Filed as a task");
   fixture.question();
   expect(view().cards[0]!.waiting).toBe("Waiting on you: Use banker's rounding for refunds too?");
@@ -37,6 +44,7 @@ test("cross-project task progress is shown only when that project is admitted", 
   store.updateFlowCard(card, { task: fixture.id, waiting: "Filed as a task" }, now);
   fixture.checkpoint(["blocked"], "Refund service is unavailable");
   expect(flowView(store, store.getFlow(flow)!, { name: "alex", approver: true }, null).cards[0]!.waiting).toBe("Task unavailable");
+  expect(flowView(store, store.getFlow(flow)!, { name: "alex", approver: true }, card).cards[0]).not.toMatchObject({ progress: expect.anything() });
   const shown = flowView(store, store.getFlow(flow)!, { name: "alex", approver: true }, null, { dir: null, repos: [fixture.repo, other] });
   expect(shown.cards[0]!.waiting).toBe("Stuck: Refund service is unavailable");
 });

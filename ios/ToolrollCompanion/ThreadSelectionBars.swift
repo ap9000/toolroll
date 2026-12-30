@@ -183,6 +183,7 @@ struct ThreadSelectionBars: ViewModifier {
     }
     let title: String
     let targets: [ThreadTarget]
+    var showsTitle = true
     var keyboardVisible = false
     /// The filter on show: another one ends the selection.
     var place = ""
@@ -204,7 +205,8 @@ struct ThreadSelectionBars: ViewModifier {
         let all = !visible.isEmpty && selection.ids == visible
         return content
             .environment(\.editMode, $editMode)
-            .phoneTitle(selection.active ? (count == 0 ? "Select threads" : "\(count) selected") : title)
+            .phoneTitle(selection.active ? (count == 0 ? "Select threads" : "\(count) selected") : title,
+                        shown: showsTitle || selection.active)
             .toolbar(selection.active || keyboardVisible ? .hidden : .automatic, for: .tabBar)
             .toolbar {
                 if selection.active {

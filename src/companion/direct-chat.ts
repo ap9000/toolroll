@@ -896,8 +896,10 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       if (!prior) receipts.claim(p, key, method, hash, claim);
       else store.transact(claim);
       check();
+      // Read the time at each check: one older than the last check reads as a clock set back, and ends the session.
+      const granted = use, phoneChange = granted && { ...granted, valid: () => granted.valid(clock()) };
       const result = row && action
-        ? await dispatchDirectCard(store, host, who, row.id, clock(), { authority: "full", via: "phone", deviceId: p.deviceId, phoneChange: use }, requestId, null, check)
+        ? await dispatchDirectCard(store, host, who, row.id, clock(), { authority: "full", via: "phone", deviceId: p.deviceId, phoneChange }, requestId, null, check)
         : await host.sendMessage({ ...said, queueIfRunning: true,
           stillAllowed: phase => { try { check(phase); return true; } catch { return false; } } });
       if (send && result.ok && "queued" in result && result.queued && result.queuedFollowUp && !host.queuedFollowUpShown(id)?.requestIds.length) {

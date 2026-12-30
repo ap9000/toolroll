@@ -725,6 +725,8 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
     if (!wellFormedUpdate(kind, update)) return fail("protocol", `a malformed ${kind} update`);
     // History replayed during `session/load` is validated above and never mixed into the new turn's live output or final message.
     if (replaying) return { send: [], live: [] };
+    // Words or tools before our prompt (an agent's greeting) answer nothing: they are not this turn's output either.
+    if (phase !== "prompt" && phase !== "ended" && (kind === "agent_message_chunk" || kind === "tool_call")) return { send: [], live: [] };
     if (kind === "agent_message_chunk") {
       const content = update["content"];
       if (isRecord(content) && content["type"] === "text" && typeof content["text"] === "string" && message.length < MESSAGE_CAP) {

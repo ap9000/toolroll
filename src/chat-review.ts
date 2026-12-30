@@ -1,4 +1,5 @@
 import { revisionApproval } from "./server/send-back-build.js";
+import { ownWords } from "./flow-approved.js";
 import type { RevisionOrigin } from "./contracts/route-results.js";
 import type { Store } from "./store.js";
 import type { VerifiedApprover } from "./principal.js";
@@ -75,7 +76,7 @@ export function applyChatReview(store: Store, who: VerifiedApprover, evidenceRoo
       if (imageProblem !== null) return fail(imageProblem);
       const batch = [...notes].sort((a, b) => a - b);
       if (note !== null) {
-        const id = store.addDiffComment({ artifactId: live.artifact, runId: live.run, path, line, note, author: who.name, image }, now);
+        const id = store.addDiffComment({ artifactId: live.artifact, runId: live.run, path, line, note, author: who.name, image, ...ownWords(origin === "person") }, now);
         if (id === null) return fail("The note could not be saved.");
         batch.push(id);
       }

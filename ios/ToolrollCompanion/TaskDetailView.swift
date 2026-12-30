@@ -35,6 +35,8 @@ struct TaskDetailView: View {
     }
 
     @State private var liveSheet: LiveSheet?
+    @State private var proposals: [PhoneChatCard] = []
+    @State private var proposalReads = 0
     @State private var showHistory = false
     @State private var refreshed = 0
     @State private var actionSuccessCount = 0
@@ -258,13 +260,21 @@ struct TaskDetailView: View {
                         StaleDataBanner(lastUpdated: appState.lastUpdated)
                     }
 
+                    if let receipt = steps.value?.setup?.receipt {
+                        Text(receipt).font(.callout).foregroundStyle(DesignTokens.textSecondaryOpaque)
+                    }
+                    ForEach(proposals) { card in
+                        PhoneWorkflowProposal(app: appState, card: card, openWorkflowSteps: { href in
+                            Task { if let error = await appState.openFlowDecision(href: href) { appState.notice = error } }
+                        }, refresh: { proposalReads += 1 })
+                    }
                     if !reviewingPlan, showsProgress, let cards = steps.value {
                         stages(cards)
                         if case .watchLive(let run) = next { liveCard(cards, run: run) }
                     } else if !reviewingPlan, let waiting = steps.value?.cards?.first(where: { $0.key == .review && $0.mark == .wait }) {
                         Text(verbatim: waiting.sentence).fixedSize(horizontal: false, vertical: true)
                     }
-                    if !reviewingPlan { pageCards }
+                    if !reviewingPlan, !asksSomething { pageCards }
                     if next == .approvePlan, steps.value?.ruleProject != nil, appState.supportsModels {
                         Button("Review build rules") { showingRules = true }.buttonStyle(ThemeButtonStyle(.secondary))
                     }
@@ -275,6 +285,8 @@ struct TaskDetailView: View {
                     bodyContent
                     if let cards = steps.value, next != .reviewChanges { unsentAnswers(cards) }
                     if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
+                    // What the page asks for comes first. A plan places the cards itself, under its terms.
+                    if !reviewingPlan, asksSomething { pageCards }
                 }
                 // A short page (a title and nothing loaded yet) still fills the screen's width.
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -282,6 +294,7 @@ struct TaskDetailView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            .background { TaskProposalReader(app: appState, task: taskId, reads: proposalReads, cards: $proposals) }
             .background(ToolrollTheme.paper.ignoresSafeArea())
             .environment(\.showsStaleData, appState.isOffline)
             .refreshable {
@@ -2927,6 +2940,7 @@ struct ResultEvidenceSection: View {
     var failureSaid = false
     var onDemand = false
     var showEmpty = false
+    var figure: HomeFigure?
     var loaded: ((TaskResultEvidence?) -> Void)?
 
     @State private var evidence: CachedTaskEvidence?
@@ -2964,8 +2978,9 @@ struct ResultEvidenceSection: View {
 
     var body: some View {
         if onDemand && appState.supportsResultEvidence {
-            DisclosureGroup("Checks and screenshots", isExpanded: $expanded) {
-                if expanded { content }
+            VStack(alignment: .leading, spacing: 0) {
+                ResultEvidenceToggle($expanded, figure: figure)
+                if expanded { content.padding(.bottom, DesignTokens.spaceMd) }
             }
         } else if !onDemand { content }
     }
@@ -3582,5 +3597,25 @@ private struct TaskRetryComposerView: View {
             }
         }
         .composerDock()
+    }
+}
+
+/// Reads the drafts waiting on this task without taking any room on the page.
+private struct TaskProposalReader: View {
+    let app: CompanionAppState
+    let task: String
+    let reads: Int
+    @Binding var cards: [PhoneChatCard]
+
+    var body: some View {
+        Color.clear
+            .onChange(of: task) { cards = [] }
+            .onChange(of: app.chatScope) { cards = [] }
+            .task(id: [task, "\(reads)", "\(app.refreshTick)", "\(app.isOffline)"]) {
+                guard !app.isOffline,
+                      let chat = try? await app.chatFetch(scope: app.chatScope, { try await $0.chatRead(thread: .task(task)) }),
+                      !Task.isCancelled else { return }
+                cards = chat.messages.flatMap(\.cards).filter { $0.workflow && $0.workflowDraft != nil }
+            }
     }
 }

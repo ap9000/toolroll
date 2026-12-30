@@ -21,8 +21,8 @@ import type { Store } from "./store.js";
 /** How long an approved, queued, unclaimed task may stay skipped before stalling. */
 const STALL_THRESHOLD_MS = 10 * 60_000;
 export const DISPATCH_STALLED_KIND = "dispatch-stalled" as const;
-/** Skip reasons that represent a legitimate, self-clearing wait already shown by dispatch diagnosis. */
-const NON_STALL_SKIP_REASON = "provider-quota";
+/** Skip reasons already said elsewhere: a plan's quota (dispatch diagnosis), and a workflow's budget (its own card). */
+const NON_STALL_SKIP_REASONS = ["provider-quota", "workflow-budget"] as const;
 
 const dispatchStalledPrefix = (taskRef: number): string => `dispatch-stalled:${taskRef}`;
 export const dispatchStalledKey = (taskRef: number, episodeStart: string): string => `dispatch-stalled:${taskRef}:${episodeStart}`;
@@ -189,8 +189,8 @@ export function dispatchSkipsFor(store: Store, taskRef: number): DispatchSkipRow
 /** Start timestamp (`MIN(first_seen)`) of a task's active stall-eligible skip episode, or null when none. */
 function stallSkipEpisodeStart(store: Store, taskRef: number): string | null {
   const row = store.handle
-    .prepare("SELECT MIN(first_seen) AS first_seen FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL AND reason <> ?")
-    .get(taskRef, NON_STALL_SKIP_REASON);
+    .prepare("SELECT MIN(first_seen) AS first_seen FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL AND reason NOT IN (?, ?)")
+    .get(taskRef, ...NON_STALL_SKIP_REASONS);
   return row?.["first_seen"] == null ? null : String(row["first_seen"]);
 }
 
@@ -437,12 +437,12 @@ function evaluateStalledTask(
        JOIN task t ON t.id = r.external_id AND r.backend = 'built-in'
        WHERE s.task_ref = ?
          AND s.ended_at IS NULL
-         AND s.reason <> ?
+         AND s.reason NOT IN (?, ?)
          AND t.state = 'queued'
          AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_ref = r.id)
        GROUP BY s.task_ref`,
     )
-    .get(taskRef, NON_STALL_SKIP_REASON);
+    .get(taskRef, ...NON_STALL_SKIP_REASONS);
   if (row === undefined) return null;
   const rawRepo = row["repo"] == null ? null : String(row["repo"]);
   const effectiveRepo = rawRepo ?? scope.fallbackRepo;
@@ -459,8 +459,8 @@ function evaluateStalledTask(
   if (episode === null || now.getTime() - episode.ms <= scope.thresholdMs) return null;
   if (waitingOnQuota(store, taskRef, effectiveRepo, now, scope.runner)) return null;
   const latest = store.handle
-    .prepare("SELECT reason, detail FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL AND reason <> ? ORDER BY last_seen DESC, reason ASC LIMIT 1")
-    .get(taskRef, NON_STALL_SKIP_REASON);
+    .prepare("SELECT reason, detail FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL AND reason NOT IN (?, ?) ORDER BY last_seen DESC, reason ASC LIMIT 1")
+    .get(taskRef, ...NON_STALL_SKIP_REASONS);
   return {
     taskRef,
     taskId: String(row["task_id"]),
@@ -482,15 +482,15 @@ function selectStalledTasks(store: Store, now: Date, scope: StallScope): Stalled
         .prepare(
           `SELECT task_ref
            FROM dispatch_skip
-           WHERE ended_at IS NULL AND reason <> ?
+           WHERE ended_at IS NULL AND reason NOT IN (?, ?)
            GROUP BY task_ref
            HAVING MIN(first_seen) < ?
            ORDER BY task_ref ASC`,
         )
-        .all(NON_STALL_SKIP_REASON, new Date(cutoffMs).toISOString())
+        .all(...NON_STALL_SKIP_REASONS, new Date(cutoffMs).toISOString())
     : store.handle
-        .prepare("SELECT DISTINCT task_ref FROM dispatch_skip WHERE ended_at IS NULL AND reason <> ? ORDER BY task_ref ASC")
-        .all(NON_STALL_SKIP_REASON);
+        .prepare("SELECT DISTINCT task_ref FROM dispatch_skip WHERE ended_at IS NULL AND reason NOT IN (?, ?) ORDER BY task_ref ASC")
+        .all(...NON_STALL_SKIP_REASONS);
   const stalled: StalledDispatchTask[] = [];
   for (const row of refs) {
     const evaluated = evaluateStalledTask(store, Number(row["task_ref"]), now, scope);

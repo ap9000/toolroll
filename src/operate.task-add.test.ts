@@ -32,11 +32,14 @@ describe("task add filing contract", () => {
   });
 
   test("a repeated key preserves the goal, plan and check choice", async () => {
-    const argv = ["task", "add", "Fix filing", "--repo", cli.dir, "--id", "filed", "--goal", goal, "--plan", "--checks", "off", "--key", "once", "--json"];
+    const argv = ["task", "add", "Fix filing", "--repo", cli.dir, "--id", "filed", "--goal", goal, "--plan", "--checks", "off", "--key", "once", "--communication", "isolated", "--json"];
     expect(await cli.run(argv), cli.out()).toBe(EXIT.ok);
     const first = cli.payload();
     expect(await cli.run(argv), cli.out()).toBe(EXIT.ok);
     expect(cli.payload()).toEqual(first);
+    expect(first.setup).toEqual({planning:"auto",communication:"isolated"});
+    expect(await cli.run(argv.map(value=>value==="isolated" ? "auto" : value))).toBe(EXIT.refused);
+    expect(await cli.run(argv.map(value=>value==="isolated" ? "crew" : value))).toBe(EXIT.usage);
     const store = openStore(cli.db);
     try {
       expect(store.getScope("filed")).toMatchObject({ goal, approvedAt: null });

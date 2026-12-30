@@ -94,6 +94,8 @@
 		AAUI00080000000000000001 /* PhoneTerminalBenchUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00080000000000000001 /* PhoneTerminalBenchUITests.swift */; };
 		AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */; };
 		AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */; };
+		AAUI00980000000000000001 /* CrewChatJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00980000000000000001 /* CrewChatJourneyUITests.swift */; };
+		C417A900BEBB4813983A0FA1 /* WorkflowProposalJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C417A900BEBB4813983A0FA2 /* WorkflowProposalJourneyUITests.swift */; };
 		AAUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */; };
 		AAUI00110000000000000002 /* TurboModeJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */; };
 /* End PBXBuildFile section */
@@ -224,6 +226,8 @@
 		BBUI00080000000000000001 /* PhoneTerminalBenchUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTerminalBenchUITests.swift; sourceTree = "<group>"; };
 		BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeSurfacesUITests.swift; sourceTree = "<group>"; };
 		BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadTranscriptJourneyUITests.swift; sourceTree = "<group>"; };
+		BBUI00980000000000000001 /* CrewChatJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewChatJourneyUITests.swift; sourceTree = "<group>"; };
+		C417A900BEBB4813983A0FA2 /* WorkflowProposalJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowProposalJourneyUITests.swift; sourceTree = "<group>"; };
 		BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectChatTerminalJourneyUITests.swift; sourceTree = "<group>"; };
 		BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurboModeJourneyUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -400,6 +404,8 @@
 				BBUI00080000000000000001 /* PhoneTerminalBenchUITests.swift */,
 				BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */,
 				BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */,
+				BBUI00980000000000000001 /* CrewChatJourneyUITests.swift */,
+				C417A900BEBB4813983A0FA2 /* WorkflowProposalJourneyUITests.swift */,
 				BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */,
 				BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */,
 				BBUI000050000000000000001 /* IPadJourneyUITests.swift */,
@@ -672,6 +678,8 @@
 				AAUI00080000000000000001 /* PhoneTerminalBenchUITests.swift in Sources */,
 				AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */,
 				AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */,
+				AAUI00980000000000000001 /* CrewChatJourneyUITests.swift in Sources */,
+				C417A900BEBB4813983A0FA1 /* WorkflowProposalJourneyUITests.swift in Sources */,
 				AAUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift in Sources */,
 				AAUI00110000000000000002 /* TurboModeJourneyUITests.swift in Sources */,
 				AAUI000050000000000000001 /* IPadJourneyUITests.swift in Sources */,

@@ -1,3 +1,5 @@
+import { savedSetups, setupDefaults, setupKey as key, startJobChat } from "./task-setup.js";
+import type { TaskSetup } from "./contracts/task-setup.js";
 import { createHash, randomUUID } from "node:crypto";
 import { EngineError } from "./engine-error.js";
 import { flowDefinitionOf, recentPresetFlow, startPresetWorkflow } from "./flow-engine.js";
@@ -9,14 +11,13 @@ import { unsafeOnPhone } from "./workflow-secrets.js";
 import { phoneDrawing } from "./workflow-edit.js";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const key = (actor: string, repo: string | null) => "new-task.v1:" + hash(repo) + ":" + hash(actor);
 const defaults = ["single", ...WORKFLOW_PRESETS.map(p => p.id)];
 const saved = /^saved-([1-9]\d{0,15})$/;
 const limit = 32;
 const unavailable = "A saved workflow is unavailable in this project.";
 const changed = "This workflow changed. Reload and choose again.";
 const stale = "New task changed. Reload before saving.";
-type Choice = { id: string; workflow?: string; name: string; summary: string; start?: string; warning?: string; problem?: string };
+type Choice = { setup?: TaskSetup; setupFrom?: string; id: string; workflow?: string; name: string; summary: string; start?: string; warning?: string; problem?: string };
 
 function access(store: Store, who: VerifiedApprover, repo: string) {
   if (!reproveApprover(store, who).ok || !who.repos.includes(repo) || !store.accountCanAccess(who.name, repo))
@@ -55,7 +56,7 @@ function choice(store: Store, who: VerifiedApprover, repo: string, id: string, r
   const flow = Number.isSafeInteger(number) && store.getFlow(number);
   if (!flow || flow.repo !== repo || flow.state !== "active" || unsafeOnPhone([flow.name, flow.owner])) return missing;
   const definition = flowDefinitionOf(flow);
-  if (!definition || definition.stages.some(s => s.repo && (!who.repos.includes(s.repo) || !store.accountCanAccess(who.name, s.repo)))) return missing;
+  if (!definition || definition.dynamic || definition.stages.some(s => s.repo && (!who.repos.includes(s.repo) || !store.accountCanAccess(who.name, s.repo)))) return missing;
   const name = ["Single task", ...WORKFLOW_PRESETS.map(p => p.name)].includes(flow.name) ? flow.name + " #" + number : flow.name;
   const reject = (problem: string) => ({ id, name, summary: "", problem });
   const first = definition.stages.find(s => s.id === definition.start);
@@ -113,11 +114,16 @@ export function newTaskWorkflows(store: Store, who: VerifiedApprover, repo: stri
     if (!ids.has(savedId)) choices.push(replacement);
     return savedId;
   });
-  return { ...state, defaults: original, canChange, choices: choices.filter(row => row.problem !== unavailable ||
+  const setups = savedSetups(store, who.name, repo);
+  for (const row of choices) {
+    const saved = setups.workflows?.find(w => w.start.split("@")[0] === row.id && row.start);
+    if (saved) { row.setup = saved.setup; row.setupFrom = row.name; }
+  }
+  return { ...state, ...(setups.project && { projectSetup: setups.project }), defaults: original, canChange, choices: choices.filter(row => row.problem !== unavailable ||
     state.all.includes(row.id) || state.project.includes(row.id)), next, limit };
 }
 
-export function saveTaskWorkflows(store: Store, who: VerifiedApprover, repo: string, all: unknown, digest: unknown, starts: unknown, now: Date) {
+export function saveTaskWorkflows(store: Store, who: VerifiedApprover, repo: string, all: unknown, digest: unknown, starts: unknown, now: Date, setupChange?: unknown) {
   return store.transact(() => {
     if (!access(store, who, repo)) throw new EngineError("not_operator", "Only a workspace operator can change New task.");
     if (setting(store, who.name, repo).digest !== digest) throw new EngineError("stale", stale);
@@ -130,8 +136,18 @@ export function saveTaskWorkflows(store: Store, who: VerifiedApprover, repo: str
     });
     if (new Set(ids).size !== ids.length) throw new EngineError("invalid_params", "Choose each workflow once.");
     const scope = all ? null : repo;
+    const previous = all ? {} : savedSetups(store, who.name, repo);
+    const parsed = setupDefaults.safeParse(setupChange === undefined ? {} : setupChange);
+    if (!parsed.success || all && setupChange !== undefined) throw new EngineError("invalid_params", "Check the project setup.");
+    const setups = { ...previous, ...parsed.data };
+    const changedIds = new Set<string>();
+    for (const { start } of parsed.data.workflows ?? []) {
+      const id = start.split("@")[0]!;
+      if (!saved.test(id) || changedIds.has(id) || choice(store, who, repo, id).start !== start) throw new EngineError("stale", changed);
+      changedIds.add(id);
+    }
     store.handle.prepare("INSERT OR REPLACE INTO installation_fact(key,value,created_at) VALUES(?,?,?)")
-      .run(key(who.name, scope), JSON.stringify({ ids, revision: randomUUID() }), now.toISOString());
+      .run(key(who.name, scope), JSON.stringify({ ids, revision: randomUUID(), ...(Object.keys(setups).length && { setups }) }), now.toISOString());
     store.recordAction({ at: now.toISOString(), actor: who.name, repo: scope, taskId: null, runId: null, source: "policy",
       action: "New task workflows", outcome: ids.length ? "saved" : "reset", detail: String(ids.length) });
     return { ok: true };
@@ -146,8 +162,17 @@ export function taskPreset(raw: string) {
     ? { id, start: raw, legacy: null } : null;
 }
 
+export function taskSetupSelection(store: Store, who: VerifiedApprover, repo: string, pick: ReturnType<typeof taskPreset>) {
+  const base = { actor: who.name, repo };
+  if (!pick || pick.legacy) return base;
+  access(store, who, repo);
+  const row = choice(store, who, repo, pick.id);
+  if (!row.start || row.start !== pick.start) throw new EngineError("stale", changed);
+  return { ...base, picked: { start: row.start, name: row.name, summary: row.summary } };
+}
+
 export function startTaskWorkflow(store: Store, who: VerifiedApprover, repo: string, pick: NonNullable<ReturnType<typeof taskPreset>>,
-  title: string, description: string, now: Date, authorize?: (terms: unknown) => void) {
+  title: string, description: string, now: Date, authorize?: (terms: unknown) => void, setup?: TaskSetup) {
   const input = { repo, title, description };
   access(store, who, repo);
   const resolved: Resolved = { flow: null };
@@ -157,5 +182,11 @@ export function startTaskWorkflow(store: Store, who: VerifiedApprover, repo: str
   if (!shown.start || (!pick.legacy && shown.start !== pick.start)) return { ok: false as const, message: changed };
   const preset = workflowPresetOf(id);
   if (resolved.terms) authorize?.(resolved.terms);
-  return startPresetWorkflow(store, { ...input, preset, exact: resolved.flow }, who.name, now);
+  const result = startPresetWorkflow(store, { ...input, preset, exact: resolved.flow }, who.name, now);
+  if (result.ok && setup) {
+    const outputs = store.getFlowCard(result.cardId)?.outputs;
+    store.updateFlowCard(result.cardId, { outputs: { ...outputs, __setup: JSON.stringify(setup) } }, now);
+  }
+  if (result.ok && setup?.communication === "crew") startJobChat(store, { repo, actor: who.name, card: result.cardId, now, thread: store.openLeadThread(who.name, who, now).thread.id });
+  return result;
 }

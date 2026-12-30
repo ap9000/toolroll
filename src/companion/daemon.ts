@@ -209,6 +209,8 @@ const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
 
 /** What device.hello says this Mac serves beyond protocol 1 (the phone hides what isn't listed). */
 const TASK_RECOVERY_FEATURE = "task.recovery.v1";
+/** A phone that reads a filed task's "sent to the Lead" answer. An older one takes it for a failure, so it never gets one. */
+const QUEUED_TASK_FEATURE = "task.queued.v1";
 const CHAT_FEATURE = "chat.v1";
 /** Leads on this server, listed and added from the phone (team.leads.v1, team.lead.create.v1). */
 const TEAM_LEADS_FEATURE = "team.leads.v1";
@@ -313,6 +315,10 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "task.plan",
   "task.replan",
   "task.decline",
+  "lead.pins.read", "lead.pins.set", "lead.pins.reorder", "lead.crew.read",
+  "crew.board.list", "crew.board.read", "crew.board.thread", "crew.board.spend",
+  "crew.board.configure", "crew.board.post", "crew.board.reply", "crew.board.resolve",
+  "crew.board.redirect", "crew.board.stop",
   "task.steer",
   "task.stop",
   "task.pause",
@@ -507,6 +513,7 @@ interface ActivePeerConn {
   watchStreams: Map<number, WatchEntry>;
   terminals?: TerminalConnection;
   taskRecovery?: boolean;
+  queuedTasks?: boolean;
   secretCards?: boolean;
   phoneActs?: boolean;
   terminalId?: number;
@@ -1557,6 +1564,7 @@ export class CompanionDaemonEngine {
       this.clearTimer(peer);
       peer.state = "authenticated";
       peer.taskRecovery = Array.isArray(params.features) && params.features.includes(TASK_RECOVERY_FEATURE);
+      peer.queuedTasks = Array.isArray(params.features) && params.features.includes(QUEUED_TASK_FEATURE);
       peer.phoneActs = Array.isArray(params.features) && params.features.includes("passkey.act.v1");
       peer.secretCards = this.directChat !== null && Array.isArray(params.features) && params.features.includes(SECRET_FEATURE);
       // Negotiate once per Noise session. Only a direct listener or an explicitly identified relay qualifies.
@@ -1805,7 +1813,7 @@ export class CompanionDaemonEngine {
                 : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params, peer.link.relay ?? null,
                   peer.secretCards ? () => this.peers.get(peer.key) === peer && peer.state === "authenticated" &&
                     peer.session !== null && !this.needsRekey(peer.session) : undefined, gone)
-                : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
+                : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params, { queued: peer.queuedTasks === true })
                   : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
                     : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params)
                       : this.update !== null && method === "update.status.v1" ? () => this.update!.status(p)

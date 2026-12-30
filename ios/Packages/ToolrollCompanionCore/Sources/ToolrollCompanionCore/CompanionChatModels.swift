@@ -213,6 +213,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let data: Bool
     public let display: Display?
     public let direct: DirectCard?
+    public var workflowDraft: LeadWorkflowDraft?
     public let workflow: Bool
     public var showsTapRefusal: Bool { state == "pending" || (state == "confirming" && direct != nil) }
     public let id: Int
@@ -225,6 +226,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let label: String
     public let state: String
     public let lines: [String]
+    public let setup: LeadSetup?
     public let said: String?
     public let note: String?
     public let task: String?
@@ -263,8 +265,10 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
                 note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil,
                 approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false, taskHeadline: String? = nil,
                 taskCurrent: String? = nil, taskNeed: LeadTaskNeed? = nil, workflow: Bool = false,
-                destination: PhoneChatDestination? = nil) {
+                workflowDraft: LeadWorkflowDraft? = nil, destination: PhoneChatDestination? = nil, setup: LeadSetup? = nil) {
+        self.workflowDraft = workflowDraft
         self.destination = destination
+        self.setup = setup
         self.targets = nil
         self.workflow = workflow && !truncated && state == "pending" && kind == "action"
         self.card = nil
@@ -290,11 +294,12 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.actionLabel = truncated ? nil : actionLabel
     }
 
-    private enum CodingKeys: String, CodingKey { case destination, targets, card, data, workflow, taskHeadline, taskPath, taskCurrent, taskNeed, id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
+    private enum CodingKeys: String, CodingKey { case setup, destination, targets, card, data, workflow, workflowDraft, taskHeadline, taskPath, taskCurrent, taskNeed, id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        setup = try? c.decodeIfPresent(LeadSetup.self, forKey: .setup)
         destination = try? c.decodeIfPresent(PhoneChatDestination.self, forKey: .destination)
         targets = try? c.decode([Lenient<PhoneChatDestination>].self, forKey: .targets).map(\.value)
         taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
@@ -309,6 +314,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         note = try? c.decodeIfPresent(String.self, forKey: .note)
         task = try? c.decodeIfPresent(String.self, forKey: .task)
         let isTruncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        workflowDraft = try c.decodeIfPresent(LeadWorkflowDraft.self, forKey: .workflowDraft)
         workflow = !isTruncated && state == "pending" && kind == "action" && (try? c.decode(Bool.self, forKey: .workflow)) == true
         truncated = isTruncated
         card = isTruncated || kind != "control" ? nil : try? c.decodeIfPresent(ChatCard.self, forKey: .card)
@@ -324,10 +330,12 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(setup, forKey: .setup)
         try c.encodeIfPresent(destination, forKey: .destination)
         try c.encodeIfPresent(targets, forKey: .targets)
         try c.encodeIfPresent(card, forKey: .card)
         if data { try c.encode(true, forKey: .data) }
+        try c.encodeIfPresent(workflowDraft, forKey: .workflowDraft)
         if workflow { try c.encode(true, forKey: .workflow) }
         try c.encodeIfPresent(taskHeadline, forKey: .taskHeadline)
         try c.encodeIfPresent(taskPath, forKey: .taskPath)
@@ -594,6 +602,8 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let updateTitle: String?
     public let earlierUpdate: Bool?
     public let automatic: Bool?
+    /// What the person chose when sending. The Mac keeps it, so every device shows the same.
+    public let setup: JobSetup?
     public let details: [String]?
 
     /// The Lead can point at one task twice (its findings and its result); here both open the same page.
@@ -634,7 +644,9 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let work: ChatWork?
 
     public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil, work: ChatWork? = nil,
-                automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = [], ask: ChatAsk? = nil, pageRefs: [LeadPageRef]? = nil) {
+                automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = [], ask: ChatAsk? = nil, pageRefs: [LeadPageRef]? = nil,
+                setup: JobSetup? = nil) {
+        self.setup = setup
         self.ask = ask
         self.work = work
         self.id = id
@@ -654,12 +666,13 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case pageRefs, id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments, ask, work }
+    private enum CodingKeys: String, CodingKey { case setup, pageRefs, id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments, ask, work }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         role = try c.decode(ChatRole.self, forKey: .role)
+        setup = try? c.decodeIfPresent(JobSetup.self, forKey: .setup)
         text = try c.decode(String.self, forKey: .text)
         truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
         createdAt = (try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? ""
@@ -681,6 +694,8 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
 
 /// `chat.read`'s answer.
 public struct PhoneChat: Codable, Equatable, Sendable {
+    public private(set) var leadId: String?
+    public private(set) var crew: LeadCrew?
     public private(set) var opening: String?
     public let costTurn: Int?
     public let waiting: [Int]?
@@ -716,10 +731,13 @@ public struct PhoneChat: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case crew, leadId
         case opening, v, key, thread, leadName, canSend, recovery, problem, busy, earlier, messages, waiting, conversations, costTurn }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        leadId = try c.decodeIfPresent(String.self, forKey: .leadId)
+        crew = try c.decodeIfPresent(LeadCrew.self, forKey: .crew)
         opening = try c.decodeIfPresent(String.self, forKey: .opening)
         v = (try? c.decodeIfPresent(Int.self, forKey: .v)) ?? 1
         key = try c.decode(String.self, forKey: .key)
@@ -1077,6 +1095,7 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
     public var state: State
     public var attempts: Int
     /// What the message carries, already uploaded (the Mac's attachment ids, in order — part of the send's identity).
+    public var setup: SendSetup?
     public let attachments: [ChatOutboxAttachment]
     /// Its words may have held a key, so they were never written down and went when the app did.
     public private(set) var isDropped = false
@@ -1087,7 +1106,7 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
 
     /// The same message for a new tap, under a new key.
     public func again(key: String, at now: Date) -> ChatOutboxEntry {
-        var entry = ChatOutboxEntry(key: key, threadKey: threadKey, text: text, createdAt: now, attachments: attachments)
+        var entry = ChatOutboxEntry(key: key, threadKey: threadKey, text: text, createdAt: now, attachments: attachments, setup: setup)
         entry.heldKey = heldKey
         return entry
     }
@@ -1103,7 +1122,8 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
     }
 
     public init(key: String, threadKey: String, text: String, createdAt: Date, state: State = .sending, attempts: Int = 0,
-                attachments: [ChatOutboxAttachment] = []) {
+                attachments: [ChatOutboxAttachment] = [], setup: SendSetup? = nil) {
+        self.setup = setup
         self.key = key
         self.threadKey = threadKey
         self.text = text
@@ -1113,7 +1133,7 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
         self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case key, threadKey, text, createdAt, state, attempts, attachments, isDropped }
+    private enum CodingKeys: String, CodingKey { case key, threadKey, text, createdAt, state, attempts, attachments, isDropped, setup }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1123,6 +1143,7 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         state = try c.decode(State.self, forKey: .state)
         attempts = (try? c.decodeIfPresent(Int.self, forKey: .attempts)) ?? 0
+        setup = try c.decodeIfPresent(SendSetup.self, forKey: .setup)
         // A book saved before attachments has none.
         attachments = (try? c.decodeIfPresent([ChatOutboxAttachment].self, forKey: .attachments)) ?? []
         isDropped = (try? c.decodeIfPresent(Bool.self, forKey: .isDropped)) ?? false
@@ -1210,6 +1231,11 @@ public enum ChatTimeline {
             self.beforeLive = beforeLive
             self.afterLive = afterLive
         }
+    }
+
+    /// The Mac's messages with a row of their own, and when each was sent: what agents post goes under these.
+    public static func anchors(_ timeline: [ChatTimelineItem]) -> [(Int, String)] {
+        timeline.compactMap { if case .message(let message) = $0 { (message.id, message.createdAt) } else { nil } }
     }
 
     /// Message numbers already drawn in place as `.message` work parts in saved answers or the running reply.

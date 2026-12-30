@@ -1,3 +1,4 @@
+import { issueImported, keepAgentWords } from "./task-source.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -278,6 +279,42 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     }
   });
 
+  /** Alex presses Confirm on a card the Lead drafted. */
+  const confirmDraft = (draft: { kind: Parameters<Store["draftLeadProposal"]>[0]["kind"]; payload: Record<string, unknown> }) => {
+    const sessionId = store.mintLeadSession({
+      approver: who.name,
+      approverGeneration: who.generation,
+      credentialKey: "sub:claude",
+      ceilingMicrousd: 0,
+      ceilingDigest: who.ceilingDigest,
+      termsDigest: "t".repeat(64),
+    }, T0);
+    const thread = store.openLeadThread(who.name, who.ceilingDigest, T0).thread;
+    const turn = store.openLeadTurn({
+      approver: who.name,
+      session: sessionId,
+      thread: thread.id,
+      credentialKey: "sub:claude",
+      reservedMicrousd: 0,
+      dailyTurns: 100,
+      weeklyCeilingMicrousd: 0,
+      deadlineMs: 60_000,
+      provider: "claude",
+    }, T0);
+    if (!turn.ok) throw new Error(turn.reason);
+    const started = store.startLeadTurn(turn.id, T0);
+    if (!started.ok) throw new Error("turn did not start");
+    const proposalId = store.draftLeadProposal({
+      thread: thread.id,
+      turn: turn.id,
+      ceilingDigest: who.ceilingDigest,
+      kind: draft.kind,
+      payload: draft.payload,
+    }, T0);
+    expect(store.finalizeLeadTurn(turn.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 10, tokensOut: 10 }, T0)).toBe(true);
+    return confirmLeadProposal(store, who, proposalId, T0, { authority: "full", via: "web", person: true });
+  };
+
   test("propose_direct_chat drafts 1-click confirmation cards (never auto-executed) and promote files a Task", () => {
     expect(findLeadTools("promote direct chat into a task").map(one => one.name)).toContain("propose_direct_chat");
     store.handle.prepare(
@@ -316,38 +353,7 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     }
 
     // Confirming the promote card files a real Task.
-    const sessionId = store.mintLeadSession({
-      approver: who.name,
-      approverGeneration: who.generation,
-      credentialKey: "sub:claude",
-      ceilingMicrousd: 0,
-      ceilingDigest: who.ceilingDigest,
-      termsDigest: "t".repeat(64),
-    }, T0);
-    const thread = store.openLeadThread(who.name, who.ceilingDigest, T0).thread;
-    const turn = store.openLeadTurn({
-      approver: who.name,
-      session: sessionId,
-      thread: thread.id,
-      credentialKey: "sub:claude",
-      reservedMicrousd: 0,
-      dailyTurns: 100,
-      weeklyCeilingMicrousd: 0,
-      deadlineMs: 60_000,
-      provider: "claude",
-    }, T0);
-    if (!turn.ok) throw new Error(turn.reason);
-    const started = store.startLeadTurn(turn.id, T0);
-    if (!started.ok) throw new Error("turn did not start");
-    const proposalId = store.draftLeadProposal({
-      thread: thread.id,
-      turn: turn.id,
-      ceilingDigest: who.ceilingDigest,
-      kind: drafted[2]!.kind,
-      payload: drafted[2]!.payload,
-    }, T0);
-    expect(store.finalizeLeadTurn(turn.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 10, tokensOut: 10 }, T0)).toBe(true);
-    const confirmed = confirmLeadProposal(store, who, proposalId, T0, { authority: "full", via: "web", person: true });
+    const confirmed = confirmDraft(drafted[2]!);
     expect(confirmed.ok).toBe(true);
     if (confirmed.ok) {
       expect(confirmed.taskId).toBeTruthy();
@@ -394,7 +400,7 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
         capture: "scout report",
       }, T0);
 
-      const drafted: { kind: string; payload: Record<string, unknown> }[] = [];
+      const drafted: { kind: Parameters<Store["draftLeadProposal"]>[0]["kind"]; payload: Record<string, unknown> }[] = [];
       const ctx: LeadToolContext = {
         store,
         who,
@@ -417,6 +423,11 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
       expect(drafted[0]!.kind).toBe("task");
       expect(drafted[0]!.payload["title"]).toBe("Clarify role in hero subhead");
       expect(drafted[1]!.payload["title"]).toBe("Add direct contact CTA");
+      expect(drafted.map(one => one.payload["follows"])).toEqual(["t-scout", "t-scout"]);
+      // The task it files keeps where the report's own task came from.
+      keepAgentWords(store, "t-scout", T0);
+      const made = confirmDraft(drafted[0]!);
+      expect(made.ok && issueImported(store, made.taskId!)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -499,7 +510,7 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
       "completed", "Updated hero layout and spacing.", T0.toISOString(), T0.toISOString(),
     );
 
-    const drafted: { kind: string; payload: Record<string, unknown> }[] = [];
+    const drafted: { kind: Parameters<Store["draftLeadProposal"]>[0]["kind"]; payload: Record<string, unknown> }[] = [];
     const ctx: LeadToolContext = {
       store,
       who,

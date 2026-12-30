@@ -90,13 +90,46 @@ public struct HomeFigure: Sendable {
     }
 }
 
+/// The saved screenshot stays small here, in space reserved for it. Tapping the row shows it in full.
+public struct ResultEvidenceToggle: View {
+    @Binding private var open: Bool
+    private let figure: HomeFigure?
+
+    public init(_ open: Binding<Bool>, figure: HomeFigure? = nil) {
+        _open = open
+        self.figure = figure
+    }
+
+    public var body: some View {
+        Button { open.toggle() } label: {
+            HStack(spacing: DesignTokens.spaceSm) {
+                Text("Checks and screenshots").font(DesignTokens.typeCallout.weight(.semibold))
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let figure, !open {
+                    Image(decorative: figure.image, scale: 1).resizable().scaledToFit()
+                        .frame(maxWidth: homeTarget * 2, maxHeight: homeTarget - DesignTokens.spaceXs)
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
+                }
+                Image(systemName: open ? "chevron.down" : "chevron.right").font(.footnote)
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            .frame(minHeight: homeTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Checks and screenshots")
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
+}
+
 /// A navigation label only. The task screen owns review, answers and approvals.
 public struct HomeDecisionLabel: View {
     @Environment(\.toolrollThemeColors) private var themeColors
     private let title: String
     private let decision: HomeDecision
+    private let compactPlan: Bool
     private let ready: Bool
-    private let figure: HomeFigure?
     private let action: String?
     private let lead: Bool
     private let metadata: WorkMetadata
@@ -104,18 +137,16 @@ public struct HomeDecisionLabel: View {
     private let ink: Color
     private let muted: Color
     private let paper: Color?
-    private let raised: Color?
     @Environment(\.self) private var env
 
     public init(title: String, decision: HomeDecision, action: String?, lead: Bool = true, metadata: WorkMetadata, tone: WorkTone,
-                ready: Bool = false, figure: HomeFigure? = nil,
+                ready: Bool = false, compactPlan: Bool = false,
                 ink: Color = DesignTokens.textPrimary, muted: Color = DesignTokens.textSecondary,
-                paper: Color? = nil,
-                raised: Color? = nil) {
+                paper: Color? = nil) {
         self.title = title
         self.decision = decision
+        self.compactPlan = compactPlan && !decision.facts.contains { $0.level == .warning || $0.level == .failed }
         self.ready = ready
-        self.figure = figure
         self.action = action
         self.lead = lead
         self.metadata = metadata
@@ -123,26 +154,24 @@ public struct HomeDecisionLabel: View {
         self.ink = ink
         self.muted = muted
         self.paper = paper
-        self.raised = raised
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: lead ? DesignTokens.spaceSm : DesignTokens.spaceXs) {
+            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.spaceSm) {
                 StatusGlyph(tone == .needs && ready ? .done : tone)
-                Text(decision.kind.rawValue).font(.subheadline.weight(.medium)).foregroundStyle(muted)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + DesignTokens.spaceXs }
+                Text(verbatim: tone == .failed ? "Failed · " + title : title)
+                    .font(lead ? DesignTokens.typeTitle2 : DesignTokens.typeHeadline)
+                    .accessibilityAddTraits(.isHeader)
             }
-            Text(verbatim: title).font(lead ? DesignTokens.typeTitle2 : DesignTokens.typeHeadline)
-            if let answer = decision.summary, answer != title {
-                Text(verbatim: answer).font(.callout)
+            if !compactPlan, let answer = decision.summary, answer != title {
+                Text(verbatim: answer).font(.callout).lineLimit(ready ? 2 : nil)
             }
-            if let figure {
-                Image(figure.image, scale: 1, label: Text(verbatim: figure.caption))
-                    .resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: 240)
-                    .background(raised ?? themeColors.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+            if !compactPlan {
+                if !decision.facts.isEmpty { factStrip }
+                else if !metadata.isEmpty { metadata.font(DesignTokens.typeFootnote).foregroundStyle(muted) }
             }
-            if !decision.facts.isEmpty || !metadata.isEmpty { factStrip }
             ForEach(decision.failedChecks, id: \.self) { check in
                 Text(verbatim: check).font(.footnote).foregroundStyle(DesignTokens.statusFailed)
             }
@@ -169,7 +198,9 @@ public struct HomeDecisionLabel: View {
         .foregroundStyle(ink)
         .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(16)
+        .padding(.horizontal, DesignTokens.spaceLg)
+        .padding(.top, lead ? DesignTokens.spaceLg : DesignTokens.spaceMd)
+        .padding(.bottom, compactPlan ? DesignTokens.spaceXs : lead ? DesignTokens.spaceLg : DesignTokens.spaceMd)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(paper ?? themeColors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
         .contentShape(Rectangle())

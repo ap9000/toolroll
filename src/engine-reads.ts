@@ -65,6 +65,7 @@ import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 import { cleanFindingText, findingAppliesToCandidate, getFinding, findingFromWords, findingRowsOfFamily, FINDING_TEXT_LIMIT } from "./findings.js";
 import { FINDINGS_MAX } from "./contracts/review-findings.js";
 import { taskControlOf } from "./task-control.js";
+import { setupOfTask } from "./task-setup.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { taskWaits } from "./for-you.js";
 
@@ -174,6 +175,7 @@ export function stepCardsOf({ store, localRunner, family, phone, now, access, ev
   }
   const cap = live ? steerCapabilityOf(store, live.id, now) : null;
   const part = assignment?.review?.reviewerRun === live?.id ? assignment?.review?.reviewPart : undefined;
+  const setup = reader.lookupRef(root.id)?.workflowTask ? setupOfTask(store, root.id, viewer) : undefined;
   const builds = runs.filter(run => run.role === "builder" || run.role === "scout" || run.role === "repair");
   const reviews = runs.filter(run => run.role === "reviewer");
   // The Plan card's attempts are the planning attempts (root planner runs), never their correction children.
@@ -351,10 +353,11 @@ export function stepCardsOf({ store, localRunner, family, phone, now, access, ev
     ...(findings.length === 0 ? {} : { findings }),
     ...(() => {
       if (movedMeta !== null || ref === null || current.state === "done" || current.state === "cancelled" || live !== null || assignment?.state === "ready-to-check" || !runs.some(r => r.role !== "reviewer" && r.outcome !== null)) return {};
-      const control = taskControlOf(store, ref.id, now);
+      const control = taskControlOf(reader, ref.id, now);
       return control.kind === "paused" ? { stopped: { run: control.run } } : {};
     })(),
     ...(movedMeta === null ? {} : { movedToRoadmap: movedMeta }),
+    ...(setup && { setup }),
     room: `task:${encodeURIComponent(root.id)}`,
   };
 }

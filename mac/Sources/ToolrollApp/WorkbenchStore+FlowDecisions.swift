@@ -9,7 +9,7 @@ public struct FlowDecisionSession: Identifiable, Equatable {
 
 extension WorkbenchStore {
     func readFlowDecision(_ ref: (flow: Int, card: Int), client: ToolrollClient) async throws -> FlowDecisionSession? {
-        let view = try await client.fetchFlowDecisionView(flowId: ref.flow)
+        let view = try await client.fetchFlowDecisionView(flowId: ref.flow, card: ref.card)
         guard view.flow.id == ref.flow, let card = view.cards.first(where: { $0.id == ref.card }) else { return nil }
         return FlowDecisionSession(flow: view.flow, card: card)
     }

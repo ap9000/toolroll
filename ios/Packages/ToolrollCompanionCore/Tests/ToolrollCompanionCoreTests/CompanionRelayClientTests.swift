@@ -14,6 +14,7 @@ func connectAndHello() async throws {
     #expect(await h.mac.methods == ["device.hello"])
     let features = await h.mac.params.first?["features"]
     #expect(features?.contains("task.recovery.v1") == true)
+    #expect(features?.contains("task.queued.v1") == true)
     #expect(await h.client.isConnected)
 }
 
@@ -580,8 +581,9 @@ func backgroundReconnectNonBlockingWhenMacAsleep() async throws {
     await h.client.setReconnectStateHandler { states.add($0) }
     let outcome = Flag<Result<CompanionConnectResult, Error>?>(nil)
 
-    let wall = ContinuousClock()
-    let returnElapsed = await wall.measure {
+    // The Mac never answers and this clock stands still, so a call that waited for either would never return.
+    let returned = Flag(false)
+    let call = Task {
         await h.client.connectInBackground(
             record: record,
             devicePsk: h.mac.devicePsk,
@@ -590,10 +592,11 @@ func backgroundReconnectNonBlockingWhenMacAsleep() async throws {
         ) { result in
             outcome.set(result)
         }
+        returned.set(true)
     }
-    let returnMs = Double(returnElapsed.components.seconds) * 1_000.0 + Double(returnElapsed.components.attoseconds) / 1e15
-    print(String(format: "[ReconnectBench] connectInBackground return latency while Mac asleep: %.3fms", returnMs))
-    #expect(returnMs < 100.0)
+    defer { call.cancel() }
+    try await waitUntil("connectInBackground returned while the Mac was still asleep") { returned.value }
+    #expect(outcome.value == nil)
 
     try await waitUntil("background dial enters connecting state and opens socket") {
         await h.client.reconnectState == .connecting && h.box.sockets.count == 1 && clock.pending > 0

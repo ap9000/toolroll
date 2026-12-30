@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { CommandCatalog, CommandNoun, CommandTarget } from "../contracts/command-catalog.js";
+import { seesFlow } from "../flow-visible.js";
 import { canPressTrigger, triggerConfigOf } from "../flow-triggers.js";
 import { libraryList } from "../library/search.js";
 import { projectChoices } from "../project-choices.js";
@@ -83,7 +84,7 @@ function catalog(runtime: ServerRuntime, ctx: HandlerContext, partition: string)
   }
   if (web && canOpen("/flows")) {
     for (const flow of store.listFlows(runtime.consoleProjects())) {
-      if (flow.state !== "active" || !runtime.visible(flow.repo) || !store.accountCanAccess(who.name, flow.repo)) continue;
+      if (flow.state !== "active" || !runtime.visible(flow.repo) || !store.accountCanAccess(who.name, flow.repo) || !seesFlow(flow, who.name)) continue;
       const href = "/flows/" + flow.id;
       const actions: CommandTarget[] = [];
       for (const trigger of store.flowTriggers(flow.id)) {

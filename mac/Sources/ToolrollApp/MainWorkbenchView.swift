@@ -71,7 +71,17 @@ public struct MainWorkbenchView: View {
                     .id(store.accountMark)
             }
         }
-        .sheet(item: $store.flowDecision) { session in
+        .inspector(isPresented: Binding(get: { store.flowDecision?.card.progress != nil }, set: {
+            if !$0, store.flowDecision?.card.progress != nil { store.flowDecision = nil }
+        })) {
+            if let session = store.flowDecision, session.card.progress != nil {
+                FlowDecisionSheet(store: store, session: session)
+                    .id(session.id).inspectorColumnWidth(min: 320, ideal: 420, max: 460)
+            }
+        }
+        .sheet(item: Binding(get: { store.flowDecision?.card.progress == nil ? store.flowDecision : nil }, set: {
+            if store.flowDecision?.card.progress == nil { store.flowDecision = $0 }
+        })) { session in
             FlowDecisionSheet(store: store, session: session)
                 .dismissSheetOnOutsideClick()
         }

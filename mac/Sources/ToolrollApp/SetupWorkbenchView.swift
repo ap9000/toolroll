@@ -237,23 +237,27 @@ struct LeadComposerControls: View {
     }
 }
 
-private struct MacLeadModel: View, Equatable {
+struct MacLeadModel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.store === rhs.store && lhs.scope == rhs.scope
+        lhs.store === rhs.store && lhs.scope == rhs.scope && lhs.onDemand == rhs.onDemand
     }
 
     let store: WorkbenchStore
     let scope: String
+    var onDemand = false
     @State private var read: LeadSettings?
     @State private var problem: String?
     @State private var visible = false
+    @State private var open = false
     @State private var reload = 0
+    private var wanted: Bool { onDemand ? open || read != nil || store.activeProfile.isDemo || reload > 0 : visible }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
             let groups = read?.catalog ?? []
             LeadModelMenu(groups.map { .init($0.provider, $0.label, $0.options) }, digest: read?.digest, current: read?.selection,
-                          unavailable: read?.effortUnavailable == true, working: store.leadIsWorking) { selection in
+                          unavailable: read?.effortUnavailable == true, working: store.leadIsWorking,
+                          presented: onDemand ? $open : nil, failure: problem) { selection in
                 guard let read else { return }
                 Task { [sender = store.sender] in
                     await store.saveLead(read, selection: selection, from: sender)
@@ -269,8 +273,8 @@ private struct MacLeadModel: View, Equatable {
             if store.changingLead { ModelChangeFeedback(store: store) }
         }
         .afterLeadFrame($visible)
-        .task(id: [String(visible), String(store.leadSettingsRevision), String(reload)]) {
-            guard visible else { return }
+        .task(id: [String(wanted), String(store.leadSettingsRevision), String(reload)]) {
+            guard wanted else { return }
             let client = store.client
             do {
                 if reload > 0 { store.leadSettings.clear() }

@@ -11,6 +11,7 @@ import { userFrame } from "../live-input.js";
 import { cleanLiveText, createLiveRecorder, HIDDEN_LINE, liveSecretHit, serializeLiveRecord, type LiveRecord, type LiveRecorder } from "../live-records.js";
 import { CLAUDE_EXACT } from "../model-catalog.js";
 import { agentModelName } from "../model-names.js";
+import { privateKeyLines } from "../secret-shapes.js";
 import { lastingWrites, type Store } from "../store.js";
 import { primaryResultEvent } from "../stream-scope.js";
 import {
@@ -49,16 +50,12 @@ export const CONVERSATION_BEGIN = "--- BEGIN CONVERSATION SO FAR ---", CONVERSAT
 const TURN_RECORDS_DIR = "turns";
 export const TURN_RECORDS_BYTES = 512 * 1024;
 const FILES_NAMED = 12, FILE_NAME_CHARS = 200, LINE_CHARS = 2_000, TURN_KINDS: ReadonlySet<string> = new Set(["say", "step", "done", "cut", "cap"]);
-const LINE_PREFIX = /^(?:[\s>|*+#-]|\d+[.)]\s|\/\/)+/, KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/, KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
+const LINE_PREFIX = /^(?:[\s>|*+#-]|\d+[.)]\s|\/\/)+/;
 export const keyShaped = (text: string): boolean => liveSecretHit(text) || liveSecretHit(cleanLiveText(text));
 export function hideKeys(text: string): string {
-  let inKey = false;
-  return text.replace(/\r\n?/g, "\n").split("\n").map(line => {
-    const seen = cleanLiveText(line); if (KEY_BEGIN.test(line) || KEY_BEGIN.test(seen)) inKey = true;
-    const hide = inKey || keyShaped(line) || keyShaped(seen.replace(LINE_PREFIX, ""));
-    if (KEY_END.test(line) || KEY_END.test(seen)) inKey = false;
-    return hide ? HIDDEN_LINE : line;
-  }).join("\n");
+  const lines = text.replace(/\r\n?/g, "\n").split("\n"), seen = lines.map(cleanLiveText);
+  const inKey = new Set([...privateKeyLines(lines.join("\n")), ...privateKeyLines(seen.join("\n"))]);
+  return lines.map((line, n) => inKey.has(n) || keyShaped(line) || keyShaped(seen[n]!.replace(LINE_PREFIX, "")) ? HIDDEN_LINE : line).join("\n");
 }
 export function recordFlexibleSaid(store: Store, input: { turn: string; thread: string; seq: number; said: string; at: string }): void {
   if (ID.test(input.turn) && ID.test(input.thread) && Number.isSafeInteger(input.seq) && input.seq >= 1 && input.said.trim() !== "" && input.said.length <= 100_000)

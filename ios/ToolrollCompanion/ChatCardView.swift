@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCompanionCore
 import enum ToolrollShared.ChatReplyWords
+import struct ToolrollShared.LeadSetup
 import struct ToolrollShared.LeadTaskMention
 import ToolrollSharedUI
 
@@ -27,6 +28,8 @@ struct ChatCardView: View {
     private var opensTaskOnly: Bool { card.task != nil && !card.canConfirm && !(card.approval != nil && onApprove != nil) }
 
     private var title: String { card.display?.title ?? card.label }
+    private var terms: (shown: [String], more: [String]) { LeadSetup.terms(card.proposalDetails, title: title, setup: card.setup) }
+    @State private var allTerms = false
     private var settled: Bool {
         !card.truncated && (outcomeIsDone || ["confirmed", "dismissed", "expired"].contains(card.state))
     }
@@ -121,7 +124,7 @@ struct ChatCardView: View {
                 if said.hasPrefix("Filed \(id).") { return "Filed · \(title)" }
                 if said.hasPrefix("filed \(id) —") { return "Planning · \(title)" }
             }
-            return said.contains(title) ? said : "\(said) \(title)"
+            return said.contains(title) || title.hasSuffix("?") ? said : "\(said) \(title)"
         }
         return "\(stateWord?.text ?? "Confirmed") · \(title)"
     }
@@ -152,7 +155,7 @@ struct ChatCardView: View {
                         Text("Working on it").font(.footnote)
                     }
                 } else {
-                    ForEach(Array(card.proposalDetails.enumerated()), id: \.offset) { index, line in
+                    ForEach(Array((allTerms ? terms.shown + terms.more : terms.shown).enumerated()), id: \.offset) { index, line in
                         Group {
                             if card.display != nil { Text(verbatim: line) }
                             else { markdownText(line) }
@@ -213,6 +216,9 @@ struct ChatCardView: View {
             }
             if card.kind != "control", let onDismiss {
                 CardMenu(label: "More: \(card.label)") {
+                    if !terms.more.isEmpty {
+                        Button(allTerms ? "Hide details" : "Show details", systemImage: "text.alignleft") { allTerms.toggle() }
+                    }
                     if let url = card.task.flatMap(taskLink) { CopyLinkButton(url: url) }
                     Button("Dismiss", systemImage: "xmark", action: onDismiss).disabled(!canAct || inFlight)
                 }

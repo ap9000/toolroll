@@ -159,6 +159,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "chat.file": "file-task",
   "chat.send": "lead-send",
   "chat.attachments": "lead-send",
+  "engine.chat.crew": "lead-send",
   "engine.chat.send": "lead-send",
   "engine.chat.ask-answer": "lead-send",
   "engine.chat.ask-dismiss": "lead-send",
@@ -1266,6 +1267,7 @@ for (const one of ["confirm", "dismiss"]) post("chat", `chat.proposal.${one}`, `
 for (const one of ["confirm", "dismiss"]) post("chat", `coordinator.proposal.${one}`, `^\\/proposals\\/${ID}\\/${one}$`, { sample: `/proposals/1/${one}` });
 post("chat", "chat.send", "/chat", { scope: "step-up", project: "conversation", freshness: "allowlist", bodyCap: 16 * 1024 * 1024 });
 post("chat", "chat.attachments", "/chat/attachments", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to attach files in Lead chat.", "/chat") });
+post("chat", "engine.chat.crew", "/engine/chat/crew", { callers: ["cookie"], ...free, project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in to view crew chat.", "/chat") });
 post("chat", "engine.chat.send", "/engine/chat/send", { callers: ["cookie", "bearer"], project: "conversation", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "engine.chat.take-back", "/engine/chat/take-back", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 // The lead's question answered or dismissed from the tray: the asked person's own message through the send door,

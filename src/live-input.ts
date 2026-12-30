@@ -166,6 +166,8 @@ export class LiveInput {
     return this.#io !== null && !this.#closed;
   }
 
+  get acceptingContext(): boolean { return this.open && this.#turnActive && !this.#paused && this.#interrupts.size === 0; }
+
   get paused(): boolean {
     return this.#paused;
   }

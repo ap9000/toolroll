@@ -10,6 +10,7 @@
  * writing asking first.
  */
 import { addCardToFlow, flowCardHref, flowDefinitionOf } from "./flow-engine.js";
+import { isDrafted } from "./flow-visible.js";
 import { flowFromSteps, type FlowStepInput } from "./flows.js";
 import { addFlowTriggerTo, githubRepoOf, triggerConfigOf } from "./flow-triggers.js";
 import { googleConnected } from "./google-mail.js";
@@ -129,7 +130,7 @@ type Done = { ok: true; said: string; flow: number; subagent: number } | { ok: f
 /** A kit set up in a project: its flow (by name) and its subagent, when both are there. */
 export function kitInstalled(store: Store, kit: Kit, repo: string): { flow: FlowRow; mate: SubagentRow } | null {
   const mate = store.subagentByHandle(repo, kit.subagent.handle);
-  const flow = store.listFlows([repo]).find(one => one.name === kit.flowName && one.state === "active") ?? null;
+  const flow = store.listFlows([repo]).find(one => one.name === kit.flowName && one.state === "active" && !isDrafted(one)) ?? null;
   return mate === null || flow === null ? null : { flow, mate };
 }
 
@@ -212,7 +213,7 @@ export function addKitSample(store: Store, kit: Kit, repo: string, by: string, n
   const set = kitInstalled(store, kit, repo);
   if (set === null) return { ok: false, said: `Set ${kit.name} up first.` };
   const definition = flowDefinitionOf(set.flow);
-  const added = addCardToFlow(store, set.flow, { title: kit.sample.title, description: kit.sample.description, stage: definition?.start ?? null }, by, now);
+  const added = addCardToFlow(store, set.flow, { title: kit.sample.title, description: kit.sample.description, stage: definition?.start ?? null, words: "own" }, by, now);
   return added.ok ? { ok: true, href: flowCardHref(set.flow.id, added.card!) } : { ok: false, said: added.message };
 }
 

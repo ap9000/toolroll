@@ -64,6 +64,7 @@ import { runLiveCommands, typedNotesFor, type Run } from "../store.js";
 import { agentsReadOf, resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf, threadDiffFileOf, threadDiffOf, type ThreadChanges } from "../engine-reads.js";
 import { runSessionInfo } from "./session-info.js";
 import { liveWindowOf, resultRunOf } from "../engine-service.js";
+import { conversation, queryPage } from "../crew/conversation.js";
 import { leadChatOf } from "../engine-chat.js";
 import { remoteAllows } from "../operate-remote.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
@@ -911,7 +912,10 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (who.via !== "cookie" && !remote) return refusal(response, 403, "session");
     const keys = [...url.searchParams.keys()];
     const projectValues = url.searchParams.getAll("project");
-    if (keys.some(k => k !== "project" && k !== "past") || projectValues.length > 1 || url.searchParams.getAll("past").length > 1) return refusal(response, 400, "request");
+    const page = queryPage(url.searchParams);
+    const requestedTask = url.searchParams.get("task");
+    if (requestedTask !== null && (who.via !== "cookie" || !requestedTask || keys.length !== 1)) return refusal(response, 400, "request");
+    if (!page || keys.some(k => !["project","past","task","crewCursor","crewBefore","jobCursor"].includes(k)) || projectValues.length > 1 || url.searchParams.getAll("past").length > 1) return refusal(response, 400, "request");
     // An earlier conversation (New conversation), read only, for this person signed in here; never someone else's.
     const pastAsked = url.searchParams.has("past");
     if (pastAsked && (who.via !== "cookie" || projectValues.length > 0)) return refusal(response, 400, "request");
@@ -929,7 +933,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       if (!runtime.visible(wanted) || !runtime.managedRepos().includes(wanted)) return refusal(response, 404, "project");
       chatProject = wanted;
     }
-    const room = chatProject === null ? "chat" : `chat?project=${encodeURIComponent(chatProject)}`;
+    const focus = requestedTask === null ? null : runtime.taskChatFocus(requestedTask, now, who, { mintNonce: false });
+    if (requestedTask !== null && !focus) return refusal(response, 404, "conversation");
+    const room = requestedTask !== null ? "chat?task=" + encodeURIComponent(requestedTask) : chatProject === null ? "chat" : `chat?project=${encodeURIComponent(chatProject)}`;
     const leadName = leadNameOf(store, who.name);
     const enabled = runtime.chatEnablement(chatProject);
     const principal = runtime.leadPrincipal(who, "read");
@@ -945,8 +951,12 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const ceilingStale = !notStarted && found !== null && !principal.acceptsCeiling(found.ceilingDigest);
     const session = notStarted ? NOT_STARTED_SESSION
       : found !== null && !ceilingStale && found.approverGeneration === principal.generation ? found.id : null;
-    const canSend = !remote && session !== null && past === null;
-    const rows = runtime.leadConversationRows(who, principal, null, now, chatProject, past?.thread ?? null);
+    const canSend = !remote && session !== null && past === null && !focus;
+    const rows = runtime.leadConversationRows(who, principal, focus, now, chatProject, past?.thread ?? null);
+    // A task's own cards carry no crew chat: that belongs to the Lead conversation.
+    const leadId = focus || rows.thread === null ? null : "lead:"+rows.thread;
+    const crew = leadId === null ? undefined : conversation(store,leadId,who.name,page,now,
+      repo => principal.repos.includes(repo) && runtime.visible(repo), run => runtime.runVisible(run));
     // Re-proved after reading: a revoked session/token or changed standing receives nothing read.
     const current = runtime.leadPrincipal(who, "read");
     if (!proveCaller() || current?.history !== principal.history || current.ceilingDigest !== principal.ceilingDigest) return remoteStands(ctx) ? refusal(response, 403, "session") : undefined;
@@ -958,13 +968,13 @@ export function createEngineHandlers(runtime: ServerRuntime) {
         : !canSend
           ? "Start a Lead conversation in the browser first."
           : notStarted ? null : rows.failure ?? null;
-    const earlier = remote ? [] : pastConversations(store, runtime, who.name).map(one => ({ id: one.id, title: one.title, place: one.place, at: one.at }));
+    const earlier = remote || focus ? [] : pastConversations(store, runtime, who.name).map(one => ({ id: one.id, title: one.title, place: one.place, at: one.at }));
     return sendChecked(response, 200, "leadChat", { ...leadChatOf({
       room,
       session,
       leadName,
       canSend,
-      problem: past !== null ? null : problem,
+      problem: past !== null || focus ? null : problem,
       project: chatProject,
       repos: current.repos.filter(repo => runtime.visible(repo)),
       messages: rows.messages,
@@ -975,8 +985,8 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       staleAsk: rows.staleAsk,
       asks: rows.asks,
       queue: rows.queue,
-    }), ...(!canSend && !past ? setup ?? { recovery: "chat" } : {}),
-      ...(!past ? leadOpening(store, who.name, now, rows.messages.at(-1)) : {}),
+    }), ...(leadId && {leadId}), ...(crew && {crew}), ...(!canSend && !past && !focus ? setup ?? { recovery: "chat" } : {}),
+      ...(!past && !focus ? leadOpening(store, who.name, now, rows.messages.at(-1)) : {}),
       earlier, past: past === null ? null : { id: past.thread.id, title: past.thread.scope.kind === "lead" ? "Earlier conversation" : `Earlier conversation · ${past.place ?? ""}`, endedAt: past.thread.closedAt ?? "" } });
   }
 

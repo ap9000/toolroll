@@ -62,6 +62,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach } from "vitest";
 import { acquire, finalize } from "./claim.js";
+import { Crew } from "./crew/board.js";
 import { prepareSharedAction } from "./chat-actions.js";
 import { chatTaskStamp } from "./chat-task-actions.js";
 import { confirmLeadProposal, type ProposalKind } from "./lead-doors.js";
@@ -156,6 +157,19 @@ describe("the iPhone app's live cards (Slice 3)", () => {
     const id = card("answer", { decision, task: "t-1", option: "x", optionLabel: "X", reversible: true, rationale: "x" });
     expect(phone(id)).toMatchObject({ ok: true, kind: "answer" });
     expect(store.getDecision(decision)).toMatchObject({ answeredBy: "operator", answeredVia: "phone" });
+  });
+
+  test("the phone turns on chat for the approved job without touching its running build", () => {
+    const run = building();
+    expect(fileTaskProposal(store,{id:"t-2",title:"Check the footer",repo,filedVia:"cli"},now).ok).toBe(true);
+    const crew = new Crew(store);
+    const board = crew.register({thread,owner:who.name,repo,card:44,tasks:["t-1","t-2"],title:"Footer"},now);
+    const id = action("crew_enable",{board,reason:"Both agents edit the footer.",signals:["shared-files"]});
+    expect(crew.boardOf({card:44})).toBeNull();
+    expect(phone(id)).toMatchObject({ok:true});
+    expect(crew.boardOf({card:44})).toBe(board);
+    expect(store.getRun(run)?.finishedAt).toBeNull();
+    expect(store.getScope("t-2")?.approvedAt ?? null).toBeNull();
   });
 
   test("an allowlisted shared action runs from the iPhone app", () => {

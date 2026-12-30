@@ -37,6 +37,8 @@ import {
 } from "./handoff-relay.js";
 import { verifiedAuthor, type Run, type Store, type TaskRef } from "./store.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
+import { remoteWords } from "./remote-run.js";
+import { keepAgentWords } from "./task-source.js";
 
 export { HandoffBriefStorageError };
 
@@ -1924,6 +1926,15 @@ const refuse = (status: number, reason: HandoffRefusal["reason"], error: string)
  */
 export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput): ExecuteTaskHandoffResult {
   const now = input.now ?? new Date();
+  if (!remoteWords()) return handTaskOver(store, input, now);
+  return store.transact(() => {
+    const handed = handTaskOver(store, input, now);
+    if (handed.ok && ((input.note ?? "").trim() !== "" || input.confirmedIntent !== undefined || input.intent !== undefined)) keepAgentWords(store, input.taskId, now);
+    return handed;
+  });
+}
+
+function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): ExecuteTaskHandoffResult {
   const toAgent = input.toAgent.trim().toLowerCase();
   if (!isProviderId(toAgent)) return refuse(400, "invalid-agent", `"${input.toAgent}" isn't an agent Toolroll can hand a task to.`);
   const askedModel = input.toModel === undefined || input.toModel === null || input.toModel.trim() === "" ? null : input.toModel.trim();

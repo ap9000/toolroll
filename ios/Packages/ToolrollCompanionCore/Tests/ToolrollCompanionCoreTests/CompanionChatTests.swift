@@ -430,6 +430,9 @@ func joinedMessagePartsOmitDuplicateRows() throws {
     let finishedChat = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), busy: false, messages: [firstPrompt, joinedPrompt, savedAnswer])
     let savedMerged = ChatTimeline.merge(chat: finishedChat, outbox: [savedOutbox], threadKeys: ["lead"], live: nil)
     #expect(savedMerged.map(\.id) == ["m8", "m10"])
+    // What agents post is placed only under a row that is really there, never under the joined message or a local copy.
+    #expect(ChatTimeline.anchors(savedMerged).map(\.0) == [8, 10])
+    #expect(ChatTimeline.anchors(liveMerged).map(\.0) == [8])
     #expect(ChatTimeline.settled(chat: finishedChat, outbox: [savedOutbox]) == ["k9"])
 
     // Guard: an assistant message is never omitted even if a malformed work part references its id.

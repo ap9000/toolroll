@@ -1,11 +1,15 @@
+import { mintCoordinator } from "./coordinator.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
+import { withActor } from "./actor.js";
 import { addApprover, hashPassword } from "./scope.js";
+import { issueImported, originNote, originOf } from "./task-source.js";
 import { presetTerms, modeDigestOf, modeTermsJson } from "./modes.js";
 import { runScheduleNow, setFlowTriggerOn, triggerConfigOf } from "./flow-triggers.js";
+import { copySource, outsideRecipe, workflowSourceOf } from "./recipe-origin.js";
 import { createWorkflowPreview, exportRecipe, findRecipe, importRecipe, launchWorkflow, parseRecipe, recipeScheduleWords, saveWorkflowRecipe, savedRecipes, starterRecipes, workflowPreview, type RecipeDocument } from "./recipes.js";
 
 describe("portable recipe parsing", () => {
@@ -49,6 +53,17 @@ describe("reusable recipes on the existing work engine", () => {
   const preview = (actor = "owner", d = document) => createWorkflowPreview(store, actor, repo, d, "lint-sweep", now);
 
 
+
+  test("finding where a recipe or a workflow came from uses an index, however many previews are kept", () => {
+    const flow = store.createFlow({ repo, name: "Totals", by: "alex", definitionJson: "{}" }, now), asked: string[] = [], prepare = store.handle.prepare;
+    store.handle.prepare = sql => { asked.push(sql); return prepare.call(store.handle, sql); };
+    try { outsideRecipe(store, repo, "a".repeat(24)); workflowSourceOf(store, { id: flow, repo }); }
+    finally { store.handle.prepare = prepare; }
+    const reads = asked.filter(sql => sql.includes("workflow_preview")), plan = (sql: string) => store.handle.prepare("EXPLAIN QUERY PLAN " + sql).all(repo, flow).map(row => String(row["detail"])).join();
+    expect(reads).toHaveLength(2);
+    expect(plan(reads[0]!)).toContain("USING INDEX workflow_preview_saved (repo=? AND saved_id=?)");
+    expect(plan(reads[1]!)).toContain("USING INDEX workflow_preview_flow (repo=? AND flow_id=?)");
+  });
 
   test("preview and save create no work; saved scope is an immutable copy", () => {
     const p = preview(); document.goal = "An edit after preview must not change the saved copy";
@@ -134,6 +149,83 @@ describe("reusable recipes on the existing work engine", () => {
     expect(store.getScope(api.taskId!)?.approvedAt).toBeNull();
     const repeating = launchWorkflow(store, "owner", repo, preview("owner", { ...document, schedule: "every:60" }).token, now, true);
     expect(store.flowTriggers(repeating.flowId!)).toMatchObject([{ state: "paused" }]);
+  });
+
+  test.each([["copied from work that came from outside", "task-copy"], ["imported from a file", "imported"]])("words %s ask a person first, however often they are saved and used again", (_name, source) => {
+    const terms = { ...presetTerms("standard", new Date(now.getTime() + 86_400_000).toISOString()), autoApproveFiling: true };
+    store.signMode({ repo, name: terms.name, signedBy: "owner", digest: modeDigestOf(terms), termsJson: modeTermsJson(terms), publication: terms.publication, absoluteExpiry: terms.absoluteExpiry }, now);
+    const from = (source: string, d = document) => createWorkflowPreview(store, "owner", repo, d, source, now);
+    const seals = (task: string, kind: "mode" | "grant" | "schedule") => store.sealScopeApproval(task, "owner", now, {}, { kind, modeDigest: "d" });
+    const asks = (task: string) => {
+      expect(store.getScope(task)?.approvedAt).toBeNull();
+      expect([issueImported(store, task), seals(task, "mode"), seals(task, "grant"), seals(task, "schedule")]).toEqual([true, false, false, false]);
+      expect(originNote(originOf(store, task, () => true))).toContain("Read it all before you approve.");
+    };
+    asks(launchWorkflow(store, "owner", repo, from(source).token, now, true).taskId!);
+    const once = saveWorkflowRecipe(store, "owner", repo, from(source).token, now), twice = saveWorkflowRecipe(store, "owner", repo, from(once.id).token, now);
+    asks(launchWorkflow(store, "owner", repo, from(twice.id).token, now, true).taskId!);
+    // What it files on a schedule asks too, while no person has approved that schedule.
+    const repeating = launchWorkflow(store, "owner", repo, from(twice.id, { ...document, schedule: "every:60" }).token, now, true);
+    const [trigger] = store.flowTriggers(repeating.flowId!);
+    setFlowTriggerOn(store, trigger!, true, now);
+    const seen = new Set(store.listTasks().map(one => one.id));
+    expect(runScheduleNow(store, store.getFlowTrigger(trigger!.id)!, "owner", new Date(now.getTime() + 3600_000))).toMatchObject({ ok: true });
+    asks(store.listTasks().find(one => !seen.has(one.id))!.id);
+    // A person's own words, and a copy of their own work, start as before.
+    for (const own of ["custom", "own-copy", saveWorkflowRecipe(store, "owner", repo, from("own-copy").token, now).id]) {
+      const { taskId } = launchWorkflow(store, "owner", repo, from(own).token, now, true);
+      expect([own, store.getScope(taskId!)?.approvedBy, issueImported(store, taskId!)]).toEqual([own, "owner", false]);
+    }
+  });
+
+  test("a copy of a task is its copier's own words only when the task's are", () => {
+    const { taskId } = launchWorkflow(store, "owner", repo, preview().token, now, true);
+    expect(copySource(store, taskId!)).toBe("own-copy");
+    store.saveScope({ ...store.getScope(taskId!)! }, {}, { proposedVia: "scout" });
+    expect(copySource(store, taskId!)).toBe("task-copy");
+    // Work an automatic approval refuses is no copier's own either: a committee's plan, a coordinator's task.
+    const again = () => launchWorkflow(store, "owner", repo, preview().token, now, true).taskId!;
+    const committee = again(), filed = again();
+    store.setTaskPlanMode(store.refFor("built-in", committee).id, "committee", now);
+    const helper = mintCoordinator(store, { name: "helper", repos: [repo], by: "owner", now });
+    if (!helper.ok) throw new Error(helper.reason);
+    store.handle.prepare("UPDATE task_ref SET coordinator_cid = ? WHERE external_id = ?").run(helper.cid, filed);
+    expect([copySource(store, committee), copySource(store, filed)]).toEqual(["task-copy", "task-copy"]);
+    expect(copySource(store, launchWorkflow(store, "owner", repo, createWorkflowPreview(store, "owner", repo, document, "imported", now).token, now, true).taskId!)).toBe("task-copy");
+  });
+
+  test("what an agent files from a recipe asks a person first; what a person starts in an app is theirs", () => {
+    const agent = withActor({ account: "owner", lead: true }, () => launchWorkflow(store, "owner", repo, preview().token, now, true));
+    expect([issueImported(store, agent.taskId!), store.getScope(agent.taskId!)?.approvedAt]).toEqual([true, null]);
+    expect(issueImported(store, launchWorkflow(store, "owner", repo, preview().token, now, false).taskId!)).toBe(false);
+  });
+
+  test("what an agent previewed, saved, started or scheduled still asks when a person or the schedule runs it later", () => {
+    const terms = { ...presetTerms("standard", new Date(now.getTime() + 86_400_000).toISOString()), autoApproveFiling: true };
+    store.signMode({ repo, name: terms.name, signedBy: "owner", digest: modeDigestOf(terms), termsJson: modeTermsJson(terms), publication: terms.publication, absoluteExpiry: terms.absoluteExpiry }, now);
+    const agent = <T>(act: () => T) => withActor({ account: "owner", lead: true }, act), person = <T>(act: () => T) => act();
+    const repeats = { ...document, schedule: "every:60" };
+    const preview = (d = document, source = "custom") => createWorkflowPreview(store, "owner", repo, d, source, now).token;
+    const save = (token: string) => saveWorkflowRecipe(store, "owner", repo, token, now).id;
+    const launch = (token: string) => launchWorkflow(store, "owner", repo, token, now, true);
+    const scheduled = ({ flowId }: { flowId: number | null }) => {
+      const [trigger] = store.flowTriggers(flowId!), before = new Set(store.listTasks().map(one => one.id));
+      setFlowTriggerOn(store, trigger!, true, now);
+      expect(runScheduleNow(store, store.getFlowTrigger(trigger!.id)!, "owner", new Date(now.getTime() + 3600_000))).toMatchObject({ ok: true });
+      return store.listTasks().find(one => !before.has(one.id))!.id;
+    };
+    const roads = (by: typeof person): Record<string, string> => {
+      const [plain, repeating, saving, handed] = [by(preview), by(() => preview(repeats)), person(preview), person(() => preview(repeats))];
+      const kept = by(() => save(preview())), keptByThem = by(() => save(saving));
+      return {
+        "previewed, then started": launch(plain).taskId!, "previewed, then scheduled": scheduled(launch(repeating)),
+        "saved, then used again": launch(preview(document, save(preview(document, kept)))).taskId!, "saved from a person's preview": launch(preview(document, keptByThem)).taskId!,
+        "scheduled from a person's preview": scheduled(by(() => launch(handed))),
+      };
+    };
+    const asks = (by: typeof person) => Object.entries(roads(by)).map(([road, task]) => [road, issueImported(store, task), store.sealScopeApproval(task, "owner", now, {}, { kind: "mode", modeDigest: "d" })]);
+    expect(asks(agent).filter(([, outside, sealed]) => outside !== true || sealed)).toEqual([]);
+    expect(asks(person).filter(([, outside, sealed]) => outside !== false || !sealed)).toEqual([]);
   });
 
   test("preview is private to its actor and project; expiry and revoked access refuse", () => {

@@ -92,6 +92,31 @@ describe("operating the queue from the command line", () => {
     return run([...argv, "--token", token], now);
   };
 
+  test("personal pin changes reach the CLI and replay without changing a newer order", async () => {
+    const { crewThread }=await import("../test/crew.js");
+    const { saveRepos }=await import("./repos.js");
+    const { TeamLeads }=await import("./team-leads.js");
+    const repo=canonicalProject(cli.dir)!;
+    await saveRepos(join(cli.dir,"repos.json"),[repo]);
+    const store=openStore(cli.db);
+    const auth=addApprover(store,"alex",T0);
+    if (!auth.ok) throw Error("account");
+    const personal="lead:"+crewThread(store,[repo],T0);
+    const team=new TeamLeads(store,()=>[repo]);
+    const who={name:"alex",generation:store.accountOf("alex")!.generation};
+    const named=(team.execute(who,{operation:"create-lead",args:{name:"Search",projects:[repo]}},T0).result as {leadId:string}).leadId;
+    expect(team.execute(who,{operation:"pin",args:{leadId:named,pinned:true,requestId:"original"}},T0).ok).toBe(true);
+    store.close();
+    const call=(...args:string[])=>run(["lead",...args,"--as","alex","--token",auth.token,"--json"]);
+    expect(await call("pin",personal,"--key","my-pin")).toBe(EXIT.ok);
+    expect(await call("reorder-pins",[named,personal].join(","),[personal,named].join(","),"--key","order")).toBe(EXIT.ok);
+    expect(await call("pin",personal,"--key","my-pin")).toBe(EXIT.ok);
+    expect(payload()).toMatchObject({replayed:true,pins:[{leadId:personal},{leadId:named}]});
+    expect(await call("unpin",personal,"--key","gone")).toBe(EXIT.ok);
+    expect(await call("pins")).toBe(EXIT.ok);
+    expect(payload()).toMatchObject({pins:[{leadId:named}]});
+  });
+
   describe("the contract an agent depends on", () => {
     test("every command answers in one envelope, success or failure", async () => {
       await run(["task", "add", "a thing", "--id", "t-1", "--json"]);

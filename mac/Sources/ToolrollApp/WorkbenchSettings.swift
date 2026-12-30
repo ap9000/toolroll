@@ -93,6 +93,7 @@ extension WorkbenchStore {
 }
 
 struct WorkbenchSettings: View {
+    @State private var leadDefaults = false
     @Bindable var store: WorkbenchStore
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -179,6 +180,10 @@ struct WorkbenchSettings: View {
             ProjectSettingsContent(store: store).id(store.client.map(ObjectIdentifier.init))
         case .agents:
             WorkspaceForm {
+                Section("Lead") {
+                    Button("Default setup") { leadDefaults = true }
+                        .sheet(isPresented: $leadDefaults) { LeadSetupSettings(source: store.taskSource).id(store.accountMark) }
+                }
                 ToolDiagnosticsSection(store.agentsRead.toolDiagnostics)
                 SetupRefusal(store: store)
                 SetupSections(store: store, showProjects: false)

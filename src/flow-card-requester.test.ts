@@ -35,7 +35,7 @@ function filedFrom(card: number): string {
 }
 
 test.each(["hook:sentry", "Maya (AI)", "coordinator:pat"])("an account named %s adding a card by hand is its task's requester", name => {
-  const added = addCardToFlow(store, store.getFlow(flow)!, { title: "Checkout rounding", description: null, stage: null }, name, T0);
+  const added = addCardToFlow(store, store.getFlow(flow)!, { title: "Checkout rounding", description: null, stage: null, words: "own" }, name, T0);
   if (!added.ok) throw new Error(added.message);
   const card = store.handle.prepare("SELECT id FROM flow_card WHERE flow = ? ORDER BY id DESC LIMIT 1").get(flow)!["id"] as number;
   expect(store.getFlowCard(card)?.createdKind).toBe("person");

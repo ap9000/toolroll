@@ -6,6 +6,9 @@ import ToolrollSharedUI
 import enum ToolrollShared.SharedDemoFixtures
 import struct ToolrollShared.CanvasPageDetail
 import struct ToolrollShared.CanvasPageHistory
+import struct ToolrollShared.NeedRow
+import struct ToolrollShared.ForYou
+import struct ToolrollShared.ForYouLabels
 import struct ToolrollShared.PageEvidence
 import struct ToolrollShared.PageEvidenceReply
 import struct ToolrollShared.AppearancePreference
@@ -16,6 +19,8 @@ import struct ToolrollShared.TurboStep
 import struct ToolrollShared.WhatsNew
 import struct ToolrollShared.SkillStepSession
 import struct ToolrollShared.WorkflowEdit
+import struct ToolrollShared.DemoProposal
+import enum ToolrollShared.SendSetup
 @testable import ToolrollApp
 import ToolrollRoadmapUI
 
@@ -23,6 +28,10 @@ import ToolrollRoadmapUI
     AnyView(SkillThreadWorkspaceView(threadTitle: "Reply while offline", workflowSubtitle: "New Feature · Shop",
         upstreamLabel: "Research", upstreamSummary: "Threads are already cached on the phone. Replies aren't.",
         session: session, onPerformAction: { _ in throw CancellationError() }, onRead: { session }, onClose: {}))
+}
+
+@MainActor private func crewWork(_ store: WorkbenchStore) -> AnyView {
+    AnyView(WorkHomeView(store: store).background(ToolrollPalette.ground))
 }
 
 private final class PreviewWindow: NSWindow {
@@ -200,6 +209,20 @@ func renderWindowsForReview() async throws {
             LeadWorkFixtures.open($0, builderMessages)
             $0.toggleInspector(tab: .lead)
         }),
+        ("crew", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas() }),
+        ("crew-card", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas(); $0.openCrewSample(on: false) }),
+        ("crew-empty", CGSize(width: 1000, height: 600), crewWork, { $0.openLeadCanvas() }),
+        ("crew-loading", CGSize(width: 1000, height: 600), crewWork, { $0.openLeadCanvas() }),
+        ("crew-offline", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas() }),
+        ("crew-finished", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas() }),
+        ("crew-viewer", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas() }),
+        ("crew-unknown", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas() }),
+        ("crew-earlier", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas() }),
+        ("crew-off", CGSize(width: 1000, height: 600), crewWork, { $0.openLeadCanvas() }),
+        ("crew-narrow", CGSize(width: 340, height: 820), { AnyView(InspectorView(store: $0)) }, {
+            $0.openLeadCanvas()
+            $0.toggleInspector(tab: .lead)
+        }),
         ("lead-past", CGSize(width: 1000, height: 640), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { s in s.openLeadCanvas(); s.pastLeadChat = DemoFixtures.pastLeadChat }),
         ("lead-working", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
             LeadWorkFixtures.open($0, [LeadWorkFixtures.question], live: LeadWorkFixtures.turn(now: "Reading “Fix checkout totals”"),
@@ -260,6 +283,7 @@ func renderWindowsForReview() async throws {
             s.splitPaneRight()
             s.splitPaneDown()
         }),
+        ("setup-task", CGSize(width: 1100, height: 820), { AnyView(TaskCockpitView(store: $0)) }, { _ in }),
         ("terminal-task", CGSize(width: 1440, height: 900), { AnyView(TaskCockpitView(store: $0)) }, { _ in }),
         ("terminal-engine", CGSize(width: 440, height: 100), { _ in
             AnyView(VStack { TerminalEngineSettings(engine: .constant(.preferred)) }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity).background(ToolrollPalette.paper))
@@ -394,6 +418,21 @@ func renderWindowsForReview() async throws {
             InspectorView(store: store).frame(width: 360)
         })
     }, { $0.selectChatThread(DemoFixtures.turboChats[0].id); $0.toggleInspector(tab: .session) }))
+    let release = NeedRow(id: "release:release-0-9-265", title: "Release Toolroll 0.9.265", href: "/t/release-0-9-265/release", project: "toolroll", age: "1d",
+                          at: "2026-01-02T16:40:00.000Z", state: .needs, ask: .release, line: "Version 0.9.265 waits for your approval.",
+                          action: .init(label: "Review release", href: "/t/release-0-9-265/release"))
+    shots.append(("for-you-release", CGSize(width: 1180, height: 860), { store in
+        AnyView(HStack(spacing: 0) {
+            InboxSidebarView(store: store).frame(width: 260)
+            WorkHomeView(store: store)
+        })
+    }, { store in
+        guard let need = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(release)),
+              let group = try? JSONSerialization.data(withJSONObject: ["key": "asks", "label": "Needs you", "count": 1, "rows": [need]]),
+              let asks = try? JSONDecoder().decode(WorkNeedGroup.self, from: group) else { return }
+        store.workRowsResponse.needs = [asks]
+        store.workRowsResponse.forYou = ForYou(count: store.needsRows.count + store.turboNeeds.count + 1, labels: .init(first: "Up first", other: "Other tasks"))
+    }))
     for state in DemoFixtures.WatchState.allCases {
         shots.append(("watch-task-" + state.rawValue, CGSize(width: state == .working ? 620 : 1440, height: 900),
                       { AnyView(TaskCockpitView(store: $0)) }, { $0.demoWatch = state }))
@@ -430,12 +469,30 @@ func renderWindowsForReview() async throws {
             }))
         }
     }
+    for state in ["draft", "replan", "chat", "refused", "expired", "replaced", "offline", "waiting", "approved", "unknown", "outside"] {
+        shots.append(("proposal-" + state, CGSize(width: 440, height: 840),
+                      { _ in AnyView(WorkflowProposalSample(state: state)) }, { _ in }))
+    }
+    shots.append(("setup-menu", CGSize(width: 300, height: 220), { _ in AnyView(SetupChoiceList { _ in }) }, { _ in }))
+    shots.append(("lead-setup", CGSize(width: 1000, height: 900), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { store in
+        LeadWorkFixtures.open(store, [
+            LeadMessage(id: 10, role: "operator", text: "Make lists work offline", at: "2026-12-19T11:24:00.000Z",
+                        setup: SendSetup.both.setup),
+            LeadMessage(id: 11, role: "assistant", text: "Here’s the workflow I’d use.", at: "2026-12-19T11:24:14.000Z",
+                        cards: [LeadChatCard(id: DemoProposal.id, kind: "action", label: DemoProposal.title, workflow: true,
+                                             workflowDraft: DemoProposal().summary)]),
+        ])
+        store.workDraftText = "And when can we ship?"
+    }))
     for (name, size, view, prepare) in shots where only == nil || only!.split(separator: ",").contains(Substring(name)) {
         for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             if let requested = env["TOOLROLL_WINDOW_MODE"], mode != requested { continue }
             model.preview(AppearancePreference(theme: theme.rawValue, scheme: mode))
             let store = WorkbenchStore(demoMode: true)
             store.isSetupOpen = false
+            #if DEBUG
+            store.crewSample = name.hasPrefix("crew") ? name : nil
+            #endif
             prepare(store)
             if name.hasPrefix("watch-") {
                 await store.selectTask("t-handoff-rebase")
@@ -447,6 +504,13 @@ func renderWindowsForReview() async throws {
                 #expect(tile.activityText?.contains("ago") == true)
                 #expect((tile.statusLabel == nil) == tile.isWorking)
                 #expect(tile.isNeedsYou == name.contains("waiting"))
+            }
+            if name == "setup-task" {
+                await store.selectTask("t-handoff-rebase")
+                let steps = try #require(store.stepCards)
+                var body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(steps)) as? [String: Any])
+                body["setup"] = ["planning": "dynamic", "communication": "crew", "by": "Alex", "you": true]
+                store.stepCards = try JSONDecoder().decode(StepCardsResponse.self, from: JSONSerialization.data(withJSONObject: body))
             }
             if name == "terminal-task" {
                 await store.selectTask("t-handoff-rebase")
@@ -496,6 +560,12 @@ func renderWindowsForReview() async throws {
             frame.wantsLayer = true
             frame.layoutSubtreeIfNeeded()
             frame.displayIfNeeded()
+            if name.hasPrefix("crew") {
+                let id = name == "crew-off" || name == "crew-card" ? "crew.options" : "crew.cost"
+                try await crewWait(id, in: host)
+                frame.layoutSubtreeIfNeeded()
+                frame.displayIfNeeded()
+            }
             if name == "turbo-long" || name == "turbo-minimum" {
                 func descendants(_ view: NSView) -> [NSView] {
                     view.subviews.flatMap { [$0] + descendants($0) }

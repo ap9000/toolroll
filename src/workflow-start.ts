@@ -1,9 +1,18 @@
+import { applyChatChange, chatSetting } from "./workflow-chat-change.js";
+import { chatUpdate } from "./contracts/workflow-draft.js";
+import { unknownCost, workflowSpending } from "./workflow-budget.js";
+import { usesChat, withPlanChanges, workflowCardData } from "./workflow-card-data.js";
 import { PhoneProofRequired, workflowNeedsLive } from "./companion/phone-policy.js";
 /** A picker doesn't create a Lead thread. Reconstruct its selection under the caller's current project access on
  * every read and write. The only passkey target is a whole, server-built review, never a chat or Page string. */
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { currentWorkflowDraft, mintSharedActionReview } from "./chat-actions.js";
+import { buildTargetsOf } from "./agent-handoff.js";
+import { dynamicRequest, workflowCaps, workflowDraft, type WorkflowDraft } from "./contracts/workflow-draft.js";
+import { draftTerms, prepareDynamic, pausedWorkflow, presetDraft } from "./workflow-draft.js";
+import { flowChanged } from "./flow-changed.js";
+import { NOT_DRAFTED } from "./flow-visible.js";
+import { currentWorkflowDraft, prepareSharedAction, mintSharedActionReview } from "./chat-actions.js";
 import { confirmLeadProposal } from "./lead-doors.js";
 import { canonicalJson, sha256 } from "./companion/webauthn.js";
 import type { PasskeyActionProof } from "./companion/passkey-gate.js";
@@ -14,7 +23,7 @@ import { addCardToFlow, flowCardText, flowDefinitionOf } from "./flow-engine.js"
 import { EVIDENCE_WORDS } from "./approval-summary.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { addFlowTriggerTo, prepareFlowButton, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
-import { FLOW_TEMPLATES, flowReviewDetails, flowReviewLabel } from "./flows.js";
+import { flowDigest, FLOW_TEMPLATES, flowReviewDetails, flowReviewLabel } from "./flows.js";
 import { historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { canonicalProject, projectName } from "./project.js";
 import { createWorkflowPreview, findRecipe, launchWorkflow, resolveRecipe, starterRecipes } from "./recipes.js";
@@ -35,15 +44,18 @@ export class WorkflowFieldError extends Error {
 
 const hash = (data: unknown) => sha256(canonicalJson(data)).toString("hex");
 const selection = z.union([
+  z.strictObject({ chat: chatUpdate }),
   editSelection,
   powerSelection,
   z.strictObject({ proposal: z.int().positive() }),
+  z.strictObject({ proposal: z.int().positive(), stamp: z.string(), replace: z.union([workflowDraft, z.literal("preset")]) }),
+  z.strictObject({ limits: z.int().positive(), revision: z.int().positive(), caps: workflowCaps }),
   z.strictObject({ project: z.string(), id: z.string(), revision: z.int().positive(), answers: z.array(z.string().max(4000)).max(8) }),
 ]);
 export type WorkflowSelection = z.infer<typeof selection>;
 export type WorkflowRow = { id: string; revision: number; name: string; summary: string; state: string; template: boolean;
   questions: string[]; defaults: string[]; detail?: string; href?: string };
-export type WorkflowReview = { title: string; project: string; lines: string[]; rows: WorkflowReviewRow[]; button: string; digest: string; nonce: string };
+export type WorkflowReview = { workflowDraft?: ReturnType<typeof withPlanChanges>; source?: string; stamp?: string; next?: { page: number; key: string }; title: string; project: string; lines: string[]; rows: WorkflowReviewRow[]; button: string; digest: string; nonce: string };
 export type WorkflowResult = { said: string; href?: string; revision?: number };
 export type WorkflowList = { projects: { id: string; name: string }[]; project: string; rows: WorkflowRow[]; offset?: number; more: boolean };
 
@@ -72,9 +84,9 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
   const saved = store.handle.prepare(`SELECT * FROM (
       SELECT 0 AS kind, f.id AS id, b.id AS button,
         max(f.updated_at, coalesce((SELECT max(created_at) FROM flow_card WHERE flow=f.id), '')) AS recent FROM flow f LEFT JOIN flow_trigger b
-        ON b.flow=f.id AND b.kind='button' AND b.state='active' WHERE f.repo=? AND f.state='active'
+        ON b.flow=f.id AND b.kind='button' AND b.state='active' WHERE f.repo=? AND f.state='active' AND ${NOT_DRAFTED("f.definition_json")}
       UNION ALL SELECT 1, r.id, NULL, max(max(r.created_at), coalesce((SELECT max(p.created_at) FROM workflow_preview p
-        WHERE p.repo=r.repo AND p.source=r.id AND (p.task_id IS NOT NULL OR p.routine_id IS NOT NULL OR p.flow_id IS NOT NULL)), ''))
+        WHERE p.repo=r.repo AND p.source IN (r.id, 'agent:' || r.id) AND (p.task_id IS NOT NULL OR p.routine_id IS NOT NULL OR p.flow_id IS NOT NULL)), ''))
         FROM workflow_recipe r WHERE r.repo=? GROUP BY r.id
     ) ORDER BY recent DESC, kind, id DESC, button LIMIT ? OFFSET ?`).all(repo, repo, pageSize + 1, offset);
   const templates = saved.length <= pageSize ? starterRecipes().map(item => ({ kind: 1, id: item.id, button: null })) : [];
@@ -90,6 +102,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
       continue;
     }
     const flow = store.getFlow(Number(row["id"]))!;
+    const definition = flowDefinitionOf(flow);
     const triggerId = row["button"] ?? store.handle.prepare("SELECT id FROM flow_trigger WHERE flow=? AND state <> 'removed' ORDER BY state, id LIMIT 1").get(flow.id)?.["id"];
     const trigger = triggerId ? store.getFlowTrigger(Number(triggerId)) : null;
     const config = trigger ? triggerConfigOf(trigger) : null;
@@ -97,10 +110,10 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
     const run = store.handle.prepare("SELECT waiting FROM flow_card WHERE flow=? AND state='active' ORDER BY id DESC LIMIT 1").get(flow.id);
     const state = run ? run["waiting"] ? "Waiting" : "In progress" : trigger && trigger.failures ? "Needs attention" : trigger && trigger.state === "paused" ? "Starts paused" : "Ready";
     const questions = start?.questions ?? ["What needs doing?", "Details (optional)"];
-    const summary = config && !start ? (trigger?.state === "paused" ? "Paused · " : "") + triggerHeadline(config, store).name : manualStart;
+    const summary = config && !start ? (trigger?.state === "paused" ? "Paused · " : "") + triggerHeadline(config, store, who.name).name : manualStart;
     rows.push({ id: String(flow.id) + (start ? "-" + row["button"] : ""), revision: flow.revision, href: "/flows/" + flow.id,
       name: flow.name + (start && start.label !== flow.name ? " · " + start.label : ""),
-      detail: flowDefinitionOf(flow)?.stages.map(s => s.title).join(" → ").slice(0, 500) ?? summary,
+      detail: definition?.stages.map(s => s.title).join(" → ").slice(0, 500) ?? summary,
       summary, state, questions: [...questions], defaults: [], template: false });
   }
   if (saved.length <= pageSize) {
@@ -113,11 +126,18 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
   return { projects, project: hash(repo), rows: rows.filter(row => !unsafeOnPhone(row)), offset: offset + pageSize, more: saved.length > pageSize };
 }
 
-type Draft = { repo: string; operation: string; revision: number; title: string; lines: string[]; button: string; exact: unknown;
+type Draft = { workflowDraft?: ReturnType<typeof withPlanChanges>; dynamic?: WorkflowDraft; repo: string; operation: string; revision: number; title: string; lines: string[]; button: string; exact: unknown;
   proposal?: number; stamp?: string; run?: () => WorkflowResult };
 
 function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, now: Date, phone: boolean, rows?: WorkflowReviewRow[]): Draft {
   const repos = projectsFor(store, who);
+  if ("chat" in target) {
+    const { flow, button, detail, revision, card } = chatSetting(store, who.name, target.chat.card, target.chat.enabled);
+    if (revision !== target.chat.revision || !repos.includes(flow.repo)) throw Error(changed);
+    return { repo: flow.repo, revision: flow.revision, operation: "workflow-chat", title: flow.name, button,
+      lines: [button + " crew chat", detail], exact: { chat: target.chat, digest: card.outputs["__approved"] },
+      run: () => applyChatChange(store, who.name, flow.repo, target.chat, now) };
+  }
   if ("proposal" in target) {
     const action = currentWorkflowDraft(store, who, target.proposal, now);
     const proposal = store.getLeadProposal(target.proposal)!;
@@ -128,9 +148,77 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
       || thread.scope.kind === "task" && store.lookupRef(thread.scope.key)?.repo !== action.repo
       || !historyIncludesProject(thread.ceilingDigest, account, action.repo)
       || !repos.includes(action.repo)) throw Error("This draft is unavailable.");
+    if ("replace" in target) {
+      if (!action.state["compiled"] || action.state["chatButton"] || target.stamp !== action.stamp) throw Error(changed);
+      const previous = dynamicRequest.parse(action.request["definition"]);
+      const replacement = target.replace === "preset" ? presetDraft(previous.draft.preset, buildTargetsOf(store, action.repo)[0]!) : target.replace;
+      if (target.replace === "preset" && previous.setup?.communication === "crew") {
+        for (const step of replacement.steps) if (step.kind === "task" || step.kind === "report") step.crew = { read: 5, post: true };
+      }
+      const definition = { draft: replacement, goal: previous.goal, ...(previous.sources && { sources: previous.sources }), ...(previous.imported && { imported: previous.imported }), ...(previous.signals && { signals: previous.signals }),
+        setup: { ...previous.setup, planningBy: undefined,
+          ...(target.replace === "preset" ? { communication: previous.setup?.communication ?? "auto" }
+            : { communication: usesChat(replacement) ? "crew" as const : "isolated" as const, communicationBy: undefined }),
+          planning: target.replace === "preset" ? "preset" as const : "dynamic" as const },
+        ...(previous.replan && { replan: previous.replan }), generation: (previous.generation ?? 0) + 1 };
+      const next = prepareSharedAction(store, who, "flow_create", { ...action.request, definition }, undefined, now);
+      return { repo: action.repo, operation: "edit-draft", revision: definition.generation, proposal: target.proposal, stamp: action.stamp,
+        title: flowReviewLabel(String(action.request["name"])), lines: next.terms, exact: next, workflowDraft: workflowCardData(definition), dynamic: replacement, button: "Save draft",
+        run: () => {
+          const saved = store.handle.prepare("UPDATE lead_proposal SET payload_json=? WHERE id=? AND state='pending' AND json_extract(payload_json,'$.stamp')=?")
+            .run(JSON.stringify(next), target.proposal, action.stamp);
+          if (!saved.changes) throw Error(changed);
+          return { said: "Draft saved. Review it to start." };
+        } };
+    }
     const { title, button, lines, exact } = workflowDraftTerms(store, who, action, phone, rows);
+    const request = action.state["compiled"] ? dynamicRequest.parse(action.request["definition"]) : null;
+    const card = request && workflowCardData(request);
     return { repo: action.repo, operation: action.operation, revision: Number(action.state["revision"]), stamp: action.stamp,
+      ...(request && card ? { workflowDraft: request.replan ? withPlanChanges(card, pausedWorkflow(store, who.name, request.replan).draft, request.draft) : card } : {}),
+      ...(request && { dynamic: request.draft }),
       title, button, proposal: target.proposal, lines, exact: { action, steps: exact } };
+  }
+  if ("limits" in target) {
+    const card = store.getFlowCard(target.limits), flow = card && store.getFlow(card.flow);
+    const old = flow && flowDefinitionOf(flow);
+    if (!card || !flow || !old?.dynamic || !repos.includes(flow.repo) || flow.owner !== who.name || card.createdBy !== who.name
+      || flow.revision !== target.revision || flow.state !== "active" || card.state !== "active" || !card.waiting?.endsWith("Review the limits to continue.")
+      || card.outputs["__approved"] !== flowDigest(old)) throw Error(changed);
+    const keys = Object.keys(target.caps) as (keyof WorkflowDraft["caps"])[];
+    const before = old.dynamic.caps;
+    const spending = workflowSpending(store, card, before);
+    if (spending.reason !== undefined) throw Error(spending.reason);
+    const { unknown, acknowledged, counted, paid, reserved } = spending;
+    const raising = keys.some(k => target.caps[k] > before[k]);
+    const costPause = card.waiting.startsWith(unknownCost);
+    if (keys.some(k => target.caps[k] < before[k]) || !raising && !unknown.length && !costPause) throw Error(changed);
+    const available = Math.max(0, target.caps.spendMicrousd - paid - reserved) / 1e6;
+    const costs = [
+      ...(!costPause ? [card.waiting] : []),
+      ...(counted.length ? ["Unknown costs are counted at their limits for runs " + counted.join(", ") + "."] : []),
+      ...(unknown.length ? ["Cost unknown for " + (unknown.length === 1 ? "run " : "runs ") + unknown.join(", ") + ".",
+        "The total excludes unknown costs. You can spend up to $" + available + " more."]
+        : costPause ? ["The cost is now available. $" + available + " remains for new work."] : []),
+    ];
+    const dynamic = { ...old.dynamic, caps: target.caps };
+    const next = prepareDynamic(store, flow.repo, flow.name, { draft: dynamic, goal: card.description });
+    const { definition } = next;
+    if (flowDigest({ ...definition, dynamic: old.dynamic }) !== flowDigest(old)) throw Error(changed);
+    return { repo: flow.repo, operation: "limits", revision: flow.revision, dynamic, title: flow.name, button: raising ? "Raise limits" : "Continue",
+      lines: [...costs, ...(raising ? ["Previous limits", draftTerms(old.dynamic)[1]!, "Proposed workflow"] : []), ...next.terms],
+      exact: { previous: old, next, entry: card.entry, card: card.id, unknown, counted, paid, reserved, acknowledged },
+      run: () => {
+        const changedFlow = flowChanged(store, { flow: flow.id }, who.name, now, () =>
+          store.handle.prepare("UPDATE flow SET definition_json=?, revision=revision+1, updated_by=?, updated_at=? WHERE id=? AND revision=? AND state='active'")
+            .run(JSON.stringify(definition), who.name, now.toISOString(), flow.id, flow.revision).changes === 1);
+        if (!changedFlow) throw Error(changed);
+        store.updateFlowCard(card.id, { outputs: { ...card.outputs, __approved: flowDigest(definition),
+          ...(unknown.length && { __unknownCosts: JSON.stringify([...acknowledged, ...unknown]) }) }, waiting: null }, now);
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo: flow.repo, taskId: null, runId: null, source: "request",
+          action: raising ? "workflow limits raised" : "workflow continued", outcome: "accepted", detail: JSON.stringify({ card: card.id, before, after: target.caps, unknown }) });
+        return { said: "Workflow resumed.", revision: flow.revision + 1 };
+      } };
   }
   if ("change" in target) return prepareChange(store, who, target, now, phone, rows);
   if ("edit" in target) return prepareWorkflowEdit(store, who, target, now, phone, rows);
@@ -198,7 +286,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
   const flow = store.getFlow(flowId!);
   if (!flow || flow.state !== "active" || flow.repo !== repo || flow.revision !== revision) throw Error(changed);
   const definition = flowDefinitionOf(flow);
-  if (!definition) throw Error(changed);
+  if (!definition || definition.dynamic) throw Error(changed);
   const button = buttonId ? store.getFlowTrigger(buttonId) : null;
   if (buttonId ? !button || button.flow !== flow.id || button.state !== "active"
     : store.handle.prepare("SELECT 1 FROM flow_trigger WHERE flow=? AND kind='button' AND state='active' LIMIT 1").get(flow.id)) throw Error(changed);
@@ -228,7 +316,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     exact: { flow: flow.id, steps: steps.exact, button: button && [button.id, button.updatedAt, config], text },
     run: () => {
       const added = prepared ? prepared.press()
-        : addCardToFlow(store, flow, { ...text, stage: zone }, who.name, now);
+        : addCardToFlow(store, flow, { ...text, stage: zone, words: "own" }, who.name, now);
       if (!added.ok) throw Error(added.message);
       return { said: "Workflow started.", href: "/flows/" + flow.id + "?card=" + added.card };
     } };
@@ -240,8 +328,9 @@ function review(store: Store, who: VerifiedApprover, raw: unknown, now: Date, ph
   const draft = build(store, who, target, now, phone, rows);
   const { repo, title, lines, button, operation, revision, proposal = 0, stamp = "", exact } = draft;
   const display = { title: proposal ? title : flowReviewLabel(title), project: projectName(repo), lines, button };
-  if (!proposal) checkWorkflowText([title, display.project, ...lines], phone);
-  if (phone && (unsafeOnPhone({ display, exact }) || !phoneReviewFits(display))) throw Error(onMac);
+  if (draft.dynamic && unsafeOnPhone({ display, exact })) throw Error(changed);
+  if (!proposal && !draft.dynamic) checkWorkflowText([title, display.project, ...lines], phone);
+  if (phone && !draft.dynamic && (unsafeOnPhone({ display, exact }) || !phoneReviewFits(display))) throw Error(onMac);
   const digest = hash({ target, operation, revision, repo, exact, display, actor: who.name, generation: who.generation, ceiling: who.ceilingDigest });
   const binding: WorkflowBinding = { verb: "flow", action: "workflow", stamp, operation, revision, proposal, project: hash(repo), sawDigest: digest, title: button + " · " + display.title };
   return { draft, binding, display: { ...display, digest } };
@@ -269,9 +358,47 @@ function explainRefusal(raw: unknown, phone: boolean, error: unknown): never {
 export function previewWorkflow(store: Store, who: VerifiedApprover, target: unknown, now: Date, phone: boolean): WorkflowReview {
   const rows: WorkflowReviewRow[] = [];
   let reviewed;
-  try { reviewed = review(store, who, target, now, phone, rows); }
+  const cursor = target && typeof target === "object" && "cursor" in target
+    ? z.strictObject({ page: z.int().positive(), key: z.string() }).parse(target.cursor) : null;
+  const raw = cursor ? Object.fromEntries(Object.entries(target as object).filter(([k]) => k !== "cursor")) : target;
+  try { reviewed = review(store, who, raw, now, phone, rows); }
   catch (error) { return explainRefusal(target, phone, error); }
   const { draft, display } = reviewed;
+  if (draft.dynamic) {
+    const subject = phone ? "workflow-phone" : "workflow", id = draft.proposal ?? 0;
+    const page = cursor?.page ?? 0;
+    const groups: string[][] = [[]];
+    const split = (value: string, size: number): string[] => {
+      if (Buffer.byteLength(JSON.stringify(value)) <= size) return [value];
+      const middle = Math.floor(value.length / 2);
+      const end = middle + (/[\uDC00-\uDFFF]/.test(value[middle]!) ? 1 : 0);
+      return [...split(value.slice(0, end), size), ...split(value.slice(end), size)];
+    };
+    for (const line of display.lines.flatMap(text => split(text, 6000))) {
+      const last = groups.at(-1)!;
+      if (last.length >= 40 || Buffer.byteLength(JSON.stringify([...last, line])) > 6000) groups.push([line]);
+      else last.push(line);
+    }
+    const parts = split(JSON.stringify(draft.dynamic), 6500);
+    while (groups.length < parts.length) {
+      const index = groups.findIndex(group => group.length > 1);
+      if (index < 0) break;
+      groups.splice(index + 1, 0, groups[index]!.splice(Math.ceil(groups[index]!.length / 2)));
+    }
+    const lines = groups[page] ?? [], source = parts[page] ?? "";
+    const more = page + 1 < Math.max(parts.length, groups.length);
+    const reply = { ...display, ...(page === 0 && { workflowDraft: draft.workflowDraft }), lines, source, stamp: draft.stamp ?? "", rows: [], nonce: "" };
+    if (!phoneReviewFits(reply)) throw Error(changed);
+    if (store.isDemo()) return more ? { ...reply, next: { page: page + 1, key: "" } } : reply;
+    return store.transact(() => {
+      if (cursor && !store.consumeCeremonyNonce(hash(cursor.key), who.name, subject, id, hash([display.digest, page]), now)) throw Error(changed);
+      const key = randomBytes(24).toString("hex");
+      if (!store.mintCeremonyNonce({ hash: hash(key), approver: who.name, subject, subjectId: id,
+        digest: more ? hash([display.digest, page + 1]) : display.digest, ttlMs: 600_000 }, now).ok) throw Error("Too many reviews are open. Try again later.");
+      return more ? { ...reply, next: { page: page + 1, key } } : { ...reply, nonce: key };
+    });
+  }
+  if (cursor) throw Error(changed);
   const order = { fact: 0, note: 1, step: 2, branch: 2 };
   rows.sort((a, b) => order[a.kind] - order[b.kind]);
   if (store.isDemo()) return { ...display, rows, nonce: "" };
@@ -306,7 +433,7 @@ export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Rec
         ...(workflowTap ? { via: "phone", workflowTap, deviceId: workflowTap.device } : { via: "web", person: true, confirm: true,
           actionReview: { nonce: mintSharedActionReview(store, who, binding.proposal, root, now).nonce, password: "" } }) });
       if (!result.ok) throw Error(result.said);
-      return { said: binding.operation === "flow_create" ? "Workflow created." : "Workflow started.", ...(result.href ? { href: result.href } : {}) };
+      return { said: draft.workflowDraft?.change ? result.said : !draft.dynamic && binding.operation === "flow_create" ? "Workflow created." : "Workflow started.", ...(result.href ? { href: result.href } : {}) };
     };
     return proof ? withWorkflowTap(store, who, draft.repo, { ...binding, review: hash(params["nonce"]) }, proof, now, execute) : execute();
   });

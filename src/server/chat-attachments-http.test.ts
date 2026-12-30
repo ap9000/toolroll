@@ -12,6 +12,7 @@ import { mintApiToken } from "../api-tokens.js";
 import { credentialKeyOf } from "../converse.js";
 import { verifyApproverStanding } from "../principal.js";
 import { addApprover } from "../scope.js";
+import { crewSweep } from "../../test/crew.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 
@@ -43,6 +44,7 @@ let server: Server;
 let base: string;
 let cookie: string;
 let csrf: string;
+let alexToken: string;
 let actToken: string;
 let viewerToken: string;
 const llmBodies: Record<string, unknown>[] = [];
@@ -77,6 +79,7 @@ beforeEach(async () => {
   store = openStore(join(dir, "state.db"));
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("alex");
+  alexToken = alex.token;
   const vera = addApprover(store, "vera", T0, { name: "alex", token: alex.token });
   if (!vera.ok) throw new Error("vera");
   store.handle.prepare("UPDATE approver SET role = 'viewer' WHERE name = 'vera'").run();
@@ -156,6 +159,49 @@ afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
   store.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("Mac crew chat requires the signed-in owner and replays a lost send receipt", async () => {
+  const task = "search";
+  for (const id of [task, "results"]) {
+    store.createTask({ id, title: "Check " + id }, T0);
+    store.placeTask(store.lookupRef(id)!.id, repo, {}, T0);
+  }
+  const { sweep, thread } = crewSweep(store, repo, [task, "results"], T0);
+  const headers = { cookie, "x-csrf-token": csrf };
+  const call = (method: string, params: object, auth: Record<string,string> = headers) =>
+    fetch(base + "/engine/chat/crew", { method:"POST", headers:{ origin: base, "content-type":"application/json", ...auth },
+      body: JSON.stringify({ method: "crew.board." + method, params }) });
+  const configure = { sweep, enabled: true, idempotencyKey: "78fa7251-b3f3-4f69-869d-141923867aff" };
+  expect((await call("configure", configure, { cookie })).ok).toBe(false);
+  expect((await call("configure", configure, { authorization: "Bearer " + actToken })).ok).toBe(false);
+  const { board } = await (await call("configure", configure)).json() as { board: number };
+  expect(await (await call("list", {thread})).json()).toMatchObject({ jobs:[{board, enabled:true, finished:false}] });
+  const message = { board, body:"Does empty search work?", kind:"question", idempotencyKey:"a14cdd42-f219-45ad-8f74-e1103f7f563a" };
+  const sent = await (await call("post", message)).json() as { id:number };
+  expect(await (await call("post", message)).json()).toMatchObject({ id: sent.id, replayed:true });
+  expect((await call("post", { ...message, body: "Different" })).ok).toBe(false);
+  expect(await (await call("read",{ board })).json()).toMatchObject({ posts:[{ id:sent.id, body:message.body }] });
+
+  // Someone else's crew and one that never existed answer alike, and neither read nor write reaches it.
+  const bea = addApprover(store, "bea", new Date(), { name:"alex", token:alexToken });
+  if (!bea.ok) throw new Error("bea");
+  const other = await loginWithCsrf("bea", bea.token), hers = { cookie: other.cookie, "x-csrf-token": other.csrf };
+  const key = "c4f1f0f4-52f7-4d0e-9d5b-0b7a2c1d9e33", fields = { body:"Hello", kind:"question", idempotencyKey:key };
+  for (const [method, mine, missing] of [
+    ["read", { board }, { board:board+90 }], ["thread", { board, thread:sent.id }, { board:board+90, thread:sent.id }], ["spend", { board }, { board:board+90 }],
+    ["post", { board, ...fields }, { board:board+90, ...fields }], ["reply", { board, replyTo:sent.id, ...fields }, { board:board+90, replyTo:sent.id, ...fields }],
+    ["resolve", { board, post:sent.id, path:"a.ts", body:"Hello", idempotencyKey:key }, { board:board+90, post:sent.id, path:"a.ts", body:"Hello", idempotencyKey:key }],
+    ["configure", { board, enabled:false, idempotencyKey:key }, { board:board+90, enabled:false, idempotencyKey:key }],
+    ["configure", { sweep, enabled:false, idempotencyKey:key }, { sweep:sweep+90, enabled:false, idempotencyKey:key }], ["list", { thread }, { thread:thread+90 }],
+  ] as const) {
+    const [a, b] = [await call(method, mine, hers), await call(method, missing, hers)];
+    expect([a.status, await a.text()], method).toEqual([b.status, await b.text()]);
+    expect(a.status, method).toBe(403);
+  }
+  expect(await (await call("list", {thread})).json()).toMatchObject({ jobs:[{board, enabled:true}] });
+  store.handle.prepare("UPDATE approver SET role = 'viewer' WHERE name = 'alex'").run();
+  for (const [method, params] of [["read",{ board }],["post",{ board, ...fields }]] as const) expect((await call(method, params)).ok).toBe(false);
 });
 
 describe("POST /chat/attachments validation and auth", () => {

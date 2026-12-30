@@ -40,6 +40,7 @@ struct ChatMessageRow: View, Equatable {
     var onDirect: ((String) -> Void)?
     var threads: [DirectChatSummary] = []
     var offline = false
+    var proposalView: ((PhoneChatCard) -> AnyView)?
     var onWorkflow: ((PhoneChatCard) -> Void)? = nil
     var onConfirmCard: (Int) -> Void = { _ in }
     var onDismissCard: (Int) -> Void = { _ in }
@@ -123,6 +124,7 @@ struct ChatMessageRow: View, Equatable {
             switch item {
             case .message(let message) where message.role == .operatorRole:
                 VStack(alignment: .trailing, spacing: 6) {
+                    if let receipt = message.setup?.receipt { Text(receipt).font(.footnote).foregroundStyle(DesignTokens.textSecondaryOpaque) }
                     if !message.attachments.isEmpty {
                         ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .trailing, onOpen: onOpenAttachment)
                             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -190,6 +192,7 @@ struct ChatMessageRow: View, Equatable {
                 .accessibilityLabel(message.automatic == true ? "Automatic update" : "\(leadName) said")
             case .pending(let entry):
                 VStack(alignment: .trailing, spacing: 2) {
+                    if let receipt = entry.setup?.setup.receipt { Text(receipt).font(.footnote).foregroundStyle(DesignTokens.textSecondaryOpaque) }
                     if !entry.attachments.isEmpty {
                         ChatAttachmentGroup(attachments: entry.attachments.map(\.asMessageAttachment), loader: loader, alignment: .trailing, onOpen: onOpenAttachment)
                             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -263,7 +266,9 @@ struct ChatMessageRow: View, Equatable {
     }
 
     @ViewBuilder private func proposal(_ card: PhoneChatCard) -> some View {
-        if card.workflow, let onWorkflow {
+        if card.workflow, card.workflowDraft != nil, let proposalView {
+            proposalView(card).disabled(!canActOnCards && !offline)
+        } else if card.workflow, let onWorkflow {
             Button { onWorkflow(card) } label: { LeadPageLabel(.workflow(card.id, title: card.label)) }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("lead.workflow.\(card.id)")

@@ -1,5 +1,6 @@
 import { approvalFormDigest } from "./approval-fingerprint.js";
 import { approvePlan, currentDocument, PLAN_UNAVAILABLE } from "./plan-approval.js";
+import { applyChatChange } from "./workflow-chat-change.js";
 import { matchesWorkflowTap, type WorkflowTap } from "./workflow-tap.js";
 import { validateTaskAgentChoice } from "./agentconfig.js";
 import { isCheckLevel } from "./check-levels.js";
@@ -18,6 +19,9 @@ import { startReleaseAction, validateReleaseTarget, type ReleaseStartDeps } from
 import { CHAT_ACTION_LOCAL_ACTS, currentLocalOwner, type Authority } from "./local-owner.js";
 import { fileTaskProposal } from "./proposal.js";
 import { heuristicSizing } from "./task-sizing.js";
+import { Crew, defaultCrewSize } from "./crew/board.js";
+import { switchCrew } from "./workflow-chat-change.js";
+import { crewJob, explainSetup } from "./crew/proposal.js";
 import { cancelSweepRest, sweepOpen, sweepTable, VERDICT_RULE, type SweepOpenItem } from "./lead-sweep.js";
 import { fullAccessProfile, isAcpProfile } from "./acp-agents.js";
 import { withActor } from "./actor.js";
@@ -99,8 +103,11 @@ import { saveScript, scriptDigest, scriptGiven, validateScript } from "./flow-sc
 import { addCardToFlow, advanceFlows, cancelFlowCard, crossProjectProblem, decideFlowCard, flowCardHref, flowCardText, flowDefinitionOf, moveCardInFlow } from "./flow-engine.js";
 import { chooseFlowCard, flowPersonOf } from "./flow-send.js";
 import type { FlowCardRow, FlowRow, FlowTriggerRow } from "./store.js";
+import { seesFlow } from "./flow-visible.js";
 import { assignFlowCard, commentOnFlowCard, flowPeople, mentionsIn, watchFlowCard } from "./flow-people.js";
 import { browserViewOf, liveBrowserGrant, revokeFlowBrowser, signFlowBrowser } from "./flow-browser.js";
+import { prepareDynamic, startDynamic } from "./workflow-draft.js";
+import { dynamicRequest } from "./contracts/workflow-draft.js";
 import { workflowDraftTerms } from "./workflow-terms.js";
 import { addFlowTriggerTo, describeTrigger, githubRepoOf, readLinearKey, removeFlowTrigger, setFlowTriggerOn, takesDeliveries, triggerConfigOf, validateTriggerConfig } from "./flow-triggers.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
@@ -172,6 +179,7 @@ export const CHAT_ACTIONS = {
   flow_starter: { label: "Switch on", protected: false, password: false },
   // Lead fan-out (docs/plans/lead-fan-out.md): files N tasks under one brief and approves each one's scope — the
   // person's ceremony (protected, with the password), N ordinary approvals of exactly the scopes shown.
+  crew_enable: { label: "Turn on", protected: false, password: false },
   sweep_file: { label: "Start sweep", protected: true, password: false },
   // Stops every item of a sweep not yet ready; finished results stay. An ordinary act, like cancelling a task.
   sweep_cancel_rest: { label: "Cancel the rest", protected: false, password: false },
@@ -355,16 +363,20 @@ function resultOf(store: Store, task: string, run: number, repo: string) {
     throw Error("This result changed. Review the current result.");
   return current;
 }
-/** The flow (and card) a flow action names; its project decides who may act. */
-function flowTargetOf(store: Store, input: Record<string, unknown>): { flow: FlowRow; definition: FlowDefinition; card: FlowCardRow | null; trigger: FlowTriggerRow | null } {
+/** The flow (and card) a flow action names; its project decides who may act. A workflow drafted for someone else is no
+ * flow at all here, except to stop it, on a card that says nothing about it. */
+function flowTargetOf(store: Store, input: Record<string, unknown>, viewer: string, operation: ChatAction): { flow: FlowRow; definition: FlowDefinition; card: FlowCardRow | null; trigger: FlowTriggerRow | null } {
+  const stops = operation === "flow_archive" || operation === "flow_card_cancel";
+  const hidden = (id: number) => { const flow = store.getFlow(id); return flow !== null && !seesFlow(flow, viewer); };
   const card = input["card"] === undefined ? null : store.getFlowCard(integer(input, "card"));
-  if (input["card"] !== undefined && (card === null || card.state !== "active")) throw Error("That card isn't active in a flow any more.");
+  if (input["card"] !== undefined && (card === null || card.state !== "active" || !stops && hidden(card.flow))) throw Error("That card isn't active in a flow any more.");
   const trigger = typeof input["trigger"] === "number" ? store.getFlowTrigger(integer(input, "trigger")) : null;
-  if (typeof input["trigger"] === "number" && (trigger === null || trigger.state === "removed")) throw Error("That trigger was removed.");
+  if (typeof input["trigger"] === "number" && (trigger === null || trigger.state === "removed" || hidden(trigger.flow))) throw Error("That trigger was removed.");
   const flow = store.getFlow(card?.flow ?? trigger?.flow ?? integer(input, "flow"));
   const definition = flow === null ? null : flowDefinitionOf(flow);
-  if (flow === null || flow.state !== "active") throw Error("That flow isn't in your projects.");
+  if (flow === null || flow.state !== "active" || !stops && hidden(flow.id)) throw Error("That flow isn't in your projects.");
   if (definition === null) throw Error("This flow's drawing can't be read. Save it again on its canvas.");
+  if (hidden(flow.id)) return { flow: { ...flow, name: "this workflow" }, definition, card: card && { ...card, title: "this card", stage: "" }, trigger };
   return { flow, definition, card, trigger };
 }
 /** Where this installation keeps its files: beside the database. */
@@ -576,7 +588,7 @@ function triggerSnapshot(store: Store, flow: FlowRow, trigger: FlowTriggerRow, n
 }
 
 const flowTriggerStateSpec = (operation: "flow_trigger_pause" | "flow_trigger_resume" | "flow_trigger_remove"): ActionSpec => ({
-  prepare: ({ store, flowTarget, now }) => {
+  prepare: ({ store, who, flowTarget, now }) => {
     const { flow, trigger } = flowTarget!;
     const config = trigger === null ? null : triggerConfigOf(trigger);
     if (trigger === null || config === null) throw Error("Choose a trigger from get_flows.");
@@ -587,7 +599,7 @@ const flowTriggerStateSpec = (operation: "flow_trigger_pause" | "flow_trigger_re
       state,
       title: `${operation === "flow_trigger_pause" ? "Pause" : operation === "flow_trigger_resume" ? "Turn on" : "Remove"} a trigger on ${flow.name}`,
       terms: [
-        describeTrigger(config, store),
+        describeTrigger(config, store, who.name),
         operation === "flow_trigger_pause" ? "It stops adding cards until it's turned on again. Cards it already added stay."
           : operation === "flow_trigger_resume" ? "It starts new runs again, from its next time on."
           : `It stops adding cards for good${takesDeliveries(config) ? ", and its webhook address stops working" : ""}. Cards it already added stay.`,
@@ -830,12 +842,35 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     },
   },
 
+  crew_enable: {
+    prepare: ({store,who,input,turn}) => {
+      const job = crewJob(store,who,input,turn);
+      const choice = explainSetup(input,true);
+      if (!choice.related) throw Error("Use crew chat when agents share files or depend on one another.");
+      return { state:{...job,setup:choice.snapshot}, title:"Turn on crew chat for "+job.title.slice(0,160)+"?",
+        // The apps show the first three and keep the rest one tap away: why, what changes, the cost.
+        terms:[choice.lines[0]!, "They share one chat, and you can read all of it.", choice.cost,
+          "Tasks "+job.tasks.join(", "), "Work and approvals stay the same.", ...choice.lines.slice(1).filter(line=>line!==choice.cost)] };
+    },
+    run: ({store,who,id,req,repo,now}) => {
+      const job = crewJob(store,who,req);
+      if (store.getLeadProposal(id)?.thread!==job.thread) throw Error("This job belongs to another conversation.");
+      const crew = new Crew(store);
+      const board = job.board ?? crew.register({thread:job.thread,owner:who.name,repo,tasks:job.tasks,sweep:Number(req.sweep)},now);
+      if (!crew.access(board,{kind:"person",name:who.name})) throw Error("This job is unavailable.");
+      switchCrew(store,board,who.name,true,now);
+      return actionDone("Crew chat is on.");
+    },
+  },
+
   // ---- Sweeps ----
   sweep_file: {
     prepare: ({ store, who, repo, project, input, request, now }) => {
       const sweepTitle = text(input, "title", 200).trim(), brief = text(input, "brief", 8000).trim();
       const items = Array.isArray(input["items"]) ? input["items"] as Record<string, unknown>[] : [];
       if (items.length < 2 || items.length > 20) throw Error("A sweep is 2 to 20 items. For one, propose a task.");
+      if (input.communication === "crew" && items.length > defaultCrewSize) throw Error("Crew chat is for jobs with up to five agents.");
+      const setup = input.communication ? explainSetup(input,input.communication==="crew") : null;
       const cleaned = items.map((one, index) => ({ title: text(one, "title", 200).trim(), item: text(one, "item", 4000).trim(), index }));
       const maxParallel = integer(input, "maxParallel");
       if (maxParallel < 1 || maxParallel > 8) throw Error("Run 1 to 8 at once.");
@@ -845,10 +880,13 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       const children = sweepChildScopes(store, who, repo, brief, cleaned.map(({ title, item }) => ({ title, item })), input["acceptance"], now);
       const tests = acceptance.map((one, index) => `Success test ${index + 1}${typeof one["id"] === "string" ? ` (${one["id"]})` : ""}: ${String(one["statement"] ?? "")}${Array.isArray(one["evidence"]) ? ` — shown by ${(one["evidence"] as unknown[]).map(String).join(", ")}` : ""}`);
       return {
-        state: { children: children.map(one => one.fingerprint) },
+        state: { children: children.map(one => one.fingerprint), ...(setup && {setup:setup.snapshot}) },
         title: `Start a sweep in ${project}: ${sweepTitle}`,
         terms: [
           `${cleaned.length} tasks, each in its own worktree on its own branch, at most ${maxParallel} running at once, built directly (no separate planning step).`,
+          ...(input.communication === "crew" ? ["Crew chat on. These tasks can share messages and file reservations. You can read direct messages."] :
+            input.communication === "isolated" ? ["Each agent works separately. Crew chat stays off."] : []),
+          ...(setup?.lines ?? []),
           `Shared rules for every item: ${brief}`,
           ...cleaned.map(one => `Item ${one.index + 1} — ${one.title}: ${one.item}`),
           `Each item's goal is the shared rules, then its own item, then: ${VERDICT_RULE}`,
@@ -884,7 +922,14 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
   // ---- Flows ----
   flow_create: {
     prepare: ({ store, who, repo, project, input, request }) => {
-      const name = text(input, "name", 80).trim(), definition = flowDrawingOf(store, input, repo);
+      const name = text(input, "name", 80).trim();
+      const raw = input["definition"];
+      if (raw && typeof raw === "object" && "draft" in raw) {
+        if (input["trigger"] !== undefined || name !== input["name"]) throw Error("Review a single request without a scheduled start.");
+        const { state, title, terms } = prepareDynamic(store, repo, name, raw, who.name);
+        return { state, title, terms };
+      }
+      const definition = flowDrawingOf(store, input, repo);
       const elsewhere = crossProjectProblem(store, definition, { repo, owner: who.name });
       if (elsewhere !== null) throw Error(elsewhere);
       request["name"] = name; request["definition"] = definition;
@@ -897,15 +942,30 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         if (config.kind === "github") state["projectRemote"] = githubRepoOf(store, repo);
         request["trigger"] = config;
         if (config.kind === "schedule" && config.script !== undefined) state["triggerScript"] = store.flowScript(repo, config.script)?.digest ?? null;
-        terms.push(`Starts cards from: ${flowReviewLabel(describeTrigger(config, store))}. Only what happens from now on counts.`, ...(config.kind === "schedule" ? scriptGets(config) : []));
+        terms.push(`Starts cards from: ${flowReviewLabel(describeTrigger(config, store, who.name))}. Only what happens from now on counts.`, ...(config.kind === "schedule" ? scriptGets(config) : []));
       }
       return { state, title: `Create the ${flowReviewLabel(name)} workflow in ${flowReviewLabel(project)}`, terms };
     },
-    run: ({ store, payload, req, actor, now }) => {
+    run: ({ store, id: proposal, payload, req, actor, now }) => {
+      if (payload.state["compiled"]) {
+        const name = String(req["name"]), request = dynamicRequest.parse(req["definition"]);
+        const review = prepareDynamic(store, payload.repo, name, request, actor);
+        if (review.state.compiled !== payload.state["compiled"]) throw Error("Review the updated workflow.");
+        if (request.chatUpdate) {
+          const result = applyChatChange(store, actor, payload.repo, request.chatUpdate, now);
+          return actionDone(result.said, "/flows/" + store.getFlowCard(request.chatUpdate.card)!.flow + "?card=" + request.chatUpdate.card);
+        }
+        if (request.replan) {
+          const paused = store.getFlowCard(request.replan);
+          if (!paused || !("paused" in review.state) || review.state.paused !== payload.state["paused"] || !cancelFlowCard(store, paused, actor, now).ok) throw Error("This workflow changed.");
+        }
+        const { flow, card } = startDynamic(store, payload.repo, name, actor, review, now, store.getLeadProposal(proposal)?.thread);
+        return actionDone("Workflow started.", `/flows/${flow}?card=${card}`);
+      }
       const id = store.transact(() => {
-        const made = store.createFlow({ repo: payload.repo, name: String(req["name"]), definitionJson: JSON.stringify(req["definition"]), by: actor }, now);
+        const made = store.createFlow({ repo: payload.repo, name: String(req["name"]), definitionJson: JSON.stringify(req["definition"]), by: actor, words: "agent" }, now);
         if (req["trigger"] !== undefined) {
-          const trigger = addFlowTriggerTo(store, store.getFlow(made)!, req["trigger"], actor, now, null);
+          const trigger = addFlowTriggerTo(store, store.getFlow(made)!, req["trigger"], actor, now, null, { words: "agent" });
           if (!trigger.ok) throw Error(trigger.message);
         }
         return made;
@@ -948,7 +1008,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     },
     run: ({ store, payload, req, actor, options, now }) => {
       const flow = Number(payload.state["flow"]);
-      if (!store.saveFlow(flow, { name: String(req["name"]), definitionJson: JSON.stringify(req["definition"]), sawRevision: Number(payload.state["revision"]), by: actor }, now)) {
+      if (!store.saveFlow(flow, { name: String(req["name"]), definitionJson: JSON.stringify(req["definition"]), sawRevision: Number(payload.state["revision"]), by: actor, words: "agent" }, now)) {
         throw Error("Someone changed this flow. Ask for a fresh proposal.");
       }
       return flowSettle(store, flow, "Flow saved.", null, options.root, now);
@@ -1035,8 +1095,8 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     true,
   ),
   flow_card_comment: flowCardSimpleSpec(
-    ({ store, input, request, flowTarget }, { card }) => {
-      const people = flowPeople(store, flowTarget!.flow.repo);
+    ({ store, input, request }, { flow, card }) => {
+      const people = flowPeople(store, flow.repo).filter(name => seesFlow(flow, name));
       const note = text(input, "note", TEXT_LIMITS.note).trim(), mentions = mentionsIn(note, people);
       request["note"] = note;
       return {
@@ -1089,7 +1149,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     run: ({ store, payload, req, actor, now }) => {
       const saved = saveScript(store, payload.repo, req["script"] as Record<string, unknown>, actor, now);
       if (!saved.ok) throw Error(saved.message);
-      const first = store.listFlows([payload.repo])[0];
+      const first = store.listFlows([payload.repo]).find(flow => seesFlow(flow, actor));
       return actionDone(saved.said, first === undefined ? "/flows" : `/flows/${first.id}`);
     },
   },
@@ -1101,7 +1161,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       request["trigger"] = config;
       const zone = definition.stages.find(one => one.id === (config.zone ?? definition.start))?.title ?? "the first zone";
       const script = config.kind === "schedule" && config.script !== undefined ? config : null;
-      const terms = [describeTrigger(config, store), ...(script === null ? [] : scriptGets(script)), `Cards start in ${zone}.`];
+      const terms = [describeTrigger(config, store, who.name), ...(script === null ? [] : scriptGets(script)), `Cards start in ${zone}.`];
       if (config.kind === "github" && config.from === "anyone") terms.push("Anyone who can open one there can write what the agent reads.");
       if (config.kind === "linear" && readLinearKey(configDirOf(store)) === null) terms.push("It needs a Linear API key, saved on the flow's Triggers panel (never in chat).");
       if (config.kind === "github" || config.kind === "linear") terms.push("Only what happens from now on counts; nothing already there is added.");
@@ -1110,7 +1170,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     },
     run: ({ store, req, actor, now }) => {
       const flow = store.getFlow(Number(req["flow"]))!;
-      const made = addFlowTriggerTo(store, flow, req["trigger"], actor, now, null);
+      const made = addFlowTriggerTo(store, flow, req["trigger"], actor, now, null, { words: "agent" });
       if (!made.ok) throw Error(made.message);
       return actionDone("Trigger added.", `/flows/${flow.id}`);
     },
@@ -1387,7 +1447,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     },
     run: ({ store, req, actor, now }) => {
       const mate = requireLiveSubagent(store, Number(req["subagent"]));
-      const done = req["change"] === "add" ? addRoutine(store, mate, String(req["schedule"]), String(req["text"]), actor, now, null) : removeRoutine(store, mate, Number(req["routine"]), now, null);
+      const done = req["change"] === "add" ? addRoutine(store, mate, String(req["schedule"]), String(req["text"]), actor, now, null, "agent") : removeRoutine(store, mate, Number(req["routine"]), now, null);
       return subagentDone(done, `/settings/lead/subagents/${mate.id}#desk`);
     },
   },
@@ -1632,12 +1692,12 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       const entry = preview.preview.eligible[0]!;
       if (item === "") delete request["item"]; else request["item"] = item;
       if (reason === "") delete request["reason"]; else request["reason"] = reason;
-      request["digest"] = preview.preview.digest;
       const destWords = target.kind === "existing"
         ? `Links this task to Roadmap item ${target.itemId} (${target.itemTitle}) and takes it out of Work.`
         : "Creates a new Roadmap Inbox item carrying its title, goal, and a link back, and takes the task out of Work.";
       return {
-        state: { task, digest: preview.preview.digest },
+        // What it moves, and the words that go with it: either one changing makes the card stale.
+        state: { task, digest: preview.preview.digest, words: hash([entry.title, entry.goal]) },
         title: `Move ${entry.title} to Roadmap`,
         terms: [
           destWords,
@@ -1646,11 +1706,10 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         ],
       };
     },
-    run: ({ store, who, req, actor, now }) => {
+    run: ({ store, who, req, payload, actor, now }) => {
       const task = String(req["task"]);
       const item = typeof req["item"] === "string" && req["item"].trim() !== "" ? req["item"].trim() : null;
       const reason = typeof req["reason"] === "string" && req["reason"].trim() !== "" ? req["reason"].trim() : null;
-      const digest = typeof req["digest"] === "string" ? req["digest"] : null;
       const moved = moveTasksToRoadmap(store, {
         person: actor,
         agent: null,
@@ -1659,7 +1718,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         repos: who.repos,
         includeUnscoped: store.accountCanAccess(actor, null),
         now,
-      }, { taskIds: [task], itemId: item, reason, digest, requireDigest: digest !== null });
+      }, { taskIds: [task], itemId: item, reason, digest: String(payload.state["digest"] ?? ""), requireDigest: true });
       if (!moved.ok) throw Error(moved.message);
       const first = moved.moved[0]!;
       return actionDone(`Moved to Roadmap → ${first.itemId}.`, `/roadmap/${first.itemId}`, task);
@@ -2014,14 +2073,15 @@ export function prepareSharedAction(
     return finalize("", req, prepared);
   }
   const task = TASK_TARGET_ACTIONS.has(operation) ? text(input, "task", 64) : undefined;
-  const flowTarget = operation.startsWith("flow_") && operation !== "flow_create" && operation !== "flow_script_save" && operation !== "flow_starter" ? flowTargetOf(store, input) : undefined;
+  const flowTarget = operation.startsWith("flow_") && operation !== "flow_create" && operation !== "flow_script_save" && operation !== "flow_starter" ? flowTargetOf(store, input, who.name, operation) : undefined;
   const subagentTarget = operation.startsWith("subagent_") && operation !== "subagent_create" && operation !== "subagent_answer" ? store.getSubagent(integer(input, "subagent")) : undefined;
   if (subagentTarget !== undefined && subagentTarget !== null && subagentTarget.state === "removed") throw Error("That subagent is off the team.");
   const questionTarget = operation === "subagent_answer" ? store.subagentQuestion(integer(input, "question")) : undefined;
   const questionFlow = questionTarget === undefined || questionTarget === null ? null : store.getFlow(store.getFlowCard(questionTarget.card)?.flow ?? -1);
   if (operation === "subagent_answer" && (questionTarget === null || questionFlow === null)) throw Error("That question isn't open any more.");
   const repo =
-    operation === "sweep_cancel_rest" ? store.getSweep(integer(input, "sweep"))?.repo
+    operation === "crew_enable" ? crewJob(store,who,input,turn).repo
+    : operation === "sweep_cancel_rest" ? store.getSweep(integer(input, "sweep"))?.repo
       : operation === "incident_resolve" ? incidentRepoOf(store, integer(input, "incident"))
       : operation === "finding_resend" ? getFinding(store, integer(input, "finding"))?.repo
       : flowTarget !== undefined ? flowTarget.flow.repo
@@ -2063,6 +2123,7 @@ export function workflowCard(operation: ChatAction): boolean {
 }
 
 export function sharedActionNeedsReview(action: SharedAction, via: SharedActionOptions["via"] | null = null): boolean {
+  if (action.operation === "flow_create" && action.state["compiled"]) return true;
   if (workflowCard(action.operation) && via !== null && via !== "web" && via !== "cli" && via !== "phone") {
     if (!shownAsWritten([action.title, ...action.terms].join("\n"), via)) return true;
   }
@@ -2519,6 +2580,14 @@ function fileSweep(store: Store, who: VerifiedApprover, proposal: number, payloa
     store.addSweepTask(sweep, made.id, index, one.title);
     filed.push({ id: made.id, title: one.title });
   }
+  if (req.communication === "crew") {
+    const thread = store.getLeadProposal(proposal)?.thread;
+    if (!thread) throw Error("This conversation is unavailable.");
+    const crew = new Crew(store);
+    const board = crew.register({ thread, owner:who.name, repo:payload.repo, sweep, tasks:filed.map(one=>one.id) },now);
+    if (!crew.access(board,{kind:"person",name:who.name})) throw Error("Crew chat is unavailable for this job.");
+    crew.configure(board,true,now);
+  }
   const waiting: string[] = [];
   for (const one of filed) {
     const scope = store.getScope(one.id);
@@ -2538,7 +2607,7 @@ function fileSweep(store: Store, who: VerifiedApprover, proposal: number, payloa
 /** Shared actions a paired iPhone may ever confirm: each lowers authority or changes no one's reach, and none is
  * protected, password-gated, a credential act, an approval or a challenge act (checked again in phoneSharedActionAllowed). */
 export const PHONE_SHARED_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>([
-  "finding_send", "finding_resend", "memory_decide", "lead_about_you", "lead_identity", "task_archive", "task_restore",
+  "crew_enable", "finding_send", "finding_resend", "memory_decide", "lead_about_you", "lead_identity", "task_archive", "task_restore",
   "suggestion_not_now", "trial_stop", "mode_revoke", "flow_unattended_off", "flow_browser_off", "flow_trigger_pause",
   "flow_archive", "decision_record", "worker_note", "subagent_note", "subagent_ask", "subagent_answer",
 ]);

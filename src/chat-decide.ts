@@ -34,7 +34,7 @@ import { pullRequestFollowOf } from "./pull-request-flow.js";
 import { requestResultChanges } from "./result-actions.js";
 import { revisionSourceOf } from "./result-review.js";
 import type { Scope } from "./scope.js";
-import { APPROVAL_PROOF, RELEASE_PASSKEY_REQUIRED, approvalOf, approvalProofDetail, deployGateScope, quarantinedAuthor, releaseCheckScope } from "./scope.js";
+import { APPROVAL_PROOF, RELEASE_PASSKEY_REQUIRED, approvalOf, approvalProofDetail, approvalWindowCovers, deployGateScope, quarantinedAuthor, releaseCheckScope } from "./scope.js";
 import { releaseSheetHref } from "./release-approval.js";
 import { gateWords } from "./approval-policy.js";
 import { releaseCardOf, type ReleaseCard } from "./release-card.js";
@@ -42,6 +42,7 @@ import type { Store } from "./store.js";
 import { releaseCiHoldOf, releaseCiHoldWords } from "./release-ci-hold.js";
 import { phoneText, projectLabel } from "./telegram-status.js";
 import { cardTermsDigest, chatLimitProblem, permissionPlainWords, scopeTermsText, shownAsWritten, shownTermsDigest } from "./chat-terms.js";
+import { issueImported } from "./task-source.js";
 import { approvalSummaryOf, EVIDENCE_WORDS, summaryContextOf, summaryText, type SummaryRow } from "./approval-summary.js";
 import { YOUIYOUX_CARD_KIND, YOUIYOUX_FILED_VIA, YOUIYOUX_HOME_PATH } from "./contracts/youiyoux-request.js";
 import { FILED_PER_PASS, requestKindWord, requestPassOf } from "./youiyoux-intake.js";
@@ -126,8 +127,13 @@ export function planInChat(store: Store, taskId: string, approver: string, now: 
   if (store.getTask(taskId)?.state === "cancelled" || store.getTask(taskId)?.state === "done") return { ok: false, why: "This task is already finished." };
   const family = store.taskFamilyOf(taskId, [ref.repo], false);
   if (family === null || family.problem !== null || family.current.id !== taskId) return { ok: false, why: "A newer version of this task is current." };
-  // Terms a machine wrote, or checks that reach past the sandbox: a person reads every word before a yes, so the card shows them whole.
-  const whole = ref.coordinatorCid !== null || quarantinedAuthor(scope.proposedVia ?? null);
+  // Terms a machine wrote, or that came from outside: a person reads every word before a yes, so the card shows them whole.
+  // The seal (store.ts) refuses a yes to an outside task's terms from any smaller card.
+  const outside = issueImported(store, taskId);
+  const whole = ref.coordinatorCid !== null || quarantinedAuthor(scope.proposedVia ?? null) || outside;
+  // Work from outside that a phone would ask a passkey for now (protected work, wider permissions, another machine's
+  // terms) isn't approved by a tap in a chat either.
+  if (outside && !approvalWindowCovers(store, taskId, approver)) return { ok: false, why: "This plan needs your passkey or password now, so you approve it in Toolroll." };
   if (scope.profileState === "unresolved" || scope.routeEra == null || (scope.termsProblem ?? null) !== null) return { ok: false, why: "This plan can't say exactly which agents run, so you approve it in Toolroll." };
   const limited = chatLimitProblem(scope, mode.limits, mode.source === "setting" ? "your chat approval setting" : "your mode");
   if (limited !== null) return { ok: false, why: limited };

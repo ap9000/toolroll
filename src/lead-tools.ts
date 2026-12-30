@@ -1,3 +1,8 @@
+import { defaultCrewSize } from "./crew/board.js";
+import { chatChoice, readSetup, withoutDefaultChat } from "./task-setup.js";
+import { chatSuggestion } from "./contracts/workflow-draft.js";
+import type { chatSetting } from "./workflow-chat-change.js";
+import { agentsIn, usesChat } from "./workflow-card-data.js";
 import { fileOverlapOf } from "./file-overlap.js";
 import { defaults as defaultAppearance, savedAppearance } from "./appearance.js";
 import { canvasEnrollment, readAgentCanvas } from "./canvas-agent.js";
@@ -101,7 +106,9 @@ import { parseContract, toModelSchema, type ContractResult } from "./contracts/c
 import { mergeChecklistOf } from "./merge-checklist.js";
 import { answerMap } from "./code-map-read.js";
 import { requestRefresh } from "./code-map-store.js";
-import { LEAD_TOOL_INPUTS, LEAD_TOOL_READ_INPUTS, LEAD_TOOL_OPTIONS, LEAD_TOOL_OUTPUTS, reportToolOutput, type LeadToolInput, type LeadToolName } from "./contracts/lead-tools.js";
+import { buildTargetsOf } from "./agent-handoff.js";
+import { compileWorkflowDraft, presetDraft } from "./workflow-draft.js";
+import { dynamicOrchestration, LEAD_TOOL_INPUTS, LEAD_TOOL_READ_INPUTS, LEAD_TOOL_OPTIONS, LEAD_TOOL_OUTPUTS, reportToolOutput, type LeadToolInput, type LeadToolName } from "./contracts/lead-tools.js";
 import { flowCardHref, flowDefinitionOf } from "./flow-engine.js";
 import { activeUnattendedGrant } from "./flow-unattended.js";
 import { planInChat } from "./chat-decide.js";
@@ -111,6 +118,7 @@ import { readSkillStepSession } from "./skill-step-runtime.js";
 import { buildHandoffBrief, extractHandoffIntent, HandoffBriefBudgetError, handoffIntentDigest, parseHandoffIntentInput, type ConfirmedHandoffIntent } from "./agent-handoff.js";
 import { findingsInReach, findingSourceWords, findingStandingWords } from "./findings.js";
 import { flowInsights } from "./flow-insights.js";
+import { seesFlow } from "./flow-visible.js";
 import { CARD_SOURCES, cardCatalogWords, readCardSpec } from "./card-catalog.js";
 import { cardPlainText } from "./card-render.js";
 import type { CardReader } from "./card-sources.js";
@@ -132,6 +140,9 @@ export type LeadToolContext = {
    * an answer may be proposed only for a decision read in an EARLIER step (v3 review, finding 6). */
   step: number;
   readDecisions: Map<number, number>;
+  workflowDrafting?: { sources?: import("./contracts/workflow-draft.js").WorkflowSource[]; chat?: ReturnType<typeof chatSetting>; signals?: ReturnType<typeof import("./task-setup.js").signalsFor>; corrected: boolean; replan?: number; preset?: boolean; setup?: import("./contracts/workflow-draft.js").ResolvedSetup; reason?: string;
+    /** An imported item's own name and quotation, used as they are. */
+    imported?: Pick<import("./contracts/workflow-draft.js").ImportedWorkflow, "name" | "goal"> };
   readPages?: Map<string, { page: PageRecord; shown: "all" | Set<string> | undefined; appOffset?: number }>;
   readResults?: Map<number, { step: number; snapshot: ReviewSnapshot }>;
   replyImage?: FeedbackImage;
@@ -150,6 +161,7 @@ export type LeadToolContext = {
   /** The stuck tasks in the automatic update this turn answers: the only ones try_stuck_again may act on. */
   stuckTasks?: readonly string[];
   /** The verbatim human message for this turn (null on automated wake/follow turns), used as default HandoffBrief.userWords. */
+  setup?: import("./contracts/task-setup.js").TaskSetup;
   operatorMessage?: string | null;
   /** The chat this turn arrived on, where a promise is reported; absent: the console or terminal conversation. */
   channel?: CommitmentChannel;
@@ -489,19 +501,48 @@ function draftProposal(ctx: LeadToolContext, kind: LeadProposalKind, payload: Re
   const id = ctx.draft(kind, payload);
   return id === null ? tooMany() : { ok: true, body: { proposal: id, kind, ...body } };
 }
+/** Work filed on its own has no crew: the Lead can't quietly drop the crew chat a person asked for. One agent has nobody to
+ * chat with, so a workflow's or project's saved default holds nothing up. */
+function soloProblem(ctx: LeadToolContext, repo: string, picked?: { start: string; name: string; summary: string }): string | null {
+  const { setup, problem } = readSetup(ctx.store, ctx.setup?.planning, ctx.setup?.communication, { actor: ctx.who.name, repo, ...(picked && { picked }) });
+  return problem ?? (setup?.communication === "crew" && !setup.communicationBy ? "This work uses crew chat. Propose a job with several tasks, or ask the person to choose separate work." : null);
+}
 function draftSharedAction(
   ctx: LeadToolContext,
   operation: ChatAction,
   input: Record<string, unknown>,
   opts: { awaiting?: string; extra?: Record<string, unknown>; catchErrors?: boolean; fallback?: string } = {},
 ): LeadToolResult {
+  if (operation === "sweep_file") {
+    const { setup, problem } = readSetup(ctx.store,ctx.setup?.planning,ctx.setup?.communication,{actor:ctx.who.name,repo:String(input.repo)});
+    if (problem) return {ok:false,message:problem};
+    // A saved default of crew chat never refuses a job that is too big for one: it goes ahead without.
+    const overfull = setup?.communication==="crew" && !!setup.communicationBy && Array.isArray(input.items) && input.items.length>defaultCrewSize;
+    const mode = setup?.communication;
+    if (overfull) {
+      const { communication: _c, reason: _r, signals: _s, estimates: _e, ...job } = input;
+      input = job;
+    } else if (mode && mode!=="auto") {
+      const reason = !setup?.communicationBy ? (mode==="crew" ? "You chose crew chat." : "You chose separate work.")
+        : (mode==="crew" ? "This project uses crew chat." : "This project uses separate work.");
+      input = { ...input, communication:mode, reason };
+    } else {
+      const related = Array.isArray(input.signals) && input.signals.some(s=>s==="dependencies" || s==="shared-files");
+      if (input.communication==="crew" && (!input.reason || !related))
+        return {ok:false,message:"Explain which files or changes the agents share."};
+      if (input.communication===undefined && (input.signals || input.reason))
+        input = {...input,communication:related && input.reason ? "crew" : "isolated"};
+    }
+  }
   let action: ReturnType<typeof prepareSharedAction>;
   if (opts.catchErrors === false) {
-    action = prepareSharedAction(ctx.store, ctx.who, operation, input, ctx.evidenceRoot, ctx.now);
+    action = prepareSharedAction(ctx.store, ctx.who, operation, input, ctx.evidenceRoot, ctx.now, ctx.turn);
   } else {
-    try { action = prepareSharedAction(ctx.store, ctx.who, operation, input, ctx.evidenceRoot, ctx.now); }
+    try { action = prepareSharedAction(ctx.store, ctx.who, operation, input, ctx.evidenceRoot, ctx.now, ctx.turn); }
     catch (error) { return { ok: false, message: error instanceof Error ? error.message : (opts.fallback ?? "That card could not be prepared.") }; }
   }
+  if (operation === "crew_enable" && chatChoice(ctx.store,ctx.who.name,action.repo,String(action.state.job),ctx.setup)==="isolated")
+    return {ok:false,message:"This job is set to separate work. You can turn on crew chat yourself."};
   const id = ctx.draft("action", { ...action });
   if (id === null) return tooMany();
   const awaiting = opts.awaiting ?? (sharedActionNeedsReview(action) ? "human review in the secure confirmation screen" : "human confirmation");
@@ -1248,7 +1289,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         const cardId = Number(args["card"]);
         const card = Number.isSafeInteger(cardId) ? ctx.store.getFlowCard(cardId) : null;
         const flow = card === null ? null : ctx.store.getFlow(card.flow);
-        if (card === null || flow === null || !ctx.who.repos.includes(flow.repo)) return { ok: false, message: "not-found: no such flow card in your projects" };
+        if (card === null || flow === null || !ctx.who.repos.includes(flow.repo) || !seesFlow(flow, ctx.who.name)) return { ok: false, message: "not-found: no such flow card in your projects" };
         const waiting = flowDecisionAt(ctx.store, card.id, card.entry);
         const href = flowCardHref(flow.id, card.id);
         if (waiting === null) return { ok: true, body: { offered: false, why: card.state === "active" ? "That card isn't waiting for a decision now." : "That card isn't waiting any more.", open: href } };
@@ -1533,6 +1574,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     description: "Read flows in the operator's projects: steps in order, triggers (button, schedule, GitHub, Linear, flow, email, plane-review), cards (zone, owner, waits, task, comments), and browser status. Pass flow for one flow in full, or flow with card for its whole discussion (read before acting on what subagents said; subagents never approve code tasks or merges; get_subagents reads their week). For where flows break, read get_flow_insights and the failed run's log.",
     handle: (ctx, args) => {
       const reachable = (repo: string) => ctx.who.repos.includes(repo) && ctx.store.accountCanAccess(ctx.who.name, repo);
+      const readable = (flow: FlowRow) => reachable(flow.repo) && seesFlow(flow, ctx.who.name);
       const needsYou = (flow: FlowRow, definition: FlowDefinition | null, card: FlowCardRow) => {
         const at = definition?.stages.find(one => one.id === card.stage);
         // A "Person chooses" zone waits for the card's person; a "Person decides" one for its decider.
@@ -1543,7 +1585,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       };
       if (args["flow"] !== undefined) {
         const flow = Number.isSafeInteger(args["flow"]) ? ctx.store.getFlow(Number(args["flow"])) : null;
-        if (flow === null || flow.state !== "active" || !reachable(flow.repo)) return { ok: false, message: "No such flow in your projects." };
+        if (flow === null || flow.state !== "active" || !readable(flow)) return { ok: false, message: "No such flow in your projects." };
         const definition = flowDefinitionOf(flow);
         if (definition === null) return { ok: false, message: "This flow's drawing can't be read; it needs saving again on its canvas." };
         const titleOf = (id: string | null) => definition.stages.find(one => one.id === id)?.title ?? null;
@@ -1600,7 +1642,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           scripts: ctx.store.flowScripts(flow.repo).map(script => ({ name: script.name, about: script.about, version: script.version, timeoutMinutes: script.timeoutMinutes, body: script.body.slice(0, 1500) })),
           triggers: ctx.store.flowTriggers(flow.id).map(trigger => {
             const config = triggerConfigOf(trigger);
-            return { trigger: trigger.id, kind: trigger.kind, what: config === null ? "can't be read" : describeTrigger(config, ctx.store),
+            return { trigger: trigger.id, kind: trigger.kind, what: config === null ? "can't be read" : describeTrigger(config, ctx.store, ctx.who.name),
               startsIn: titleOf(config?.zone ?? definition.start), state: trigger.state, lastCheck: trigger.lastOutcome };
           }),
           // "Runs on its own" is the owner's own yes, on its card or the flow page; a model only proposes it.
@@ -1614,7 +1656,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       }
       const repo = args["repo"] === undefined ? null : repoPathOf(ctx.who, args["repo"]);
       if (args["repo"] !== undefined && repo === null) return { ok: false, message: "Choose a project from list_repos." };
-      const flows = ctx.store.listFlows(repo === null ? ctx.who.repos : [repo]).filter(one => reachable(one.repo)).slice(0, 30);
+      const flows = ctx.store.listFlows(repo === null ? ctx.who.repos : [repo]).filter(readable).slice(0, 30);
       return { ok: true, body: {
         flows: flows.map(flow => {
           const definition = flowDefinitionOf(flow);
@@ -1636,7 +1678,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     // An edit's kept steps may leave their kind and name to the zone they keep: they are filled in before the call is read.
     prepare: (ctx, given) => {
       const editing = given["operation"] === "edit" && Number.isSafeInteger(given["flow"]) ? ctx.store.getFlow(Number(given["flow"])) : null;
-      const kept = editing !== null && ctx.who.repos.includes(editing.repo) ? flowDefinitionOf(editing) : null;
+      const kept = editing !== null && ctx.who.repos.includes(editing.repo) && seesFlow(editing, ctx.who.name) ? flowDefinitionOf(editing) : null;
       return given["steps"] === undefined ? given : { ...given, steps: withKeptSteps(given["steps"], kept) };
     },
     handle: (ctx, read) => {
@@ -1652,7 +1694,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       });
       const flowOf = () => {
         const flow = Number.isSafeInteger(args["flow"]) ? ctx.store.getFlow(Number(args["flow"])) : null;
-        return flow !== null && ctx.who.repos.includes(flow.repo) ? flow : null;
+        return flow !== null && ctx.who.repos.includes(flow.repo) && seesFlow(flow, ctx.who.name) ? flow : null;
       };
       let operation: ChatAction, input: Record<string, unknown>;
       try {
@@ -1683,7 +1725,15 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
             input = { flow: flow.id, ...pick(["name"]), ...(args["steps"] === undefined ? {} : { definition: flowFromSteps(steps(), before) }) };
             break;
           }
-          case "add_card": operation = "flow_card_add"; input = pick(["flow", "title", "description", "zone"]); break;
+          case "add_card": {
+            const flow = flowOf();
+            if (!flow) return { ok:false, message:"Choose a flow from get_flows." };
+            const solo = soloProblem(ctx, flow.repo, { start: "saved-" + flow.id, name: flow.name, summary: "" });
+            if (solo) return { ok: false, message: solo };
+            operation = "flow_card_add";
+            input = pick(["flow", "title", "description", "zone"]);
+            break;
+          }
           case "move_card": operation = "flow_card_move"; input = pick(["card", "zone"]); break;
           case "approve": operation = "flow_card_approve"; input = pick(["card", "note"]); break;
           case "send_back": operation = "flow_card_send_back"; input = pick(["card", "note"]); break;
@@ -1698,7 +1748,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           }
           case "follow": case "unfollow": operation = "flow_card_watch"; input = { ...pick(["card"]), watching: args["operation"] === "follow" }; break;
           case "save_script": {
-            const repo = repoPathOf(ctx.who, args["repo"]) ?? (Number.isSafeInteger(args["flow"]) ? ctx.store.getFlow(Number(args["flow"]))?.repo ?? null : null);
+            const repo = repoPathOf(ctx.who, args["repo"]) ?? flowOf()?.repo ?? null;
             if (repo === null || !ctx.who.repos.includes(repo)) return { ok: false, message: "Name the project (repo from list_repos) or a flow in it." };
             operation = "flow_script_save"; input = { repo, script: args["script"] ?? {} }; break;
           }
@@ -1814,15 +1864,15 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
   get_flow_insights: {
     description: "Where work breaks in the operator's flows, from what they recorded: per zone how many cards arrived, moved on, failed or were sent back and how long they stayed; the zones with the most trouble; how each script did; and the recent script and update runs. run (card and entry from a run) reads that run's log. Without flow, a one-line summary for every flow.",
     handle: (ctx, args) => {
-      const reachable = (repo: string) => ctx.who.repos.includes(repo) && ctx.store.accountCanAccess(ctx.who.name, repo);
+      const readable = (flow: FlowRow) => ctx.who.repos.includes(flow.repo) && ctx.store.accountCanAccess(ctx.who.name, flow.repo) && seesFlow(flow, ctx.who.name);
       const days = Number.isSafeInteger(args["days"]) ? Number(args["days"]) : 30;
       if (args["flow"] === undefined) {
         const repo = args["repo"] === undefined || args["repo"] === null ? null : repoPathOf(ctx.who, args["repo"]);
-        const flows = ctx.store.listFlows(repo === null ? ctx.who.repos : [repo]).filter(one => reachable(one.repo)).slice(0, 20);
+        const flows = ctx.store.listFlows(repo === null ? ctx.who.repos : [repo]).filter(readable).slice(0, 20);
         return { ok: true, body: { days, flows: flows.map(flow => { const seen = flowInsights(ctx.store, flow, ctx.now, days); return { flow: flow.id, name: flow.name, project: repoIdOf(ctx.who, flow.repo), cards: seen.cards, breaks: seen.breaks, scripts: seen.scripts }; }) } };
       }
       const flow = Number.isSafeInteger(args["flow"]) ? ctx.store.getFlow(Number(args["flow"])) : null;
-      if (flow === null || flow.state !== "active" || !reachable(flow.repo)) return { ok: false, message: "No such flow in your projects." };
+      if (flow === null || flow.state !== "active" || !readable(flow)) return { ok: false, message: "No such flow in your projects." };
       if (args["card"] !== undefined) {
         const card = ctx.store.getFlowCard(Number(args["card"]));
         const run = card === null || card.flow !== flow.id ? null : ctx.store.flowStepRun(card.id, Number(args["entry"] ?? card.entry));
@@ -2311,6 +2361,8 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     handle: (ctx, args) => {
       const repo = repoPathOf(ctx.who, args["repo"]);
       if (repo === null) return { ok: false, message: "repo must be one of the ids from list_repos" };
+      const solo = soloProblem(ctx, repo);
+      if (solo) return { ok: false, message: solo };
       const badText = validateTaskText({ title: args["title"], goal: args["goal"], outOfScope: args["not"] as string | null | undefined ?? null });
       if (badText !== null) return { ok: false, message: badText.message };
       const not = args["not"] as string | null | undefined ?? null;
@@ -2402,7 +2454,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_sweep: {
-    description: "Several independent items under ONE shared rule set (a bug sweep, a batch of small fixes): 2-20 items, each becomes its own task in its own worktree, started with one approval, at most max_parallel (default 3) at once, each reporting a verdict into one table. brief holds the shared rules every item gets (e.g. reproduce first; 'not reproducible' is a valid result; prove the fix); each item is only its own report. Not for one task, and not for steps that depend on each other.",
+    description: "Several independent items under ONE shared rule set (a bug sweep, a batch of small fixes): 2-20 items, each its own task in its own worktree, started with one approval, at most max_parallel (default 3) at once, with one table of verdicts. brief holds the rules every item shares (e.g. reproduce first; 'not reproducible' is a valid result; prove the fix); each item is only its own report. Not for one task, or for steps that depend on each other.",
     handle: (ctx, args) => {
       const repo = repoPathOf(ctx.who, args["repo"]);
       if (repo === null) return { ok: false, message: "repo must be one of the ids from list_repos" };
@@ -2418,7 +2470,8 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       return draftSharedAction(
         ctx,
         "sweep_file",
-        { repo, title: args["title"], brief: args["brief"], items: items.map(item => ({ title: item["title"], item: item["item"] })), acceptance, maxParallel: typeof args["max_parallel"] === "number" ? args["max_parallel"] : 3 },
+        { repo, ...Object.fromEntries((["communication","reason","signals","estimates"] as const).filter(k=>args[k]!==undefined).map(k=>[k,args[k]])),
+          title: args["title"], brief: args["brief"], items: items.map(item => ({ title: item["title"], item: item["item"] })), acceptance, maxParallel: typeof args["max_parallel"] === "number" ? args["max_parallel"] : 3 },
         { awaiting: "human review in the secure confirmation screen", fallback: "That sweep couldn't be drafted." },
       );
     },
@@ -3135,6 +3188,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           acceptance: [{ id: "c1", statement: title, evidence: ["manual-review"] }],
           planning,
           report: false,
+          follows: taskId,
         });
         if (id === null) { skipped++; break; }
         drafted.push({ index, proposal: id, title });
@@ -4104,12 +4158,74 @@ function fitList(name: string, body: unknown, offset: number) {
   }
 }
 
+export const dynamicTool = (changeChat = false): LeadToolSchema => changeChat ? {
+  name: "orchestrate_workflow", description: "Suggest the requested chat change. Give one plain reason and the estimated extra cost in millionths of a dollar or null if unknown. Only a person can apply it.",
+  inputSchema: toModelSchema(chatSuggestion),
+} : ({
+  name: "orchestrate_workflow",
+  description: "Draft one workflow for this job. Give a one-line reason for the planning and chat choices and the signals you used. For other setups give an estimated cost in millionths of a dollar only if known, otherwise null. Use only the project’s configured agents and exact model names. Choose a preset and specify the whole draft. Steps run in order unless goesTo names a later step. A person chooses branches, when to stop repeating and whether to accept the result. Fan out over an earlier report’s items. Crew messages are context only.",
+  inputSchema: toModelSchema(dynamicOrchestration),
+});
+
+function orchestrateDraft(ctx: LeadToolContext, args: Record<string, unknown>): LeadToolResult {
+  const { chat, sources } = ctx.workflowDrafting ?? {};
+  if (chat) {
+    const parsed = chatSuggestion.safeParse(args);
+    if (!parsed.success) return { ok: false, message: "Give one reason and a cost estimate or null." };
+    const { card, flow, enabled, draft, revision } = chat;
+    return draftSharedAction(ctx, "flow_create", { repo: flow.repo, name: flow.name, definition: {
+      goal: card.description, draft, reason: parsed.data.reason, ...(sources?.length && { sources }),
+      chatUpdate: { card: card.id, revision, enabled, estimateMicrousd: parsed.data.estimateMicrousd },
+    } });
+  }
+  const root = dynamicOrchestration.omit({ draft: true }).safeParse(Object.fromEntries(Object.entries(args).filter(([k]) => k !== "draft")));
+  if (!root.success) return { ok: false, message: "Give the project, title, goal and draft only." };
+  const { imported } = ctx.workflowDrafting!;
+  const { name: title, goal } = imported ?? { name: root.data.title, goal: root.data.goal }, repo = repoPathOf(ctx.who, root.data.repo);
+  if (!repo || !ctx.store.accountCanAccess(ctx.who.name, repo)) return { ok: false, message: "Choose an available project." };
+  const targets = buildTargetsOf(ctx.store, repo);
+  const { setup: requestedSetup, reason } = ctx.workflowDrafting!;
+  const choice = readSetup(ctx.store, requestedSetup?.planning, requestedSetup?.communication, { actor: ctx.who.name, repo });
+  if (choice.problem) return { ok: false, message: choice.problem };
+  let result = compileWorkflowDraft(args["draft"], targets);
+  const wanted = choice.setup && { ...requestedSetup, ...choice.setup };
+  const alone = wanted?.planning !== "preset" && ctx.workflowDrafting!.preset !== true && result.ok && agentsIn(result.definition.dynamic) < 2;
+  const setup = alone ? withoutDefaultChat(wanted) : wanted;
+  if (setup !== wanted && result.ok) result = compileWorkflowDraft({ ...result.definition.dynamic, steps: result.definition.dynamic.steps.map(step => ({ ...step, crew: undefined })) }, targets);
+  const fixed = setup?.planning === "preset" || setup?.planning !== "dynamic" &&
+    (ctx.workflowDrafting!.preset === true || setup?.communication === "crew");
+  if (setup && !fixed && result.ok && usesChat(result.definition.dynamic) !== (setup.communication === "crew"))
+    result = { ok: false, errors: [{ path: "steps", message: setup.communication === "crew" ? "Include crew chat." : "Remove crew chat." }] };
+  if (!fixed && !result.ok && !ctx.workflowDrafting!.corrected) {
+    ctx.workflowDrafting!.corrected = true;
+    return { ok: false, message: result.errors.map(e => e.path + " · " + e.message).join("\n") + "\nCorrect the draft once. Available models: " + targets.map(t => t.id + " " + t.models.join(", ")).join(" · ") };
+  }
+  if (!targets[0]) return { ok: false, message: "Set up a project agent first." };
+  const requested = dynamicOrchestration.shape.draft.shape.preset.safeParse((args["draft"] as { preset?: unknown } | null)?.preset);
+  const preset = requested.success ? requested.data : /bug|fix|regression/i.test(goal) ? "bug-fix" : /refactor/i.test(goal) ? "refactor" : "new-feature";
+  const draft = result.ok && !fixed ? result.definition.dynamic : presetDraft(preset, targets[0]);
+  if (setup?.communication === "crew" && !usesChat(draft)) {
+    for (const step of draft.steps) if (step.kind === "task" || step.kind === "report") step.crew = { read: 5, post: true };
+  }
+  const alternatives = (["preset", "dynamic"] as const).flatMap(planning => (["isolated", "crew"] as const).flatMap(communication => {
+    if (planning === (fixed || !result.ok ? "preset" : "dynamic") && communication === (usesChat(draft) ? "crew" : "isolated")) return [];
+    const estimate = root.data.alternatives?.find(item => item.planning === planning && item.communication === communication);
+    return [{ planning, communication, estimateMicrousd: estimate?.estimateMicrousd ?? null }];
+  }));
+  const definition = { goal, draft, ...(sources?.length && { sources }), ...(imported && { imported: true }), signals: [...new Set([...ctx.workflowDrafting!.signals ?? [], ...root.data.signals ?? []])], alternatives, ...(setup && { setup }), ...((root.data.reason ?? reason) && { reason: root.data.reason ?? reason }), ...(!fixed && !result.ok && { fallback: true }) };
+  const replan = ctx.workflowDrafting?.replan;
+  return draftSharedAction(ctx, "flow_create", { repo, name: title, definition: replan ? { ...definition, replan } : definition });
+}
+
 export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record<string, unknown>, view?: LeadViewContext,
   held?: (error: FolderUnavailable) => void): LeadToolResult {
   if (["task", "task_id", "blocker", "replacement", "dependency"].some(key =>
       typeof args[key] === "string" && /\[(?:path|digest|approver|redacted[^\]]*)\]/i.test(args[key]))) {
     return { ok: false, message: "That task ID was cut short. Use the ID from list_tasks." };
   }
+  if (ctx.setup?.communication === "crew" && (["propose_task","propose_start","propose_flow"].includes(name) ||
+    (name === "propose_action" && ["task_start","flow_run","flow_create"].includes(String(args.operation)))))
+    return { ok:false, message:"The person chose crew chat. Propose a job with multiple tasks or ask them to change the setting." };
   const tool = LEAD_TOOLS.find(one => one.name === name);
   const scrub = view ?? leadViewContextFor(ctx.store, ctx.who);
   if (tool === undefined) return { ok: false, message: `no tool named ${redactForLead(name, scrub)}` };
@@ -4117,7 +4233,8 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
   try {
     // The call is read by the contract's compatible reader, before any check or handler: a refusal is every path-named
     // line (`acceptance[0].evidence: at least 1 item`), so the next step can correct exactly that.
-    const read = tool.read(ctx, args);
+    const dynamic = name === "orchestrate_workflow" && ctx.workflowDrafting !== undefined;
+    const read = dynamic ? { ok: true as const, value: args } : tool.read(ctx, args);
     if (!read.ok) {
       result = { ok: false, message: read.issues.map(one => one.line).join("\n") };
     } else {
@@ -4128,7 +4245,7 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
         if (problem instanceof FolderUnavailable) throw problem;
         if (problem) return problem;
       }
-      result = tool.handle(ctx, read.value);
+      result = dynamic ? orchestrateDraft(ctx, args) : tool.handle(ctx, read.value);
     }
   } catch (error) {
     if (error instanceof FolderUnavailable) {
@@ -4233,6 +4350,8 @@ export function startInputOf(ctx: LeadToolContext, args: Record<string, unknown>
   if (teamRoomOf(ctx.store, ctx.thread) !== null) return { ok: false, message: "Starting work in one step is for the person's own chat. Use propose_task here." };
   const repo = repoPathOf(ctx.who, read.value["repo"]);
   if (repo === null || !ctx.store.accountCanAccess(ctx.who.name, repo)) return { ok: false, message: "repo must be one of the ids from list_repos" };
+  const solo = soloProblem(ctx, repo);
+  if (solo) return { ok: false, message: solo };
   const title = read.value["title"];
   if (typeof title !== "string") return { ok: false, message: "title is the change, one line" };
   const badText = validateTaskText({ title, goal: title, outOfScope: null });

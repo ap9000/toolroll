@@ -1,3 +1,5 @@
+import { stepPin } from "../contracts/workflow-steps.js";
+import { liveSteps, stepMatches, stepProject } from "../workflow-steps-live.js";
 import { EngineError } from "../engine-service.js";
 import { authorizePhoneChange, BoundProofRequired, PhoneProofRequired, workflowNeedsLive, taskNeedsLive, taskChangeNeedsLive } from "./phone-policy.js";
 /**
@@ -51,6 +53,7 @@ import { decideFlowCard, flowDefinitionOf } from "../flow-engine.js";
 import { applySkillStepAction, readSkillStepSession, SkillStepError } from "../skill-step-runtime.js";
 import { legacyWorkflowPresets } from "../new-task-workflows.js";
 import { chooseFlowCard } from "../flow-send.js";
+import { seesFlow } from "../flow-visible.js";
 import { flowTextHash, phoneFlowCard, phoneFlowCardWire, type PhoneFlowCard } from "./flow-card.js";
 import { verifiedAuthor, type Store } from "../store.js";
 import { resumeBindingOf, resumeTaskStop } from "../task-control.js";
@@ -590,8 +593,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
   }
   /** The binding a workflow act's proof must carry, from the card as it stands and the act's fields: refused unless the
    * card waits on this act from this person now. */
-  function flowBindingOf(read: PhoneFlowCard, action: "decide" | "choose", fields: FlowFields): Extract<VerbChallengeBinding, { verb: "flow" }> {
-    const common = { verb: "flow" as const, flowId: read.flow.id, cardId: read.row.id, title: read.row.title, flowName: read.flow.name, sawDigest: read.digest };
+  function flowBindingOf(read: PhoneFlowCard, action: "decide" | "choose", fields: FlowFields, step?: unknown): Extract<VerbChallengeBinding, { verb: "flow" }> {
+    const common = { verb: "flow" as const, flowId: read.flow.id, cardId: read.row.id, title: read.row.title, flowName: read.flow.name,
+      sawDigest: step === undefined ? read.digest : flowTextHash(JSON.stringify([read.digest, stepPin.parse(step)])) };
     if (read.ask === "elsewhere") throw new CompanionActionError("refused", read.said ?? FLOW_ON_MAC);
     if (fields.action === "decide") {
       if (action !== "decide" || read.ask !== "decide") throw new CompanionActionError("refused", FLOW_NOT_YOURS);
@@ -619,15 +623,17 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     const flowId = positiveId(params, "flow"), cardId = positiveId(params, "card");
     const saw = requireString(params, "digest");
     const fields = flowFieldsOf(action, params);
-    const target = { flowId, cardId, digest: saw, ...fields };
+    const target = { flowId, cardId, digest: saw, ...fields, step: params["step"] };
     return perform(principal, params, `flow.card.${action}`, target, ({ accountName }) => {
       try {
         return flowWrite(principal, params, proof => {
           const at = now();
           const read = flowCardIn(accountName, { flow: flowId, card: cardId }, action === "choose");
+          if (params["step"] !== undefined && !stepMatches(store, at, accountName, params["step"], `flow.card.${action}`, { flow: flowId, card: cardId }))
+            throw new CompanionActionError("changed", FLOW_CHANGED);
           if (read.digest !== saw) throw new CompanionActionError("changed", FLOW_CHANGED);
           if (proof.kind === "lease" && !flowEligible(read, at)) throw new BoundProofRequired();
-          const binding = flowBindingOf(read, action, fields);
+          const binding = flowBindingOf(read, action, fields, params["step"]);
           const verified = verifyBoundPhoneAction(store, { accountName, repo: read.flow.repo, verb: "flow", expectedBinding: binding, proof, now: at });
           if (!verified.ok && proof.kind === "lease") throw new BoundProofRequired();
           if (!verified.ok) throw new CompanionActionError("passkey_failed", verified.message);
@@ -642,8 +648,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           }
           const repos = flowReposOf(accountName);
           const done = fields.action === "decide"
-            ? decideFlowCard(store, { card: cardId, decision: fields.decision, note: fields.note, actor: accountName, repos, evidenceRoot: runtime.evidenceRoot, entry: read.row.entry, where: "the iPhone" }, at)
-            : chooseFlowCard(store, { card: cardId, entry: fields.entry, choice: fields.choice, ...(fields.label === null ? {} : { label: fields.label }), note: fields.note,
+            ? decideFlowCard(store, { card: cardId, decision: fields.decision, note: fields.note, words: "own", actor: accountName, repos, evidenceRoot: runtime.evidenceRoot, entry: read.row.entry, where: "the iPhone" }, at)
+            : chooseFlowCard(store, { card: cardId, entry: fields.entry, choice: fields.choice, ...(fields.label === null ? {} : { label: fields.label }), note: fields.note, words: "own",
               actor: accountName, where: "the iPhone", repos, evidenceRoot: runtime.evidenceRoot }, at);
           if (!done.ok) throw new FlowRefusal(done.message);
           return { ok: true, said: done.said };
@@ -1098,7 +1104,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         const read = flowCardIn(accountName, params, action === "choose");
         if (requireString(params, "digest") !== read.digest) throw new CompanionActionError("changed", FLOW_CHANGED);
         eligible = flowEligible(read, t);
-        binding = flowBindingOf(read, action, flowFieldsOf(action, params));
+        if (params["step"] !== undefined && !stepMatches(store, t, accountName, params["step"], `flow.card.${action}`,
+          { flow: read.flow.id, card: read.row.id })) throw new CompanionActionError("changed", FLOW_CHANGED);
+        binding = flowBindingOf(read, action, flowFieldsOf(action, params), params["step"]);
       } else {
         const windowMinutes = deviceApprovalWindowMinutes(store, principal.deviceId);
         if (windowMinutes <= 0) throw windowOff();
@@ -1292,7 +1300,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       const flowId = Number(params["flow"]), cardId = Number(params["card"]);
       if (!Number.isSafeInteger(flowId) || !Number.isSafeInteger(cardId)) throw new CompanionActionError("invalid_params", "Specify flow and card.");
       const flow = store.getFlow(flowId);
-      if (!flow || !actor.repos.includes(flow.repo)) throw new CompanionActionError("not_found", "Workflow not found.");
+      if (!flow || !actor.repos.includes(flow.repo) || !seesFlow(flow, actor.name)) throw new CompanionActionError("not_found", "Workflow not found.");
       const definition = flowDefinitionOf(flow);
       const card = store.getFlowCard(cardId);
       if (!definition || !card || card.flow !== flow.id) throw new CompanionActionError("not_found", "Card not found.");
@@ -1306,7 +1314,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       try {
         const { result, use } = store.transact(() => {
           const actor = workflowActor(principal), flow = store.getFlow(flowId);
-          if (!flow || !actor.repos.includes(flow.repo)) throw new CompanionActionError("not_found", "Workflow not found.");
+          if (!flow || !actor.repos.includes(flow.repo) || !seesFlow(flow, actor.name)) throw new CompanionActionError("not_found", "Workflow not found.");
           const definition = flowDefinitionOf(flow);
           if (!definition) throw new CompanionActionError("refused", "This workflow cannot be read.");
           const row = store.getFlowCard(cardId), at = now();
@@ -1384,6 +1392,14 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     },
     flowCardRead: (principal, params) => {
       const { accountName } = standsApprover(principal);
+      if (params["steps"] === true) {
+        const flow = positiveId(params, "flow"), card = positiveId(params, "card");
+        const project = stepProject(store, accountName, card);
+        if (!project || project.flow.id !== flow || !flowReposOf(accountName).includes(project.flow.repo))
+          throw new CompanionActionError("not_found", "This workflow is unavailable.");
+        try { return liveSteps(store, runtime.clock(), accountName, flow, card, params["cursor"], deps.phoneMerge === true ? undefined : "Merging from iPhone is off for now."); }
+        catch { throw new CompanionActionError("changed", FLOW_CHANGED); }
+      }
       return phoneFlowCardWire(flowCardIn(accountName, params, params["questions"] === true));
     },
     flowCardDecide: (principal, params) => flowAct(principal, params, "decide"),
@@ -1520,9 +1536,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       }
       const anyway = params["anyway"] === true;
       const proof = boundProof(principal, params);
-      return perform(principal, params, "task.ship", { runId: runIdRaw, anyway }, async ({ accountName }) => {
+      return perform(principal, params, "task.ship", { runId: runIdRaw, anyway, step: params["step"] }, async ({ accountName }) => {
         const res = await mergeAsPerson(store, {
-          runId: runIdRaw,
+          runId: runIdRaw, step: params["step"],
           name: accountName,
           passkey: proof, evidenceRoot: runtime.evidenceRoot,
           anyway,

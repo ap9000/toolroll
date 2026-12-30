@@ -11,6 +11,7 @@ import { isAlive } from "./runner.js";
 import { CARD_LIMITS, type CardActivity } from "./contracts/chat-card.js";
 import { familyInReach, findingLine, findingsInReach, findingSourceWords, findingStandingWords } from "./findings.js";
 import { flowInsights } from "./flow-insights.js";
+import { seesFlow } from "./flow-visible.js";
 import { handoffBriefForTask, taskHandoffLines } from "./agent-handoff.js";
 import type { Integration } from "./integrations.js";
 import { thisComputerName } from "./machine-identity.js";
@@ -93,7 +94,7 @@ function results(reader: CardReader, query: CardQuery): Read {
 
 function flows(reader: CardReader, query: CardQuery): Read {
   const { store } = reader, repos = reposOf(reader, query), limit = query.limit ?? 10;
-  const list = store.listFlows(repos).filter(one => one.state === "active" && reader.who.repos.includes(one.repo) && store.accountCanAccess(reader.who.name, one.repo));
+  const list = store.listFlows(repos).filter(one => one.state === "active" && reader.who.repos.includes(one.repo) && store.accountCanAccess(reader.who.name, one.repo) && seesFlow(one, reader.who.name));
   const seen = list.map(flow => { const cards = store.flowCards(flow.id, true); return { flow, active: cards.filter(one => one.state === "active").length, finished: cards.filter(one => one.state !== "active").length }; });
   return {
     heading: "Flows", repos,
@@ -109,7 +110,7 @@ function flowZones(reader: CardReader, query: CardQuery): Read {
   const { store } = reader, days = query.days ?? 30;
   if (query.flow === undefined) return { problem: "Name the flow: flow_zones needs flow, its number from get_flows." };
   const flow = store.getFlow(query.flow);
-  if (flow === null || flow.state !== "active" || !reader.who.repos.includes(flow.repo) || !store.accountCanAccess(reader.who.name, flow.repo)) return { problem: "No such flow in your projects." };
+  if (flow === null || flow.state !== "active" || !reader.who.repos.includes(flow.repo) || !store.accountCanAccess(reader.who.name, flow.repo) || !seesFlow(flow, reader.who.name)) return { problem: "No such flow in your projects." };
   const seen = flowInsights(store, flow, reader.now, days), limit = query.limit ?? CARD_LIMITS.rows;
   return {
     heading: clean(`${flow.name}, last ${days} days`, CARD_LIMITS.heading), repos: [flow.repo],

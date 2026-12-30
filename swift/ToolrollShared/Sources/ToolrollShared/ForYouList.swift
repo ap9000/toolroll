@@ -77,3 +77,10 @@ public enum EngineLink: Equatable, Sendable {
 public extension [LinkedWords] {
     var words: String { map(\.text).joined() }
 }
+
+public extension NeedRow {
+    /// What is asked, without how long ago. When it changes, details read for the earlier ask may no longer hold.
+    var asked: String {
+        [at, ask?.rawValue, action?.href, line, question.map { String($0.id) }].map { $0 ?? "" }.joined(separator: "\n")
+    }
+}

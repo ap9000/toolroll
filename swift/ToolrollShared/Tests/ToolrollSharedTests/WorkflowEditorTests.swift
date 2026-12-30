@@ -346,11 +346,10 @@ private struct ScriptSetting: View {
     let host = NSHostingView(rootView: ScriptSetting(typed: typed, field: field))
     window.contentView = host
     window.orderBack(nil)
-    defer { window.close() }
+    AccessibilityReaders.start()
+    defer { AccessibilityReaders.stop(); window.close() }
     func find(_ ready: (AnyObject) -> Bool) async -> AnyObject? {
         for _ in 0..<400 {
-            // Another test may have put it back meanwhile.
-            NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
             host.layoutSubtreeIfNeeded()
             if let one = spoken(host).first(where: ready) { return one }
             try? await Task.sleep(for: .milliseconds(5))
@@ -358,9 +357,18 @@ private struct ScriptSetting: View {
         return nil
     }
     func popup(_ view: NSView) -> NSPopUpButton? { view as? NSPopUpButton ?? view.subviews.lazy.compactMap(popup).first }
-    _ = await find { _ in popup(host) != nil }
-    let menu = try #require(popup(host)?.menu), at = try #require(menu.items.firstIndex { $0.title == "report" })
-    menu.performActionForItem(at: at)
+    func picker(_ shown: String) -> (AnyObject) -> Bool {
+        { $0.accessibilityRole?() == .popUpButton && $0.perform(#selector(NSView.accessibilityValue))?.takeUnretainedValue() as? String == shown }
+    }
+    _ = try #require(await find(picker("restock")))
+    if let menu = popup(host)?.menu {
+        menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == "report" }))
+    } else {
+        // From macOS 27 the picker is SwiftUI's own, with no menu to choose from until a person opens it.
+        WorkflowSetting(field: field, value: Binding(get: { typed.draft.stages[0] }, set: { typed.draft.stages[0] = $0 }), steps: typed.draft.stages, stepID: "a")
+            .choose(try #require(field.options?.last))
+    }
+    _ = try #require(await find(picker("report")))
     #expect(typed.draft.stages[0]["script"] == .string("report"))
     #expect(typed.draft.stages[0]["secrets"]?.list.count == 2 && typed.draft.stages[0]["browser"] == .bool(true))
     func identified(_ id: String) -> (AnyObject) -> Bool { { $0.accessibilityIdentifier?() == id } }

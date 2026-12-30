@@ -12,6 +12,7 @@ import { browserViewOf } from "../flow-browser.js";
 import type { FirstRunStep } from "../first-run.js";
 import { HIDDEN_QUESTION, flaggedQuestion } from "../helper-question.js";
 import { flowCardWaitsOn } from "../flow-view-data.js";
+import { seesFlow } from "../flow-visible.js";
 import { projectName } from "../project.js";
 import { releaseAskOf, releaseTaskOf } from "../release-approval.js";
 import { autoPublishHeld, PUBLISH_ALLOWED_ACTION, PUBLISH_HELD_ACTION } from "../release-auto.js";
@@ -95,11 +96,12 @@ export function releaseAsks(store: Store, now: Date, access: WorkSummaryAccess, 
 
 /** Every active card, in a flow of a project this person may see, that waits on them (flows-ui.ts flowCardWaitsOn, the
  * flow page's own rule). Newest wait first. */
-export function flowAsks(store: Store, repos: readonly string[], viewer: { name: string; approver: boolean }, project: string | null): HomeAskRow[] {
+export function flowAsks(store: Store, repos: readonly string[], viewer: { name: string; approver: boolean }, project: string | null,
+  draftsOf: string | null = viewer.name): HomeAskRow[] {
   if (!viewer.approver) return [];
   const rows: HomeAskRow[] = [];
   for (const flow of store.listFlows(repos)) {
-    if (flow.state !== "active" || (project !== null && flow.repo !== project) || !store.accountCanAccess(viewer.name, flow.repo)) continue;
+    if (flow.state !== "active" || (project !== null && flow.repo !== project) || !store.accountCanAccess(viewer.name, flow.repo) || !seesFlow(flow, draftsOf)) continue;
     const stages = flowDefinitionOf(flow)?.stages ?? [];
     // The flow's browser standing, read once and only when a card waits in a zone that starts a browser.
     let browser: ReturnType<typeof browserViewOf> | undefined;

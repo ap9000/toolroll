@@ -17,7 +17,8 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
 import { mintApiToken } from "./api-tokens.js";
-import { buildExport, categoryOf, exportZip, redactKeyShapes, type FullExport } from "./export.js";
+import { buildExport, categoryOf, exportZip, type FullExport } from "./export.js";
+import { redactKeyShapes } from "./secret-shapes.js";
 
 let dir: string, file: string, store: Store, home: string | undefined;
 const NOW = new Date("2026-09-20T12:00:00.000Z");
@@ -272,12 +273,41 @@ test("Settings → Data downloads the .zip behind the password, for an instance 
 });
 
 test("a private key goes whole: header, body and footer, and a Telegram keyboard's callback tokens aren't exported", async () => {
-  const { redactKeyShapes } = await import("./export.js");
   const body = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "BKcwggSjAgEAAoIBAQC7o4qne60TB3wo"].join("\n");
   const pem = [k("-----BEGIN ", "PRIVATE KEY-----"), body, k("-----END ", "PRIVATE KEY-----")].join("\n");
   const out = redactKeyShapes(`here it is:\n${pem}\nthanks`);
   expect(out).toBe("here it is:\n[redacted]\nthanks");
   expect(out).not.toContain("MIIEvQ");
+});
+
+test("a key split by unseen characters or behind escapes never leaves, and joined emoji and scripts do", () => {
+  const secret = "aB3d".repeat(9), key = k("gh", "p_", secret), family = "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}", word = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645";
+  const own = k("so_", "0123456789ab", "_", "aB3_".repeat(11).slice(0, 43));
+  const texts = [key.slice(0, 9) + "\u200b" + key.slice(9), String.raw`\u0067` + key.slice(1), own.slice(0, 20) + "\u200d" + own.slice(20)];
+  texts.forEach((text, n) => {
+    store.createTask({ id: "split-" + n, title: `Keep ${family}\nUse ${text}\nThen test` }, NOW);
+    store.recordAction({ at: NOW.toISOString(), actor: "alex", repo: null, taskId: "split-" + n, runId: null, action: "note", outcome: "ok", source: "work", detail: text });
+  });
+  store.createTask({ id: "joined", title: `${family} ${word}` }, NOW);
+  const exported = exportOf();
+  for (const { path, data } of exported.files) {
+    const text = data.toString("utf8");
+    for (const part of [secret, secret.slice(9), own.slice(20)]) expect(text.includes(part), path).toBe(false);
+    if (path.endsWith(".json")) expect(() => JSON.parse(text), path).not.toThrow();
+  }
+  const tasks = exported.files.find(one => one.path.endsWith("/task.jsonl"))!.data.toString("utf8").trim().split("\n").map(line => JSON.parse(line) as { id: string; title: string });
+  expect(tasks.find(one => one.id === "joined")!.title).toBe(`${family} ${word}`);
+  expect(tasks.find(one => one.id === "split-1")!.title).toMatch(/^Keep [^\n]+\n\[redacted\]\nThen test$/);
+});
+
+test("a private key whose header is hidden goes whole, and so does text too deep in escapes to read", () => {
+  const body = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "BKcwggSjAgEAAoIBAQC7o4qne60TB3wo"], header = k("-----BEGIN ", "PRIVATE KEY-----");
+  const hidden = [String.raw`\u002d` + header.slice(1), header.slice(0, 8) + "\u200b" + header.slice(8), "\\".repeat(1024) + "u002d" + header.slice(1)];
+  hidden.forEach((first, n) => store.createTask({ id: "pem-" + n, title: ["Use this", first, ...body, "thanks"].join("\n") }, NOW));
+  const exported = exportOf();
+  for (const { path, data } of exported.files) for (const line of body) expect.soft(data.toString("utf8").includes(line), path).toBe(false);
+  const tasks = exported.files.find(one => one.path.endsWith("/task.jsonl"))!.data.toString("utf8").trim().split("\n").map(line => JSON.parse(line) as { id: string; title: string });
+  for (const n of hidden.keys()) expect.soft(tasks.find(one => one.id === "pem-" + n)!.title).toContain("[redacted]");
 });
 
 test("what an agent wrote leaves only cleaned: a raw, unclean stored value is exported through its accessor", () => {

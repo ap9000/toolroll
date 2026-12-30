@@ -22,7 +22,7 @@ import { join } from "node:path";
 import type { Capability } from "./store.js";
 
 /** A capability as detected, before anybody decides to record it. */
-export type Found = {
+type Found = {
   kind: Capability["kind"];
   name: string;
   probe: string | null;

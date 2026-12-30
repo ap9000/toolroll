@@ -1,3 +1,6 @@
+import { queueWorkflow } from "../workflow-submission.js";
+import { readSetup, workflowRoute } from "../task-setup.js";
+import { stepMatches } from "../workflow-steps-live.js";
 import { closeFinding } from "../task-recovery.js";
 import { recordThreadOpening } from "../thread-opening.js";
 import type {
@@ -87,7 +90,7 @@ import {
 } from "../project.js";
 import { projectChoices } from "../project-choices.js";
 import { fileTaskProposal } from "../proposal.js";
-import { startTaskWorkflow, taskPreset } from "../new-task-workflows.js";
+import { taskSetupSelection, startTaskWorkflow, taskPreset } from "../new-task-workflows.js";
 import { isProviderId,PROVIDER_IDS,validateSpec,type ProviderId } from "../provider.js";
 import { completeAndOpenPullRequest,mergeAsPerson } from '../pull-request-flow.js';
 import { isQualityMode, qualityModeTitle, type QualityMode } from "../quality.js";
@@ -159,6 +162,8 @@ import { revisionApproval, sessionYesPossible } from "./send-back-build.js";
 import { toolOfOption } from "../missing-tools.js";
 import { firstTaskRouted } from "../welcome-facts.js";
 import { plural } from "../design/kit.js";
+import { carryTaskSource } from "../task-source.js";
+import { ownWords } from "../flow-approved.js";
 
 /** How long the first task's filing waits for this computer's sign-in check when one is under way: two of the
  * console's check deadlines (status-probe.ts BACKGROUND_STATUS_TIMEOUT_MS: the check asks once more when it can't
@@ -983,11 +988,26 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (body.getAll("preset").length > 1 || presetRaw !== "" && preset === null) {
       return refuse(response, who, 400, "Unknown workflow preset.", "/tasks/new");
     }
+    const message = [typed.trim(), goal].filter(Boolean).join("\n\n");
+    const personForSetup = who.via === "cookie" && visible(repo) ? runtime.leadPrincipal(who) : null;
+    let selection;
+    try { selection = personForSetup ? taskSetupSelection(store, personForSetup, repo, preset) : undefined; }
+    catch { return refuse(response, who, 409, "This workflow changed. Choose it again.", "/tasks/new"); }
+    // Anything a workflow can't take (a link, "plan first", limits on the work) says how to file this one, and so does a
+    // sign-in that can't approve one: the project's default doesn't reach it. Only a workflow asked for by name is refused.
+    const plain = repo !== "" && body.get("scout") !== "1" && body.get("plan-first") !== "1" && (["from", "after", "id", "not", "touches", "acceptance"] as const).every(field => (body.get(field) ?? "").trim() === "")
+      && (qualityMode === null || qualityMode === "default") && (permissionMode === null || permissionMode === "auto") && who.via === "cookie" && who.role === "approver" && who.authority === "full";
+    const planning = body.get("planning") ?? undefined, communication = body.get("communication") ?? undefined;
+    const { setup: resolved, problem: invalid } = readSetup(store, planning, communication, plain || preset ? selection : undefined);
+    if (invalid || body.getAll("planning").length > 1 || body.getAll("communication").length > 1)
+      return refuse(response, who, 400, invalid ?? "Choose one setup.", "/tasks/new");
+    const { workflow, otherwise } = workflowRoute(store, { planning, communication, setup: resolved, preset: preset !== null, text: plain ? message : "" });
+    let setup = resolved;
     // A workflow is a person's to start here, as on its own page: never an API token's.
-    if (preset !== null && (who.via !== "cookie" || who.role !== "approver")) return refuse(response, who, 403, "Sign in as an approver to start a workflow.", "/tasks/new");
+    if ((preset !== null || workflow) && (who.via !== "cookie" || who.role !== "approver")) return refuse(response, who, 403, "Sign in as an approver to start a workflow.", "/tasks/new");
     // Its questions and approval take a password or passkey, so it isn't started where they can't be answered.
-    if (preset !== null && who.via === "cookie" && who.authority !== "full") return refuse(response, who, 403, localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, "/tasks/new").message.replace("do this", "start a workflow"), "/tasks/new");
-    if (preset !== null && (repo === "" || (body.get("from") ?? "").trim() !== "" || body.get("scout") === "1" || (body.get("after") ?? "").trim() !== "" || (body.get("id") ?? "").trim() !== ""
+    if ((preset !== null || workflow) && who.via === "cookie" && who.authority !== "full") return refuse(response, who, 403, localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, "/tasks/new").message.replace("do this", "start a workflow"), "/tasks/new");
+    if ((preset !== null || workflow) && (repo === "" || (body.get("from") ?? "").trim() !== "" || body.get("scout") === "1" || (body.get("after") ?? "").trim() !== "" || (body.get("id") ?? "").trim() !== ""
       || body.get("plan-first") === "1" || (body.get("not") ?? "").trim() !== "" || (body.get("touches") ?? "").trim() !== "")) {
       return refuse(response, who, 400, "A workflow has its own steps. Start it in a project, with a title and details only.", "/tasks/new");
     }
@@ -1001,7 +1021,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }
     const mutation = key === null ? {} : { actor: who.name, at: now, idempotencyKey: `console-file:${who.name}:${key}` };
     const digest = key === null ? "" : createHash("sha256").update(JSON.stringify([
-      repo, ...CONSOLE_FORMS.tasksAdd.fields.map(field => posted.getAll(field)),
+      repo, ...CONSOLE_FORMS.tasksAdd.fields.filter(field => body.has("planning") || body.has("communication") || field !== "planning" && field !== "communication").map(field => posted.getAll(field)),
     ])).digest("hex");
     type Filing = { ok: true; id: string; problem: string | null; card?: string } | { ok: false; reason: string; message: string };
     const fileOnce = (file: () => Filing): Filing => store.transact(() => {
@@ -1027,15 +1047,33 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           return answerActInPlace(response, "refused", made.message, status);
         return newTaskScreen(ctx, status, made.message, draft);
       }
-      if (made.card !== undefined) return composer ? respond(response, 200, "application/json", JSON.stringify({ outcome: "started", href: made.card })) : redirect(response, made.card);
+      if (made.card !== undefined) return composer ? respond(response, 200, "application/json", JSON.stringify({ outcome: made.card.startsWith("/chat?") ? "queued" : "started", href: made.card, setup })) : redirect(response, made.card);
       const actionContext = requestContext.getStore();
       if (actionContext !== undefined) actionContext.createdTask = made.id;
-      if (composer) return respond(response, 200, "application/json", JSON.stringify({ outcome: "filed", task: made.id, problem: made.problem }));
+      if (composer) return respond(response, 200, "application/json", JSON.stringify({ outcome: "filed", task: made.id, problem: made.problem, ...(setup && { setup }) }));
       if (made.problem !== null) return taskScreen(response, who, made.id, made.problem, 200);
       return redirect(response, taskHref(made.id));
     };
     if (store.hasMutationRecord(mutation)) {
       return answer(fileOnce(() => ({ ok: false, reason: "changed", message: "Couldn’t verify this filing. Check Tasks before retrying." })));
+    }
+    if (workflow && setup) {
+      const drafted = setup;
+      const extra = !typed.trim() || body.get("acceptance") || qualityMode && qualityMode !== "default" || permissionMode && permissionMode !== "auto";
+      if (extra && !otherwise) return refuse(response, who, 400, "Use a title and details for a workflow.", "/tasks/new");
+      const enabled = runtime.chatEnablement(repo);
+      if (!enabled.ok && !otherwise) return refuse(response, who, 409, enabled.why, "/tasks/new");
+      const result = extra || !enabled.ok ? null : fileOnce(() => {
+        const person = runtime.leadPrincipal(who);
+        if (!person || !visible(repo) || !store.activeLeadSession(who.name, enabled.credentialKey))
+          return { ok: false, reason: "changed", message: "Start a Lead conversation for this project first." };
+        if (preset) taskSetupSelection(store, person, repo, preset);
+        const queued = queueWorkflow(store, person, repo, message, drafted, now, key);
+        return queued.ok ? { ok: true, id: "", problem: null, card: "/chat?project=" + encodeURIComponent(repo) } : queued;
+      });
+      if (result?.ok) runtime.personalQueue.kick();
+      if (result && (result.ok || !otherwise)) return answer(result);
+      setup = otherwise?.setup;
     }
     // From an issue or pull request (github-import.ts): read and quoted first; filing is the second press, on what was read.
     const fromLink = (body.get("from") ?? "").trim();
@@ -1093,7 +1131,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       return answer(fileOnce(() => {
         const person = runtime.leadPrincipal(who);
         if (!person || !person.repos.includes(repo) || !visible(repo)) return { ok: false, reason: "changed", message: "Choose an available project." };
-        const started = startTaskWorkflow(store, person, repo, preset, title, goal, now);
+        const started = startTaskWorkflow(store, person, repo, preset, title, goal, now, undefined, setup);
         if (started.ok && rootMode) store.upsertProject(repo, projectName(repo), now);
         return started.ok ? { ok: true, id: "", problem: null, card: started.href } : { ok: false, reason: "invalid", message: started.message };
       }));
@@ -1368,7 +1406,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (who.via === "cookie" && who.authority === "local-owner" && !fastOwnerMay("pr-merge", fastOwner, clock())) {
       return taskScreen(response, who, act.taskId, "Sign in with your password to merge.", 403);
     }
-    const merged = await mergeAsPerson(store, { runId: run.id, name: who.name, password: body.get("token") ?? "", fastOwner, ...(body.get("anyway") === "1" ? { anyway: true } : {}), ...(options.publishExec === undefined ? {} : { exec: options.publishExec }), clock });
+    const merged = await mergeAsPerson(store, { ...(body.has("step") && { step: body.get("step") }), runId: run.id, name: who.name, password: body.get("token") ?? "", fastOwner, ...(body.get("anyway") === "1" ? { anyway: true } : {}), ...(options.publishExec === undefined ? {} : { exec: options.publishExec }), clock });
     if (!merged.ok) return taskScreen(response, who, act.taskId, merged.message, merged.reason === "password" ? 403 : 409);
     return redirect(response, `${taskHref(act.taskId)}#merge`);
   }
@@ -1542,7 +1580,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const imageProblem = feedbackImageProblem(store, evidenceRoot, id, image);
       if (imageProblem !== null) return { problem: imageProblem };
       const inserted = store.addDiffComment(
-        { artifactId: terminal.id, runId: id, path, line, note: note.note, author: who.name, image, ...(sourceKey === undefined ? {} : { sourceKey }) },
+        { artifactId: terminal.id, runId: id, path, line, note: note.note, author: who.name, image, ...ownWords(who.via === "cookie"), ...(sourceKey === undefined ? {} : { sourceKey }) },
         now,
       );
       // What a browser session typed itself (one-workspace S5): the one road that may later quote words as a person's.
@@ -2160,6 +2198,9 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       }
       case "requeue": {
         const body = readForm(posted, CONSOLE_FORMS.taskRequeue);
+        if (body.has("shown") && body.has("step")) return taskScreen(response, who, taskId, TASK_CHANGED_SINCE, 409);
+        const guarded = <T>(run: () => T) => !body.has("step") ? run() : store.transact(() =>
+          stepMatches(store, now, who.name, body.get("step"), "task.requeue", { task: taskId, run: Number(body.get("run")), digest: body.get("digest") ?? "" }) ? run() : null);
         if (body.has("shown")) {
           if (who.via === "cookie" && who.authority === "local-owner")
             return taskScreen(response, who, taskId, "Sign in with your password to do this.", 403);
@@ -2186,7 +2227,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         const blocked = requeueBlockedWords(store, taskId, body.get("run"), body.get("digest"), who.via === "cookie" && who.authority === "local-owner");
         if (blocked !== null) return taskScreen(response, who, taskId, blocked, 409);
         if (who.via === "cookie" && who.authority === "local-owner") {
-          const retried = localOwnerRetry(store, taskId, body.get("run"), body.get("digest"), now);
+          const retried = guarded(() => localOwnerRetry(store, taskId, body.get("run"), body.get("digest"), now));
+          if (!retried) return taskScreen(response, who, taskId, TASK_CHANGED_SINCE, 409);
           if (!retried.ok) return taskScreen(response, who, taskId, retried.message, retried.status);
           replayed = retried.replayed;
         } else {
@@ -2198,7 +2240,9 @@ export function createTasksHandlers(runtime: ServerRuntime) {
             if (sentRun === null || !/^[1-9][0-9]{0,14}$/.test(sentRun) || sentDigest === null || !/^[a-f0-9]{32}$/.test(sentDigest)) return taskScreen(response, who, taskId, TASK_CHANGED_SINCE, 409);
             pins = { run: Number(sentRun), digest: sentDigest };
           }
-          const requeued = store.requeueTask(taskId, who.name, now, undefined, pins);
+          const requeued = guarded(() => store.requeueTask(taskId, who.name, now, undefined,
+            pins && body.has("step") && store.lookupRef(taskId)?.deliverable === "report" ? { ...pins, workflowReport: true } : pins));
+          if (!requeued) return taskScreen(response, who, taskId, TASK_CHANGED_SINCE, 409);
           if (!requeued.ok) {
             return taskScreen(response, who, taskId, requeued.reason === "stale" ? TASK_CHANGED_SINCE : `not requeued: ${requeued.reason}`, 409);
           }
@@ -2230,24 +2274,29 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         // one filed instead of minting a twin.
         const followUpId = `${taskId.slice(0, 40)}-r${view.run}-f${Number(indexRaw) + 1}`;
         if (store.getTask(followUpId) !== null) return redirect(response, taskHref(followUpId));
-        const filed = fileTaskProposal(
-          store,
-          {
-            id: followUpId,
-            title: followUp.title,
-            repo: ref.repo,
-            goal: followUp.goal,
-            // v39: the scout's report format does not yet draft a rubric
-            // per follow-up — a placeholder names the operator's own
-            // review as the outstanding work, the same posture a
-            // coordinator's bare intent takes.
-            acceptance: PLACEHOLDER_RUBRIC,
-            filedVia: "console", filedBy: { name: who.name, kind: "person" as const },
-            proposedVia: "scout",
-            ...(unscopedMode ? {} : { admittedRepos: admissionList() ?? [] }),
-          },
-          now,
-        );
+        const repo = ref.repo;
+        const filed = store.transact(() => {
+          const made = fileTaskProposal(
+            store,
+            {
+              id: followUpId,
+              title: followUp.title,
+              repo,
+              goal: followUp.goal,
+              // v39: the scout's report format does not yet draft a rubric
+              // per follow-up — a placeholder names the operator's own
+              // review as the outstanding work, the same posture a
+              // coordinator's bare intent takes.
+              acceptance: PLACEHOLDER_RUBRIC,
+              filedVia: "console", filedBy: { name: who.name, kind: "person" as const },
+              proposedVia: "scout",
+              ...(unscopedMode ? {} : { admittedRepos: admissionList() ?? [] }),
+            },
+            now,
+          );
+          if (made.ok) carryTaskSource(store, taskId, made.id, now);
+          return made;
+        });
         if (!filed.ok) {
           if (filed.reason === "duplicate") return redirect(response, taskHref(followUpId));
           return taskScreen(response, who, taskId, `not filed: ${filed.message}`, filed.reason === "backlog-full" ? 429 : 400);
@@ -2868,7 +2917,13 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         if (store.isDemo()) return taskScreen(response, who, taskId, "the demo authorizes nothing", 403);
         const named = (body.get("run") ?? "").trim();
         if (!/^[0-9]{1,15}$/.test(named)) return taskScreen(response, who, taskId, "which attempt? the stop names one exact run", 400);
-        const asked = requestTaskStop(store, { taskId, runId: Number(named), by: verifiedAuthor(who.name), via: "web" }, now);
+        const signals: Array<() => void> = [];
+        const stop = () => requestTaskStop(store, { taskId, runId: Number(named), by: verifiedAuthor(who.name), via: "web",
+          ...(body.has("step") && { deferSignal: send => signals.push(send) }) }, now);
+        const asked = !body.has("step") ? stop() : store.transact(() =>
+          stepMatches(store, now, who.name, body.get("step"), "task.stop", { task: taskId, run: Number(named) }) ? stop() : null);
+        if (!asked) return taskScreen(response, who, taskId, TASK_CHANGED_SINCE, 409);
+        for (const send of signals) send();
         if (!asked.ok) {
           const words: Record<string, string> = {
             "no-run": `there is no run #${named}`,
@@ -3950,6 +4005,7 @@ export function createTidyHandlers(runtime: ServerRuntime) {
       taskIds: parsed.taskIds,
       itemId: parsed.itemId,
       reason: parsed.reason,
+      ...ownWords(who.via === "cookie"),
       digest: parsed.digest,
       requireDigest: !single || parsed.digest !== null,
     });

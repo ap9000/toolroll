@@ -1,3 +1,4 @@
+import { setupPrefix } from "./task-setup.js";
 /**
  * Deleting a project: everything Toolroll holds for it goes, and
  * nothing else. Its tasks and their versions, runs and their evidence, the
@@ -121,6 +122,7 @@ export function projectHoldings(store: Store, repo: string): ProjectHoldings {
     chats: d.threads.length, flows: d.flows.length, cards: d.cards.length, subagents: d.subagents.length,
     budgets: count(`SELECT COUNT(*) AS n FROM budget WHERE removed_at IS NULL AND ((scope_kind = 'project' AND scope_key = ?) OR (scope_kind = 'subagent' AND scope_key IN (SELECT CAST(value AS TEXT) FROM json_each(?))))`, repo, json(d.subagents)),
     settings: count("SELECT COUNT(*) AS n FROM installation_fact WHERE key = ?", projectLeadKey(repo))
+      + count("SELECT COUNT(*) AS n FROM installation_fact WHERE key >= ? AND key < ?", setupPrefix(repo), setupPrefix(repo)+"g")
       + [...SETTINGS, ...MODEL_SETTINGS].filter(([table]) => tableExists(db, table)).reduce((sum, [table, column]) => sum + count(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`, repo), 0),
     roadmapItems: d.roadmapItems.length,
     roadmapEvents: d.roadmapEvents.length,
@@ -362,6 +364,8 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   del("team_task_owner", IN("task_ref"), T);
   del("team_mate_session", IN("thread"), H);
   del("installation_fact", "key IN (SELECT 'page-revision:' || id FROM lead_turn_page_ref WHERE repo = ?)", repo);
+  del("crew_board", "repo = ?", repo);
+  del("installation_fact", "key >= ? AND key < ?", setupPrefix(repo), setupPrefix(repo)+"g");
   del("lead_turn_page_ref", "repo = ?", repo);
   del("lead_turn_evidence", `${IN("turn")} OR ${IN("run")} OR ${IN("task_ref")} OR ${IN("artifact")}`, U, R, T, A);
   del("chat_turn", IN("mate_turn"), U);
@@ -470,6 +474,9 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   del("code_map_current", "repo = ?", repo);
   for (const table of ["code_map_version", "code_map_refresh", "code_map_family"]) del(table, "repo = ?", repo);
   del("memory_sighting", "gap IN (SELECT id FROM memory_gap WHERE repo = ?) OR session IN (SELECT id FROM memory_session WHERE repo = ?)", repo, repo);
+  // Pins of a Lead that worked only here (read before its project rows go). A deleted conversation takes its own along.
+  del("crew_pin", `lead IN (SELECT lead FROM team_lead_project WHERE project = ?)
+    AND lead NOT IN (SELECT lead FROM team_lead_project WHERE project <> ?)`, repo, repo);
   for (const [table, column] of SETTINGS) del(table, `${column} = ?`, repo);
   // Its Models rows and results-routing rows: through the Models counter, so whatever depended on them pauses.
   rows += forgetProjectModels(store, repo, now);

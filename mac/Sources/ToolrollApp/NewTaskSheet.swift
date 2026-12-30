@@ -92,7 +92,7 @@ public struct NewTaskSheet: View {
                         .accessibilityLabel("Details")
                 }
 
-                if preset == nil && ready {
+                if preset == nil && ready && !form.workflows.requiresWorkflow {
                     HStack(spacing: 8) {
                         Toggle("Plan first", isOn: $form.planFirst)
                             .toggleStyle(.checkbox)
@@ -134,6 +134,7 @@ public struct NewTaskSheet: View {
                 }
                 .buttonStyle(KitButtonStyle(.primary))
                 .keyboardShortcut(.return, modifiers: [.command])
+                .sendSetupMenu { submit(setup: $0) }
                 .disabled(!ready || form.title.isEmpty || form.title.isSending)
             }
         }
@@ -184,7 +185,7 @@ public struct NewTaskSheet: View {
         await form.workflows.load(store.taskSource, project: form.project)
     }
 
-    private func submit() {
+    private func submit(setup: SendSetup? = nil) {
         guard !form.title.isSending, form === store.chats.newTask else { return }
         let projects = store.taskSource.projects
         guard form.project.isEmpty ? projects.isEmpty : projects.contains(where: { $0.id == form.project }) else {
@@ -194,8 +195,10 @@ public struct NewTaskSheet: View {
         guard ready else { return }
         let trimmed = form.details.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = form.title.text
+        let pick = setup ?? form.title.retrySetup ?? (form.workflows.requiresWorkflow ? .automatic : nil)
         guard let sent = store.submitTaskDraft($form.title, project: form.project.isEmpty ? nil : form.project,
-                                               planFirst: form.planFirst && preset == nil, details: trimmed, preset: preset) else { return }
+                                               planFirst: form.planFirst && preset == nil && !form.workflows.requiresWorkflow,
+                                               details: trimmed, preset: preset, setup: pick) else { return }
         Task { [form, chats = store.chats] in
             await sent.value
             guard form.title.delivered, let origin = form.origin, origin.title == title,
@@ -227,7 +230,9 @@ extension WorkbenchStore {
         }, save: { [client] change, password in
             guard let client, await client.canConfirmWorkflow, self.client === client,
                   self.accountMark == account, self.hasFullLocalSession else { throw CancellationError() }
-            let data = try JSONSerialization.data(withJSONObject: ["all": change.all, "starts": change.starts])
+            var body: [String: Any] = ["all": change.all, "starts": change.starts]
+            if let setups = change.setups { body["setups"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(setups)) }
+            let data = try JSONSerialization.data(withJSONObject: body)
             let json = String(decoding: data, as: UTF8.self)
             do {
                 _ = try await client.updateModels(digest: change.digest, fields: ["scope": change.project, "new-task": json], password: password)

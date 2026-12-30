@@ -16,6 +16,8 @@ public struct PlanReview: Sendable {
     }
 
     public let title: String
+    public let builderAndLimit: String
+    public let summary: String
     public let reading: PlanReading?
     public let groups: [Group]
     public let checkCount: Int
@@ -49,6 +51,13 @@ public struct PlanReview: Sendable {
         self.usualLabel = usualLabel ?? reading?.usualLabel
         let goal = terms.first { ["goal", "change"].contains($0.label.lowercased()) && !$0.words.lowercased().hasPrefix("was ") }?.words ?? ""
         title = reading?.brief?.title ?? Self.short(goal, sentence: true, fallback: "Review this plan")
+        summary = reading?.brief?.lead ?? goal
+        let settings = terms + usual
+        let agent = settings.first { $0.label.lowercased() == "agent" && !$0.words.lowercased().hasPrefix("was ") }?.words
+        let builder = agent?.components(separatedBy: "; ").last(where: { $0.hasSuffix(" builds") }) ?? agent ?? execution
+        let limit = settings.first { ["may cost", "budget", "cost"].contains($0.label.lowercased()) && !$0.words.lowercased().hasPrefix("was ") }?.words
+        let amount = limit?.components(separatedBy: " · stops ").first?.components(separatedBy: "; the agent is stopped there").first
+        builderAndLimit = [builder, amount].compactMap { $0 }.joined(separator: " · ")
         let kinds = [
             ("manual-review", "You check", "eye", "you review it"),
             ("screenshot", "Shown in pictures", "photo", "shown in a screenshot"),
@@ -89,7 +98,7 @@ public struct PlanReview: Sendable {
         var remaining = changed.subtracting(["settings", "full plan"])
         var rows: [ApprovalTerm] = []
         let caution = ["note", "warning", "risk", "protected files", "protected work", "release", "access",
-                       "computer use", "plan record", "plan changes", "changed", "sent back"]
+                       "computer use", "revision", "plan record", "plan changes", "changed", "sent back"]
         let secondary = ["goal", "change", "done when", "done", "verify", "why model", "sized by", "usual", "files"]
         for row in terms {
             let key = row.label.lowercased()
@@ -104,18 +113,23 @@ public struct PlanReview: Sendable {
                 rows.append(.init(label: row.label, words: words))
             }
         }
-        for row in usual where changed.contains(row.label.lowercased()) {
-            remaining.remove(row.label.lowercased())
-            urgent.append(.init(label: "Changed · " + row.label, words: row.words))
+        for row in usual {
+            let key = row.label.lowercased()
+            remaining.remove(key)
+            if changed.contains(key) || reading?.differs?.contains(row.label) == true || row.words.lowercased().hasPrefix("was ") {
+                urgent.append(.init(label: "Changed · " + row.label, words: row.words))
+            } else if caution.contains(key) || reading?.risky?.contains(row.label) == true {
+                urgent.append(row)
+            }
         }
         if let reading {
             if !reading.protectedPaths.isEmpty {
                 let label = remaining.remove("protected files") == nil ? "Protected files" : "Changed · Protected files"
                 urgent.append(.init(label: label, words: reading.protectedPaths.joined(separator: "\n")))
             }
-            if !terms.contains(where: { ["Plan changes", "Plan record"].contains($0.label) }) {
-                if !reading.changes.isEmpty { remaining.remove("changed") }
-                urgent += reading.changes.map { .init(label: "Changed", words: $0) }
+            if !reading.changes.isEmpty { remaining.remove("changed") }
+            for change in reading.changes where !terms.contains(where: { ["Plan changes", "Plan record"].contains($0.label) && $0.words.contains(change) }) {
+                urgent.append(.init(label: "Changed", words: change))
             }
             if !reading.risks.isEmpty {
                 let label = remaining.remove("risk") == nil ? "Risk" : "Changed · Risk"

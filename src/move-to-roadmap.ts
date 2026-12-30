@@ -20,8 +20,12 @@ import {
   ROADMAP_AGENT_CREATED_VIA,
   ROADMAP_GLOBAL_BOARD_ID,
   ROADMAP_LIMITS,
+  raiseProvenance,
   type RoadmapCreatedVia,
 } from "./roadmap-types.js";
+import { ownWords } from "./flow-approved.js";
+import { remoteWords } from "./remote-run.js";
+import { writtenBy } from "./task-source.js";
 import {
   archiveOf,
   liveFamilyAttempt,
@@ -340,6 +344,8 @@ export function moveTasksToRoadmap(
     itemId?: string | null;
     boardId?: string;
     reason?: string | null;
+    /** The caller knows a person wrote the reason (flow-approved.ts ownWords). Left out, the item that holds it asks when it is made a task. */
+    words?: "own";
     digest?: string | null;
     requireDigest?: boolean;
   },
@@ -444,7 +450,10 @@ export function moveTasksToRoadmap(
           const safeTitle = sanitizeLine(item.title, ROADMAP_LIMITS.title) || item.rootId;
           const body = buildMovedItemBody(store, item, preview.reason);
           const taskUrl = `/t/${encodeURIComponent(item.rootId)}`;
-          const made = createRoadmapItem(store, writeCtx, {
+          // The item holds the task's words and the reason, so it is a person's own only when every version of the task and the reason are.
+          const provenance = item.members.map(ref => writtenBy(store, store.externalIdFor(ref) ?? item.rootId))
+            .reduce(raiseProvenance, remoteWords() || preview.reason !== "" && ownWords(input.words === "own").words === undefined ? "agent" : "person");
+          const made = createRoadmapItem(store, { ...writeCtx, provenance }, {
             boardId: preview.target.boardId,
             repo: item.repo,
             title: safeTitle,

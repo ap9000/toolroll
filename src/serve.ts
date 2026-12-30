@@ -302,6 +302,7 @@ reviewFactsOf,
 type ReviewFacts
 } from "./workspace-projection.js";
 import { WorktreePool } from "./worktree.js";
+import { asTokenRequest } from "./remote-run.js";
 export function createDecisionServer(options: ServeOptions): DecisionServer {
   // A rehearsal (release-from-main.md, part C) is entered before anything is made: the handlers below read it, and no
   // signal leaves this process until the server closes (rehearsal.ts). A construction that throws leaves it at once.
@@ -1265,7 +1266,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     };
     // A read ahead writes nothing, not even a slow request's record.
     if (purpose !== 'prefetch') response.once("finish", () => keepSlowRequest(store, timeline, matchedRoute?.id ?? "unmatched", response.statusCode, clock()));
-    if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
+    if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => (who.via === "bearer" ? asTokenRequest : (answer: () => Promise<void>) => answer())(() => requestContext.run(requestFacts, async () => {
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
       const consoleRoute = matchedRoute?.stage === "console" ? matchedRoute : null;
       const pages = consoleRoute?.id.includes(".pages.") === true;
@@ -1446,7 +1447,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         try { writer.enqueue({ kind: "refusal", rows: [requested, result] }); }
         catch (error) { console.error("Could not save request refusal", error); }
       }
-    })));
+    }))));
     return respond(response, 405, "text/plain; charset=utf-8", "no such method here");
   }
 
@@ -3117,7 +3118,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   companionChatRef = companionChat;
   // New task, send-back, and Wave 2 task controls from the iPhone (companion/work.ts).
-  const companionWork = createCompanionWork({ runtime: handlerRuntime,
+  const companionWork = createCompanionWork({ runtime: handlerRuntime, sendWorkflow: companionChat.sendWorkflow,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   const companionRoadmap = createCompanionRoadmap({ runtime: handlerRuntime,
     onMutated: (boardId, seq) => liveBus.publish({ revision: `roadmap:${boardId ?? "global"}:${seq ?? Date.now()}` }) });

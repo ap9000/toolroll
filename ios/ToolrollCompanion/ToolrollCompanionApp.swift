@@ -17,8 +17,7 @@ struct ToolrollCompanionApp: App {
                 .background(appearance.model.value.palette.colors.surfaceWindow.ignoresSafeArea())
                 .liveShelfBounds()
                 .environment(appState)
-                .simultaneousGesture(SpatialTapGesture().onEnded { _ in appState.touched() })
-                .simultaneousGesture(DragGesture().onEnded { _ in appState.touched() })
+                .background { TouchWatcher(ended: { appState.touched() }).accessibilityHidden(true) }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     appState.phoneLocked()
                 }
@@ -359,6 +358,10 @@ private struct DebugWorkflowPreviewHost: View {
                     return [WorkProject(id: "shop", name: "Shop")]
                 }
             }
+        case let name where name.hasPrefix("workflows:proposal-"):
+            let parts = name.dropFirst("workflows:proposal-".count).split(separator: "@").map(String.init)
+            WorkflowProposalSample(state: parts[0])
+                .frame(maxWidth: parts.count > 1 ? CGFloat(Int(parts[1]) ?? 390) : .infinity)
         case "workflows:list": workflows()
         case "workflows:choice": workflows(choice: WorkflowList.example.rows[0])
         case "workflows:editor": workflows(id: "returns")
@@ -384,11 +387,17 @@ private struct DebugWorkflowPreviewHost: View {
 
 extension View {
     /// `opensMenu`: the screen has a `toolbarTitleMenu`. A title of our own is only text to VoiceOver, so it says it can be pressed.
-    func phoneTitle(_ title: String, opensMenu: Bool = false) -> some View {
+    /// Not `shown`: the bar draws no title, and VoiceOver still says it.
+    func phoneTitle(_ title: String, opensMenu: Bool = false, shown: Bool = true) -> some View {
         navigationTitle(title).toolbar {
             ToolbarItem(placement: .principal) {
-                SessionTitle { _ in
-                    Text(title).font(.headline).lineLimit(1).accessibilityAddTraits(opensMenu ? .isButton : [])
+                if shown {
+                    SessionTitle { _ in
+                        Text(title).font(.headline).lineLimit(1).accessibilityAddTraits(opensMenu ? .isButton : [])
+                    }
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
+                        .accessibilityElement().accessibilityLabel(title).accessibilityAddTraits(.isHeader)
                 }
             }
         }

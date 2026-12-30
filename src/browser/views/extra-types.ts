@@ -247,6 +247,7 @@ export type BrowserRecipeEditorView = {
   problem: string | null;
   source: string;
   sourceRevision: number;
+  preview: string | null;
   sourceFormat: string;
   initial: {
     name: string;

@@ -5,6 +5,7 @@ import { stageReferenceProblems } from "./contracts/stage-output.js";
 import { ZONE_ID } from "./contracts/flow.js";
 import { hasDisguisedText } from "./decision.js";
 import { crossProjectProblem, flowDefinitionOf } from "./flow-engine.js";
+import { seesFlow } from "./flow-visible.js";
 import { selfLinks, startName, startsThere, unreached } from "./flow-reach.js";
 import { addFlowTriggerTo, describeTrigger, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
 import { keptOptions, optionTerms, storedValues } from "./flow-options.js";
@@ -64,7 +65,7 @@ export function sourceOf(store: Store, who: VerifiedApprover, project: string, i
     if (!button || button.flow !== flow.id || button.kind !== "button" || button.state !== "active") throw Error(changed);
   }
   const definition = flowDefinitionOf(flow);
-  if (!definition) throw Error(changed);
+  if (!definition || definition.dynamic) throw Error(changed);
   return { repo, template: undefined, flow, definition, owner: flow.owner, revision: flow.revision, name: flow.name };
 }
 type Source = ReturnType<typeof sourceOf>;
@@ -127,12 +128,12 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
   };
   try {
     const drawing = phoneDrawing(store, who, source, phone);
-    const starts = drawing.exact.starts.map(s => (s.state === "paused" ? "Paused · " : "") + describeTrigger(s.config, store));
+    const starts = drawing.exact.starts.map(s => (s.state === "paused" ? "Paused · " : "") + describeTrigger(s.config, store, who.name));
     edit.starts = starts.join("\n") || manualStart;
     edit.begins = drawing.exact.starts.map(s => startBlock(s.config, s.state === "paused"));
     edit.startSteps = drawing.exact.starts.flatMap(({ config }) => config.zone
-      ? [{ step: config.zone, name: startName({ kind: config.kind, name: triggerHeadline(config, store).name }) }] : []);
-    if (!phone && flow) edit.waiting = waitingFor(store, flow.id, projects);
+      ? [{ step: config.zone, name: startName({ kind: config.kind, name: triggerHeadline(config, store, who.name).name }) }] : []);
+    if (!phone && flow) edit.waiting = waitingFor(store, who.name, flow.id, projects);
     const fits = (reply: WorkflowEdit) => !phone || Buffer.byteLength(JSON.stringify({ ok: true, result: reply })) <= MAX_FRAME_PAYLOAD_BYTES;
     if (phone && (unsafeOnPhone(edit) || !fits(edit) ||
       !phoneReviewFits({ title: flowReviewLabel(name), project: edit.projectName, lines: drawing.lines, button: edit.button }))) return restricted();
@@ -152,7 +153,7 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
 }
 
 /** Only those in projects this person can open are named. */
-const waitingFor = (store: Store, id: number, projects: readonly string[]) => store.listFlows(projects).flatMap(other => store.flowTriggers(other.id).flatMap(row => {
+const waitingFor = (store: Store, viewer: string, id: number, projects: readonly string[]) => store.listFlows(projects).filter(flow => seesFlow(flow, viewer)).flatMap(other => store.flowTriggers(other.id).flatMap(row => {
   const config = row.kind === "flow" && row.state === "active" ? triggerConfigOf(row) : null;
   return config?.kind === "flow" && config.flow === id ? [{ step: config.when, name: other.name }] : [];
 }));
@@ -212,7 +213,7 @@ function prepareSave(store: Store, who: VerifiedApprover, source: {
     // One already pointing nowhere is mended under Starts; it doesn't hold up every other change.
     const was = source.definition?.stages.find(s => s.id === into);
     if (config && into && !definition.stages.some(s => s.id === into) && (was || !source.definition))
-      throw new EditProblem("stages", startsThere({ kind: config.kind, name: triggerHeadline(config, store).name }, "in " + (was ? flowReviewLabel(was.title) : "a step that is gone")));
+      throw new EditProblem("stages", startsThere({ kind: config.kind, name: triggerHeadline(config, store, who.name).name }, "in " + (was ? flowReviewLabel(was.title) : "a step that is gone")));
   }
   const trigger = templateTrigger(store, who, source, definition);
   const run = () => {

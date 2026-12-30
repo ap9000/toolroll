@@ -17,7 +17,7 @@ function fixture(projects: string[] | null = null) {
     lookupRef: vi.fn((id: string) => ({ repo: `/task/${id}` })),
     getRun: vi.fn((id: number) => ({ taskRef: id + 100 })), refForId: vi.fn((id: number) => ({ repo: `/run/${id}` })),
     getDecision: vi.fn((id: number) => ({ run: id + 10 })), openIncidents: () => [{ id: 7, run: 20 }],
-    getFlow: vi.fn((id: number) => ({ repo: `/flow/${id}` })),
+    getFlow: vi.fn((id: number) => ({ repo: `/flow/${id}`, owner: id === 8 ? 'bob' : 'alice', definitionJson: id === 8 ? '{"dynamic":{}}' : '{}' })),
     knownRepos: () => ['/allowed'],
   };
   const runtime = { store, defaultProject: '/allowed', liveCeiling: () => ({ repos: ['/allowed'], roots: [] }), ceiling: { repos: ['/allowed'], roots: [] },
@@ -51,7 +51,7 @@ test('project columns resolve saved resource identities, forms and session conte
     ['none', '/', null], ['session', '/', '/allowed'], ['form', '/tasks/add', '/form'],
     ['form-path', '/projects/select', process.cwd()], ['task', '/t/a%2Fb/evidence', '/task/a/b'], ['run', '/r/7', '/run/107'],
     ['decision', '/d/7', '/run/117'], ['incident', '/i/7', '/run/120'],
-    ['flow', '/flows/7/export', '/flow/7'],
+    ['flow', '/flows/7/export', '/flow/7'], ['flow', '/flows/8/export', null], ['flow', '/flows/8/cards/2/decide', null], ['flow', '/flows/8/archive', '/flow/8'], ['flow', '/flows/8/cards/2/cancel', '/flow/8'],
     ['proposal', '/chat/action/7', '/saved-owner-project'], ['coding', '/code/session', '/saved-owner-project'], ['conversation', '/chat', '/allowed'],
   ];
   for (const [source, path, expected] of cases) expect(guards.resolveRouteProject(source, new URL(path, 'http://local'), who, request, new URLSearchParams({ repo: '/form', path: process.cwd() })), source).toBe(expected);
@@ -118,7 +118,7 @@ test.each([null, ['/allowed']])('stale cookie recovery preserves explicit projec
   // /outside is served, but unavailable to the limited account; /removed left the ceiling for everyone.
   runtime.liveCeiling = () => ({ repos: ['/allowed', '/outside'], roots: [] });
   const outside = projects === null ? '/removed' : '/outside';
-  store.getFlow.mockReturnValue({ repo: outside });
+  store.getFlow.mockReturnValue({ repo: outside, owner: 'alice', definitionJson: '{}' });
   requestContext.run({ actor: 'alice', csrf: '', returnTo: '/' }, () => {
     expect(guards.projectOf(who, request)).toBe('/allowed');
     for (const [method, path, body, status] of [

@@ -50,6 +50,7 @@ import { applyChatTaskAction, mayChangeDependency, operatorRequired } from "./ch
 import { currentLocalOwner, localOwnerRefusal, proposalLocalAct, withLocalAct, type Authority } from "./local-owner.js";
 import { chatStartPreview, consumeChatStartPreview } from "./fast-start.js";
 import { soloChatSeatRefusal } from "./install-mode.js";
+import { carryTaskSource } from "./task-source.js";
 
 /** Easy-start C1: whether this door is a local owner's — named by the caller, or the chain's own (the stricter wins). */
 function localDoor(options: Pick<DoorOptions, "authority">): boolean {
@@ -630,6 +631,9 @@ const DIRECT_EXECUTORS: Partial<Record<ProposalKind, (ctx: ExecBase) => DoorOutc
       ...(reviewerChoice.spec === null ? {} : { reviewerAgent: reviewerChoice.spec }),
     }, now);
     if (!filed.ok) return refuse("refused", `not filed: ${filed.message}`);
+    // From a report (lead-tools.ts): it keeps where that task came from.
+    const follows = payloadString(payload, "follows");
+    if (follows !== null) carryTaskSource(store, follows, filed.id, now);
     if (isCheckLevel(payload["checks"])) setTaskCheckLevel(store, filed.id, payload["checks"], actor.name, now);
     if (confirmedIntent !== null) {
       try {

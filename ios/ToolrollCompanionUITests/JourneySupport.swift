@@ -126,10 +126,10 @@ class JourneyCase: XCTestCase {
         return app.descendants(matching: .any).matching(either).firstMatch
     }
 
-    /// The Mac on screen is `name`: the navigation bar names it (its title, or the line under it).
     func showsMac(_ name: String) -> Bool {
         let bar = app.navigationBars.firstMatch
-        return bar.identifier.contains(name)
+        let scope = app.staticTexts["home.scope"].firstMatch
+        return (scope.exists && scope.label.contains(name)) || bar.identifier.contains(name)
             || bar.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.exists
     }
 
@@ -178,10 +178,24 @@ class JourneyCase: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1", "the switch didn't turn on", file: file, line: line)
     }
 
+    /// Opens a finished thread from Threads, whose Settled section starts closed.
+    func openSettledThread(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        let row = element(containing: title)
+        let settled = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Settled'")).firstMatch
+        XCTAssertTrue(settled.waitForExistence(timeout: 20), "no Settled section", file: file, line: line)
+        if !row.exists { settled.tap() }
+        XCTAssertTrue(row.waitForExistence(timeout: 10), title, file: file, line: line)
+        row.tap()
+    }
+
     /// Opens the title's menu: Work's (projects, and the Macs when there are several) or Lead's (conversations and the
     /// lead's settings). The title is the bar's one button that isn't a toolbar control.
     /// `expect`: an item the open menu shows (iOS 26 lists some menu items as buttons, not menu items).
     func openTitleMenu(expect: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
+        if app.navigationBars["For you"].exists {
+            tap("More", file: file, line: line)
+            return
+        }
         let toolbar = ["Activity", "Conversations", "More", "Settings", "Back", "Done", "Cancel"]
         let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "NOT (label IN %@) AND label != ''", toolbar)).firstMatch
         if !title.waitForExistence(timeout: 10) { dump("no-title-menu"); XCTFail("no title menu", file: file, line: line); return }

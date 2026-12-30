@@ -52,6 +52,7 @@ export type LeadCliInput = {
   /** The ceiling: explicit `--repo` paths, or the enrolled projects when none are named. */
   repos: readonly string[];
   explicitRepos?: boolean;
+  setup?: import("./contracts/task-setup.js").TaskSetup;
   say: string | undefined;
   end: boolean;
   follow?: boolean;
@@ -323,7 +324,7 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     // The live block draws only on a real terminal; its last draw is erased before the answer or failure is printed.
     const watch = input.liveTerminal === undefined || json ? null : startTerminalLive(input.liveTerminal, { appOrigin: input.appOrigin ?? null, asked: message }, { standing });
     try {
-      return await runLeadTurn({ store, who, session: live, thread, config, key, message, channel: "terminal", ...(watch === null ? {} : { onProgress: watch.progress }), ...(seams.fetcher === undefined ? {} : { fetcher: seams.fetcher }), ...(seams.subscriptionRunner === undefined ? {} : { subscriptionRunner: seams.subscriptionRunner }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), clock });
+      return await runLeadTurn({ store, who, session: live, thread, config, key, message, channel: "terminal", ...(input.setup && { queueContext: { setup: input.setup } }), ...(watch === null ? {} : { onProgress: watch.progress }), ...(seams.fetcher === undefined ? {} : { fetcher: seams.fetcher }), ...(seams.subscriptionRunner === undefined ? {} : { subscriptionRunner: seams.subscriptionRunner }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), clock });
     } finally {
       await watch?.finish();
     }

@@ -391,6 +391,8 @@ public final class TaskItemBox {
     public private(set) var row: WorkRow?
     public private(set) var canArchive = false
     public private(set) var steps: Loadable<StepCards> = Loadable()
+    /// What the task asked for when `steps` were read (NeedRow.asked).
+    public private(set) var stepsAsked: String?
     public private(set) var diff: Loadable<ResultDiff> = Loadable()
     public private(set) var result: Loadable<PhoneTaskResult> = Loadable()
     public private(set) var liveTile: LiveFleetTile?
@@ -416,7 +418,8 @@ public final class TaskItemBox {
     }
 
     @discardableResult
-    public func setSteps(_ next: Loadable<StepCards>) -> Bool {
+    public func setSteps(_ next: Loadable<StepCards>, asked: String? = nil) -> Bool {
+        if stepsAsked != asked { stepsAsked = asked }
         guard steps != next else { return false }
         steps = next
         return true

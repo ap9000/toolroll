@@ -179,6 +179,7 @@ import {
 import { withoutKeys } from "./secret-shapes.js";
 import { maybeSettleRepairChain } from "./dispose.js";
 import { settleCheckRepairs } from "./check-repair.js";
+import { receivedPrompt, type CrewReceipt } from "./crew/delivery.js";
 import { followThroughBrief } from "./follow-through-brief.js";
 import { detachShared, linkInto, linkedKey, materializeWritableDeps, promoteInstall, readyCopy, sharedDepsRoot, sharingFor } from "./shared-deps.js";
 import { checkoutResourceEnvFor, readVerifiedCheckoutResources } from "./checkout-resources.js";
@@ -2009,6 +2010,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         "",
       ].join("\n")
     : "";
+  const crewReceipt: CrewReceipt = { adopting };
+  const receiveCrew = () => {
+    if (!crewReceipt.received) return;
+    try { crewReceipt.received(clock()); delete crewReceipt.received; } catch { /* The next receipt can retry. */ }
+  };
   const briefText = investigateHostRule + sendBackFolderNote + repositoryInstructions + standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
     scope as Scope,
     branch,
@@ -2040,7 +2046,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     scope === null ? null : leadSuggestionFor(store, scope.taskId, scope.digest),
   ) + repairFallbackText + "\n" + sharedDepsBrief(store, worktree) + checkoutResourcesBrief(worktree)
     + (statusPath === null || statusName === null ? "" : statusBrief(statusName, steerBox === null ? null : steerFolder, milestones.length > 0 && planRevisionHash !== null))
-    + ((scope?.candidate ?? null) !== null ? "" : followThroughBrief(store, root, { taskId: request.taskId, taskRef, runId: request.runId, newSession: resumeSession === null, steer: steerBox === null ? null : { folder: steerFolder, key: steerBox.key }, now: clock() }));
+    + ((scope?.candidate ?? null) !== null ? "" : followThroughBrief(store, root, { crewReceipt, taskId: request.taskId, taskRef, runId: request.runId, newSession: resumeSession === null, steer: steerBox === null ? null : { folder: steerFolder, key: steerBox.key }, now: clock() }));
 
   // THE PREPARED-CANDIDATE ROAD (v69): the scope names a commit, proved
   // above before anything moved. The machine brings the worktree to its exact
@@ -2215,12 +2221,18 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
           },
         },
         onSpawn: (pid: number) => { spawned = true; request.onProviderSpawn?.(pid); },
-        onStreamEvent: (event: Record<string, unknown>) => liveLog.observe(event),
+        onStreamEvent: (event: Record<string, unknown>) => {
+          if (crewReceipt.received && receivedPrompt(event)) receiveCrew();
+          liveLog.observe(event);
+        },
         // The receipt (finding 8): the stream proved the prompt reached the
         // agent — settle delivery NOW, durably, whatever happens to the run
         // later. The runner latches and isolates this callback; a throw
         // leaves the notes honestly unreceipted.
-        ...(steering.length === 0 ? {} : { onReceipt: () => void store.settleSteerDelivered(request.runId, clock()) }),
+        ...(steering.length === 0 && !crewReceipt.received ? {} : { onReceipt: () => {
+          receiveCrew();
+          if (steering.length) store.settleSteerDelivered(request.runId, clock());
+        } }),
         clock,
       },
     );

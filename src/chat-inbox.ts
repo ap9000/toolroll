@@ -16,6 +16,7 @@
  * usual approvals, and text that looks like a key never becomes a card.
  */
 import { flowCardHref, flowDefinitionOf } from "./flow-engine.js";
+import { seesFlow } from "./flow-visible.js";
 import { addTriggerCard, CHAT_APP_NAMES, triggerConfigOf, type ChatApp } from "./flow-triggers.js";
 import { ChatState, chatHash, type ChatBinding } from "./chat-delivery-state.js";
 import type { FlowCardSource, FlowTriggerRow, Store } from "./store.js";
@@ -49,11 +50,11 @@ export function connectChannel(store: Store, input: { app: ChatApp; installation
     const flow = store.getFlow(current.flow);
     if (flow !== null && !input.repos.includes(flow.repo)) return "Only someone who can change that flow can stop this channel feeding it.";
     store.updateFlowTrigger(current.id, { state: "removed", lastAt: now.toISOString(), lastOutcome: `Disconnected in ${name} by ${input.binding.approver}.` }, now);
-    return `This channel no longer feeds ${flow?.name ?? "its flow"}.`;
+    return `This channel no longer feeds ${flow !== null && seesFlow(flow, input.binding.approver) ? flow.name : "its flow"}.`;
   }
   if (input.followsConversation) return "This channel follows a team conversation. Send “team off” first to make it feed a flow instead.";
   const flow = store.getFlow(Number(words[1]));
-  if (flow === null || flow.state !== "active" || !input.repos.includes(flow.repo) || flowDefinitionOf(flow) === null) return `There's no flow ${words[1]} you can change. The number is in the flow's address: /flows/12.`;
+  if (flow === null || flow.state !== "active" || !input.repos.includes(flow.repo) || !seesFlow(flow, input.binding.approver) || flowDefinitionOf(flow) === null) return `There's no flow ${words[1]} you can change. The number is in the flow's address: /flows/12.`;
   if (current !== null && current.flow === flow.id) return `This channel already feeds ${flow.name}.`;
   store.transact(() => {
     if (current !== null) store.updateFlowTrigger(current.id, { state: "removed", lastAt: now.toISOString(), lastOutcome: `Moved to ${flow.name} by ${input.binding.approver}.` }, now);
