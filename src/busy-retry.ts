@@ -141,6 +141,11 @@ export function attemptOpened(store: Store, runId: number, owner: Owner): void {
   owners.set(store, known.set(runId, owner));
 }
 
+/** A hand-back after a failed save shares the worker's stop budget, even for a single project stopping. */
+export function attemptStopping(store: Store, runId: number | null): boolean {
+  return store.workerShutdown !== undefined || (runId !== null && owners.get(store)?.get(runId)?.shouldStop?.() === true);
+}
+
 /** An attempt opened inside another one (a repair, a committee's member) has the same owner. */
 export function attemptOpenedWithin(store: Store, parent: number, runId: number): void {
   const owner = owners.get(store)?.get(parent);
@@ -182,7 +187,7 @@ export async function saveAttempt<T>(store: Store, runId: number, what: string, 
   /** A stop of the worker or of its project leaves a short lock time to clear. Given up on the first refusal, the finished
    * attempt would stay open until the next start. */
   const stopped = (): boolean => {
-    if (store.workerShutdown === undefined && owner.shouldStop?.() !== true) return false;
+    if (!attemptStopping(store, runId)) return false;
     return performance.now() - (stoppingSince ??= performance.now()) >= STOPPING_WAIT_MS;
   };
   const saved = await retryWriteOnBusy(store, () => store.transact(() => {

@@ -351,7 +351,41 @@ describe("parallel builds from the service's builder", () => {
   // Use the real watch signal handlers, invocation, engine control loop and settlement.
   // Stand in for an already launched host and its engine replies. No provider runs.
   // "Locked": another process holds the database just as the stopped agent's answer is saved.
-  test.each([["grace"], ["grace", "locked"], ["second signal"], ["update"], ["person"], ["person", "locked"], ["no proof"]] as const)("host shutdown: %s %s", async (mode, locked?: "locked") => {
+  const pressStop = (other: DatabaseSync, runId: number) => other.prepare(
+    "INSERT INTO run_stop(run, task_ref, requested_by, requested_via, requested_at) SELECT id, task_ref, 'alex', 'cli', started_at FROM run WHERE id=?"
+  ).run(runId);
+
+  const quietWriteProbe = (store: Store, runId: number) => store.serviceCursor(`host-quiescent:${runId}`) === 1 &&
+    store.raw().prepare("PRAGMA busy_timeout").get()?.["timeout"] === 0;
+
+  async function adoptStoppedHost(store: Store, record: hosts.RunHostRecord, token: string, now: Date, onExit: () => void) {
+    const { runId } = record;
+    const runner = "builder-1";
+    vi.spyOn(hosts, "inspectRunHostAsync").mockResolvedValue({ status: "alive", record,
+      spec: { ...record, file: process.execPath, args: [], env: {}, secretEnv: [], owner: runner, transport: "plain" } });
+    vi.spyOn(hosts, "superviseRunHost").mockImplementation(async () => {
+      onExit();
+      store.workerShutdown = { handoff: false };
+      store.setServiceCursor(`host-sealed:${runId}:${custody.hostIdentityKey(record)}`, 1, now);
+      return { kind: "exited", lastSeq: 0, exit: { ...OK, v: 1, runId, hostPid: record.pid, hostStarted: record.started,
+        specDigest: record.specDigest, stopped: true, stoppedByPlane: true, sessionId: null, lastSeq: 0,
+        egressCounts: null, finishedAt: now.toISOString(), error: null } };
+    });
+    let probes = 0;
+    const adopted = await adoptStartupRunsForRepo(store, {
+      runner, token, repo, pool, incarnation: "next", stateDir: base, evidenceRoot: join(base, "evidence"), agentRunner: idle,
+      clock: () => now, shouldStop: () => !!store.workerShutdown, shouldHandoff: () => false, progress: line => lines.push(line),
+      hostProbe: { exists: () => ++probes === 1 ? "present" : "absent", start: () => record.started },
+    });
+    await Promise.all(adopted.tasks);
+    expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "interrupted" });
+    expect(store.stopOf(runId)).toMatchObject({ requestedBy: "alex", settlement: "interrupted" });
+  }
+
+  test.each([
+    ["grace"], ["grace", "locked"], ["second signal"], ["update"], ["person"], ["person", "locked"], ["no proof"], ["interrupted"],
+    ["during", "locked"], ["freed", "locked"], ["held", "locked"], ["takeover", "locked"],
+  ] as const)("host shutdown: %s %s", async (mode, locked?: "locked") => {
     const { runnerToken } = await setup(1, ["hosted"]);
     const session = "70000000-0000-4000-8000-000000000002";
     const stops: string[] = [];
@@ -365,18 +399,26 @@ describe("parallel builds from the service's builder", () => {
     let handoffs = 0;
     let finish = false;
     vi.spyOn(updates, "updateHostHandoffActive").mockImplementation(() => updating);
-    vi.spyOn(custody, "isEngineOwnedHost").mockReturnValue(true);
+    const prolonged = mode === "freed" || mode === "held" || mode === "takeover";
+    let launched: hosts.RunHostRecord | undefined;
+    let saveError: unknown;
+    const handbackWaits: unknown[] = [];
     vi.spyOn(gateway, "invokeAgent").mockImplementation(async (store, runId, spec, invocation, options) => {
       const run = store.getRun(runId)!;
       resumes.push(invocation.resumeSession);
+      // A successor cannot prove exit before the process witness it inherited.
+      const observedAt = new Date();
       const record: hosts.RunHostRecord = {
         v: 1, runId, pid: fakePid(runId), started: "fixture", specDigest: "a".repeat(64), lastSeq: 0,
-        hostDir: base, runtimeDist: base, specPath: join(base, "spec.json"), taskId: "hosted", createdAt: run.startedAt,
+        hostDir: base, runtimeDist: base, specPath: join(base, "spec.json"), taskId: "hosted", createdAt: observedAt.toISOString(),
         role: run.role, provider: run.provider, model: run.model, leaseId: run.leaseId, taskRef: run.taskRef,
         branch: run.branch, worktree: run.worktree, phase: invocation.phase,
       };
-      store.stampProviderStart(runId, new Date());
-      store.recordRunProcess(runId, record.pid, new Date());
+      launched = record;
+      store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
+        .run(`run_launch:${runId}`, JSON.stringify({ ...record, phase: "host-launch-started" }), run.startedAt);
+      store.stampProviderStart(runId, observedAt);
+      store.recordRunProcess(runId, record.pid, observedAt);
       const draft = join(run.worktree!, "half.ts");
       if (finish) {
         expect(readFileSync(draft, "utf8")).toBe("export const half = true;\n");
@@ -386,6 +428,30 @@ describe("parallel builds from the service's builder", () => {
       vi.useFakeTimers();
       try {
         return await invoke(store, runId, spec, invocation, { ...options, adoptHost: { record, context: null } });
+      } catch (error) {
+        saveError = error;
+        if (prolonged && other.isTransaction) {
+          if (mode === "held") {
+            // The lock survives display cleanup and the zero-wait hand-back. Let watch cleanup proceed afterwards.
+            const restore = watchBegins(store.raw(), connection => {
+              if (!(new Error().stack ?? "").includes("claim-handback")) return;
+              handbackWaits.push(connection.prepare("PRAGMA busy_timeout").get()?.["timeout"]);
+              restore();
+              other.exec("ROLLBACK");
+            });
+          } else {
+            other.exec("COMMIT");
+            if (mode === "takeover") {
+              // Change owners after the first check, immediately before the hand-back takes the write lock.
+              const restore = watchBegins(store.raw(), () => {}, () => {
+                if (!(new Error().stack ?? "").includes("claim-handback")) return;
+                restore();
+                other.prepare("UPDATE claim SET incarnation='next' WHERE lease_id=?").run(run.leaseId);
+              });
+            }
+          }
+        }
+        throw error;
       } finally { vi.useRealTimers(); }
     });
     vi.spyOn(hosts, "superviseRunHost").mockImplementation(async (stateDir, record, controls) => {
@@ -437,10 +503,23 @@ describe("parallel builds from the service's builder", () => {
       if (!result || result instanceof Error) throw Error("host supervision did not finish");
       // The saves after this can wait for the database, which nobody advances a faked clock for.
       vi.useRealTimers();
+      if (mode === "interrupted") throw Error(`Timed out supervising run host #${runId}\nprivate agent output`);
+      if (result.kind === "exited") store.setServiceCursor(`host-sealed:${runId}:${custody.hostIdentityKey(record)}`, 1, new Date(record.createdAt));
       if (locked && !finish) {
-        // Only a save that can try again asks without waiting. It's refused once: the lock clears right after.
-        const restore = watchBegins(store.raw(), () => { restore(); refused++; other.exec("ROLLBACK"); }, () => {
-          if (store.raw().prepare("PRAGMA busy_timeout").get()?.["timeout"] === 0) other.exec("BEGIN IMMEDIATE");
+        const realNow = performance.now.bind(performance);
+        let elapsed = 0;
+        if (prolonged) vi.spyOn(performance, "now").mockImplementation(() => realNow() + elapsed);
+        const restore = watchBegins(store.raw(), () => {
+          refused++;
+          if (prolonged && refused === 1) return;
+          restore();
+          if (prolonged) elapsed = 1_001;
+          else {
+            if (mode === "during") pressStop(other, runId);
+            other.exec("COMMIT");
+          }
+        }, () => {
+          if (!other.isTransaction && quietWriteProbe(store, runId)) other.exec("BEGIN IMMEDIATE");
         });
       }
       return result;
@@ -458,7 +537,28 @@ describe("parallel builds from the service's builder", () => {
       const [first] = store.runsFor(ref);
       expect(settled, lines.join("\n")).toEqual([mode === "update" || mode === "no proof" ? "handed-off" : "exited"]);
       expect(before).toEqual([mode === "person" ? "stopped by alex" : null]);
-      expect(refused).toBe(locked ? 1 : 0);
+      expect(refused).toBe(prolonged ? 2 : locked ? 1 : 0);
+      expect(store.refForId(ref)?.strikes).toBe(0);
+      if (prolonged || mode === "during") {
+        expect(saveError).toMatchObject({ name: prolonged ? "WriterBusy" : "AttemptOver" });
+        expect(store.serviceCursor(`host-quiescent:${first!.id}`)).toBe(1);
+        const claim = store.handle.prepare("SELECT released_at, incarnation FROM claim WHERE lease_id=?").get(first!.leaseId)!;
+        const checkout = store.getWorktree(first!.worktree!)!;
+        if (mode === "held" || mode === "takeover") {
+          if (mode === "held") expect(handbackWaits).toEqual([0]);
+          else expect(claim.incarnation).toBe("next");
+          expect(first?.outcome).toBeNull();
+          expect(claim.released_at).toBeNull();
+          expect(checkout.releasedAt).toBeNull();
+        } else {
+          expect(first).toMatchObject({ outcome: "failed", reason: "interrupted" });
+          expect(claim.released_at).toBeTruthy();
+          expect(checkout.releasedAt).toBeTruthy();
+          if (mode === "during") expect(store.stopOf(first!.id)).toMatchObject({ requestedBy: "alex", settlement: "interrupted" });
+          else expect(store.stopOf(first!.id)).toBeNull();
+        }
+        return;
+      }
       if (mode === "update") {
         expect(stops).toEqual([]);
         expect(handoffs).toBe(1);
@@ -468,10 +568,34 @@ describe("parallel builds from the service's builder", () => {
         if (mode === "second signal") expect(stopTimes[0]).toBeLessThan(1_000);
         if (mode === "person") expect(stops).toEqual(["stopped by alex"]);
       }
-      expect(store.refForId(ref)?.strikes).toBe(0);
-      if (mode === "update" || mode === "no proof") {
+      if (mode === "interrupted") {
+        expect(lines.filter(line => line.includes(`run #${first!.id} was interrupted`))).toEqual([expect.stringMatching(/timed out/i)]);
+        expect(lines.join("\n")).not.toContain("private agent output");
+      }
+      if (mode === "update" || mode === "no proof" || mode === "interrupted") {
         expect(first?.outcome).toBeNull();
         expect(store.handle.prepare("SELECT released_at FROM claim WHERE lease_id=?").get(first!.leaseId)?.released_at).toBeNull();
+        if (mode === "no proof") {
+          // Only the successor can now prove exit. Its own shutdown races the save of that answer.
+          vi.restoreAllMocks();
+          const record = launched!;
+          const now = new Date(record.createdAt);
+          const { runId } = record;
+          delete store.workerShutdown;
+          await adoptStoppedHost(store, record, runnerToken, now, () => {
+            const restore = watchBegins(store.raw(), () => {
+              restore();
+              refused++;
+              pressStop(other, runId);
+              other.exec("COMMIT");
+            }, () => {
+              if (quietWriteProbe(store, runId)) other.exec("BEGIN IMMEDIATE");
+            });
+          });
+          expect(refused).toBe(1);
+          expect(store.currentLiveLease(ref, now)).toBeNull();
+          expect(store.getWorktree(first!.worktree!)?.releasedAt).toBe(now.toISOString());
+        }
       } else if (mode === "person") {
         expect(first?.outcome).not.toBeNull();
         expect(store.stopOf(first!.id)).toMatchObject({ requestedBy: "alex", settlement: "interrupted" });
@@ -513,25 +637,9 @@ describe("parallel builds from the service's builder", () => {
         specPath: join(base, "spec.json"), createdAt: now.toISOString() };
       store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
         .run(`run_launch:${runId}`, JSON.stringify({ ...record, phase: "host-launch-started" }), now.toISOString());
-      vi.spyOn(hosts, "inspectRunHostAsync").mockResolvedValue({ status: "alive", record,
-        spec: { ...record, file: process.execPath, args: [], env: {}, secretEnv: [], owner: runner, transport: "plain" } });
-      vi.spyOn(hosts, "superviseRunHost").mockImplementation(async () => {
+      await adoptStoppedHost(store, record, token, now, () => {
         store.requestRunStop({ runId, taskRef, by: "alex", via: "cli" }, now);
-        store.workerShutdown = { handoff: false };
-        store.setServiceCursor(`host-sealed:${runId}:${custody.hostIdentityKey(record)}`, 1, now);
-        return { kind: "exited", lastSeq: 0, exit: { ...OK, v: 1, runId, hostPid: record.pid, hostStarted: record.started,
-          specDigest: record.specDigest, stopped: true, stoppedByPlane: true, sessionId: null, lastSeq: 0,
-          egressCounts: null, finishedAt: now.toISOString(), error: null } };
       });
-      let probes = 0;
-      const adopted = await adoptStartupRunsForRepo(store, {
-        runner, token, repo, pool, incarnation: "next", stateDir: base, evidenceRoot: join(base, "evidence"),
-        clock: () => now, shouldStop: () => !!store.workerShutdown, shouldHandoff: () => false, progress: () => {},
-        hostProbe: { exists: () => ++probes === 1 ? "present" : "absent", start: () => record.started },
-      });
-      await Promise.all(adopted.tasks);
-      expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "interrupted" });
-      expect(store.stopOf(runId)).toMatchObject({ requestedBy: "alex", settlement: "interrupted" });
     } finally { vi.restoreAllMocks(); store.close(); }
   });
 

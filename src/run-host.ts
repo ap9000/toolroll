@@ -1382,7 +1382,7 @@ export async function superviseRunHost(
           return;
         }
         // A registered launch can receive its bound stop even while the first events read is pending.
-        if ((ready || (stopBy !== undefined && launchRegistered)) && !stopSent && !stopInFlight && Date.now() >= nextStopAttemptAt) {
+        if (launchRegistered && !stopSent && !stopInFlight && Date.now() >= nextStopAttemptAt) {
           const stopReason = callbacks.shouldStopRun?.() ?? null;
           if (stopReason !== null) {
             stopInFlight = true;
@@ -1637,6 +1637,10 @@ export async function superviseRunHost(
           if (settled) return;
         }
 
+        if (!ready) {
+          checkControls();
+          if (settled) return;
+        }
         let evRes: { status: number; body: EngineEventsResponse };
         try {
           evRes = await engine.request<EngineEventsResponse>(

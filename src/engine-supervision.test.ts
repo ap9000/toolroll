@@ -790,7 +790,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     expect(launchCalls).toBe(0);
   });
 
-  test.each(["registering", "registered", "resuming", "refused", "overlap"] as const)(
+  test.each(["registering", "waiting", "registered", "resuming", "refused", "overlap"] as const)(
     "a delayed first replay cannot hide committed events or bypass launch and cursor checks (%s)", async phase => {
       const stateDir = scratch();
       const runId = 501;
@@ -820,6 +820,8 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const applied: RunHostEvent[] = [];
       const acknowledged: number[] = [];
       const sealed: number[] = [];
+      const stops: unknown[] = [];
+      let stop = phase !== "registered" && phase !== "overlap";
       let exitRequested = false;
       let push!: (ev: RolePushEvent) => void;
       const engine: EngineChannel = {
@@ -830,6 +832,10 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         async request<T>(method: string, path: string, body: unknown) {
           if (method === "POST" && path.endsWith("/launch")) {
             return { status: await registration.promise, body: {} as T };
+          }
+          if (method === "POST" && path.endsWith("/stop")) {
+            stops.push({ path, body });
+            return { status: 200, body: {} as T };
           }
           if (method === "GET" && path.includes("/events?")) {
             reading.resolve();
@@ -858,6 +864,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const outcome = superviseRunHost(stateDir, record, {
         engine, signal: abort.signal, alreadyRegistered: phase === "registered" || phase === "resuming",
         resumeFromCursor: phase === "resuming", onEvent: event => applied.push(event),
+        shouldStopRun: () => stop ? "stopped by alex" : null,
         sealExit: seq => sealed.push(seq),
       });
       const send = (event: RunHostEvent, key: string | null = launchKey) => push({
@@ -872,7 +879,8 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
           expect(applied).toEqual([]);
           expect(exitRequested).toBe(false);
         }
-        send(events[0]!);
+        if (phase !== "waiting") send(events[0]!);
+        if (phase !== "resuming") expect(stops).toEqual([]);
         if (phase !== "registered") {
           expect(applied).toEqual([]);
           expect(acknowledged).toEqual([]);
@@ -880,14 +888,23 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         if (phase === "refused") {
           registration.resolve(409);
           await expect(outcome).rejects.toThrow(/register durable launch/);
+          expect(stops).toEqual([]);
           expect(applied).toEqual([]);
           expect(acknowledged).toEqual([]);
           return;
         }
         registration.resolve(200);
         await reading.promise;
+        const expectedStop = {
+          path: `/v1/supervise/runs/${runId}/stop`,
+          body: { launchKey, reason: "stopped by alex", mode: "safe-point" },
+        };
+        expect(stops).toEqual(stop ? [expectedStop] : []);
+        if (phase === "waiting") send(events[0]!);
         if (phase !== "resuming") expect(applied).toEqual([events[0]]);
+        if (phase === "registered") stop = true;
         send(events[1]!);
+        expect(stops).toEqual(stop ? [expectedStop] : []);
         send(events[2]!);
         if (phase === "overlap") {
           replay.resolve();
@@ -908,6 +925,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect(applied).toEqual(events.slice(phase === "resuming" ? 1 : 0));
         expect(acknowledged.at(-1)).toBe(3);
         expect(sealed).toEqual([3]);
+        expect(stops).toEqual(stop ? [expectedStop] : []);
       } finally {
         abort.abort();
         exitAvailable.resolve();
@@ -1661,7 +1679,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
             requests++;
             const ready = { ...launch, status: "alive" };
             const body = requests === 1 ? { runs: [] }
-              : requests === 2 || exits ? { runs: [{ ...ready, pid: fakePid(70), status: "exited" }], failed: [{ runId, reason: "adoption busy", transient: true }] }
+              : requests === 2 || exits ? { runs: [{ ...ready, pid: fakePid(70), status: "exited" }], failed: [{ runId, reason: "adoption busy\nprivate agent output", transient: true }] }
               : { runs: [ending === "unknown" ? { ...ready, started: "different" } : ready] };
             return { status: 200, body: body as T };
           },
@@ -1689,8 +1707,13 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect(existsSync(runHostPointerPath(repo, runId))).toBe(ending === "unknown");
         expect([opened, aborted]).toEqual([0, 1]);
         if (ending === "restarting") store.workerShutdown = { handoff: false };
-        await recoverFailedTurn({ store, databaseFile, clock, evidenceRoot: repo, json: true, write: () => {},
+        const log: string[] = [], replies: string[] = [];
+        await recoverFailedTurn({ store, databaseFile, clock, evidenceRoot: repo, json: true,
+          write: line => replies.push(line), workerLog: line => log.push(line),
           shouldStop: () => ending === "unknown", shouldHandoff: () => ending === "updating" }, runId, error, { repo, runner, token, pool: repo, incarnation: "worker" });
+        expect(replies).toEqual([]);
+        expect(log).toEqual([expect.stringMatching(new RegExp(`run #${runId} was interrupted.*supervision`))]);
+        expect(log.join("")).not.toContain("private agent output");
         if (ending === "unknown") {
           expect(requests).toBe(3);
           expect(store.serviceCursor(`host-reserved:${runId}`)).toBe(1);
