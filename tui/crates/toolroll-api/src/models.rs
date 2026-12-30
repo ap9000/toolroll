@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "f652dd79fe24c0c728807240390ad5b18c214910c6977d6d05531a1b76b6cf74";
+    "b7bb6761c9021672f33d56354207d5b7ca71015beadca8165d3ba5d08ca50e0a";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -51,6 +51,7 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "roadmapViews",
     "sessionInfo",
     "stepCards",
+    "taskConversation",
     "taskResult",
     "termStarted",
     "termState",
@@ -518,6 +519,8 @@ pub struct ForYouWaiting {
 pub struct ForYouGroup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub id: String,
     pub title: String,
     pub href: String,
@@ -654,6 +657,8 @@ pub struct WorkRow {
     pub seen: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_overlap: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub id: String,
     pub title: String,
     pub href: String,
@@ -1245,6 +1250,191 @@ pub struct StepCards {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_to_roadmap: Option<StepMovedToRoadmap>,
     pub room: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationFile {
+    pub path: String,
+    pub additions: Option<i64>,
+    pub deletions: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationNote {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<bool>,
+    pub path: Option<String>,
+    pub line: Option<i64>,
+    pub by: String,
+    pub mine: bool,
+    pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ConversationItem {
+    Request {
+        key: String,
+        at: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut: Option<bool>,
+        by: Option<String>,
+        mine: bool,
+        from: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Message {
+        key: String,
+        at: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut: Option<bool>,
+        by: String,
+        mine: bool,
+        from: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<String>,
+        receipt: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Agent {
+        key: String,
+        at: String,
+        run: i64,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handed_in: Option<bool>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Step {
+        key: String,
+        at: String,
+        run: i64,
+        tool: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        web_search: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        ended_at: Option<String>,
+        ok: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live: Option<String>,
+    },
+    Question {
+        key: String,
+        at: String,
+        run: i64,
+        ask: String,
+        id: i64,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut: Option<bool>,
+        state: String,
+    },
+    Answer {
+        key: String,
+        at: String,
+        id: i64,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut: Option<bool>,
+        by: String,
+        mine: bool,
+        from: String,
+    },
+    Plan {
+        key: String,
+        at: String,
+        task: String,
+        version: u32,
+        change: String,
+        status: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut: Option<bool>,
+    },
+    Files {
+        key: String,
+        at: String,
+        run: i64,
+        count: i64,
+        additions: i64,
+        deletions: i64,
+        files: Vec<ConversationFile>,
+    },
+    Revision {
+        key: String,
+        at: String,
+        task: String,
+        notes: Vec<ConversationNote>,
+        more: i64,
+    },
+    Started {
+        key: String,
+        at: String,
+        run: i64,
+        role: String,
+        provider: String,
+        agent: String,
+        model: Option<String>,
+    },
+    Ended {
+        key: String,
+        at: String,
+        run: i64,
+        role: String,
+        outcome: String,
+        text: Option<String>,
+    },
+    Gone {
+        key: String,
+        at: String,
+        run: i64,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationAgent {
+    pub provider: String,
+    pub name: String,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationLive {
+    pub run: i64,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskConversation {
+    pub version: u32,
+    pub task: String,
+    pub root: String,
+    pub items: Vec<ConversationItem>,
+    pub older: Option<String>,
+    pub agent: Option<ConversationAgent>,
+    pub live: Option<ConversationLive>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

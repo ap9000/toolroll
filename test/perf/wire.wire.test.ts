@@ -309,6 +309,8 @@ test("wire budgets: what the browser receives today stays within its committed c
     // Work's Completed rows, with landed work among them (the wire world seeds it): its landing words read in one statement.
     ["alex", "operator", "/work/rows?view=completed"],
     ["alex", "operator", `/t/${task}/steps`],
+    // Every task as a chat: one page of its conversation, however many versions and attempts it has.
+    ["alex", "operator", `/t/${task}/conversation`],
     ["alex", "operator", `/t/${task}/diff`],
     ["alex", "operator", `/t/${task}/diff?run=${resultRun}&file=0`],
     ["alex", "operator", `/agents/live/run/${resultRun}?file=main`],
@@ -332,12 +334,13 @@ test("wire budgets: what the browser receives today stays within its committed c
     "/engine/commands": "command menu",
     "/spend?format=workspace": "spend page",
     steps: "step cards",
+    conversation: "task conversation",
     diff: "result files",
     file: "one result file",
     live: "live session",
   };
   for (const [who, label, path] of engine) {
-    const name = ENGINE_NAMES[path] ?? (path.includes("file=0") ? ENGINE_NAMES["file"]! : path.endsWith("/diff") ? ENGINE_NAMES["diff"]! : path.endsWith("/steps") ? ENGINE_NAMES["steps"]! : ENGINE_NAMES["live"]!);
+    const name = ENGINE_NAMES[path] ?? (path.includes("file=0") ? ENGINE_NAMES["file"]! : path.endsWith("/diff") ? ENGINE_NAMES["diff"]! : path.endsWith("/steps") ? ENGINE_NAMES["steps"]! : path.endsWith("/conversation") ? ENGINE_NAMES["conversation"]! : ENGINE_NAMES["live"]!);
     const scenario = `${label} · Engine · ${name}`;
     bump();
     const headers = { cookie: cookies[who]!, accept: "application/json", ...(path.startsWith("/spend") ? { "x-toolroll-read": "navigate", ...APP_WORK } : {}) };

@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "task": "round-total-r2",
+  "root": "round-total",
+  "items": [
+    {
+      "kind": "request",
+      "key": "q:11",
+      "at": "2026-12-20T10:00:00.000Z",
+      "text": "Round the cart total once",
+      "by": "ana",
+      "mine": true,
+      "from": "sent"
+    },
+    {
+      "kind": "plan",
+      "key": "p:3",
+      "at": "2026-12-20T10:00:05.000Z",
+      "task": "round-total",
+      "version": 1,
+      "change": "initial",
+      "status": "applied",
+      "text": "First plan"
+    },
+    {
+      "kind": "started",
+      "key": "s:21",
+      "at": "2026-12-20T10:00:10.000Z",
+      "run": 21,
+      "role": "builder",
+      "provider": "claude",
+      "agent": "Claude",
+      "model": "Opus 5.6"
+    },
+    {
+      "kind": "agent",
+      "key": "r:21:120",
+      "at": "2026-12-20T10:00:11.000Z",
+      "run": 21,
+      "text": "Reading the cart code."
+    },
+    {
+      "kind": "step",
+      "key": "r:21:210",
+      "at": "2026-12-20T10:00:12.000Z",
+      "run": 21,
+      "tool": "read",
+      "target": "src/cart.ts",
+      "endedAt": "2026-12-20T10:00:24.000Z",
+      "ok": true
+    },
+    {
+      "kind": "step",
+      "key": "r:21:300",
+      "at": "2026-12-20T10:00:25.000Z",
+      "run": 21,
+      "tool": "command",
+      "endedAt": null,
+      "ok": null,
+      "live": "s2"
+    },
+    {
+      "kind": "message",
+      "key": "n:5",
+      "at": "2026-12-20T10:00:30.000Z",
+      "text": "Try the smaller fix.",
+      "by": "ana",
+      "mine": true,
+      "from": "person",
+      "context": "The check failed.",
+      "receipt": "received"
+    },
+    {
+      "kind": "question",
+      "key": "d:7",
+      "at": "2026-12-20T10:00:40.000Z",
+      "run": 21,
+      "ask": "decision",
+      "id": 7,
+      "text": "Round up or down?",
+      "state": "answered"
+    },
+    {
+      "kind": "answer",
+      "key": "w:7",
+      "at": "2026-12-20T10:00:50.000Z",
+      "id": 7,
+      "text": "Up",
+      "note": "As the invoice does.",
+      "by": "ana",
+      "mine": true,
+      "from": "sent"
+    },
+    {
+      "kind": "question",
+      "key": "a:2",
+      "at": "2026-12-20T10:00:52.000Z",
+      "run": 21,
+      "ask": "reply",
+      "id": 2,
+      "text": "60 or 64?",
+      "state": "closed"
+    },
+    {
+      "kind": "agent",
+      "key": "h:21",
+      "at": "2026-12-20T10:01:10.000Z",
+      "run": 21,
+      "text": "The total rounds once now.",
+      "cut": true,
+      "handedIn": true
+    },
+    {
+      "kind": "files",
+      "key": "f:21",
+      "at": "2026-12-20T10:01:10.000Z",
+      "run": 21,
+      "count": 2,
+      "additions": 14,
+      "deletions": 3,
+      "files": [
+        {
+          "path": "src/cart.ts",
+          "additions": 14,
+          "deletions": 3
+        },
+        {
+          "path": "assets/cart.png",
+          "additions": null,
+          "deletions": null
+        }
+      ]
+    },
+    {
+      "kind": "ended",
+      "key": "e:21",
+      "at": "2026-12-20T10:01:10.000Z",
+      "run": 21,
+      "role": "builder",
+      "outcome": "built",
+      "text": null
+    },
+    {
+      "kind": "revision",
+      "key": "v:12",
+      "at": "2026-12-20T10:01:30.000Z",
+      "task": "round-total-r2",
+      "notes": [
+        {
+          "text": "Make it 48.",
+          "path": "src/cart.ts",
+          "line": 12,
+          "by": "ana",
+          "mine": true,
+          "from": "sent"
+        }
+      ],
+      "more": 0
+    },
+    {
+      "kind": "gone",
+      "key": "g:20",
+      "at": "2026-12-20T10:01:31.000Z",
+      "run": 20,
+      "reason": "elsewhere",
+      "computer": "laptop"
+    }
+  ],
+  "older": "sealed-place",
+  "agent": {
+    "provider": "claude",
+    "name": "Claude",
+    "model": "Opus 5.6"
+  },
+  "live": {
+    "run": 21,
+    "cursor": "sealed-window"
+  }
+}

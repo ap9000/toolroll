@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "f652dd79fe24c0c728807240390ad5b18c214910c6977d6d05531a1b76b6cf74"
+    public static let engineContractDigest = "b7bb6761c9021672f33d56354207d5b7ca71015beadca8165d3ba5d08ca50e0a"
     public static let engineAPIVersion = 1
 }
 
@@ -945,6 +945,7 @@ public struct ForYouWaiting: Codable, Equatable, Sendable {
 
 public struct ForYouGroup: Codable, Equatable, Sendable {
     public let seen: Bool?
+    public let provider: String?
     public let id: String
     public let title: String
     public let href: String
@@ -956,8 +957,9 @@ public struct ForYouGroup: Codable, Equatable, Sendable {
     public let before: ForYouBefore?
     public let waiting: ForYouWaiting?
 
-    public init(seen: Bool? = nil, id: String, title: String, href: String, project: String? = nil, at: String, kind: ForYouKind, sentence: String? = nil, action: NeedAction, before: ForYouBefore? = nil, waiting: ForYouWaiting? = nil) {
+    public init(seen: Bool? = nil, provider: String? = nil, id: String, title: String, href: String, project: String? = nil, at: String, kind: ForYouKind, sentence: String? = nil, action: NeedAction, before: ForYouBefore? = nil, waiting: ForYouWaiting? = nil) {
         self.seen = seen
+        self.provider = provider
         self.id = id
         self.title = title
         self.href = href
@@ -1153,6 +1155,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public var familyStamp: String?
     public let seen: Bool?
     public let fileOverlap: String?
+    public let provider: String?
     public let id: String
     public let title: String
     public let href: String
@@ -1174,9 +1177,10 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let archived: WorkRowArchived?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
 
-    public init(seen: Bool? = nil, fileOverlap: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int? = nil, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, waitsFor: [LinkedWords]? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
+    public init(seen: Bool? = nil, fileOverlap: String? = nil, provider: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int? = nil, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, waitsFor: [LinkedWords]? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
         self.seen = seen
         self.fileOverlap = fileOverlap
+        self.provider = provider
         self.id = id
         self.title = title
         self.href = href
@@ -1988,6 +1992,252 @@ public struct StepCards: Codable, Equatable, Sendable {
 
     public var waitingTerms: ApprovalTerms? {
         cards?.first(where: { $0.key == .approve && $0.terms != nil })?.terms
+    }
+}
+
+public struct ConversationFile: Codable, Equatable, Sendable {
+    public let path: String
+    public let additions: Int?
+    public let deletions: Int?
+
+    public init(path: String, additions: Int? = nil, deletions: Int? = nil) {
+        self.path = path
+        self.additions = additions
+        self.deletions = deletions
+    }
+}
+
+public struct ConversationNote: Codable, Equatable, Sendable {
+    public let text: String
+    public let cut: Bool?
+    public let path: String?
+    public let line: Int?
+    public let by: String
+    public let mine: Bool
+    public let from: String
+    public let context: String?
+
+    public init(text: String, cut: Bool? = nil, path: String? = nil, line: Int? = nil, by: String, mine: Bool, from: String, context: String? = nil) {
+        self.text = text
+        self.cut = cut
+        self.path = path
+        self.line = line
+        self.by = by
+        self.mine = mine
+        self.from = from
+        self.context = context
+    }
+}
+
+public enum ConversationItem: Codable, Equatable, Sendable {
+    case request(key: String, at: String, text: String, cut: Bool? = nil, by: String?, mine: Bool, from: String)
+    case message(key: String, at: String, text: String, cut: Bool? = nil, by: String, mine: Bool, from: String, context: String? = nil, replyTo: String? = nil, receipt: String)
+    case agent(key: String, at: String, run: Int, text: String, cut: Bool? = nil, handedIn: Bool? = nil)
+    case step(key: String, at: String, run: Int, tool: String, target: String? = nil, webSearch: Bool? = nil, why: String? = nil, endedAt: String?, ok: Bool?, live: String? = nil)
+    case question(key: String, at: String, run: Int, ask: String, id: Int, text: String, cut: Bool? = nil, state: String)
+    case answer(key: String, at: String, id: Int, text: String, note: String? = nil, cut: Bool? = nil, by: String, mine: Bool, from: String)
+    case plan(key: String, at: String, task: String, version: Int, change: String, status: String, text: String, cut: Bool? = nil)
+    case files(key: String, at: String, run: Int, count: Int, additions: Int, deletions: Int, files: [ConversationFile])
+    case revision(key: String, at: String, task: String, notes: [ConversationNote], more: Int)
+    case started(key: String, at: String, run: Int, role: String, provider: String, agent: String, model: String?)
+    case ended(key: String, at: String, run: Int, role: String, outcome: String, text: String?)
+    case gone(key: String, at: String, run: Int, reason: String, computer: String? = nil)
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, key, at, text, cut, by, mine, from, context, replyTo, receipt, run, handedIn, tool, target, webSearch, why, endedAt, ok, live, ask, id, state, note, task, version, change, status, count, additions, deletions, files, notes, more, role, provider, agent, model, outcome, reason, computer }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "request":
+            self = .request(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), text: try c.decode(String.self, forKey: .text), cut: try c.decodeIfPresent(Bool.self, forKey: .cut), by: try c.decodeIfPresent(String.self, forKey: .by), mine: try c.decode(Bool.self, forKey: .mine), from: try c.decode(String.self, forKey: .from))
+        case "message":
+            self = .message(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), text: try c.decode(String.self, forKey: .text), cut: try c.decodeIfPresent(Bool.self, forKey: .cut), by: try c.decode(String.self, forKey: .by), mine: try c.decode(Bool.self, forKey: .mine), from: try c.decode(String.self, forKey: .from), context: try c.decodeIfPresent(String.self, forKey: .context), replyTo: try c.decodeIfPresent(String.self, forKey: .replyTo), receipt: try c.decode(String.self, forKey: .receipt))
+        case "agent":
+            self = .agent(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), run: try c.decode(Int.self, forKey: .run), text: try c.decode(String.self, forKey: .text), cut: try c.decodeIfPresent(Bool.self, forKey: .cut), handedIn: try c.decodeIfPresent(Bool.self, forKey: .handedIn))
+        case "step":
+            self = .step(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), run: try c.decode(Int.self, forKey: .run), tool: try c.decode(String.self, forKey: .tool), target: try c.decodeIfPresent(String.self, forKey: .target), webSearch: try c.decodeIfPresent(Bool.self, forKey: .webSearch), why: try c.decodeIfPresent(String.self, forKey: .why), endedAt: try c.decodeIfPresent(String.self, forKey: .endedAt), ok: try c.decodeIfPresent(Bool.self, forKey: .ok), live: try c.decodeIfPresent(String.self, forKey: .live))
+        case "question":
+            self = .question(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), run: try c.decode(Int.self, forKey: .run), ask: try c.decode(String.self, forKey: .ask), id: try c.decode(Int.self, forKey: .id), text: try c.decode(String.self, forKey: .text), cut: try c.decodeIfPresent(Bool.self, forKey: .cut), state: try c.decode(String.self, forKey: .state))
+        case "answer":
+            self = .answer(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), id: try c.decode(Int.self, forKey: .id), text: try c.decode(String.self, forKey: .text), note: try c.decodeIfPresent(String.self, forKey: .note), cut: try c.decodeIfPresent(Bool.self, forKey: .cut), by: try c.decode(String.self, forKey: .by), mine: try c.decode(Bool.self, forKey: .mine), from: try c.decode(String.self, forKey: .from))
+        case "plan":
+            self = .plan(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), task: try c.decode(String.self, forKey: .task), version: try c.decode(Int.self, forKey: .version), change: try c.decode(String.self, forKey: .change), status: try c.decode(String.self, forKey: .status), text: try c.decode(String.self, forKey: .text), cut: try c.decodeIfPresent(Bool.self, forKey: .cut))
+        case "files":
+            self = .files(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), run: try c.decode(Int.self, forKey: .run), count: try c.decode(Int.self, forKey: .count), additions: try c.decode(Int.self, forKey: .additions), deletions: try c.decode(Int.self, forKey: .deletions), files: try c.decode([ConversationFile].self, forKey: .files))
+        case "revision":
+            self = .revision(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), task: try c.decode(String.self, forKey: .task), notes: try c.decode([ConversationNote].self, forKey: .notes), more: try c.decode(Int.self, forKey: .more))
+        case "started":
+            self = .started(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), run: try c.decode(Int.self, forKey: .run), role: try c.decode(String.self, forKey: .role), provider: try c.decode(String.self, forKey: .provider), agent: try c.decode(String.self, forKey: .agent), model: try c.decodeIfPresent(String.self, forKey: .model))
+        case "ended":
+            self = .ended(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), run: try c.decode(Int.self, forKey: .run), role: try c.decode(String.self, forKey: .role), outcome: try c.decode(String.self, forKey: .outcome), text: try c.decodeIfPresent(String.self, forKey: .text))
+        case "gone":
+            self = .gone(key: try c.decode(String.self, forKey: .key), at: try c.decode(String.self, forKey: .at), run: try c.decode(Int.self, forKey: .run), reason: try c.decode(String.self, forKey: .reason), computer: try c.decodeIfPresent(String.self, forKey: .computer))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .request(let key, let at, let text, let cut, let by, let mine, let from):
+            try c.encode("request", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(cut, forKey: .cut)
+            try c.encodeIfPresent(by, forKey: .by)
+            try c.encode(mine, forKey: .mine)
+            try c.encode(from, forKey: .from)
+        case .message(let key, let at, let text, let cut, let by, let mine, let from, let context, let replyTo, let receipt):
+            try c.encode("message", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(cut, forKey: .cut)
+            try c.encode(by, forKey: .by)
+            try c.encode(mine, forKey: .mine)
+            try c.encode(from, forKey: .from)
+            try c.encodeIfPresent(context, forKey: .context)
+            try c.encodeIfPresent(replyTo, forKey: .replyTo)
+            try c.encode(receipt, forKey: .receipt)
+        case .agent(let key, let at, let run, let text, let cut, let handedIn):
+            try c.encode("agent", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(run, forKey: .run)
+            try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(cut, forKey: .cut)
+            try c.encodeIfPresent(handedIn, forKey: .handedIn)
+        case .step(let key, let at, let run, let tool, let target, let webSearch, let why, let endedAt, let ok, let live):
+            try c.encode("step", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(run, forKey: .run)
+            try c.encode(tool, forKey: .tool)
+            try c.encodeIfPresent(target, forKey: .target)
+            try c.encodeIfPresent(webSearch, forKey: .webSearch)
+            try c.encodeIfPresent(why, forKey: .why)
+            try c.encodeIfPresent(endedAt, forKey: .endedAt)
+            try c.encodeIfPresent(ok, forKey: .ok)
+            try c.encodeIfPresent(live, forKey: .live)
+        case .question(let key, let at, let run, let ask, let id, let text, let cut, let state):
+            try c.encode("question", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(run, forKey: .run)
+            try c.encode(ask, forKey: .ask)
+            try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(cut, forKey: .cut)
+            try c.encode(state, forKey: .state)
+        case .answer(let key, let at, let id, let text, let note, let cut, let by, let mine, let from):
+            try c.encode("answer", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(note, forKey: .note)
+            try c.encodeIfPresent(cut, forKey: .cut)
+            try c.encode(by, forKey: .by)
+            try c.encode(mine, forKey: .mine)
+            try c.encode(from, forKey: .from)
+        case .plan(let key, let at, let task, let version, let change, let status, let text, let cut):
+            try c.encode("plan", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(task, forKey: .task)
+            try c.encode(version, forKey: .version)
+            try c.encode(change, forKey: .change)
+            try c.encode(status, forKey: .status)
+            try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(cut, forKey: .cut)
+        case .files(let key, let at, let run, let count, let additions, let deletions, let files):
+            try c.encode("files", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(run, forKey: .run)
+            try c.encode(count, forKey: .count)
+            try c.encode(additions, forKey: .additions)
+            try c.encode(deletions, forKey: .deletions)
+            try c.encode(files, forKey: .files)
+        case .revision(let key, let at, let task, let notes, let more):
+            try c.encode("revision", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(task, forKey: .task)
+            try c.encode(notes, forKey: .notes)
+            try c.encode(more, forKey: .more)
+        case .started(let key, let at, let run, let role, let provider, let agent, let model):
+            try c.encode("started", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(run, forKey: .run)
+            try c.encode(role, forKey: .role)
+            try c.encode(provider, forKey: .provider)
+            try c.encode(agent, forKey: .agent)
+            try c.encodeIfPresent(model, forKey: .model)
+        case .ended(let key, let at, let run, let role, let outcome, let text):
+            try c.encode("ended", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(run, forKey: .run)
+            try c.encode(role, forKey: .role)
+            try c.encode(outcome, forKey: .outcome)
+            try c.encodeIfPresent(text, forKey: .text)
+        case .gone(let key, let at, let run, let reason, let computer):
+            try c.encode("gone", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(at, forKey: .at)
+            try c.encode(run, forKey: .run)
+            try c.encode(reason, forKey: .reason)
+            try c.encodeIfPresent(computer, forKey: .computer)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+public struct ConversationAgent: Codable, Equatable, Sendable {
+    public let provider: String
+    public let name: String
+    public let model: String?
+
+    public init(provider: String, name: String, model: String? = nil) {
+        self.provider = provider
+        self.name = name
+        self.model = model
+    }
+}
+
+public struct ConversationLive: Codable, Equatable, Sendable {
+    public let run: Int
+    public let cursor: String?
+
+    public init(run: Int, cursor: String? = nil) {
+        self.run = run
+        self.cursor = cursor
+    }
+}
+
+public struct TaskConversation: Codable, Equatable, Sendable {
+    public let version: Int
+    public let task: String
+    public let root: String
+    public let items: [ConversationItem]
+    public let older: String?
+    public let agent: ConversationAgent?
+    public let live: ConversationLive?
+
+    public init(version: Int = 1, task: String, root: String, items: [ConversationItem] = [], older: String? = nil, agent: ConversationAgent? = nil, live: ConversationLive? = nil) {
+        self.version = version
+        self.task = task
+        self.root = root
+        self.items = items
+        self.older = older
+        self.agent = agent
+        self.live = live
     }
 }
 

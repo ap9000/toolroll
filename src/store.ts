@@ -18891,11 +18891,12 @@ export function projectRowKnown(store: Store, path: string): boolean { return db
  * instant reads the person once instead of once per project. The same rule, the same answer. */
 export function accountAccessOf(store: Store, name: string): (repo: string | null) => boolean { const account = store.accountOf(name); return repo => account !== null && account.revokedAt === null && projectAccessAllows(account.projects, repo); }
 
-/** One-workspace S5: record what a signed-in person typed themselves into a Toolroll browser form, for the note it went
- * into. Call it in the transaction that saved the note, only from a browser session's own act, under that session's
- * account, with only the text of the person's own field (`words`), never text the page filled in for them. Nothing is
- * recorded when they typed nothing, or when the saved note doesn't hold their words. `question`: the agent's question a
- * reply answers. A repeat (a replayed form landing on the same note) records nothing more. Nothing else writes this. */
+/** One-workspace S5: record what a signed-in person typed themselves into Toolroll's own text field, for the note it went
+ * into. Call it in the transaction that saved the note, only from a browser session's own act or a paired phone's own
+ * request (companion/work.ts typedOf), under the account the server resolved for it, with only the text of the person's
+ * own field (`words`), never text the page or the app filled in for them. Only quotes read it: no approval does. Nothing
+ * is recorded when they typed nothing, or when the saved note doesn't hold their words. `question`: the agent's question
+ * a reply answers. A repeat (a replayed form landing on the same note) records nothing more. Nothing else writes this. */
 export function markTypedByPerson(store: Store, note: { comment: number } | { steer: number }, author: string, words: string | null | undefined, now: Date, question: string | null = null): boolean {
   const typed = (words ?? "").trim();
   if (typed === "" || typed.length > 8000) return false;
