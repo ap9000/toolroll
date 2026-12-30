@@ -265,10 +265,12 @@ struct ToolrollMacApp: App {
                     if store.demoScreen != nil { return }
                     #endif
                     CardOverlayController.shared.bind(store: store)
+                    LeadMenuBarController.shared.bind(store: store)
                     VoiceDictationController.shared.bind(store: store)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     VoiceDictationController.shared.teardown()
+                    LeadMenuBarController.shared.teardown()
                     CardOverlayController.shared.teardown()
                 }
         }
@@ -624,86 +626,6 @@ struct ToolrollMacApp: App {
 
         Settings {
             WorkbenchSettings(store: store)
-        }
-
-        MenuBarExtra {
-            ToolrollMenuBarContent(store: store)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: store.needsCount > 0 ? "square.fill" : "square")
-                if store.needsCount > 0 {
-                    Text("\(store.needsCount)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                }
-            }
-        }
-    }
-}
-
-private struct ToolrollMenuBarContent: View {
-    let store: WorkbenchStore
-    @Environment(\.openWindow) private var openWindow
-
-    private func showMain() {
-        ToolrollWindowCoordinator.shared.openMainWindow = { [openWindow] in
-            openWindow(id: ToolrollMacApp.mainWindowId)
-        }
-        ToolrollWindowCoordinator.shared.showMainWindow()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(store.activeProfile.displayTitle)
-                .font(.system(size: 12, weight: .semibold))
-            Text(!store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil && store.needsCount > 0 ? "Needs you (\(store.needsCount))" : store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            if AutoUpdater.shared.hasUpdate || AutoUpdater.shared.newerService != nil {
-                Button(AutoUpdater.shared.menuTitle) { store.showUpdates() }
-            }
-            Divider()
-            ForEach(store.turboNeeds.prefix(5), id: \.id) { need in
-                if let id = need.turboThreadId {
-                    Button("Allow this step? · \(store.turboTitle(need))") {
-                        showMain()
-                        store.openTurboChat(id)
-                    }
-                }
-            }
-            ForEach(store.waitingEverywhere.prefix(5)) { row in
-                Button(store.workRowsResponse.forYou == nil ? "Needs you: \(row.title)" : row.title) {
-                    showMain()
-                    Task { await store.selectTask(row.id) }
-                }
-            }
-            if store.workRowsResponse.forYou != nil {
-                ForEach(store.otherAsks.prefix(5), id: \.id) { ask in
-                    Button(ask.words) {
-                        showMain()
-                        store.openAsk(ask)
-                    }
-                }
-            }
-            if !store.waitingEverywhere.isEmpty || !store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil && !store.otherAsks.isEmpty {
-                Divider()
-            }
-            Button("Toggle Floating Overlay (\(CardOverlayController.shared.settings.shortcut.displayLabel))") {
-                CardOverlayController.shared.toggle()
-            }
-            Button("Open Toolroll") { showMain() }
-            Button("Refresh") {
-                Task { await store.refreshAll() }
-            }
-            Divider()
-            Button("Quit Toolroll") {
-                NSApp.terminate(nil)
-            }
-        }
-        .padding(6)
-        .onAppear {
-            ToolrollWindowCoordinator.shared.openMainWindow = { [openWindow] in
-                openWindow(id: ToolrollMacApp.mainWindowId)
-            }
         }
     }
 }
