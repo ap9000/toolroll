@@ -13,6 +13,7 @@ import { join } from "node:path";
 import * as gateway from "./invoke.js";
 import * as hosts from "./run-host.js";
 import * as custody from "./host-custody.js";
+import * as loopYield from "./loop-yield.js";
 import * as updates from "./update-primitives.js";
 import type { EngineChannel } from "./engine-launch.js";
 import { fakePid } from "../test/fake-pid.js";
@@ -422,6 +423,22 @@ describe("parallel builds from the service's builder", () => {
     let elapsed = 0;
     const realNow = performance.now.bind(performance);
     vi.spyOn(performance, "now").mockImplementation(() => realNow() + elapsed);
+    // The worker's lease proofs, which every other save lets go first.
+    let proofs = 0;
+    const prove = loopYield.withPriorityWriter;
+    vi.spyOn(loopYield, "withPriorityWriter").mockImplementation(async (at, body) => {
+      proofs++;
+      try { return await prove(at, body); } finally { proofs--; }
+    });
+    // A faked clock starts at zero. A lock met before it would lie in the future, and count as just met until then, so
+    // it goes on from the real one.
+    let began = 0;
+    const fakeClock = () => {
+      began = performance.now();
+      vi.useFakeTimers();
+      const faked = performance.now.bind(performance);
+      performance.now = () => began + faked();
+    };
     vi.spyOn(gateway, "invokeAgent").mockImplementation(async (store, runId, spec, invocation, options) => {
       const run = store.getRun(runId)!;
       resumes.push(invocation.resumeSession);
@@ -444,7 +461,7 @@ describe("parallel builds from the service's builder", () => {
         await concludeDone(run.worktree!, ["-p", invocation.brief]);
       } else await writeFile(draft, "export const half = true;\n");
       if (mode === "person") store.requestRunStop({ runId, taskRef: run.taskRef, by: "alex", via: "cli" }, new Date());
-      vi.useFakeTimers();
+      fakeClock();
       try {
         return await invoke(store, runId, spec, invocation, { ...options, adoptHost: { record, context: null } });
       } catch (error) {
@@ -485,7 +502,7 @@ describe("parallel builds from the service's builder", () => {
         async request<T>(_method: string, path: string, body?: unknown) {
           if (path.endsWith("/stop")) {
             stops.push((body as { reason: string }).reason);
-            stopTimes.push(performance.now());
+            stopTimes.push(performance.now() - began);
             return { status: mode === "no proof" ? 503 : 200, body: {} as T };
           }
           if (path.endsWith("/handoff")) {
@@ -493,7 +510,7 @@ describe("parallel builds from the service's builder", () => {
             return { status: mode === "no proof" ? 503 : 200, body: { handedOff: [runId] } as T };
           }
           // The launch is registered even if replay has not answered yet. Exit proof can take over 5s.
-          if (mode === "second signal" && performance.now() < 6_000) return { status: 503, body: {} as T };
+          if (mode === "second signal" && performance.now() - began < 6_000) return { status: 503, body: {} as T };
           const exited = finish || (stops.length > 0 && mode !== "no proof");
           if (path.endsWith("/exit")) return { status: 200, body: {
             ...OK, v: 1, runId, hostPid: record.pid, hostStarted: record.started, specDigest: record.specDigest,
@@ -523,8 +540,9 @@ describe("parallel builds from the service's builder", () => {
       } else await vi.advanceTimersByTimeAsync(finish ? 500 : mode === "second signal" ? 7_999 : 3_000);
       const result = await Promise.race([pending, Promise.resolve(null)]);
       if (!result || result instanceof Error) throw Error("host supervision did not finish");
-      // The saves after this can wait for the database, which nobody advances a faked clock for. The real clock goes on
-      // from the faked one: a lock met meanwhile would otherwise be noted in the future, and count as just met until then.
+      // The saves after this can wait for the database, which nobody advances a faked clock for. A lease proof still
+      // waiting would lose its timer with that clock and hold every save up for good. The real clock goes on from the faked one.
+      await vi.waitFor(() => { expect(proofs).toBe(0); }, { interval: 10, timeout: 5_000 });
       const faked = performance.now();
       vi.useRealTimers();
       elapsed += Math.max(0, faked - performance.now());
