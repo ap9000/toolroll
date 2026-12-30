@@ -72,6 +72,44 @@ describe("held durable merge-intent admission", () => {
     const gh = execFor(facts({ state: "OPEN", statusCheckRollup: [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" }] })); await sweepMerges(store, { repo: REPO, exec: gh.exec, clock: () => NOW });
     expect(gh.calls.some(args => args.includes("merge"))).toBe(false); expect(row()?.["state"]).toBe("claimed"); expect(row()?.["firing_at"]).toBeNull(); expect(row()?.["attempts"]).toBe(0);
   });
+  test.each(["strict", "queued", "later rules page", "invalid rules", "missing queue", "partial response", "organization",
+    "wrong repository", "wrong branch", "loose", "admin bypass", "no checks", "retargeted", "blocked", "pending", "revoked", "malformed", "missing required", "all skipped"])(
+    "protected personal branch merge requires an exact strict proof: %s", async scenario => {
+      const merges: string[][] = [];
+      const exec: PublishExec = async (_file, args) => {
+        if (args.includes("--paginate")) return { ...OK, stdout: scenario === "invalid rules" ? "[{}]"
+          : scenario === "later rules page" ? '[[],[{"type":"merge_queue"}]]' : "[[]]" };
+        if (args.includes("--include")) return { ...OK, stdout: "HTTP/2 200 OK\n" };
+        if (args[1] === "graphql") {
+          if (scenario === "revoked") store.revokePublicationGrant(REPO, "alex", NOW);
+          return { ...OK, stdout: JSON.stringify({
+            errors: scenario === "partial response" ? [{ message: "unavailable" }] : undefined,
+            data: { repository: {
+              nameWithOwner: scenario === "wrong repository" ? "other/r" : "o/r",
+              owner: { __typename: scenario === "organization" ? "Organization" : "User" },
+              mergeQueue: scenario === "missing queue" ? undefined : scenario === "queued" ? { id: "q" } : null,
+              ref: { prefix: "refs/heads/", name: scenario === "wrong branch" ? "other" : "main", branchProtectionRule: {
+                requiresStatusChecks: true, requiresStrictStatusChecks: scenario !== "loose", isAdminEnforced: scenario !== "admin bypass",
+                requiredStatusCheckContexts: scenario === "no checks" ? [] : ["CI", "nightly"],
+              } },
+            } },
+          }) };
+        }
+        if (args[1] === "view") return { ...OK, stdout: JSON.stringify(facts({ state: "OPEN", isDraft: false, mergeStateStatus: scenario === "blocked" ? "BLOCKED" : "CLEAN",
+          baseRefName: scenario === "retargeted" ? "other" : "main",
+          statusCheckRollup: scenario === "malformed" ? [null] : [
+            { __typename: "CheckRun", name: "nightly", status: "COMPLETED", conclusion: "SKIPPED" },
+            { __typename: "CheckRun", name: scenario === "missing required" ? "other" : "CI",
+              status: scenario === "pending" ? "IN_PROGRESS" : "COMPLETED", conclusion: scenario === "all skipped" ? "SKIPPED" : "SUCCESS" }],
+        })) };
+        if (args[1] === "merge") { merges.push([...args]); return OK; }
+        throw Error("unexpected gh command");
+      };
+      const report = await sweepMerges(store, { repo: REPO, exec, clock: () => NOW });
+      if (scenario !== "blocked") expect(report.problems).toEqual([]);
+      expect(report.merged).toBe(scenario === "strict" ? 1 : 0);
+      expect(merges).toEqual(scenario === "strict" ? [["pr", "merge", "7", "--repo", "github.com/o/r", "--squash", "--match-head-commit", HEAD]] : []);
+    });
   test("hold between queue reads prevents next command and firing", async () => { const gh = execFor(facts(), args => { if (args.includes("--paginate")) hold(); }); await sweepMerges(store, { repo: REPO, exec: gh.exec, clock: () => NOW }); expect(gh.calls).toHaveLength(1); expect(row()?.["state"]).toBe("claimed"); });
 });
 
