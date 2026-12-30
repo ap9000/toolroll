@@ -2351,14 +2351,18 @@ describe("protect the judges (.github/workflows/gate-changes.yml)", () => {
     expect(job.name).toBe(GATE);
     expect(job.strategy).toBeUndefined();
     expect(job.if).toBeUndefined();
-    // The candidate's checkout carries its history and no token; the judge is the base's copy, the candidate's only
-    // when the base has none.
-    expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toMatchObject({ ref: "${{ env.TESTED_SHA }}", "fetch-depth": 0, "persist-credentials": false });
-    expect(job.steps?.filter(step => step.uses?.startsWith("actions/checkout@")).map(step => step.with?.["path"])).toEqual([undefined, ".trusted-base"]);
+    // Only the trusted base supplies the gate list and code. Keep history for all PR trailers.
+    expect(job.steps?.filter(step => step.uses?.startsWith("actions/checkout@")).map(step => step.with)).toEqual([
+      { ref: "${{ env.TESTED_SHA }}", path: "candidate", "fetch-depth": 0, filter: "blob:none", "sparse-checkout": "scripts", "persist-credentials": false },
+      { ref: "${{ env.BASE_SHA }}", path: ".trusted-base", "sparse-checkout": "scripts", "persist-credentials": false },
+    ]);
     expect(job.env).toMatchObject({ TESTED_SHA: "${{ github.event.pull_request.head.sha }}", BASE_SHA: "${{ github.event.pull_request.base.sha }}" });
     const run = runsOf(job).join("\n");
     expect(run).toContain("judge=.trusted-base/scripts/gate-changes.mjs");
-    expect(run).toContain('node "$judge" check --root "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$TESTED_SHA"');
+    expect(run).not.toContain("judge=scripts/");
+    expect(run).toContain('headOf(["-C", "candidate"], { PATH }) !== TESTED_SHA');
+    expect(run).toContain('headOf(["-C", ".trusted-base"], { PATH }) !== BASE_SHA');
+    expect(run).toContain('node "$judge" check --root "$GITHUB_WORKSPACE/candidate" --base "$BASE_SHA" --head "$TESTED_SHA"');
     // Nothing of the candidate's runs: no install, no build, no npm at all, and no secret.
     expect(run).not.toMatch(/\bnpm\b|\bnpx\b/);
     expect(readFileSync(join(folder, "gate-changes.yml"), "utf8")).not.toMatch(/\$\{\{\s*(?:secrets\.|github\.token)/);
@@ -2378,15 +2382,20 @@ describe("the advisory guard checks (.github/workflows/guard-checks.yml)", () =>
     for (const paths of [["docs/a.md"], ["scripts/guard-checks.mjs"], ["src/example.ts"]]) expect(executed(pr(paths))).toContain("guard checks");
     const checkouts = job.steps!.filter(step => step.uses?.startsWith("actions/checkout@"));
     expect(checkouts.map(step => step.with)).toEqual([
-      { ref: "${{ env.TESTED_SHA }}", "fetch-depth": 0, "persist-credentials": false },
+      { ref: "${{ env.TESTED_SHA }}", path: "candidate", "fetch-depth": 0, filter: "blob:none", "persist-credentials": false },
       { ref: "${{ env.BASE_SHA }}", path: ".trusted-base", "persist-credentials": false },
+      { ref: "${{ steps.ancestor.outputs.sha }}", path: "ancestor", "persist-credentials": false },
     ]);
     expect(job.env).toEqual({ TESTED_SHA: "${{ github.event.pull_request.head.sha }}", BASE_SHA: "${{ github.event.pull_request.base.sha }}" });
     const run = runsOf(job).join("\n");
     expect(run).toContain("judge=.trusted-base/scripts/guard-checks.mjs");
-    expect(run).toContain('node "$judge" check --root "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$TESTED_SHA"');
-    expect(run).toContain("exit 0"); // Missing base script is explicitly reported; the candidate never runs.
+    expect(run).toContain('node "$judge" check --root "$GITHUB_WORKSPACE/candidate" --base "$BASE_SHA" --head "$TESTED_SHA"');
+    expect(run).not.toContain("exit 0");
+    expect(run).toContain('["merge-base", BASE_SHA, TESTED_SHA]');
+    expect(run).toContain("cp -R --update=none ancestor/.git/objects/. candidate/.git/objects/");
     expect(run).not.toContain("judge=scripts/");
+    expect(run).toContain('headOf(["-C", "candidate"], { PATH }) !== TESTED_SHA');
+    expect(run).toContain('headOf(["-C", ".trusted-base"], { PATH }) !== BASE_SHA');
     expect(run).not.toMatch(/\bnpm\b|\bnpx\b/);
     expect(readFileSync(join(folder, "guard-checks.yml"), "utf8")).not.toMatch(/\$\{\{\s*(?:secrets\.|github\.token)/);
     expect(ADVISORY_PR_CHECKS["guard checks"]).toBe(".github/workflows/guard-checks.yml");

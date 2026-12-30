@@ -23,7 +23,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ env.TESTED_SHA }}
+          path: candidate
+          # Keep the commit graph for merge-base and trailers. Only materialize the snapshots the judge reads.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -33,12 +36,45 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "24.22"
+      - name: Verify both checkouts with the base reader
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { headOf } from "./.trusted-base/scripts/deploy-git.mjs";
+          const { BASE_SHA, TESTED_SHA, PATH } = process.env;
+          if (headOf(["-C", ".trusted-base"], { PATH }) !== BASE_SHA ||
+              headOf(["-C", "candidate"], { PATH }) !== TESTED_SHA) throw Error("Wrong base or PR commit");
+          JS
+          echo "tested commit: $TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The hardened Git reader cannot fetch missing objects. Copy only the
+      # trusted snapshot's objects, never its configuration, hooks or refs.
+      - name: Supply base objects
+        shell: bash
+        run: cp -R --update=none .trusted-base/.git/objects/. candidate/.git/objects/
+      - name: Find the common ancestor with the trusted reader
+        id: ancestor
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from "node:fs";
+          import { readGit } from "./.trusted-base/scripts/deploy-git.mjs";
+          const { BASE_SHA, TESTED_SHA, GITHUB_OUTPUT, PATH } = process.env;
+          const sha = readGit(["-C", "candidate"], ["merge-base", BASE_SHA, TESTED_SHA], { PATH }).trim();
+          if (!/^[a-f0-9]{40}$/.test(sha)) throw Error("Missing merge base");
+          appendFileSync(GITHUB_OUTPUT, "sha=" + sha + "\n");
+          JS
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: steps.ancestor.outputs.sha != env.BASE_SHA && steps.ancestor.outputs.sha != env.TESTED_SHA
+        with:
+          ref: ${{ steps.ancestor.outputs.sha }}
+          path: ancestor
+          persist-credentials: false
+      - name: Supply ancestor objects when the branch is behind
+        if: steps.ancestor.outputs.sha != env.BASE_SHA && steps.ancestor.outputs.sha != env.TESTED_SHA
+        shell: bash
+        run: cp -R --update=none ancestor/.git/objects/. candidate/.git/objects/
       - name: Check added lines with the base rules
         shell: bash
         run: |
           judge=.trusted-base/scripts/guard-checks.mjs
-          if [ ! -f "$judge" ]; then
-            echo "::warning::the base revision has no guard checker yet; merge the checker before relying on this advisory job"
-            exit 0
-          fi
-          node "$judge" check --root "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$TESTED_SHA" --summary "$GITHUB_STEP_SUMMARY"
+          node "$judge" check --root "$GITHUB_WORKSPACE/candidate" --base "$BASE_SHA" --head "$TESTED_SHA" --summary "$GITHUB_STEP_SUMMARY"
