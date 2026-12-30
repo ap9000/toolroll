@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { workerData } from "node:worker_threads";
 
 type Connection = Pick<DatabaseSync, "exec">;
@@ -30,7 +31,8 @@ export function onRetry(db: Connection, change: () => void, refusals = 1) {
 }
 
 // The dispatch thread has its own SQLite prototype. Only that worker may publish the retry marker.
-const marker = new URL(import.meta.url).searchParams.get("retry");
+const MARKER = "SQLITE_LOCK_TEST_MARKER";
+const marker = process.env[MARKER];
 if (marker && workerData?.databaseFile) {
   let refusals = 0;
   const restore = watchBegins(DatabaseSync.prototype, db => {
@@ -46,12 +48,11 @@ if (marker && workerData?.databaseFile) {
 }
 
 export function observeDispatchRetry<T>(file: string, dispatch: () => T): T {
-  const preload = new URL(import.meta.url);
-  preload.searchParams.set("retry", file);
-  const before = process.env.NODE_OPTIONS;
-  process.env.NODE_OPTIONS = `${before ?? ""} --import=${preload.href}`.trim();
+  const before = { NODE_OPTIONS: process.env.NODE_OPTIONS, [MARKER]: process.env[MARKER] };
+  // Node runs --require in a thread that starts from a string, and leaves --import out there.
+  process.env.NODE_OPTIONS = `${before.NODE_OPTIONS ?? ""} --require=${JSON.stringify(fileURLToPath(import.meta.url))}`.trim();
+  process.env[MARKER] = file;
   try { return dispatch(); } finally {
-    if (before === undefined) delete process.env.NODE_OPTIONS;
-    else process.env.NODE_OPTIONS = before;
+    for (const [name, value] of Object.entries(before)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
   }
 }
