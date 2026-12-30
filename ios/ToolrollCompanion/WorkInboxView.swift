@@ -1710,7 +1710,8 @@ private struct HomeWorkComposer: View {
                     TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
                         // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
                         .focused($promptFocused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
-                        .lineLimit(1...(slim ? 2 : 4)).frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
+                        .lineLimit(1...(slim ? 2 : 4)).padding(.vertical, slim ? 0 : DesignTokens.spaceXs)
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
                     if promptFocused {
                         Button { promptFocused = false } label: {
                             Image(systemName: "keyboard.chevron.compact.down").frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)

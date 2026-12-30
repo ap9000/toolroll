@@ -2781,15 +2781,23 @@ final class HomeJourneyUITests: JourneyCase {
                 XCTAssertEqual(model.frame.midY, send.frame.midY, accuracy: 2)
                 XCTAssertLessThanOrEqual(model.frame.maxX, send.frame.minX + 1)
                 shot("composer-\(width)-\(scheme)")
-                guard width == 390 else { continue }
-                let line = prompt.frame.height
-                prompt.tap()
-                prompt.typeText("Ask Codex to round refunds once per order, and test it with two gift cards")
-                XCTAssertGreaterThan(prompt.frame.height, line + 10, "The box doesn't grow with the words at \(place)")
-                XCTAssertTrue(send.isHittable && send.isEnabled)
-                shot("composer-writing-\(scheme)")
-                XCTAssertTrue(app.buttons["Dismiss keyboard"].firstMatch.waitForExistence(timeout: 5), "Nothing closes the keyboard at \(place)")
             }
+            launch(["--demo", "--debug-state", "three", "--scheme", scheme, "-home.destination", "lead",
+                    "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue])
+            let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
+            XCTAssertTrue(prompt.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            shot("composer-\(scheme)")
+            let line = prompt.frame.height
+            prompt.tap()
+            prompt.typeText("Ask Codex to round refunds once per order, and test it with two gift cards")
+            XCTAssertGreaterThan(prompt.frame.height, line + 10, "The box doesn't grow with the words in \(scheme)")
+            let send = app.buttons["home.send"].firstMatch
+            XCTAssertTrue(send.isHittable && send.isEnabled)
+            shot("composer-writing-\(scheme)")
+            let close = app.buttons["Dismiss keyboard"].firstMatch
+            XCTAssertTrue(close.waitForExistence(timeout: 5), "Nothing closes the keyboard in \(scheme)")
+            close.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         }
         for (state, id) in [("failure", "work.task.t-check-failed"), ("merge-ready", "home.merge"), ("plan", "home.approve")] {
             launch(["--demo", "--debug-state", state, "--home-width-390", "--scheme", "light", "-home.destination", "lead",

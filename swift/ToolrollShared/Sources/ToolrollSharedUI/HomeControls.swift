@@ -61,9 +61,11 @@ public struct HomeModes: View {
         HStack(spacing: DesignTokens.spaceXs) { label() }
             .font(DesignTokens.typeCallout.weight(active ? .semibold : .medium)).fixedSize()
             .foregroundStyle(active ? DesignTokens.surfaceCell : DesignTokens.textPrimary)
-            .padding(.horizontal, DesignTokens.spaceSm).frame(minHeight: homeTarget)
+            .padding(.horizontal, DesignTokens.spaceSm).padding(.vertical, DesignTokens.spaceXs)
             .background(active ? DesignTokens.textPrimary : .clear, in: Capsule())
-            .contentShape(Capsule())
+            // Slimmer than what takes the tap, so the ink never touches the words above it.
+            .frame(minHeight: homeTarget)
+            .contentShape(Rectangle())
     }
 }
 
