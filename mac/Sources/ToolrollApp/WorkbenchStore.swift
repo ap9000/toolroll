@@ -1,8 +1,10 @@
 import enum ToolrollShared.SharedDemoFixtures
 import enum ToolrollShared.HomeSample
 import struct ToolrollShared.TaskRecovery
+import struct ToolrollShared.LeadModel
 import struct ToolrollShared.DemoProposal
 import enum ToolrollShared.SendSetup
+import struct ToolrollShared.LeadMessageCrew
 import AppKit
 import Combine
 import CryptoKit
@@ -265,9 +267,10 @@ public final class WorkbenchStore {
     public var modelPickerSteps: StepCardsResponse?
     public var pendingModelPick: ModelPick?
 
+    private var openingTaskNotification = false
     public var workspaceMode: WorkspaceMode = .workbench {
         didSet {
-            notifier.discardTap()
+            if !openingTaskNotification { notifier.discardTap() }
             if !activeProfile.isDemo { preferences.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode") }
             if workspaceMode != oldValue {
                 restartSSE()
@@ -382,6 +385,7 @@ public final class WorkbenchStore {
     public var isProjectSettingsOpen: Bool = false
     public var projectSettingsTargetName: String? = nil
     public private(set) var projectSettingsSnapshot: ToolrollClient.ProjectSettingsSnapshot? = nil
+    public private(set) var directionScopes: [String] = []
     public private(set) var standingDirections: [ToolrollClient.StandingDirectionDTO] = []
     public var isSharedBrowserSheetOpen: Bool = false {
         didSet {
@@ -556,10 +560,21 @@ public final class WorkbenchStore {
     public private(set) var agentsRead: AgentsReadResponse = AgentsReadResponse()
     public private(set) var modelsRead: ModelsReadResponse = ModelsReadResponse()
     var leadRecord: TaskResultResponse?
+    var taskChat = TaskChatSession()
     var selectedTaskRequest: String?
     public internal(set) var selectedTaskId: String? {
         didSet {
-            if oldValue != selectedTaskId { chats.diffNote = DiffNoteDraft() }
+            if oldValue != selectedTaskId {
+                taskChat = TaskChatSession()
+                if let task = selectedTaskId, drawerTaskId != nil || inspectorTab == .terminal {
+                    drawerTaskId = task
+                    drawerTerminalId = taskTerminalId(task)
+                } else if selectedTaskId == nil, drawerTaskId != nil {
+                    drawerTaskId = nil
+                    drawerTerminalId = nil
+                }
+                chats.diffNote = DiffNoteDraft()
+            }
             if selectedTaskId == nil {
                 selectedTaskRequest = nil
                 openingTaskId = nil
@@ -601,8 +616,13 @@ public final class WorkbenchStore {
     var demoShelfSeen = false
     #if DEBUG
     @ObservationIgnored var crewSample: String?
+    @ObservationIgnored var demoChangedAnswer: String?
     #endif
-    let primaryShelf = MacShelfPane()
+    func makeShelfPane() -> MacShelfPane {
+        MacShelfPane(preferences: preferences, demo: activeProfile.isDemo)
+    }
+
+    let primaryShelf: MacShelfPane
     var focusedShelf: MacShelfPane?
     public private(set) var liveFleetTiles: [LiveFleetTile] = []
     public private(set) var isLoadingLiveFleet: Bool = false
@@ -1002,6 +1022,7 @@ public final class WorkbenchStore {
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                taskChat = TaskChatSession()
                 resetSessionInfo()
                 notificationReady = false
                 openedNotification = false
@@ -1029,7 +1050,7 @@ public final class WorkbenchStore {
                 detailRead = nil
                 usageTiles = []
                 liveFleetTiles = []
-                primaryShelf.selection = .init()
+                primaryShelf.selection = .init(expanded: primaryShelf.selection.expanded)
                 focusedShelf = nil
                 if oldValue != nil { savedLogin.clear() }
                 pendingTerminalStart = nil
@@ -1056,6 +1077,7 @@ public final class WorkbenchStore {
                 preferences: UserDefaults = .standard,
                 liveClock: @escaping @Sendable () -> Date = Date.init,
                 pageDraftDirectory: URL = URL.applicationSupportDirectory.appending(path: "Toolroll/CanvasPageDrafts")) {
+        self.primaryShelf = MacShelfPane(preferences: preferences, demo: demoMode)
         self.liveClock = liveClock
         self.pageDraftDirectory = pageDraftDirectory
         self.savedLogin = SavedLogin(preferences: preferences)
@@ -1162,6 +1184,7 @@ public final class WorkbenchStore {
         chats.directChatAlerts = []
         openArtifacts = []
         activeArtifactId = nil
+        directionScopes = []
         standingDirections = []
         defaultChatProvider = .claude
         defaultChatModelId = AgentChatProvider.claude.defaultModelId
@@ -2533,8 +2556,13 @@ public final class WorkbenchStore {
 
     public func directChatModels(for provider: AgentChatProvider) -> [DirectChatModelOption] {
         let filtered = directChatModels.filter { $0.provider == provider }
-        if !filtered.isEmpty { return filtered }
-        return AgentChatProvider.fallbackCatalogModels.filter { $0.provider == provider }
+        let options = filtered.isEmpty ? AgentChatProvider.fallbackCatalogModels.filter { $0.provider == provider } : filtered
+        let titles = LeadModel.titles(options.map { LeadModel(label: $0.label, value: $0.modelId) })
+        return zip(options, titles).map { option, title in
+            guard title != option.label else { return option }
+            return DirectChatModelOption(provider: provider, id: option.modelId, label: title, efforts: option.efforts,
+                                         defaultEffort: option.defaultEffort, contextWindow: option.contextWindow)
+        }
     }
 
     public func directChatModelOption(provider: AgentChatProvider, modelId: String) -> DirectChatModelOption? {
@@ -2735,7 +2763,6 @@ public final class WorkbenchStore {
         }
     }
 
-    public private(set) var newlyNeedsYouBounceCounts: [String: Int] = [:]
 
     var taskOpening: String? {
         guard let selectedTaskId, let steps = stepCards,
@@ -3093,6 +3120,7 @@ public final class WorkbenchStore {
             pendingDroppedFolderURL = nil
         }
         neverClaimed = false
+        taskChat = TaskChatSession()
         chats = next
         openBoxes()
         VoiceDictationController.shared.accountChanged(in: self)
@@ -4121,6 +4149,10 @@ public final class WorkbenchStore {
             isInspectorVisible = false
         } else {
             if tab == .terminal {
+                if workspaceMode == .workbench, let task = selectedTaskId {
+                    showTaskDrawer(task)
+                    return
+                }
                 let last = drawerSessionId ?? terminalStore.activeTerminalId.flatMap { id in
                     canvasTerminalIds.contains(id) || terminalStore.paneOwnedTerminalIds.contains(id) ? nil : id
                 }
@@ -4551,14 +4583,15 @@ public final class WorkbenchStore {
         }
     }
 
-    func saveLead(_ read: LeadSettings, selection: LeadSelection?, from sender: Sender) async {
-        guard still(sender) != nil, modelsRead.canChange, busyLabel == nil, modelPasswordPrompt == nil else { return }
+    @discardableResult
+    func saveLead(_ read: LeadSettings, selection: LeadSelection?, from sender: Sender) async -> Bool {
+        guard still(sender) != nil, modelsRead.canChange, busyLabel == nil, modelPasswordPrompt == nil else { return false }
         var fields = ["scope": read.scope, "lead": "clear"]
         if let selection {
             fields["lead"] = selection.provider + "|" + selection.model
             fields["lead-effort"] = selection.effort
         }
-        await submitModelFields(fields, friendlyLabel: "Lead", digest: read.digest, from: sender)
+        return await submitModelFields(fields, friendlyLabel: "Lead", digest: read.digest, from: sender)
     }
 
     func cancelModelChange() {
@@ -5191,6 +5224,7 @@ public final class WorkbenchStore {
         modelPickerSteps = nil
         isProjectSettingsOpen = false
         projectSettingsSnapshot = nil
+        directionScopes = []
         standingDirections = []
         projectSettingsTargetName = nil
         flowDecision = nil
@@ -5570,10 +5604,12 @@ public final class WorkbenchStore {
         restartSSE()
     }
 
-    public func selectTask(_ taskId: String, recordHistory: Bool = true, steps: StepCardsResponse? = nil) async {
+    public func selectTask(_ taskId: String, recordHistory: Bool = true, steps: StepCardsResponse? = nil, fresh: Bool = false) async {
         leadRecord = nil
         selectedTaskRequest = taskId
+        openingTaskNotification = fresh
         workspaceMode = .workbench
+        openingTaskNotification = false
         drawerFocused = false
         paneWorkspace.focusPrimaryWork()
         if recordHistory && (selectedTaskId != taskId || isComposingNewWork) {
@@ -5584,7 +5620,14 @@ public final class WorkbenchStore {
         selectedCliThreadId = nil
         selectedChatThreadId = nil
         selectedTerminalId = nil
-        guard selectedTaskId != taskId || stepCards?.task.id != taskId else { return }
+        restoreSteerDraft(taskId)
+        guard fresh || selectedTaskId != taskId || stepCards?.task.id != taskId else { return }
+        if fresh, selectedTaskId == taskId {
+            taskViewMode = .activity
+            taskChat = TaskChatSession()
+            await loadSelectedTaskDetails(taskId: taskId, steps: steps)
+            return
+        }
         selectedTaskId = taskId
         candidatesResponse = nil
         stepCards = nil
@@ -5743,6 +5786,7 @@ public final class WorkbenchStore {
     }
 
     var demoWatch: DemoFixtures.WatchState = .working
+    var demoReview = false
 
     public func refreshLiveFleet(pushed: Bool = false, usage: Bool = false) async {
         await shelfFeed.fleet(pushed: pushed, usage: usage) { [weak self] include in
@@ -5775,11 +5819,36 @@ public final class WorkbenchStore {
         await pollLiveRunIncremental(runId: run, includeDiff: false)
     }
 
+    func removeTaskChat(signedOut: Bool) {
+        openWorkHome()
+        resetRunReads()
+        taskResult = nil
+        taskOverview = nil
+        approvalCard = nil
+        candidatesResponse = nil
+        clearResultDiff()
+        if signedOut, let target = loginTarget {
+            resetWorkspaceForPendingLocalSignIn(target)
+            isSignInSheetOpen = true
+        }
+        notice = WorkbenchNotice(kind: .refusal, message: signedOut ? "Sign in again to see your tasks." : "This task is no longer available.")
+    }
+
     public func loadSelectedTaskDetails(taskId: String, steps: StepCardsResponse? = nil) async {
         guard selectedTaskId == taskId else { return }
         if activeProfile.isDemo {
             taskOverview = taskId == "t-handoff-rebase" ? DemoFixtures.watch(demoWatch).overview : nil
             stepCards = DemoFixtures.steps(for: taskId, watch: demoWatch)
+            #if DEBUG
+            if crewSample == "crew-answers", let steps = stepCards {
+                if taskId == "t-diff-stream" {
+                    stepCards = StepCardsResponse(task: steps.task, headline: "Ready", latestRun: 14,
+                                                  review: TaskReview(run: 14, receipt: "demo", source: "build"))
+                }
+                let answers = demoLeadAnswers.filter { $0.sent.task == taskId }
+                stepCards?.leadAnswers = answers
+            }
+            #endif
             selectedLiveRunId = taskId == "t-handoff-rebase" ? (stepCards?.liveRun ?? stepCards?.latestRun) : nil
             liveRunRecords = (taskId == "t-handoff-rebase") ? (demoWatch == .reviewing
                 ? DemoFixtures.reviewLines.map { LiveAgentRecord(k: "progress", textLines: [$0]) } : DemoFixtures.liveRunRecords) : []
@@ -5794,7 +5863,7 @@ public final class WorkbenchStore {
                 ]
                 : []
             approvalCard = demoApprovedTasks.contains(taskId) ? nil : DemoFixtures.approvalCard(for: taskId)
-            candidatesResponse = DemoFixtures.candidates(for: taskId)
+            candidatesResponse = DemoFixtures.candidates(for: taskId, watch: demoWatch)
             diffResponse = DemoFixtures.diff(for: taskId)
             liveRunDiff = (taskId == "t-handoff-rebase" && demoWatch != .done && demoWatch != .reviewing)
                 ? ResultDiffResponse(
@@ -5823,6 +5892,15 @@ public final class WorkbenchStore {
                 )
                 terminalStore.bind(terminalId: "demo-term-\(taskId)", toThreadKey: TerminalSessionStore.taskThreadKey(taskId))
             }
+            if taskId == "t-handoff-rebase", let steps = stepCards {
+                showDemoChat(steps)
+                if let review = stepCards?.review {
+                    taskResult = TaskResultResponse(task: taskId, deliverable: "code", run: review.run,
+                                                    summary: "The branch is up to date. Both files now use the same setting.")
+                } else {
+                    taskResult = nil
+                }
+            }
             syncTaskArtifacts()
             return
         }
@@ -5844,14 +5922,19 @@ public final class WorkbenchStore {
         let fetchedSteps = try? await stepsReq
         guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
         let taskId = fetchedSteps.map { $0.task.root == taskId ? taskId : $0.task.id } ?? taskId
-        if let steps = fetchedSteps {
+        if fetchedSteps != nil {
+            if selectedTaskId != taskId { restoreSteerDraft(taskId) }
             selectedTaskId = taskId
+        }
+        let chatRead = refreshTaskChat()
+        if let steps = fetchedSteps {
             if let review = steps.review, review.run != taskResult?.run || review.receipt != stepCards?.review?.receipt {
                 taskResult = nil
                 clearResultDiff()
             }
             let previousLive = stepCards?.liveRun
             stepCards = steps
+            if drawerTaskId == taskId { drawerTerminalId = taskTerminalId(taskId) }
             activeLiveRun = steps.liveRun
             let allRunIds = Set(steps.cards.flatMap(\.runs) + [steps.liveRun, steps.review?.run].compactMap { $0 })
             let targetRun: Int?
@@ -5891,6 +5974,7 @@ public final class WorkbenchStore {
         let fetchedOverview = (try? await overviewReq) ?? nil
         let fetchedCandidates = try? await candsReq
         let fetchedDiff = try? await diffReq
+        await chatRead?.value
         let previousDiff = effectiveDiffResponse
         guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
         detailRead = nil
@@ -5971,7 +6055,7 @@ public final class WorkbenchStore {
             } else if stepCards?.planStopped?.again != nil || stepCards?.plan != nil {
                 await planAgainSelectedTask(from: sender)
             } else if let prefill = step.prefill, !prefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                chats.taskSteerDrafts[taskId, default: ComposerDraft()].text = prefill
+                if chats.taskSteerDrafts[taskId]?.isEmpty != false { chats.taskSteerDrafts[taskId, default: ComposerDraft()].text = prefill }
                 composerFocusTick &+= 1
             }
         default:
@@ -7804,9 +7888,6 @@ public final class WorkbenchStore {
             let prev = lastKnownTaskStatuses[row.id]
             lastKnownTaskStatuses[row.id] = current
             guard !quietTasks.contains(row.id), hadBaseline, prev != current || (current == .needs && previouslyQuiet.contains(row.id)), !repeated.contains(row.id) else { continue }
-            if current == .needs {
-                newlyNeedsYouBounceCounts[row.id, default: 0] += 1
-            }
             guard let kind = current.workTone.statusKind else { continue }
             let channels = notificationPreferences[kind]
             guard channels.systemNotification else { continue }
@@ -7824,13 +7905,27 @@ public final class WorkbenchStore {
                 subtitle = "Task started"
             }
             lastNotifiedTaskId = row.id
-            DesktopNotifier.shared.notify(
-                taskId: row.id,
-                title: row.project ?? "Toolroll",
-                subtitle: subtitle,
-                body: row.title,
-                playSound: channels.sound, scope: bannerScope
-            )
+            let scope = bannerScope
+            let owner = sender
+            let task = row.id
+            let question = row.need?.question
+            let title = row.project ?? "Toolroll"
+            let body = row.title
+            let sound = channels.sound
+            Task {
+                guard let client = owner.client, still(owner)?.client === client else { return }
+                var decision = question.map { "question:\($0.id)" }
+                if decision == nil, current != .running {
+                    let steps = try? await client.fetchSteps(taskId: task)
+                    guard still(owner)?.client === client, scope == bannerScope,
+                          lastKnownTaskStatuses[task] == current, !quietTasks.contains(task) else { return }
+                    if let steps, steps.task.id == task || steps.task.root == task {
+                        decision = steps.notificationDecision
+                    }
+                }
+                DesktopNotifier.shared.notify(taskId: task, decision: decision, title: title, subtitle: subtitle,
+                                              body: body, playSound: sound, scope: scope)
+            }
         }
     }
 
@@ -7865,17 +7960,39 @@ public final class WorkbenchStore {
         }
     }
 
+    private func steerTarget(_ id: String, expectedRun: Int?) -> String? {
+        guard selectedTaskId != id || hasTaskComposer, chats.taskSteerRuns[id] == expectedRun else { return nil }
+        if let run = expectedRun {
+            guard selectedTaskId == id, steerAttempt == run, !chats.restoredSteer.contains(id),
+                  let steps = stepCards, steps.task.id == id || steps.task.root == id, steps.liveRun == run else { return nil }
+            return steps.task.id
+        }
+        if selectedTaskId == id && taskChat.loaded { return nil }
+        if let steps = stepCards, steps.task.id == id || steps.task.root == id, steps.liveRun != nil { return nil }
+        return id
+    }
+
+    func canSubmitSteer(_ id: String, expectedRun: Int?) -> Bool {
+        guard let draft = chats.taskSteerDrafts[id], !draft.isEmpty, !draft.isSending, !draft.isQueued else { return false }
+        return steerTarget(id, expectedRun: expectedRun) != nil
+    }
+
     @discardableResult
-    func submitSteerDraft(taskId: String) -> Task<Void, Never>? {
-        let run = stepCards?.task.id == taskId ? stepCards?.liveRun : nil
+    func submitSteerDraft(taskId: String, expectedRun run: Int? = nil) -> Task<Void, Never>? {
+        guard canSubmitSteer(taskId, expectedRun: run), let target = steerTarget(taskId, expectedRun: run) else { return nil }
         guard let sent = chats.taskSteerDrafts[taskId]?.begin(run: run) else { return nil }
         let note = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments).combinedMessage
         let pressed = sender
+        let selected = selectedTaskId == taskId
         return Task {
             do {
                 guard let sender = still(pressed) else { throw ToolrollClientError.refused(Sender.accountChanged) }
-                try await deliverSteer(taskId: taskId, note: note, run: sent.run, key: sent.key, from: sender)
+                if (selected && selectedTaskId != taskId) || steerTarget(taskId, expectedRun: run) != target {
+                    throw ToolrollClientError.refused("The attempt changed. Review your message before sending.")
+                }
+                try await deliverSteer(taskId: target, note: note, run: sent.run, key: sent.key, from: sender)
                 pressed.chats.taskSteerDrafts[taskId]?.finish(sent, .sent)
+                if pressed.chats.taskSteerDrafts[taskId]?.isEmpty == true { pressed.chats.taskSteerRuns[taskId] = nil }
             } catch {
                 pressed.chats.taskSteerDrafts[taskId]?.finish(sent, .failed(error.localizedDescription))
             }
@@ -8046,12 +8163,20 @@ public final class WorkbenchStore {
 
     #if DEBUG
     func openCrewSample(on: Bool) {
+        let changed = CrewSample.changes.map {
+            LeadChatCard(id: $0.id, kind: "action", label: "Crew chat", state: "confirmed", said: $0.said,
+                         links: $0.crew.task.map { [LeadChatLink(label: "Open the task", href: "/t/\($0)", task: $0)] } ?? [], crew: $0.crew, sent: $0.sent)
+        }
+        let answered = demoLeadAnswers.map {
+            LeadChatCard(id: $0.card, kind: "steer", label: "Message the build", state: "confirmed",
+                         links: [LeadChatLink(label: "Open the task", href: "/t/\($0.sent.task)", task: $0.sent.task)], sent: $0.sent)
+        }
         let card = LeadChatCard(id: CrewSample.card, kind: "action", label: CrewSample.title, state: on ? "confirmed" : "pending",
                                 lines: CrewSample.lines, said: on ? "Crew chat is on." : nil,
                                 primary: on ? nil : LeadCardPrimary(kind: "confirm", label: "Turn on"), dismissable: !on, setup: CrewSample.setup)
         leadChat = LeadChatResponse(messages: [
             LeadMessage(id: 55, role: "operator", text: CrewSample.question, at: CrewSample.asked),
-            LeadMessage(id: 56, role: "assistant", text: CrewSample.answer, at: CrewSample.answered, cards: [card]),
+            LeadMessage(id: 56, role: "assistant", text: CrewSample.answer, at: CrewSample.answered, cards: crewSample == "crew-line" ? changed : crewSample == "crew-answers" ? answered : [card]),
         ], session: 7)
     }
     #endif
@@ -8345,21 +8470,22 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    func submitLeadDraft(_ draft: Binding<ComposerDraft>, text: String? = nil, project: String? = nil, setup: SendSetup? = nil, onSent: (() -> Void)? = nil) -> Task<Void, Never>? {
+    func submitLeadDraft(_ draft: Binding<ComposerDraft>, text: String? = nil, project: String? = nil, setup: SendSetup? = nil, crew: LeadMessageCrew? = nil,
+                         onSent: (() -> Void)? = nil) -> Task<Void, Never>? {
         let message = ComposerAttachmentStore.composeSubmission(text: text ?? draft.wrappedValue.text,
                                                                attachments: draft.wrappedValue.attachments).combinedMessage
-        let target = leadDestination(message, project: project)
-        let setup = setup ?? draft.wrappedValue.retrySetup
+        let (crew, setup) = draft.wrappedValue.leadTarget(crew: crew, setup: setup)
+        let target: (path: String?, message: String) = crew == nil ? leadDestination(message, project: project) : (resolvedProjectPath(for: selectedProject), message)
         let destination = ["lead", activeProfile.origin, activeProfile.account, target.path, target.message]
         guard leadChat.canSend || activeProfile.isDemo,
-              let sent = draft.wrappedValue.begin(destination: destination, leadSession: leadChat.session ?? 0, setup: setup) else { return nil }
+              let sent = draft.wrappedValue.begin(destination: destination, leadSession: leadChat.session ?? 0, setup: setup, crew: crew) else { return nil }
         return Task { [sender] in
             guard self.client === sender.client else {
                 draft.wrappedValue.finish(sent, .failed("The connection changed. Check the conversation and retry."))
                 return
             }
             let outcome = await sendLeadMessage(target, attachments: sent.attachments,
-                                                homeRequestID: sent.key, draftSession: sent.leadSession, setup: setup, from: sender)
+                                                homeRequestID: sent.key, draftSession: sent.leadSession, setup: setup, crew: sent.crew, from: sender)
             draft.wrappedValue.finish(sent, outcome)
             if outcome == .sent, still(sender) != nil { onSent?() }
         }
@@ -8378,7 +8504,8 @@ public final class WorkbenchStore {
     }
 
     private func sendLeadMessage(_ target: (path: String?, message: String), attachments: [ComposerAttachment],
-                                 homeRequestID: String?, draftSession: Int?, setup: SendSetup? = nil, from sender: Sender) async -> SendOutcome {
+                                 homeRequestID: String?, draftSession: Int?, setup: SendSetup? = nil, crew: LeadMessageCrew? = nil,
+                                 from sender: Sender) async -> SendOutcome {
         let (scopedProjectPath, baseMessage) = target
         busyLabel = "Sending to Lead…"
         defer { busyLabel = nil }
@@ -8386,7 +8513,7 @@ public final class WorkbenchStore {
         if activeProfile.isDemo {
             var msgs = leadChat.messages
             let nextId = (msgs.map(\.id).max() ?? 0) + 1
-            msgs.append(LeadMessage(id: nextId, role: "user", text: baseMessage, at: "now", setup: setup?.setup))
+            msgs.append(LeadMessage(id: nextId, role: "user", text: baseMessage, at: "now", setup: setup?.setup, crew: crew))
             msgs.append(LeadMessage(id: nextId + 1, role: "assistant", text: "Demo mode: start local Toolroll (`toolroll up`) or connect a remote workspace (`⌘⇧P`) to chat with your real central Lead.", at: "now",
                                     cards: setup?.setup.planning == "dynamic" ? [LeadChatCard(id: DemoProposal.id, kind: "action", label: DemoProposal.title,
                                                                                               workflow: true, workflowDraft: DemoProposal().summary)] : []))
@@ -8400,7 +8527,7 @@ public final class WorkbenchStore {
         let pendingId = startsAnswer ? nil : UUID().uuidString
         if startsAnswer {
             leadTurnStartedAt = Date()
-            chats.sendingLeadMessage = LeadMessage(id: (chats.leadChat.messages.map(\.id).max() ?? 0) + 1, role: "operator", text: baseMessage, setup: setup?.setup)
+            chats.sendingLeadMessage = LeadMessage(id: (chats.leadChat.messages.map(\.id).max() ?? 0) + 1, role: "operator", text: baseMessage, setup: setup?.setup, crew: crew)
         } else if let pendingId {
             chats.pendingWaitingLeadMessages.append(LeadPendingMessage(id: pendingId, text: baseMessage))
         }
@@ -8409,13 +8536,14 @@ public final class WorkbenchStore {
             if let pendingId { chats.pendingWaitingLeadMessages.removeAll { $0.id == pendingId } }
         }
         let outcome = await deliverLeadMessage(baseMessage, to: scopedProjectPath, attachments: attachments, from: sender,
-                                               homeRequestID: homeRequestID, draftSession: draftSession, setup: setup)
+                                               homeRequestID: homeRequestID, draftSession: draftSession, setup: setup, crew: crew)
         if outcome != .sent, startsAnswer, still(sender) != nil { leadTurnStartedAt = nil }
         return outcome
     }
 
     private func deliverLeadMessage(_ baseMessage: String, to scopedProjectPath: String?, attachments: [ComposerAttachment],
-                                    from sender: Sender, homeRequestID: String?, draftSession: Int?, setup: SendSetup?) async -> SendOutcome {
+                                    from sender: Sender, homeRequestID: String?, draftSession: Int?, setup: SendSetup?,
+                                    crew: LeadMessageCrew?) async -> SendOutcome {
         guard let client = sender.client else { return .failed("Not connected to Toolroll.") }
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
@@ -8454,6 +8582,7 @@ public final class WorkbenchStore {
                 session: draftSession ?? sender.chats.leadChat.session,
                 images: imageUploads,
                 attachmentIds: attachmentIds,
+                crew: crew?.board,
                 requestId: homeRequestID ?? DirectChatDateParser.makeHex32RequestId()
             )
             let refreshed = try? await client.fetchLeadChat(project: scopedProjectPath)
@@ -8646,15 +8775,22 @@ public final class WorkbenchStore {
         guard !activeProfile.isDemo, let client else { return false }
         let owner = chats
         do {
-            let directions = try await client.fetchStandingDirections()
+            let settings = try await client.directionSettings()
             guard self.client === client, chats === owner, !Task.isCancelled else { return false }
-            standingDirections = directions
+            standingDirections = settings.directions
+            directionScopes = settings.scopes ?? (["global"] + (projectsRead?.projects.map(\.path) ?? []))
             return true
         } catch {
             guard self.client === client, chats === owner, !Task.isCancelled else { return false }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             return false
         }
+    }
+
+    var changesDirectionsHere: Bool { activeProfile.isDemo || isLocalSession }
+
+    func asksWhoWrote(_ direction: ToolrollClient.StandingDirectionDTO) -> Bool {
+        changesDirectionsHere && !activeProfile.isDemo && direction.by == nil && direction.digest != nil
     }
 
     func addStandingDirection(scope: String, text: String, from sender: Sender) async -> (ok: Bool, message: String) {
@@ -8679,7 +8815,7 @@ public final class WorkbenchStore {
             let created = try await client.addStandingDirection(scope: scope, text: trimmed)
             guard still(sender) != nil else { return (false, Sender.accountChanged) }
             standingDirections.append(created)
-            return (true, "Standing direction saved.")
+            return (true, created.enabled ? "Standing direction saved." : "Saved, but off. Choose “Change in browser…” to turn it on.")
         } catch {
             return (false, error.localizedDescription)
         }
@@ -8704,16 +8840,34 @@ public final class WorkbenchStore {
         }
         guard let client = sender.client else { return (false, "Not connected.") }
         do {
-            let updated = try await client.updateStandingDirection(id: direction.id, enabled: !direction.enabled)
+            let updated = try await client.updateStandingDirection(id: direction.id, enabled: !direction.enabled, saw: direction.digest)
             guard still(sender) != nil else { return (false, Sender.accountChanged) }
             if let idx = standingDirections.firstIndex(where: { $0.id == updated.id }) {
                 standingDirections[idx] = updated
             }
             return (true, updated.enabled ? "Direction enabled." : "Direction paused.")
         } catch {
-            guard still(sender) != nil else { return (false, Sender.accountChanged) }
-            return (false, error.localizedDescription)
+            return await directionRefused(error, client: client, from: sender)
         }
+    }
+
+    func keepStandingDirection(_ direction: ToolrollClient.StandingDirectionDTO, text: String? = nil, saw: String?, from sender: Sender) async -> (ok: Bool, message: String) {
+        guard let sender = still(sender) else { return (false, Sender.accountChanged) }
+        guard let client = sender.client else { return (false, "Not connected.") }
+        do {
+            let updated = try await client.updateStandingDirection(id: direction.id, text: text, keep: true, saw: saw)
+            guard still(sender) != nil else { return (false, Sender.accountChanged) }
+            if let idx = standingDirections.firstIndex(where: { $0.id == updated.id }) { standingDirections[idx] = updated }
+            return (true, "Kept as yours.")
+        } catch {
+            return await directionRefused(error, client: client, from: sender)
+        }
+    }
+
+    private func directionRefused(_ error: Error, client: ToolrollClient, from sender: Sender) async -> (ok: Bool, message: String) {
+        guard still(sender) != nil else { return (false, Sender.accountChanged) }
+        if let current = try? await client.fetchStandingDirections(), still(sender) != nil { standingDirections = current }
+        return (false, error.localizedDescription)
     }
 
     func removeStandingDirection(_ direction: ToolrollClient.StandingDirectionDTO, from sender: Sender) async -> (ok: Bool, message: String) {
@@ -9383,7 +9537,8 @@ public final class WorkbenchStore {
                 return
             }
             isInspectorVisible = true
-            if tab == "terminal" { showTerminalDrawer(id: drawerSessionId, task: drawerTaskId) }
+            if tab == "terminal", let task = selectedTaskId { showTaskDrawer(task) }
+            else if tab == "terminal" { showTerminalDrawer(id: drawerSessionId, task: drawerTaskId) }
             else if tab == "diff" { inspectorTab = .diff }
             else if tab == "lead" { inspectorTab = .lead }
         case .toggleInspector:
@@ -9438,6 +9593,7 @@ public final class WorkbenchStore {
         var rooms = LiveStreamPolicy.workbenchRooms
         if let taskId = selectedTaskId {
             rooms.append("task:\(taskId)")
+            if let current = stepCards?.task.id, taskId != current { rooms.append("task:\(current)") }
         }
         if let liveRunId = stepCards?.liveRun, selectedTaskId != nil {
             rooms.append("agent:\(liveRunId)")
@@ -9588,6 +9744,7 @@ public final class WorkbenchStore {
         case .fleet:
             shelfFeed.fleet(pushed: true) { [weak self] usage in await self?.readFleet(usage: usage) }
         case .run(let runId):
+            followTaskChat(run: runId)
             await pollLiveRunIncremental(runId: runId, includeDiff: true)
         case .leadChat:
             if leadChat.crew != nil { crewRefresh &+= 1 }
@@ -9611,8 +9768,8 @@ public final class WorkbenchStore {
             }
         case .task(let taskId):
             await loadOptionsReceipts()
-            if taskId == selectedTaskId {
-                await loadSelectedTaskDetails(taskId: taskId)
+            if let selectedTaskId, taskId == selectedTaskId || taskId == stepCards?.task.id {
+                await loadSelectedTaskDetails(taskId: selectedTaskId)
             }
             let cutoff = Date.now
             if let client, let rows = await rowsInOrder(client) {

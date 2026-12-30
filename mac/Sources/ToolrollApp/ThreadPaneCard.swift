@@ -83,9 +83,7 @@ public struct ThreadPaneCard<Content: View, ExtraActions: View>: View {
     private var header: some View {
         HStack(spacing: 7) {
             HStack(spacing: 7) {
-                if let folder, !folder.isEmpty {
-                    RepoPillView(project: folder, size: .header)
-                } else {
+                if folder?.isEmpty != false {
                     Image(systemName: symbol)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(isFocused ? ToolrollPalette.ink : ToolrollPalette.muted)

@@ -236,6 +236,12 @@ extension View {
         background { if ToolrollPalette.isThemed { ToolrollPalette.ground.ignoresSafeArea() } }
     }
 
+    func pageColumn(gutter: CGFloat = DesignTokens.space2xl) -> some View {
+        padding(.horizontal, gutter)
+            .frame(maxWidth: 800 + 2 * gutter, alignment: .leading)
+            .frame(maxWidth: .infinity)
+    }
+
     func workspaceStrip(_ color: Color) -> some View {
         background(color, ignoresSafeAreaEdges: [])
     }

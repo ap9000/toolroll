@@ -39,6 +39,128 @@ private final class PreviewWindow: NSWindow {
 }
 
 @MainActor
+struct CrewRowPicture {
+    private let row: CGRect
+    private let closed: [UInt8]
+
+    init(_ host: NSView) throws {
+        host.window?.layoutIfNeeded()
+        host.window?.display()
+        CATransaction.flush()
+        row = try crewFrame("crew.viewport", in: host)
+        let bitmap = try windowBitmap(host, sessions: [])
+        closed = try Self.pixels(row, in: bitmap, host: host)
+        let pile = try crewFrame("crew.pile", in: host)
+        let visible = try Self.hasInk(pile, in: bitmap, host: host)
+        try #require(visible, "The closed pile was not drawn")
+    }
+
+    private static func pixels(_ rect: CGRect, in bitmap: NSBitmapImageRep, host: NSView) throws -> [UInt8] {
+        try pixels(rect, in: bitmap, scale: CGFloat(bitmap.pixelsWide) / host.bounds.width)
+    }
+
+    private static func pixels(_ rect: CGRect, in bitmap: NSBitmapImageRep, scale: CGFloat) throws -> [UInt8] {
+        let image = try #require(bitmap.cgImage)
+        let region = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+        let crop = try #require(image.cropping(to: region))
+        var bytes = [UInt8](repeating: 0, count: crop.width * crop.height)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try #require(CGContext(data: buffer.baseAddress, width: crop.width, height: crop.height,
+                                                bitsPerComponent: 8, bytesPerRow: crop.width,
+                                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+            context.draw(crop, in: CGRect(origin: .zero, size: region.size))
+        }
+        return bytes
+    }
+
+    private static func hasInk(_ rect: CGRect, in bitmap: NSBitmapImageRep, host: NSView) throws -> Bool {
+        let values = try pixels(rect, in: bitmap, host: host)
+        return Int(values.max() ?? 0) - Int(values.min() ?? 0) > 64
+    }
+
+    static func checkModel(in host: NSView, bitmap: NSBitmapImageRep) throws {
+        let box = try crewFrame("lead.model", in: host, reading: "GPT-6.3 Astra")
+        let side = DesignTokens.spaceLg
+        let asset = try #require(ProviderBrandGlyph.image(for: "codex"))
+        let reference = HStack(spacing: DesignTokens.spaceXs + 2) {
+            Image(nsImage: asset).resizable().scaledToFit().frame(width: side, height: side)
+            Text("Astra").font(DesignTokens.typeFootnote.weight(.medium))
+        }
+        .fixedSize().foregroundStyle(.black).background(.white)
+        let renderer = ImageRenderer(content: reference)
+        let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+        renderer.scale = scale
+        let image = try #require(renderer.cgImage)
+        let template = NSBitmapImageRep(cgImage: image)
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let origin = CGPoint(x: (box.midX * scale - bounds.midX).rounded(), y: (box.midY * scale - bounds.midY).rounded())
+        let parts = bounds.divided(atDistance: (side * scale).rounded(), from: .minXEdge)
+        for (name, part) in [("Codex", parts.slice), ("Astra", parts.remainder)] {
+            let sample = try pixels(part, in: template, scale: 1)
+            var best = 0.0
+            for dx in -Int(scale)...Int(scale) {
+                for dy in -Int(scale)...Int(scale) {
+                    let rect = part.offsetBy(dx: origin.x + CGFloat(dx), dy: origin.y + CGFloat(dy))
+                    let actual = try pixels(rect, in: bitmap, scale: 1)
+                    best = max(best, similarity(sample, actual))
+                }
+            }
+            try #require(best > 0.65, "Missing \(name) in the model control, match \(best)")
+        }
+    }
+
+    private static func similarity(_ sample: [UInt8], _ actual: [UInt8]) -> Double {
+        guard sample.count == actual.count, !sample.isEmpty,
+              Int(actual.max() ?? 0) - Int(actual.min() ?? 0) > 64 else { return 0 }
+        func centered(_ bytes: [UInt8]) -> [Double] {
+            let mean = bytes.reduce(0.0) { $0 + Double($1) } / Double(bytes.count)
+            return bytes.map { Double($0) - mean }
+        }
+        let a = centered(sample), b = centered(actual)
+        let dot = zip(a, b).reduce(0.0) { $0 + $1.0 * $1.1 }
+        let norm = a.reduce(0.0) { $0 + $1 * $1 } * b.reduce(0.0) { $0 + $1 * $1 }
+        return abs(dot) / max(1, sqrt(norm))
+    }
+
+    private func textRegions(in host: NSView) throws -> [(String, CGRect)] {
+        let viewport = try crewFrame("crew.viewport", in: host)
+        try #require(viewport == row, "Crew row moved from \(row) to \(viewport)")
+        let spend = (1.84).formatted(.currency(code: "USD"))
+        let labels = ["Codex, problem", "Gemini, working", "Claude, working"]
+        var regions: [(String, CGRect)] = []
+        for (index, label) in labels.enumerated() {
+            let box = try crewFrame("crew.agent.\(index + 1)", in: host, reading: label)
+            try #require(row.contains(box), "\(label) at \(box) outside \(row)")
+            let text = box.divided(atDistance: DesignTokens.spaceXl + DesignTokens.spaceSm, from: .minXEdge).remainder
+            let halves = text.divided(atDistance: text.height / 2, from: .minYEdge)
+            regions.append(("\(label) name", halves.slice))
+            regions.append(("\(label) state", halves.remainder))
+        }
+        let cost = try crewFrame("crew.cost", in: host, reading: spend)
+        let close = try crewFrame("crew.fan.close", in: host)
+        try #require(row.contains(cost) && cost.maxX <= close.minX, "Cost \(cost), close \(close), row \(row)")
+        regions.append((spend, cost.divided(atDistance: cost.height / 2, from: .minYEdge).slice))
+        return regions
+    }
+
+    @discardableResult
+    func checkOpened(in host: NSView, capture: () throws -> NSBitmapImageRep) async throws -> NSBitmapImageRep {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while true {
+            let bitmap = try capture()
+            let regions = try textRegions(in: host)
+            let opened = try Self.pixels(row, in: bitmap, host: host)
+            let missing = try regions.compactMap { label, rect -> String? in
+                try Self.hasInk(rect, in: bitmap, host: host) ? nil : label
+            }
+            if opened != closed && missing.isEmpty { return bitmap }
+            try #require(ContinuousClock.now < deadline, "Row changed: \(opened != closed), missing ink: \(missing)")
+            await Task.yield()
+        }
+    }
+}
+
+@MainActor
 @Test("Main and Settings windows draw offscreen with demo data")
 func renderWindowsForReview() async throws {
     guard let out = ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_OUT"] else { return }
@@ -71,6 +193,8 @@ func renderWindowsForReview() async throws {
             AnyView(AgentChatView(store: store, thread: demoChat))
         }, { $0.selectChatThread(demoChat.id) }),
         ("main", CGSize(width: 1440, height: 900), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
+        ("task-page", CGSize(width: 900, height: 820), { AnyView(TaskCockpitView(store: $0)) }, { _ in }),
+        ("task-page-wide", CGSize(width: 1440, height: 900), { AnyView(TaskCockpitView(store: $0)) }, { _ in }),
         ("inset-task", CGSize(width: 1440, height: 900), { store in
             AnyView(HStack(spacing: 0) {
                 InboxSidebarView(store: store, showsInsetCard: true)
@@ -209,8 +333,16 @@ func renderWindowsForReview() async throws {
             LeadWorkFixtures.open($0, builderMessages)
             $0.toggleInspector(tab: .lead)
         }),
+        ("crew-900", CGSize(width: 900, height: 820), crewWork, { $0.openLeadCanvas() }),
+        ("crew-wide", CGSize(width: 1440, height: 900), crewWork, { $0.openLeadCanvas() }),
+        ("crew-fan-900", CGSize(width: 900, height: 820), crewWork, { $0.openLeadCanvas() }),
+        ("crew-fan-wide", CGSize(width: 1440, height: 900), crewWork, { $0.openLeadCanvas() }),
         ("crew", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas() }),
         ("crew-card", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas(); $0.openCrewSample(on: false) }),
+        ("crew-line", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas(); $0.openCrewSample(on: false) }),
+        ("crew-answers", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas(); $0.openCrewSample(on: false) }),
+        ("crew-answers-task", CGSize(width: 1000, height: 820), { AnyView(TaskCockpitView(store: $0)) }, { $0.crewSample = "crew-answers" }),
+        ("crew-answers-chat", CGSize(width: 1000, height: 820), { AnyView(TaskCockpitView(store: $0)) }, { $0.crewSample = "crew-answers" }),
         ("crew-empty", CGSize(width: 1000, height: 600), crewWork, { $0.openLeadCanvas() }),
         ("crew-loading", CGSize(width: 1000, height: 600), crewWork, { $0.openLeadCanvas() }),
         ("crew-offline", CGSize(width: 1000, height: 820), crewWork, { $0.openLeadCanvas() }),
@@ -484,7 +616,23 @@ func renderWindowsForReview() async throws {
         ])
         store.workDraftText = "And when can we ship?"
     }))
-    for (name, size, view, prepare) in shots where only == nil || only!.split(separator: ",").contains(Substring(name)) {
+    for state in ["asking", "working", "ready", "accepted"] {
+        shots.append(("taskchat-" + state, CGSize(width: 1440, height: 900), { store in
+            AnyView(HStack(spacing: 0) {
+                InboxSidebarView(store: store).frame(width: 296)
+                TaskCockpitView(store: store)
+                InspectorView(store: store).frame(width: 380)
+            }.background(ToolrollPalette.ground))
+        }, { store in
+            store.demoWatch = state == "asking" ? .waiting : state == "working" ? .working : .done
+            store.demoReview = state == "ready"
+        }))
+    }
+    let selected = shots.filter { only == nil || only!.split(separator: ",").contains(Substring($0.0)) }
+    let helperPages = selected.filter { $0.0.hasPrefix("task-page") }.map { name, size, view, prepare in
+        (name + "-helpers", size, view, prepare)
+    }
+    for (name, size, view, prepare) in selected + helperPages {
         for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             if let requested = env["TOOLROLL_WINDOW_MODE"], mode != requested { continue }
             model.preview(AppearancePreference(theme: theme.rawValue, scheme: mode))
@@ -494,6 +642,20 @@ func renderWindowsForReview() async throws {
             store.crewSample = name.hasPrefix("crew") ? name : nil
             #endif
             prepare(store)
+            if name == "crew-answers-task" || name == "crew-answers-chat" {
+                await store.selectTask("t-handoff-rebase")
+                if name == "crew-answers-task" { store.taskChat = TaskChatSession() }
+                try #require(store.taskChat.loaded == (name == "crew-answers-chat"))
+                try #require(store.stepCards?.leadAnswers?.isEmpty == false)
+            }
+            if name.hasPrefix("taskchat-") {
+                await store.selectTask("t-handoff-rebase")
+                store.showTaskDrawer("t-handoff-rebase")
+                try #require(store.taskChat.loaded && !store.taskChat.chat.rows().isEmpty)
+                #expect((store.stepCards?.question != nil) == (name == "taskchat-asking"))
+                #expect((store.stepCards?.review != nil) == (name == "taskchat-ready"))
+                #expect((store.chatMessageRun != nil) == (store.demoWatch != .done))
+            }
             if name.hasPrefix("watch-") {
                 await store.selectTask("t-handoff-rebase")
                 await store.refreshLiveFleet()
@@ -504,6 +666,11 @@ func renderWindowsForReview() async throws {
                 #expect(tile.activityText?.contains("ago") == true)
                 #expect((tile.statusLabel == nil) == tile.isWorking)
                 #expect(tile.isNeedsYou == name.contains("waiting"))
+            }
+            if name.hasPrefix("task-page") {
+                await store.selectTask(name.hasSuffix("-helpers") ? "t-handoff-rebase" : "t-auth-refresh")
+                store.taskChat = TaskChatSession()
+                store.setTaskViewMode(.activity)
             }
             if name == "setup-task" {
                 await store.selectTask("t-handoff-rebase")
@@ -533,7 +700,15 @@ func renderWindowsForReview() async throws {
                                   backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: appearance)
             application.appearance = window.appearance
-            let host = NSHostingView(rootView: view(store).workspaceTheme().frame(width: size.width, height: size.height))
+            let stillFan = name.hasPrefix("crew-fan-")
+            let content = view(store).workspaceTheme().frame(width: size.width, height: size.height)
+                .transaction { transaction in
+                    if stillFan {
+                        transaction.disablesAnimations = true
+                        transaction.animation = nil
+                    }
+                }
+            let host = NSHostingView(rootView: content)
             host.sizingOptions = []
             let container = NSView(frame: NSRect(origin: .zero, size: size))
             window.contentView = container
@@ -560,9 +735,27 @@ func renderWindowsForReview() async throws {
             frame.wantsLayer = true
             frame.layoutSubtreeIfNeeded()
             frame.displayIfNeeded()
-            if name.hasPrefix("crew") {
-                let id = name == "crew-off" || name == "crew-card" ? "crew.options" : "crew.cost"
-                try await crewWait(id, in: host)
+            if name.hasPrefix("task-page") {
+                let summary = name.hasSuffix("-helpers") ? "helpers.summary" : "shelf.summary"
+                try await checkPageEdges(["task.bar", "task.content", summary, "task.composer"], in: host)
+            }
+            var closedCrew: CrewRowPicture?
+            let crew = name.hasPrefix("crew")
+            let checksHeader = crew && (name.hasSuffix("-900") || name.hasSuffix("-wide"))
+            if crew { AccessibilityReaders.start() }
+            defer { if crew { AccessibilityReaders.stop() } }
+            if crew {
+                try await crewWait(name.hasPrefix("crew-answers") ? "lead.answer.164" : "crew.options", in: host)
+                if checksHeader {
+                    try await checkPageEdges(["crew.viewport"], in: host)
+                    try await crewWait("lead.model", in: host, reading: "GPT-6.3 Astra")
+                    try #require(ProviderBrandGlyph.image(for: "codex") != nil)
+                    if stillFan {
+                        closedCrew = try CrewRowPicture(host)
+                        try await showCrew(in: host)
+                        try await checkPageEdges(["crew.viewport"], in: host)
+                    }
+                }
                 frame.layoutSubtreeIfNeeded()
                 frame.displayIfNeeded()
             }
@@ -582,15 +775,83 @@ func renderWindowsForReview() async throws {
                 #expect(block.height > 0 && block.height <= 120)
                 #expect(block.maxY < field.minY)
             }
-            let rep = try windowBitmap(frame, sessions: Array(store.terminalStore.sessions.values))
-            if #available(macOS 26, *) {
-                try captureGlassContent(in: frame, bitmap: rep)
+            func capture() throws -> NSBitmapImageRep {
+                if crew {
+                    window.layoutIfNeeded()
+                    window.display()
+                    CATransaction.flush()
+                }
+                let rep = try windowBitmap(frame, sessions: Array(store.terminalStore.sessions.values))
+                if #available(macOS 26, *) {
+                    try captureGlassContent(in: frame, bitmap: rep)
+                }
+                return rep
             }
+            let rep: NSBitmapImageRep
+            if let closedCrew {
+                rep = try await closedCrew.checkOpened(in: host, capture: capture)
+            } else { rep = try capture() }
+            if checksHeader { try CrewRowPicture.checkModel(in: host, bitmap: rep) }
             let png = try #require(rep.representation(using: .png, properties: [:]))
             try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(name)-\(mode).png"))
+            if name == "taskchat-ready" {
+                try checkReviewActions(in: host, picture: rep)
+            }
+            if name.hasPrefix("taskchat-") {
+                try checkAgentText(in: host)
+            }
             window.orderOut(nil)
         }
     }
+}
+
+@MainActor
+private func checkAgentText(in host: NSView) throws {
+    AccessibilityReaders.start()
+    defer { AccessibilityReaders.stop() }
+    func left(_ match: (AnyObject) -> Bool, _ what: String) throws -> CGFloat {
+        let found = crewFind(match, in: host)
+        let node = try #require(found, "Missing \(what)")
+        let frame: CGRect? = node.accessibilityFrame?()
+        return try #require(frame).minX
+    }
+    func says(_ words: String, _ node: AnyObject) -> Bool {
+        let label: String? = node.accessibilityLabel?()
+        let value: Any? = (node as? NSAccessibilityProtocol)?.accessibilityValue()
+        return (label ?? "").contains(words) || ((value as? String) ?? "").contains(words)
+    }
+    let step = try left({ $0.accessibilityRole?() == .button && says("handoff-cli.ts", $0) }, "the first step")
+    let text = try left({ $0.accessibilityRole?() == .staticText && says("I found one setting", $0) }, "the agent's text")
+    #expect(abs(text - step) < 1, "The agent's text starts \(text - step) points away from its steps")
+}
+
+@MainActor
+private func checkReviewActions(in host: NSView, picture: NSBitmapImageRep) throws {
+    AccessibilityReaders.start()
+    defer { AccessibilityReaders.stop() }
+    let window = try #require(host.window)
+    let scale = CGFloat(picture.pixelsWide) / host.bounds.width
+    var heights: [CGFloat] = []
+    func fill(_ title: String) throws -> NSColor {
+        let button = crewFind({ node in
+            node.accessibilityRole?() == .button &&
+                (node.accessibilityTitle?() == title || node.accessibilityLabel?() == title)
+        }, in: host)
+        let control = try #require(button, "Missing \(title)")
+        #expect(control.isAccessibilityEnabled?() == true, "\(title) is disabled")
+        let frame = try #require(control.accessibilityFrame?())
+        let box = host.convert(window.convertFromScreen(frame), from: nil)
+        heights.append(box.height)
+        try #require(host.bounds.contains(box) && !box.isEmpty)
+        let y = host.isFlipped ? box.midY : host.bounds.height - box.midY
+        return try #require(picture.colorAt(x: Int((box.minX + DesignTokens.spaceXs) * scale), y: Int(y * scale)))
+    }
+    let primary = try fill("Accept")
+    for title in ["Change", "View diff"] {
+        let secondary = try fill(title)
+        #expect(primary != secondary, "Accept has the same fill as \(title)")
+    }
+    #expect(Set(heights).count == 1)
 }
 
 @available(macOS 26, *)

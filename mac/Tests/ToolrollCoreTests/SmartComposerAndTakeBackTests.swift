@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import enum ToolrollShared.CrewSample
+import struct ToolrollShared.LeadMessageCrew
 @testable import ToolrollCore
 
 @Suite("Smart composer intake and 60s take back")
@@ -95,6 +97,28 @@ extension SmartComposerAndTakeBackTests {
         draft.finish(retry, .sent)
         #expect(draft.text == "Keep the API and the tests")
         #expect(draft.begin(run: 8)?.key != sent.key)
+    }
+
+    @Test func retriesFollowTheBox() throws {
+        let a = CrewSample.redraw, b = CrewSample.emptyStates
+        let renamed = LeadMessageCrew(board: a.board, job: "Revised list")
+        let cases: [(LeadMessageCrew?, LeadMessageCrew?)] = [(a, a), (a, renamed), (a, nil), (nil, a), (a, b)]
+        for (old, box) in cases {
+            var draft = ComposerDraft(text: "Keep the totals")
+            let first = draft.begin(crew: old)
+            let sent = try #require(first)
+            draft.finish(sent, .failed("Disconnected"))
+            let target = draft.leadTarget(crew: box, setup: nil)
+            let next = draft.begin(setup: target.setup, crew: target.crew)
+            #expect(next?.crew?.board == box?.board)
+            #expect((next?.key == sent.key) == (box?.board == old?.board))
+        }
+        var draft = ComposerDraft(text: "Check the totals")
+        let first = draft.begin(setup: .automatic)
+        let sent = try #require(first)
+        draft.finish(sent, .failed("Disconnected"))
+        #expect(draft.leadTarget(crew: nil, setup: nil).setup == .automatic)
+        #expect(draft.leadTarget(crew: b, setup: nil).setup == nil)
     }
 
     @Test("A first Lead retry survives the conversation it started")

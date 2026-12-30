@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import struct ToolrollRoadmapUI.ResultProofLine
+import struct ToolrollShared.TaskChat
 import struct ToolrollShared.FeedbackNote
 import struct ToolrollShared.PlanReview
 import struct ToolrollShared.LinkedWords
@@ -40,6 +41,7 @@ public struct TaskCockpitView: View {
     @Bindable var store: WorkbenchStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isComposerDropTargeted: Bool = false
+    @AccessibilityFocusState private var decisionFocus: String?
     @FocusState private var steerFocused: Bool
     @FocusState private var sendBackFocused: Bool
     @State private var pages = CanvasPageSession()
@@ -66,6 +68,7 @@ public struct TaskCockpitView: View {
     @State private var highlightedSection: String? = nil
     @State private var selectedAgentStepKey: String? = nil
     @State private var setupCommandDraft: String = ""
+    @State private var liveOutput = false
     @State private var showingOutput = false
     @State private var showAgentWorkLog: Bool = false
     @State private var followUpDrafts: [[String]: ComposerDraft] = [:]
@@ -122,7 +125,7 @@ public struct TaskCockpitView: View {
         .modifier(CanvasPageSplit(store: store, pages: pages, scope: .task(store.selectedTaskId ?? ""),
                                   running: store.selectedRow?.status == .running,
                                   namespace: pageTransition, composer: $steerFocused,
-                                  hasComposer: store.stepCards?.movedToRoadmap == nil && store.selectedRow?.movedToRoadmap == nil,
+                                  hasComposer: hasComposer,
                                   minWidth: store.taskViewMode == .split ? 641 : 380))
         .modifier(VisibleThread(store: store, opening: store.taskViewMode == .terminal || pages.open ? nil : store.taskOpening))
         .onChange(of: store.approvalCard) { previous, current in
@@ -150,6 +153,7 @@ public struct TaskCockpitView: View {
             showSetupDetails = false
             selectedAgentStepKey = nil
             showAgentWorkLog = false
+            liveOutput = false
             showingOutput = false
             followUpDrafts.removeAll()
             selectedEvidenceShot = nil
@@ -160,7 +164,10 @@ public struct TaskCockpitView: View {
         .onChange(of: store.composerFocusTick) { _, _ in
             steerFocused = true
         }
-        .onChange(of: store.pendingSendBackPrefill) { _, prefill in
+        .leadAnswers(key: "\(store.pageSessionID.uuidString)-\(store.selectedTaskId ?? "")", allowed: store.canChangeLeadAnswers, store.answerActs { [weak store] in
+            if let store, let task = store.selectedTaskId { await store.loadSelectedTaskDetails(taskId: task) }
+        })
+        .onChange(of: store.pendingSendBackPrefill, initial: true) { _, prefill in
             guard let prefill else { return }
             if store.stepCards?.review != nil, let taskId = store.selectedTaskId {
                 if !prefill.isEmpty, store.chats.taskSendBackNotes[taskId] == nil {
@@ -254,15 +261,23 @@ public struct TaskCockpitView: View {
     }
 
     private func asksSomething(_ row: WorkRow) -> Bool {
-        let steps = store.stepCards
-        return row.status == .needs || steps?.review != nil || steps?.failure != nil || steps?.planStopped != nil || steps?.held != nil
+        row.status == .needs || store.taskDecision(row) != nil
     }
 
     @ViewBuilder private func pageCards(_ row: WorkRow) -> some View {
         if pages.scope == .task(row.id) {
             CanvasPageCards(store: store, pages: pages, namespace: pageTransition,
-                            hasComposer: store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil)
+                            hasComposer: hasComposer)
         }
+    }
+
+    private var hasComposer: Bool { store.hasTaskComposer }
+
+    private func elsewhere(_ row: WorkRow) -> TaskChat.Elsewhere {
+        let result = store.taskResult
+        let showsCode = result?.handoff != nil || result?.screenshots.isEmpty == false
+        let showsResult = store.stepCards?.review != nil || result?.report?.ok == true || (showsCode && result?.reviewSummary?.isEmpty == false)
+        return .init(ask: "decision", question: question(of: row)?.id, result: showsResult ? result?.run : nil)
     }
 
     private func taskActivityPane(_ row: WorkRow) -> some View {
@@ -271,9 +286,9 @@ public struct TaskCockpitView: View {
                 if (row.check != nil || store.stepCards?.check != nil) &&
                     store.stepCards?.review == nil && store.taskResult?.handoff == nil {
                     let checks = row.checkSummary(steps: store.stepCards)
-                    StatusChip(tone: checks.tone, label: checks.label).padding(8)
+                    Text(checks.label).font(DesignTokens.typeCallout).padding(8)
                 }
-                if row.status != .running, question(of: row) == nil, let cards = store.stepCards?.cards, !cards.isEmpty {
+                if !store.taskChat.loaded, row.status != .running, question(of: row) == nil, let cards = store.stepCards?.cards, !cards.isEmpty {
                     pipelineStepperBar(cards: cards, proxy: proxy)
                     HairlineDivider()
                 }
@@ -282,14 +297,13 @@ public struct TaskCockpitView: View {
                     WaitsForText(waits) { store.open(.task($0)) }
                         .font(.callout).foregroundStyle(ToolrollPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 816, alignment: .leading)
-                        .padding(.horizontal, 22).padding(.vertical, 10)
-                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .pageColumn()
                 }
                 if let overlap = store.stepCards?.fileOverlap ?? row.fileOverlap {
                     Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if let steps = store.stepCards, steps.task.id == row.id, let progress = steps.liveProgress, let run = steps.liveRun, question(of: row) == nil {
+                if !store.taskChat.loaded, let steps = store.stepCards, steps.task.id == row.id, let progress = steps.liveProgress, let run = steps.liveRun, question(of: row) == nil {
                     Button {
                         selectedAgentStepKey = steps.cards.first { $0.runs.contains(run) }?.key
                         showAgentWorkLog = true
@@ -304,12 +318,13 @@ public struct TaskCockpitView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 22).padding(.vertical, 10)
+                        .padding(.vertical, 10)
+                        .pageColumn()
                     }
                     .buttonStyle(.plain)
                     .help("Open Live output")
                     HairlineDivider()
-                } else if let overview = store.taskOverview,
+                } else if !store.taskChat.loaded, let overview = store.taskOverview,
                    overview.taskId == row.id,
                    question(of: row) == nil,
                    let nowDoing = overview.nowDoing {
@@ -319,130 +334,222 @@ public struct TaskCockpitView: View {
 
                 ShelfThreadScroll(proxy) {
                     VStack(alignment: .leading, spacing: 18) {
-                        if let receipt = store.stepCards?.setup?.receipt {
-                            Text(receipt).font(.callout).foregroundStyle(DesignTokens.textSecondaryOpaque)
+                        if store.taskChat.loaded {
+                            TaskChatPane(store: store, session: store.taskChat, elsewhere: elsewhere(row),
+                                         proxy: proxy, decision: store.taskDecision(row))
+                                .equatable().id(ObjectIdentifier(store.taskChat))
                         }
-                        ForEach(proposals) { card in
-                            MacWorkflowProposal(store: store, card: card) { proposalReads += 1 }
+                        if let receipt = store.taskChat.receipt {
+                            Text(verbatim: receipt).font(.callout).id("task-receipt")
+                                .accessibilityFocused($decisionFocus, equals: "task-receipt")
                         }
-                        if let moved = movedInfo(for: row) {
-                            movedToRoadmapBanner(moved)
-                                .id("moved-to-roadmap-card")
-                        }
-
-                        if let question = question(of: row) {
-                            questionCard(row: row, question: question)
-                                .id("question-card")
-                        } else if let acceptedAnswer {
-                            answerReceipt(acceptedAnswer)
-                        }
-
-                        if let request = store.stepCards?.recovery {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(request.summary).fixedSize(horizontal: false, vertical: true)
-                                if request.choices?.isEmpty == true {
-                                    Button(request.kind == "route" ? "Set up agents" : "Open projects") {
-                                        if request.kind == "route" { store.showSettings(.agents) }
-                                        else { store.openProjectSettings() }
-                                    }
-                                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                                } else {
-                                    TaskRecoveryButton(request) { edited in
-                                        Task { [sender = store.sender] in await store.recoverTask(edited, from: sender) }
-                                    }
-                                    .id(request)
-                                    .disabled(store.busyLabel != nil)
-                                }
-                            }
-                        } else if store.stepCards?.retry != nil && store.stepCards?.failure == nil {
-                            Button("Retry build") {
-                                Task { [sender = store.sender] in await store.retrySelectedTask(from: sender) }
-                            }
-                            .buttonStyle(KitButtonStyle(.primary, compact: true))
-                            .disabled(store.busyLabel != nil)
-                            .accessibilityIdentifier("task.retry")
-                        } else if let card = store.approvalCard {
-                            inAppApprovalCard(row: row, card: card)
-                                .id("approval-card")
-                                .background(highlightedSection == "approval-card" ? ToolrollPalette.tint.opacity(0.1) : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup))
-                        } else if movedInfo(for: row) == nil,
-                                  row.status == .needs, question(of: row) == nil,
-                                  store.stepCards?.review == nil, row.group != "review", row.need?.ask != "review",
-                                  store.taskResult?.report == nil, store.stepCards?.held == nil, store.stepCards?.planStopped == nil {
-                            fallbackApprovalCard(taskId: row.id, summary: row.ask ?? row.need?.ask ?? "Approval waiting on this task.")
-                                .id("approval-card")
-                        }
-
-                        if !asksSomething(row) { pageCards(row) }
-
-                        if let overview = store.taskOverview,
-                           overview.taskId == row.id,
-                           hasLivingOverviewBody(overview) {
-                            livingOverviewCard(row: row, overview: overview)
-                                .id("living-overview-card")
-                        }
-
-                        if let client = store.client, let run = store.stepCards?.review?.run ?? store.taskResult?.run {
-                            ResultProofLine(client: client, task: row.id, run: run)
-                        }
-                        if let result = store.taskResult, let report = result.report {
-                            scoutReportSection(row: row, result: result, report: report)
-                                .id("review-card")
-                        } else if let result = store.taskResult,
-                                  result.handoff != nil || !result.screenshots.isEmpty {
-                            codeResultSection(row: row, result: result)
-                                .id("review-card")
-                        } else if let review = store.stepCards?.review {
-                            resultReviewCard(row: row, review: review)
-                                .id("review-card")
-                        }
-                        if store.stepCards == nil && (row.group == "review" || row.need?.ask == "review") {
-                            ReloadResultButton(store: store, task: row.id)
-                        }
-
-                        if let stopped = store.stepCards?.planStopped {
-                            planStoppedCard(stopped)
-                                .id("recovery-card")
-                        } else if let failure = store.stepCards?.failure {
-                            failureCard(failure)
-                                .id("recovery-card")
-                        }
-
-                        if let held = store.stepCards?.held {
-                            heldBanner(held)
-                        }
-
-                        if asksSomething(row) { pageCards(row) }
-
-                        if row.status == .running, let steps = store.stepCards, steps.task.id == row.id {
-                            runningTimeline(steps, proxy: proxy)
-                        }
-
-                        multiAgentActivitySection(row: row)
-                            .id("agent-activity")
-
-                        if let cands = store.candidatesResponse?.candidates, !cands.isEmpty {
-                            candidatesSection(taskId: row.id, candidates: cands)
-                                .id("candidates-card")
+                        taskCards(row, proxy: proxy)
+                        if store.taskChat.loaded || store.taskChat.arrival != nil {
+                            Color.clear.frame(height: 1).id("chat-bottom")
+                                .onGeometryChange(for: Bool.self) { geometry in
+                                    guard let bounds = geometry.bounds(of: .scrollView) else { return false }
+                                    return bounds.maxY >= -24
+                                } action: { store.setChatFollowing($0) }
                         }
                     }
-                    .padding(.horizontal, store.approvalCard == nil ? 22 : 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("task.content")
                     .padding(.top, 18)
                     .padding(.bottom, 22)
-                    .frame(maxWidth: 860, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .pageColumn()
+                }
+                .onChange(of: store.taskChat.arrival?.id, initial: true) { _, _ in
+                    guard let arrival = store.taskChat.arrival else { return }
+                    let target = arrival.focus
+                    proxy.scrollTo(target, anchor: target == "chat-bottom" ? .bottom : .top)
+                    decisionFocus = target
+                    store.taskChat.consume(arrival.id)
                 }
                 .background { TaskProposalReader(store: store, task: row.id, reads: proposalReads, cards: $proposals) }
                 if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
-                    taskShelf
-                    if store.stepCards?.liveRun == nil || store.stepCards?.liveControls?.canSteer == true {
-                        composerBar(taskId: row.id)
-                    }
+                    if store.taskChat.loaded { chatActions(row, proxy: proxy) } else { taskShelf }
+                    if hasComposer { composerBar(taskId: row.id) }
                 }
             }
         }
         .shelfPane(store, store.primaryShelf, focused: steerFocused)
+    }
+
+    @ViewBuilder private func taskCards(_ row: WorkRow, proxy: ScrollViewProxy) -> some View {
+        if let receipt = store.stepCards?.setup?.receipt {
+            Text(receipt).font(.callout).foregroundStyle(DesignTokens.textSecondaryOpaque)
+        }
+        ForEach(proposals) { card in
+            MacWorkflowProposal(store: store, card: card) { proposalReads += 1 }
+        }
+        if let moved = movedInfo(for: row) {
+            movedToRoadmapBanner(moved)
+                .id("moved-to-roadmap-card")
+        }
+
+        if let answered = store.stepCards?.leadAnswers, !answered.isEmpty {
+            LeadSentList(answered.map { LeadSentCard(id: $0.card, sent: $0.sent) }, open: nil)
+                .buttonStyle(KitButtonStyle(compact: true))
+                .environment(\.providerMark) { id, size in AnyView(ProviderBrandGlyph(provider: id, size: size)) }
+        }
+        if let question = question(of: row) {
+            questionCard(row: row, question: question)
+                .id("question-card").accessibilityElement(children: .contain).accessibilityFocused($decisionFocus, equals: "question-card")
+        } else if let acceptedAnswer, !store.taskChat.loaded {
+            answerReceipt(acceptedAnswer)
+        }
+
+        let attention = store.taskAttention(row)
+        recoveryOrApproval(row, attention: attention)
+        if !asksSomething(row) { pageCards(row) }
+        taskResults(row, attention: attention)
+        if asksSomething(row) { pageCards(row) }
+        taskActivity(row, proxy: proxy)
+    }
+
+    @ViewBuilder private func recoveryOrApproval(_ row: WorkRow, attention: TaskAttention) -> some View {
+        if let request = store.stepCards?.recovery {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(request.summary).fixedSize(horizontal: false, vertical: true)
+                if request.choices?.isEmpty == true {
+                    Button(request.kind == "route" ? "Set up agents" : "Open projects") {
+                        if request.kind == "route" { store.showSettings(.agents) }
+                        else { store.openProjectSettings() }
+                    }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                } else {
+                    TaskRecoveryButton(request) { edited in
+                        Task { [sender = store.sender] in await store.recoverTask(edited, from: sender) }
+                    }
+                    .id(request)
+                    .disabled(store.busyLabel != nil)
+                }
+            }
+            .id("task-recovery").accessibilityElement(children: .contain)
+            .accessibilityFocused($decisionFocus, equals: "task-recovery")
+        } else if store.stepCards?.retry != nil && store.stepCards?.failure == nil {
+            Button("Retry build") {
+                Task { [sender = store.sender] in await store.retrySelectedTask(from: sender) }
+            }
+            .buttonStyle(KitButtonStyle(.primary, compact: true))
+            .disabled(store.busyLabel != nil)
+            .accessibilityIdentifier("task.retry")
+            .id("task-recovery").accessibilityFocused($decisionFocus, equals: "task-recovery")
+        } else if attention.card == "approval-card", let card = store.approvalCard {
+            inAppApprovalCard(row: row, card: card)
+                .id("approval-card").accessibilityElement(children: .contain).accessibilityFocused($decisionFocus, equals: "approval-card")
+                .background(highlightedSection == "approval-card" ? ToolrollPalette.tint.opacity(0.1) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup))
+        } else if movedInfo(for: row) == nil, attention.card == "approval-card" {
+            fallbackApprovalCard(taskId: row.id, summary: row.ask ?? row.need?.ask ?? "Approval waiting on this task.")
+                .id("approval-card").accessibilityElement(children: .contain).accessibilityFocused($decisionFocus, equals: "approval-card")
+        }
+    }
+
+    @ViewBuilder private func taskResults(_ row: WorkRow, attention: TaskAttention) -> some View {
+        if !store.taskChat.loaded, let overview = store.taskOverview,
+           overview.taskId == row.id,
+           hasLivingOverviewBody(overview) {
+            livingOverviewCard(row: row, overview: overview)
+                .id("living-overview-card")
+        }
+
+        if let client = store.client, let run = store.stepCards?.review?.run ?? store.taskResult?.run {
+            ResultProofLine(client: client, task: row.id, run: run)
+        }
+        if let result = store.taskResult, let report = result.report {
+            scoutReportSection(row: row, result: result, report: report)
+                .id("review-card").accessibilityElement(children: .contain).accessibilityFocused($decisionFocus, equals: "review-card")
+        } else if let result = store.taskResult,
+                  result.handoff != nil || !result.screenshots.isEmpty {
+            codeResultSection(row: row, result: result)
+                .id("review-card").accessibilityElement(children: .contain).accessibilityFocused($decisionFocus, equals: "review-card")
+        } else if attention.card == "review-card" {
+            resultReviewCard(row: row, review: attention.review)
+                .id("review-card").accessibilityElement(children: .contain).accessibilityFocused($decisionFocus, equals: "review-card")
+        }
+        if store.stepCards == nil && (row.group == "review" || row.need?.ask == "review") {
+            ReloadResultButton(store: store, task: row.id)
+        }
+
+        if let stopped = store.stepCards?.planStopped {
+            planStoppedCard(stopped)
+                .id("recovery-card").accessibilityElement(children: .contain).accessibilityFocused($decisionFocus, equals: "recovery-card")
+        } else if let failure = store.stepCards?.failure {
+            failureCard(failure)
+                .id("recovery-card").accessibilityElement(children: .contain).accessibilityFocused($decisionFocus, equals: "recovery-card")
+        }
+
+        if let held = store.stepCards?.held {
+            heldBanner(held).id("held-card").accessibilityElement(children: .contain).accessibilityFocused($decisionFocus, equals: "held-card")
+        }
+    }
+
+    @ViewBuilder private func taskActivity(_ row: WorkRow, proxy: ScrollViewProxy) -> some View {
+        if !store.taskChat.loaded { stages(row, proxy: proxy) }
+        if !hasComposer, let draft = store.chats.taskSteerDrafts[row.id], !draft.isEmpty {
+            DisclosureGroup("Unsent message") {
+                if let problem = draft.problem { Text(verbatim: problem).foregroundStyle(ToolrollPalette.danger) }
+                Text(verbatim: draft.text).textSelection(.enabled)
+                ForEach(draft.attachments, id: \.path) { Text(verbatim: $0.path).textSelection(.enabled) }
+            }
+        }
+
+        if let cands = store.candidatesResponse?.candidates, !cands.isEmpty {
+            if store.taskChat.loaded {
+                DisclosureGroup("Submitted results") {
+                    ForEach(cands) { candidateCard(taskId: row.id, candidate: $0) }
+                }.id("candidates-card")
+            } else {
+                candidatesSection(taskId: row.id, candidates: cands).id("candidates-card")
+            }
+        }
+    }
+
+    @ViewBuilder private func stages(_ row: WorkRow, proxy: ScrollViewProxy) -> some View {
+        if let steps = store.stepCards, row.status == .running || liveOutput {
+            runningTimeline(steps, proxy: proxy)
+        }
+        multiAgentActivitySection(row: row).id("agent-activity")
+    }
+
+    private func chatActions(_ row: WorkRow, proxy: ScrollViewProxy) -> some View {
+        HStack {
+            if store.stepCards?.cards.isEmpty == false || store.selectedLiveRunId != nil {
+                Button("Live output") {
+                    showAgentWorkLog = true
+                    liveOutput = true
+                }
+            }
+            if store.taskChat.newest != nil {
+                Button("Latest messages") {
+                    store.setChatFollowing(true)
+                    proxy.scrollTo("chat-bottom", anchor: .bottom)
+                }
+            }
+            Spacer(minLength: 4)
+            if let run = store.stepCards?.liveRun {
+                liveRunControlButtons(runId: run)
+            } else {
+                Button("Ask the Lead") { store.askTaskLead(row) }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .pageColumn().padding(.vertical, DesignTokens.spaceSm)
+        .sheet(isPresented: $liveOutput) {
+            VStack {
+                HStack {
+                    Text("Live output").font(.headline)
+                    Spacer()
+                    Button("Done") { liveOutput = false }.keyboardShortcut(.cancelAction)
+                }
+                ScrollViewReader { output in
+                    ScrollView { VStack(alignment: .leading, spacing: 12) { stages(row, proxy: output) } }
+                }
+                if helperRun != nil { taskShelf }
+            }.padding(16).frame(minWidth: 520, minHeight: 420)
+        }
     }
 
     private func approve(_ subject: CockpitApproval, password: String, on pressed: Pressed) async -> String? {
@@ -454,6 +561,18 @@ public struct TaskCockpitView: View {
         }
     }
 
+    @ViewBuilder private func taskHeading(_ row: WorkRow, host: String?) -> some View {
+        if store.taskChat.loaded {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: row.title).font(.headline).lineLimit(2).help(row.title)
+                Text(verbatim: [row.project, row.word, host].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(DesignTokens.typeCallout).foregroundStyle(DesignTokens.textSecondaryOpaque).lineLimit(1)
+            }
+        } else {
+            ThreadBreadcrumbView(project: row.project, title: row.title, host: host)
+        }
+    }
+
     private func unifiedTaskBar(_ row: WorkRow) -> some View {
         let branch = store.activeWorktreeBranch(for: row)
         let siblings = store.siblingActiveTasks(for: row)
@@ -461,10 +580,10 @@ public struct TaskCockpitView: View {
 
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                ThreadBreadcrumbView(project: row.project, title: row.title, host: hostBadge)
+                taskHeading(row, host: hostBadge)
                 Spacer(minLength: 8)
-                taskModePicker
-                branchCopyPill(branch: branch, maxWidth: 160)
+                if !store.taskChat.loaded || store.taskViewMode != .activity { taskModePicker }
+                if !store.taskChat.loaded { branchCopyPill(branch: branch, maxWidth: 160) }
                 if !siblings.isEmpty { parallelWorktreesMenu(row: row, siblings: siblings) }
                 if store.isTeamWorkspace { teamOwnerMenu(row: row) }
                 if let busy = store.busyLabel { busyPill(busy) }
@@ -476,34 +595,33 @@ public struct TaskCockpitView: View {
                     overflowTaskMenu(row: row, branch: branch)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
 
             HStack(spacing: 8) {
-                ThreadBreadcrumbView(project: row.project, title: row.title, host: hostBadge)
+                taskHeading(row, host: hostBadge)
                 Spacer(minLength: 8)
-                taskModePicker
+                if !store.taskChat.loaded || store.taskViewMode != .activity { taskModePicker }
                 if let busy = store.busyLabel { busyPill(busy) }
                 HStack(spacing: 6) {
                     previewCanvasButton(row: row, compactIconOnly: false)
                     overflowTaskMenu(row: row, branch: branch)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
 
             HStack(spacing: 6) {
-                ThreadBreadcrumbView(project: row.project, title: row.title, host: hostBadge)
+                taskHeading(row, host: hostBadge)
                 Spacer(minLength: 6)
-                taskModePicker
+                if !store.taskChat.loaded || store.taskViewMode != .activity { taskModePicker }
                 HStack(spacing: 6) {
                     previewCanvasButton(row: row, compactIconOnly: true)
                     overflowTaskMenu(row: row, branch: branch)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("task.bar")
+        .padding(.vertical, DesignTokens.spaceSm)
+        .pageColumn()
         .background(ToolrollPalette.codeBg)
     }
 
@@ -798,7 +916,7 @@ public struct TaskCockpitView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 20)
+        .pageColumn()
         .padding(.vertical, 8)
         .workspaceStrip(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.raised)
     }
@@ -829,6 +947,10 @@ public struct TaskCockpitView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    static func statusLine(_ line: String) -> String {
+        line.replacingOccurrences(of: #"([0-9]+) (s|min|h|d) ago\b"#, with: "$1\u{a0}$2\u{a0}ago", options: .regularExpression)
+    }
+
     private func livingNowDoingStrip(_ nowDoing: OverviewNowDoing, line: String?) -> some View {
         let isBlocked = nowDoing.phase == "worktree-blocked" || store.taskOverview?.now?.tone == "needs"
         let pillText = overviewAgentPillText(nowDoing)
@@ -846,7 +968,7 @@ public struct TaskCockpitView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(verbatim: primaryLabel)
+                    Text(verbatim: Self.statusLine(primaryLabel))
                         .textSelection(.enabled)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(isBlocked ? ToolrollPalette.danger : ToolrollPalette.ink)
@@ -886,7 +1008,7 @@ public struct TaskCockpitView: View {
                 }
             }
         }
-        .padding(.horizontal, 20)
+        .pageColumn()
         .padding(.vertical, 9)
         .background(isBlocked ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.live.opacity(0.06))
     }
@@ -899,7 +1021,7 @@ public struct TaskCockpitView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             if overview.nowDoing == nil, waitsFor(row) == nil, let line = overview.now?.text {
-                Text(verbatim: line).textSelection(.enabled)
+                Text(verbatim: Self.statusLine(line)).textSelection(.enabled)
             }
             if showChecklist, let checklist = overview.checklist {
                 LivePlanDisclosure(checklist: checklist, provider: overview.nowDoing?.agent ?? latestAgent?.provider, asking: overview.now?.tone == "needs", startsOpen: question(of: row) == nil)
@@ -1071,12 +1193,20 @@ public struct TaskCockpitView: View {
     }
 
     @ViewBuilder
-    private func acceptButton(_ row: WorkRow, label: String = "Accept result", blocked: Bool? = nil) -> some View {
-        let isBlocked = blocked ?? !(store.stepCards?.review?.accept.blockers.isEmpty ?? true)
-        if let shown = store.shownResult(for: row.id) {
+    private func acceptButton(_ row: WorkRow, label: String = "Accept") -> some View {
+        switch store.resultDecision(for: row) {
+        case .preview:
+            Button(label) { Task { await store.acceptDemoResult(row) } }
+                .accessibilityIdentifier("task.complete")
+        case .accept(let shown):
             ResultAcceptanceButton(store: store, shown: shown, label: label)
-                .disabled(isBlocked)
-        } else {
+        case .merge:
+            if let client = store.client, let snapshot = store.mergeConfirmation(for: row) {
+                HomeMerge(store: store, client: client, title: row.title, snapshot: snapshot, reviewRow: row)
+            }
+        case .blocked(let reason):
+            Text(verbatim: reason).fixedSize(horizontal: false, vertical: true)
+        case .loading, .unavailable:
             ReloadResultButton(store: store, task: row.id)
         }
     }
@@ -1188,7 +1318,7 @@ public struct TaskCockpitView: View {
 
     private func fallbackApprovalCard(taskId: String, summary: String) -> some View {
         HStack(spacing: 10) {
-            StatusGlyph(tone: .needs)
+            Image(systemName: "questionmark")
             Text(ApprovalPlanDigest.cleanFaceText(summary))
                 .font(.system(size: 12.5))
                 .foregroundStyle(ToolrollPalette.ink)
@@ -1271,32 +1401,12 @@ public struct TaskCockpitView: View {
 
     private func scoutReportSection(row: WorkRow, result: TaskResultResponse, report: TaskResultReport) -> some View {
         return VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 6) {
-                StatusChip(
-                    tone: store.stepCards?.review != nil ? .needs : row.displayTone,
-                    label: store.stepCards?.review != nil ? "Ready to review" : "Research report"
-                )
-                cardHeaderMeta(project: row.project, model: taskOrDefaultModel(forRole: "build"))
-                Spacer(minLength: 8)
-                if let review = store.stepCards?.review {
-                    Button(sendBackOpen ? "Close note" : "Send back") {
-                        sendBackOpen.toggle()
-                        if sendBackOpen { sendBackFocused = true }
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    .keyboardShortcut(sendBackOpen ? nil : KeyboardShortcut(.return, modifiers: [.command, .shift]))
-                    acceptButton(row, label: "Accept report", blocked: !review.accept.blockers.isEmpty)
-                        .buttonStyle(KitButtonStyle(.primary, compact: true))
-                        .keyboardShortcut(.return, modifiers: [.command])
-                }
-            }
-
-            if let review = store.stepCards?.review, !review.accept.blockers.isEmpty {
-                reviewBlockersGroup(review.accept.blockers)
-            }
-
-            if sendBackOpen, let review = store.stepCards?.review {
-                sendBackField(for: row.id, review: review)
+            let attention = store.taskAttention(row)
+            Text(attention.merge?.label ?? (attention.review != nil ? "Ready to review" : "Research report")).font(.headline)
+            if attention.card == "review-card" {
+                let review = attention.review
+                if let review, !review.accept.blockers.isEmpty { reviewBlockersGroup(review.accept.blockers) }
+                reviewActions(row, review: review, label: "Accept report")
             }
 
             if !report.ok {
@@ -1429,36 +1539,22 @@ public struct TaskCockpitView: View {
                 }
             }
         }
-        .padding(18)
-        .background(ToolrollPalette.card, in: RoundedRectangle(cornerRadius: 10))
+        .reviewSurface()
     }
 
     private func codeResultSection(row: WorkRow, result: TaskResultResponse) -> some View {
-        let review = store.stepCards?.review
+        let attention = store.taskAttention(row)
+        let review = attention.review
         let blockers = review?.accept.blockers ?? []
-        let modelLabel = taskOrDefaultModel(forRole: "build")
         let diffFileCount = store.diffResponse?.totals?.files ?? store.diffResponse?.files.count ?? 0
         let diffAdded = store.diffResponse?.totals?.added ?? store.diffResponse?.files.compactMap(\.added).reduce(0, +) ?? 0
         let diffRemoved = store.diffResponse?.totals?.removed ?? store.diffResponse?.files.compactMap(\.removed).reduce(0, +) ?? 0
         let hasCheckDetails = (result.handoff.map { !$0.verification.isEmpty || !$0.followUps.isEmpty } ?? false) || result.screenshots.count > 2
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                StatusChip(
-                    tone: review != nil ? .needs : row.status,
-                    label: review != nil ? "Ready to review" : row.word
-                )
-                cardHeaderMeta(project: row.project, model: modelLabel)
-                Spacer()
-            }
-
             VStack(alignment: .leading, spacing: 4) {
-                Text(row.title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if store.stepCards?.review != nil || result.reviewSummary?.isEmpty == false {
+                Text(attention.merge?.label ?? (review != nil ? "Ready to review" : row.word)).font(.headline)
+                if review != nil || result.reviewSummary?.isEmpty == false {
                     Text(result.summaryWords)
                         .font(.system(size: 13))
                         .foregroundStyle(ToolrollPalette.ink.opacity(0.88))
@@ -1473,7 +1569,7 @@ public struct TaskCockpitView: View {
                 row: row,
                 screenshots: result.screenshots,
                 compact: false,
-                onPinNote: review != nil ? { sendBackFocused = true } : nil
+                onPinNote: review != nil ? { sendBackOpen = true; sendBackFocused = true } : nil
             )
             .id(result.run)
 
@@ -1505,10 +1601,10 @@ public struct TaskCockpitView: View {
 
             HStack(spacing: 8) {
                 let checks = row.checkSummary(steps: store.stepCards)
-                StatusChip(tone: checks.tone, label: checks.label)
+                Text(checks.label).font(DesignTokens.typeCallout)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if diffFileCount > 0 {
+                if !store.taskChat.loaded && diffFileCount > 0 {
                     Text("·")
                         .foregroundStyle(ToolrollPalette.muted)
                     Text("\(diffFileCount) file\(diffFileCount == 1 ? "" : "s")")
@@ -1591,37 +1687,15 @@ public struct TaskCockpitView: View {
                 }
             }
 
-            if review != nil || (store.diffResponse?.files.isEmpty == false) {
-                HairlineDivider()
-
-                if let review { sendBackField(for: row.id, review: review) }
-
-                HStack(spacing: DesignTokens.spaceSm) {
-                    Spacer()
-                    if let diff = store.diffResponse, !diff.files.isEmpty {
-                        Button("View diff") {
-                            store.isInspectorVisible = true
-                            store.inspectorTab = .diff
-                        }
-                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    }
-
-                    if review != nil {
-                        acceptButton(row, blocked: !blockers.isEmpty)
-                            .buttonStyle(KitButtonStyle(.primary, compact: true))
-                            .keyboardShortcut(.return, modifiers: [.command])
-                    }
-                }
-            }
+            reviewActions(row, review: review)
         }
-        .padding(16)
-        .background(ToolrollPalette.card, in: RoundedRectangle(cornerRadius: 10))
+        .reviewSurface()
     }
 
     private func reviewBlockersGroup(_ blockers: [String]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                StatusGlyph(tone: .failed, size: 13)
+                Image(systemName: "exclamationmark.triangle")
                 Text("Blockers")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.danger)
@@ -1666,24 +1740,13 @@ public struct TaskCockpitView: View {
         }
     }
 
-    private func resultReviewCard(row: WorkRow, review: TaskReview) -> some View {
-        let modelLabel = taskOrDefaultModel(forRole: "build")
+    private func resultReviewCard(row: WorkRow, review: TaskReview?) -> some View {
         let diffFileCount = store.diffResponse?.totals?.files ?? store.diffResponse?.files.count ?? 0
         let diffAdded = store.diffResponse?.totals?.added ?? store.diffResponse?.files.compactMap(\.added).reduce(0, +) ?? 0
         let diffRemoved = store.diffResponse?.totals?.removed ?? store.diffResponse?.files.compactMap(\.removed).reduce(0, +) ?? 0
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                StatusChip(tone: .needs, label: "Ready to review")
-                cardHeaderMeta(project: row.project, model: modelLabel)
-                Spacer()
-            }
-
-            Text(row.title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
+            Text(store.taskAttention(row).merge?.label ?? "Ready to review").font(.headline)
             if let result = store.taskResult {
                 Text(result.summaryWords).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
@@ -1693,15 +1756,15 @@ public struct TaskCockpitView: View {
                 row: row,
                 screenshots: [],
                 compact: false,
-                onPinNote: { sendBackFocused = true }
+                onPinNote: { sendBackOpen = true; sendBackFocused = true }
             )
 
             HStack(spacing: 8) {
                 let checks = row.checkSummary(steps: store.stepCards)
-                StatusChip(tone: checks.tone, label: checks.label)
+                Text(checks.label).font(DesignTokens.typeCallout)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if diffFileCount > 0 {
+                if !store.taskChat.loaded && diffFileCount > 0 {
                     Text("·")
                         .foregroundStyle(ToolrollPalette.muted)
                     Text("\(diffFileCount) file\(diffFileCount == 1 ? "" : "s")")
@@ -1724,29 +1787,55 @@ public struct TaskCockpitView: View {
                 Spacer()
             }
 
-            if !review.accept.blockers.isEmpty {
+            if let review, !review.accept.blockers.isEmpty {
                 reviewBlockersGroup(review.accept.blockers)
             }
 
-            HairlineDivider()
-
-            sendBackField(for: row.id, review: review)
-
-            HStack(spacing: DesignTokens.spaceSm) {
-                Spacer()
-                Button("View diff") {
-                    store.isInspectorVisible = true
-                    store.inspectorTab = .diff
-                }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-
-                acceptButton(row, blocked: !review.accept.blockers.isEmpty)
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .keyboardShortcut(.return, modifiers: [.command])
-            }
+            reviewActions(row, review: review)
         }
-        .padding(16)
-        .background(ToolrollPalette.card, in: RoundedRectangle(cornerRadius: 10))
+        .reviewSurface()
+    }
+
+    @ViewBuilder private func reviewActions(_ row: WorkRow, review: TaskReview?, label: String = "Accept") -> some View {
+        let hasDraft = store.chats.taskSendBackNotes[row.id]?.isEmpty == false
+        let editing = sendBackOpen || hasDraft
+        let hasDiff = store.diffResponse?.files.isEmpty == false
+        if editing, let review { sendBackField(for: row.id, review: review) }
+        let merge = store.taskAttention(row).merge != nil
+        let decision = store.resultDecision(for: row)
+        if case .merge(let finish) = decision, let risk = finish.anyway { Text(verbatim: risk).fixedSize(horizontal: false, vertical: true) }
+        if case .blocked(let reason) = decision, review?.accept.blockers.contains(reason) != true,
+           store.taskResult?.report != nil || reason != row.checkSummary(steps: store.stepCards).label {
+            Text(verbatim: reason).fixedSize(horizontal: false, vertical: true)
+        }
+        if review != nil || merge || hasDiff {
+            OverviewActionFlowLayout(spacing: DesignTokens.spaceSm) {
+                if hasDiff {
+                    Button("View diff") {
+                        store.isInspectorVisible = true
+                        store.inspectorTab = .diff
+                    }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                }
+                if review != nil || merge {
+                    if !hasDraft && review != nil {
+                        Button(editing ? "Close note" : "Change") {
+                            sendBackOpen.toggle()
+                            sendBackFocused = sendBackOpen
+                        }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                        .keyboardShortcut(editing ? nil : KeyboardShortcut(.return, modifiers: [.command, .shift]))
+                    }
+                    if case .blocked = decision { EmptyView() } else {
+                        acceptButton(row, label: label)
+                            .buttonStyle(KitButtonStyle(.primary, compact: true))
+                            .keyboardShortcut(.return, modifiers: [.command])
+                    }
+                }
+            }
+            .transformEnvironment(\.toolrollThemeColors) { $0.buttons.set("buttons.shape", "rounded") }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
 
     private func sendBackField(for taskId: String, review: TaskReview) -> some View {
@@ -1788,7 +1877,8 @@ public struct TaskCockpitView: View {
     }
 
     private func question(of row: WorkRow) -> TaskQuestion? {
-        store.stepCards?.question ?? row.need?.question
+        if store.taskChat.loaded, let steps = store.stepCards { return steps.question }
+        return store.stepCards?.question ?? row.need?.question
     }
 
     private static func date(_ iso: String) -> Date? {
@@ -1806,16 +1896,6 @@ public struct TaskCockpitView: View {
     private func questionCard(row: WorkRow, question: TaskQuestion) -> some View {
         let muted = Color.primary.opacity(0.74)
         return VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 14) {
-                AgentFace(agent: askingAgent(question) ?? "Agent", status: .asking, size: 48)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(askingAgent(question) ?? "The agent") needs your answer").font(.headline)
-                    if let at = row.need?.at.flatMap(Self.date) {
-                        Text("Paused for \(at, style: .relative)").font(.subheadline).foregroundStyle(muted)
-                    }
-                }
-            }
-
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: question.text)
                     .font(.title2.bold())
@@ -1884,7 +1964,7 @@ public struct TaskCockpitView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                StatusChip(tone: .failed, label: "Needs attention")
+                Text("Needs attention").font(.headline)
                 Spacer()
             }
 
@@ -1965,7 +2045,7 @@ public struct TaskCockpitView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                StatusChip(tone: .failed, label: "Needs attention")
+                Text("Needs attention").font(.headline)
                 if failure.failedInARow > 1 {
                     Text("After \(failure.failedInARow) tries")
                         .font(.system(size: 11))
@@ -2051,7 +2131,7 @@ public struct TaskCockpitView: View {
     private func heldBanner(_ held: TaskHold) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                StatusChip(tone: .needs, label: "Paused")
+                Text("Paused").font(.headline)
                 Spacer()
             }
 
@@ -2195,18 +2275,12 @@ public struct TaskCockpitView: View {
         } else if let state = cand.publication?.state {
             Text("PR \(state)")
         } else if cand.stale {
-            StatusChip(tone: .unknown, label: "Stale")
+            Text("Out of date")
         } else if let runId = cand.runId {
             let check = cand.liveCheckState ?? cand.checkStatus ?? "Unverified"
-            let tone: TaskStatusTone = switch check {
-            case "passed": .finished
-            case "failed": .failed
-            case "running": .running
-            default: .unknown
-            }
-            StatusChip(tone: tone, label: "Run #\(runId) · \(check)")
+            Text("Run #\(runId) · \(check)")
         } else {
-            StatusChip(tone: .unknown, label: "Unverified")
+            Text("Unverified")
         }
     }
 
@@ -2254,7 +2328,7 @@ public struct TaskCockpitView: View {
 
             modelsButton
         }
-        .padding(.horizontal, 14)
+        .pageColumn()
         .background(ToolrollPalette.paper)
     }
 
@@ -2366,10 +2440,10 @@ public struct TaskCockpitView: View {
         if let run = helperRun {
             let live = store.stepCards?.liveRun == run && !store.endedLiveRuns.contains(run)
             HelperShelfView(helpers, selection: $helperSelection, handlesEscape: store.ownsEscape(store.primaryShelf))
-                .padding(.horizontal, 16)
+                .pageColumn()
             if live { liveRunControlButtons(runId: run).padding(.top, 6) }
         } else {
-            MacLiveShelf(store: store).equatable().padding(.horizontal, 16)
+            MacLiveShelf(store: store).equatable().pageColumn()
         }
     }
 
@@ -2473,7 +2547,7 @@ public struct TaskCockpitView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                StatusGlyph(tone: .needs)
+                Image(systemName: "questionmark")
                 Text("Install packages before builds start?")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -2807,6 +2881,10 @@ public struct TaskCockpitView: View {
         .help("Change \(prefix) model")
     }
 
+    static func stopTakesEscape(liveOutput: Bool, inMenu: Bool, ownsEscape: Bool) -> Bool {
+        !liveOutput && !inMenu && ownsEscape
+    }
+
     @ViewBuilder
     private func liveRunControlButtons(runId: Int, inMenu: Bool = false) -> some View {
         let paused = store.isRunPaused(runId: runId)
@@ -2821,7 +2899,7 @@ public struct TaskCockpitView: View {
                     let stop = Button(store.stepCards?.steer?.stopLabel ?? "Stop", role: .destructive) {
                         Task { [sender = store.sender] in await store.stopSelectedTask(from: sender) }
                     }
-                    if !inMenu && store.ownsEscape(store.primaryShelf) && !store.primaryShelf.capturesEscape && (helperRun == nil || helperSelection == .folded) {
+                    if Self.stopTakesEscape(liveOutput: liveOutput, inMenu: inMenu, ownsEscape: store.ownsEscape(store.primaryShelf)) && !store.primaryShelf.capturesEscape && (helperRun == nil || helperSelection == .folded) {
                         stop.keyboardShortcut(.cancelAction)
                     } else {
                         stop
@@ -3157,7 +3235,13 @@ public struct TaskCockpitView: View {
     private func steerDraftBinding(for taskId: String) -> Binding<String> {
         Binding(
             get: { store.chats.taskSteerDrafts[taskId]?.text ?? "" },
-            set: { store.chats.taskSteerDrafts[taskId, default: ComposerDraft()].text = $0 }
+            set: {
+                let empty = store.chats.taskSteerDrafts[taskId]?.isEmpty != false
+                store.chats.taskSteerDrafts[taskId, default: ComposerDraft()].text = $0
+                if empty || store.chats.taskSteerDrafts[taskId]?.isEmpty == true {
+                    store.bindSteerDraft(taskId, to: store.steerAttempt)
+                }
+            }
         )
     }
 
@@ -3178,8 +3262,22 @@ public struct TaskCockpitView: View {
     private func composerBar(taskId: String) -> some View {
         let taskAttachments = steerAttachments(for: taskId)
         let draft = store.chats.taskSteerDrafts[taskId] ?? ComposerDraft()
-        let canSubmit = !draft.isEmpty && !draft.isSending
+        let attempt = store.steerAttempt
+        let agent = store.taskChat.chat.agent
+        let placeholder = store.taskChat.loaded ? "Message " + (agent?.name ?? "agent") : "Steer task, paste screenshot, or leave a note…"
+        let moved = attempt != nil && !draft.isEmpty && store.chats.taskSteerRuns[taskId] != attempt
+        let canSubmit = store.canSubmitSteer(taskId, expectedRun: attempt)
+        let submit: () -> Void = {
+            guard canSubmit else { return }
+            store.submitSteerDraft(taskId: taskId, expectedRun: attempt)
+        }
         return VStack(alignment: .leading, spacing: 8) {
+            if moved, let run = attempt {
+                Text(store.chats.restoredSteer.contains(taskId) ? "This saved draft isn’t linked to this attempt." : "This draft was for another attempt.")
+                Button("Use draft for this attempt") {
+                    store.useSteerDraft(taskId, for: run)
+                }.disabled(draft.isSending)
+            }
             if let problem = draft.problem {
                 Text(verbatim: problem)
                     .font(.callout)
@@ -3205,9 +3303,9 @@ public struct TaskCockpitView: View {
                     }
                 )
 
-                TextField("Steer task, paste screenshot, or leave a note…", text: steerDraftBinding(for: taskId), axis: .vertical)
+                TextField(placeholder, text: steerDraftBinding(for: taskId), axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
+                    .font(DesignTokens.typeBody)
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1...5)
                     .focused($steerFocused)
@@ -3217,16 +3315,14 @@ public struct TaskCockpitView: View {
                     ))
                     .frame(minWidth: 110, minHeight: 24)
                     .padding(.vertical, 2)
-                    .onSubmit {
-                        store.submitSteerDraft(taskId: taskId)
-                    }
+                    .onSubmit(submit)
 
                 Button {
                     isModelPickerOpen.toggle()
                 } label: {
                     HStack(spacing: 4) {
-                        if let provider = modelProvider("build") { ProviderBrandGlyph(provider: provider, size: 20) }
-                        Text(activeBuilderModelLabel)
+                        if let provider = agent?.provider ?? modelProvider("build"), ProviderBrandGlyph.image(for: provider) != nil { ProviderBrandGlyph(provider: provider, size: 20) }
+                        Text(agent?.model ?? activeBuilderModelLabel)
                             .font(.system(size: 11, weight: .medium))
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -3246,9 +3342,7 @@ public struct TaskCockpitView: View {
                     ModelPickerPopover(store: store, initialRoleKey: modelPickerInitialRole, taskId: taskId, onDismiss: { isModelPickerOpen = false })
                 }
 
-                Button {
-                    store.submitSteerDraft(taskId: taskId)
-                } label: {
+                Button(action: submit) {
                     if draft.isSending {
                         ProgressView().controlSize(.small)
                     } else if draft.problem != nil {
@@ -3271,6 +3365,7 @@ public struct TaskCockpitView: View {
                     .strokeBorder(ToolrollPalette.live, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
             }
         }
+        .onChange(of: draft.isEmpty) { _, _ in store.bindSteerDraft(taskId, to: attempt) }
         .onComposerPaste(isActive: !store.activeProfile.isDemo && steerFocused) { incoming in
             addSteerAttachments(incoming, for: taskId, to: store.chats)
         }
@@ -3280,9 +3375,12 @@ public struct TaskCockpitView: View {
                 addSteerAttachments(incoming, for: taskId, to: chats)
             }
         }
-        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("task.composer")
         .padding(.top, 6)
         .padding(.bottom, 12)
+        .pageColumn()
     }
 
     private var emptyState: some View {
@@ -3416,6 +3514,15 @@ private struct TaskEvidenceLightbox: View {
             guard !Task.isCancelled else { return }
             loadFailed = fetched == nil
         }
+    }
+}
+
+private extension View {
+    func reviewSurface() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(DesignTokens.spaceMd)
+            .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+            .padding(.horizontal, -DesignTokens.spaceMd)
     }
 }
 

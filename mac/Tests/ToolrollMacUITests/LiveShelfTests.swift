@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 import os
 import ToolrollCore
+import struct ToolrollShared.ShelfMemory
 import ToolrollSharedUI
 @testable import ToolrollApp
 
@@ -36,8 +37,15 @@ private func checkShelfJourney(animated: Bool) async throws {
 
     func until(_ what: String, _ condition: () -> Bool) async throws {
         let end = ContinuousClock.now + .seconds(10)
-        while !condition() {
-            try #require(ContinuousClock.now < end, "Waiting for \(what)")
+        while true {
+            screen.window.contentView?.layoutSubtreeIfNeeded()
+            if condition() { return }
+            if ContinuousClock.now >= end {
+                let view = transcript(screen.window.contentView)
+                let rect = view?.documentVisibleRect ?? .zero
+                let height = view?.documentView?.frame.height ?? 0
+                try #require(Bool(false), "Waiting for \(what), visible \(rect), document \(height), end gap \(height - rect.maxY)")
+            }
             await Task.yield()
         }
     }
@@ -52,27 +60,34 @@ private func checkShelfJourney(animated: Bool) async throws {
     }
     func atEnd(_ scroll: NSScrollView?) -> Bool {
         guard let scroll, let document = scroll.documentView else { return false }
-        return scroll.documentVisibleRect.minY > 300 && abs(document.frame.height - scroll.documentVisibleRect.maxY) < 2
+        let visible = scroll.documentVisibleRect
+        return visible.height > 200 && visible.minY > 300 && abs(document.frame.height - visible.maxY) < 2
     }
-    let summary = "3 live · 2 projects"
-    #expect(store.primaryShelf.selection.expanded)
-    try await until("the open shelf above the Lead transcript") {
-        shelfFrame("toolroll, ", in: screen.window.contentView) != nil && atEnd(transcript(screen.window.contentView))
+    let summary = "3 live · 1 needs you"
+    try await until("the closed shelf to say what waits above the draft") {
+        shelfFrame(summary, in: screen.window.contentView) != nil && atEnd(transcript(screen.window.contentView))
     }
-    let openHeight = try #require(transcript(screen.window.contentView)).documentVisibleRect.height
-    try await press(summary)
     #expect(!store.primaryShelf.selection.expanded)
-    try await until("the folded shelf to give the Lead transcript its height back") {
-        guard let scroll = transcript(screen.window.contentView) else { return false }
-        return scroll.documentVisibleRect.height > openHeight + 100 && atEnd(scroll)
-    }
     let scroll = try #require(transcript(screen.window.contentView))
     let fullHeight = scroll.documentVisibleRect.height
+    try await press(summary)
+    #expect(store.primaryShelf.selection.expanded)
+    try await until("the open shelf to shorten the \(fullHeight)-point Lead transcript") {
+        shelfFrame("toolroll, ", in: screen.window.contentView) != nil
+            && scroll.documentVisibleRect.height < fullHeight - 180 && atEnd(scroll)
+    }
+    let openHeight = scroll.documentVisibleRect.height
+    try await press(summary)
+    #expect(!store.primaryShelf.selection.expanded)
+    try await until("the folded shelf to restore the Lead transcript from \(openHeight) to \(fullHeight) points") {
+        let height = scroll.documentVisibleRect.height
+        return height > openHeight + 100 && abs(height - fullHeight) < 1 && atEnd(scroll)
+    }
     try await press(summary)
     try await until("the unseen waiting project") { shelfFrame("Make the refresh cookie strict, agent-clubhouse · Needs you, 1 waiting", in: screen.window.contentView) != nil }
     store.demoShelfSeen = true
     try await until("the waiting project after opening it") { shelfFrame("Make the refresh cookie strict, agent-clubhouse · Review the plan, 1 waiting", in: screen.window.contentView) != nil }
-    #expect(!MacLiveShelf(store: store).model.needsYou)
+    #expect(MacLiveShelf(store: store).model.needsYou)
     try await press("toolroll, Start workflow on preset task creation")
     #expect(store.primaryShelf.selection.project == "toolroll")
     try await until("the latest message above the steps and Send below them") {
@@ -115,19 +130,20 @@ private func checkShelfJourney(animated: Bool) async throws {
     #expect(store.primaryShelf.selection.project == "toolroll")
     try await press("Fold shelf")
     #expect(!store.primaryShelf.selection.expanded)
-    #expect(!MacLiveShelf(store: store).model.needsYou)
+    #expect(MacLiveShelf(store: store).model.needsYou)
     store.demoShelfSeen = false
     try await press(summary)
     try await until("a new unseen question after sending") { shelfFrame("Make the refresh cookie strict, agent-clubhouse · Needs you, 1 waiting", in: screen.window.contentView) != nil }
     store.demoShelfSeen = true
     try await until("the new question after opening it") { shelfFrame("Make the refresh cookie strict, agent-clubhouse · Review the plan, 1 waiting", in: screen.window.contentView) != nil }
-    #expect(!MacLiveShelf(store: store).model.needsYou)
+    #expect(MacLiveShelf(store: store).model.needsYou)
     try await press("toolroll, Start workflow on preset task creation")
     try await press("Modular Workflow Step")
     #expect(store.selectedChatThread?.title == "Modular Workflow Step")
     #expect(store.primaryShelf.selection.project == "toolroll")
 
     let other = MacShelfPane()
+    other.selection.expanded = true
     func pane() -> some View {
         MacLiveShelf(store: store, pane: other).frame(width: 420, height: 320).shelfPane(store, other, focused: true)
     }
@@ -174,6 +190,71 @@ private func shelfFrame(_ label: String, in root: Any?) -> CGRect? {
 }
 
 extension AccountSwitchTests {
+    @Test("An empty shelf keeps the model reachable after a failed read")
+    func liveShelfModelRecovery() async throws {
+        let store = opened(["/engine/models": [:]])
+        store.primaryShelf.selection.expanded = true
+        let screen = Screen(MacShelfRow(store: store).frame(width: 800))
+        defer { screen.close() }
+        let clicks = CountedClicks()
+        try await until("Lead model without live work") { screen.press("Lead model") }
+        try await until("the failed model read") {
+            NSApp.windows.contains { $0.isVisible && screen.control("lead.reload", in: $0.contentView) != nil }
+        }
+        let model: [String: Any] = ["value": "astra", "label": "Astra", "efforts": ["high"]]
+        let group: [String: Any] = ["provider": "codex-subscription", "label": "Codex", "options": [model]]
+        let settings: [String: Any] = ["scope": "installation", "digest": "sample", "provider": "codex-subscription",
+                                       "model": "astra", "overridden": false, "projects": [], "catalog": [group]]
+        AccountEngine.with { $0.replies["/engine/models"] = ["lead": settings] }
+        try await until("Reload") { clicks.pressPopover(screen, "lead.reload") }
+        try await until("the model's own effort choices") { clicks.pressPopover(screen, "lead.effort") }
+        try await until("High") {
+            NSApp.windows.contains { $0.isVisible && screen.control("lead.effort.high", in: $0.contentView) != nil }
+        }
+        try await until("Done") { clicks.pressPopover(screen, "lead.done") }
+        #expect(screen.exposes("Astra"))
+        #expect(AccountEngine.with { $0.posts.isEmpty })
+    }
+
+    @Test("The shelf opens only when pressed, and the next launch finds it as it was left")
+    func liveShelfRemembers() async throws {
+        let suite = UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let profiles = ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(suite))
+        func launch() -> WorkbenchStore {
+            let instance = WorkbenchStore(profileStore: profiles, demoMode: false, preferences: preferences)
+            instance.isLocalSession = true
+            connect(instance, as: "alice")
+            return instance
+        }
+        AccountEngine.with { $0 = .init() }
+        let store = launch()
+        func work(_ id: String) -> AgentChatThread {
+            AgentChatThread(id: String(repeating: id, count: 32), title: "Orders " + id, projectName: "Shop", provider: .codex, running: true,
+                            messages: [AgentChatMessage(role: .assistant, text: "", tools: [], isStreaming: true)])
+        }
+        let screen = Screen(MacLiveShelf(store: store).frame(width: 420, height: 320))
+        defer { screen.close() }
+        store.chatThreads = [work("1")]
+        try await until("One live chat") { shelfFrame("1 live · 1 project", in: screen.window.contentView) != nil }
+        #expect(!store.primaryShelf.selection.expanded)
+        for threads in [[work("1"), work("2")], [], [work("3")]] {
+            store.chatThreads = threads
+            _ = MacLiveShelf(store: store).model
+            await Task.yield()
+            #expect(!store.primaryShelf.selection.expanded)
+        }
+        try await until("Open the shelf") { screen.press("1 live · 1 project") }
+        #expect(store.primaryShelf.selection.expanded)
+        #expect(ShelfMemory(preferences).open)
+        #expect(launch().primaryShelf.selection.expanded)
+        try await until("Close the shelf") { screen.press("1 live · 1 project") }
+        #expect(!store.primaryShelf.selection.expanded)
+        #expect(!ShelfMemory(preferences).open)
+        #expect(!launch().primaryShelf.selection.expanded)
+    }
+
     @Test("The workbench follows a run while the Lead draft stays open")
     func liveShelfPushes() async throws {
         let store = opened()

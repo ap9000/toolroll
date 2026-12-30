@@ -56,6 +56,7 @@ struct ProjectSettingsContent: View {
     @State private var newDirectionText: String = ""
     @State private var isSavingDirection: Bool = false
     @State private var directionsLoaded: Bool?
+    @State private var directionEdit: (id: String, text: String, saw: String?)?
 
     private var activeRepoPath: String? {
         guard !store.activeProfile.isDemo else { return nil }
@@ -207,7 +208,9 @@ struct ProjectSettingsContent: View {
             guard directionsLoaded == nil, !store.activeProfile.isDemo, store.client != nil else { return }
             store.refreshTouchIDState()
             let loaded = await store.loadStandingDirections()
-            if !Task.isCancelled { directionsLoaded = loaded }
+            guard !Task.isCancelled else { return }
+            if loaded { newDirectionScope = store.directionScopes.first ?? "" }
+            directionsLoaded = loaded
         }
         .task(id: [selectedProjectName, activeRepoPath ?? "", store.pageSessionID.uuidString]) {
             guard !Task.isCancelled else { return }
@@ -349,16 +352,15 @@ struct ProjectSettingsContent: View {
             subtitle: "These rules apply to Lead chat and every plan, build, and review."
         ) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Picker("Applies to", selection: $newDirectionScope) {
-                        Text("All projects").tag("global")
-                        ForEach(store.allProjects, id: \.self) { Text($0).tag($0) }
+                Picker("Applies to", selection: $newDirectionScope) {
+                    if store.directionScopes.isEmpty { Text("No projects available").tag("") }
+                    ForEach(store.directionScopes, id: \.self) { scope in
+                        Text(scope == "global" ? "All projects" : scope).tag(scope)
                     }
-                    .labelsHidden()
-                    .accessibilityLabel("Applies to")
-                    .fixedSize(horizontal: false, vertical: true)
-                    .disabled(isSavingDirection)
+                }
+                .disabled(isSavingDirection || store.directionScopes.isEmpty)
 
+                HStack(spacing: 8) {
                     TextField("Add a standing direction…", text: $newDirectionText)
                         .accessibilityLabel("New standing direction")
                         .toolrollField()
@@ -371,7 +373,7 @@ struct ProjectSettingsContent: View {
                         addDirection(from: store.sender)
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .disabled(isSavingDirection || newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSavingDirection || newDirectionScope.isEmpty || newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
                 if store.standingDirections.isEmpty {
@@ -387,6 +389,10 @@ struct ProjectSettingsContent: View {
                             standingDirectionRow(dir)
                         }
                     }
+                    if !store.changesDirectionsHere {
+                        Button("Change in browser…") { store.openInBrowser(path: "/settings/agents#standing-directions") }
+                            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    }
                 }
             }
         }
@@ -394,16 +400,18 @@ struct ProjectSettingsContent: View {
 
     private func standingDirectionRow(_ dir: ToolrollClient.StandingDirectionDTO) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            Toggle(isOn: Binding(
-                get: { dir.enabled },
-                set: { _ in Task { [sender = store.sender] in await toggleDirection(dir, from: sender) } }
-            )) {
-                Text(dir.text)
+            if store.changesDirectionsHere {
+                Toggle(isOn: Binding(
+                    get: { dir.enabled },
+                    set: { _ in Task { [sender = store.sender] in await toggleDirection(dir, from: sender) } }
+                )) {
+                    Text(dir.text)
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+                .accessibilityLabel(dir.text)
             }
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .labelsHidden()
-            .accessibilityLabel(dir.text)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(dir.text)
@@ -414,33 +422,76 @@ struct ProjectSettingsContent: View {
                     Text(dir.scope == "global" ? "Global" : dir.scope)
                         .font(DesignTokens.typeCaption.weight(.medium))
                         .foregroundStyle(ToolrollPalette.tint)
-                    Text(dir.source == "lead" ? "· Saved by Lead" : "· Saved by you")
+                    if !store.changesDirectionsHere {
+                        Text(dir.enabled ? "· On" : "· Off")
+                            .font(DesignTokens.typeCaption)
+                            .foregroundStyle(ToolrollPalette.muted)
+                    }
+                    Text(store.asksWhoWrote(dir) ? (dir.enabled ? "" : "· Saved before Toolroll kept who added it") : dir.by == "program" ? "· Saved by a program" : dir.source == "lead" ? "· Saved by Lead" : "· Saved by you")
                         .font(DesignTokens.typeCaption)
                         .foregroundStyle(ToolrollPalette.muted)
                 }
+                if store.changesDirectionsHere, directionEdit?.id == dir.id || (dir.enabled && store.asksWhoWrote(dir)) { unknownDirection(dir) }
             }
 
             Spacer(minLength: 8)
 
-            Button {
-                Task { [sender = store.sender] in await deleteDirection(dir, from: sender) }
-            } label: {
-                Image(systemName: "trash")
-                    .font(DesignTokens.typeFootnote)
-                    .foregroundStyle(ToolrollPalette.danger)
-                    .frame(width: 22, height: 22)
+            if store.changesDirectionsHere {
+                Button {
+                    Task { [sender = store.sender] in await deleteDirection(dir, from: sender) }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(DesignTokens.typeFootnote)
+                        .foregroundStyle(ToolrollPalette.danger)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete standing direction: \(dir.text)")
+                .help("Delete standing direction")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Delete standing direction: \(dir.text)")
-            .help("Delete standing direction")
         }
         .padding(.vertical, 8)
+    }
+
+    @ViewBuilder private func unknownDirection(_ dir: ToolrollClient.StandingDirectionDTO) -> some View {
+        if let edit = directionEdit, edit.id == dir.id {
+            TextField("Direction", text: Binding(get: { edit.text }, set: { directionEdit = (edit.id, $0, edit.saw) }), axis: .vertical)
+            HStack(spacing: 8) {
+                Button("Save") { keepDirection(dir, text: edit.text, saw: edit.saw, from: store.sender) }
+                    .disabled(edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel") { directionEdit = nil }
+            }
+            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+        } else {
+            Text("Saved before Toolroll kept who added it. Check that it’s yours.")
+                .font(DesignTokens.typeCaption)
+                .foregroundStyle(ToolrollPalette.muted)
+            HStack(spacing: 8) {
+                Button("Keep") { keepDirection(dir, text: nil, saw: dir.digest, from: store.sender) }
+                Button("Edit") { directionEdit = (dir.id, dir.text, dir.digest) }
+            }
+            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+        }
+    }
+
+    private func keepDirection(_ dir: ToolrollClient.StandingDirectionDTO, text: String?, saw: String?, from sender: Sender) {
+        Task {
+            let res = await store.keepStandingDirection(dir, text: text, saw: saw, from: sender)
+            if res.ok {
+                if text != nil { directionEdit = nil }
+                return
+            }
+            if let edit = directionEdit, edit.id == dir.id, let now = store.standingDirections.first(where: { $0.id == dir.id }) {
+                directionEdit = (edit.id, edit.text, now.digest)
+            }
+            feedback = (true, res.message)
+        }
     }
 
     private func addDirection(from sender: Sender) {
         let trimmed = newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isSavingDirection, !trimmed.isEmpty else { return }
-        guard newDirectionScope == "global" || store.allProjects.contains(newDirectionScope) else {
+        guard store.directionScopes.contains(newDirectionScope) else {
             feedback = (true, "Choose an available project.")
             return
         }

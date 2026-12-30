@@ -112,7 +112,7 @@ final class Screen {
 }
 
 @MainActor
-private final class CountedClicks: NSObject {
+final class CountedClicks {
     private(set) var count = 0
 
     func press(_ screen: Screen, _ name: String) throws {
@@ -120,24 +120,14 @@ private final class CountedClicks: NSObject {
         try #require(screen.press(name))
     }
 
-    func pickHigh(_ control: AnyObject) throws {
-        let button = try #require((control as? NSCell)?.controlView as? NSControl)
-        NotificationCenter.default.addObserver(self, selector: #selector(pick), name: NSMenu.didBeginTrackingNotification, object: nil)
-        count += 1
-        button.performClick(nil)
-    }
-
-    @objc private func pick(_ notification: Notification) {
-        guard let menu = notification.object as? NSMenu else { return }
-        perform(#selector(choose), with: menu, afterDelay: 0, inModes: [.eventTracking])
-    }
-
-    @objc private func choose(_ menu: NSMenu) {
-        NotificationCenter.default.removeObserver(self)
-        defer { menu.cancelTrackingWithoutAnimation() }
-        guard let index = menu.items.firstIndex(where: { $0.isEnabled && !$0.isHidden && $0.title == "GPT-6.3 Astra, High" }) else { return }
-        count += 1
-        menu.performActionForItem(at: index)
+    func pressPopover(_ screen: Screen, _ id: String) -> Bool {
+        for window in NSApp.windows where window.isVisible && window !== screen.window {
+            if screen.control(id, in: window.contentView)?.accessibilityPerformPress?() == true {
+                count += 1
+                return true
+            }
+        }
+        return false
     }
 }
 
@@ -155,15 +145,22 @@ extension AccountSwitchTests {
         }
         #expect(menuHeight(loaded: false) == menuHeight(loaded: true))
         #expect(menuHeight(loaded: false) == menuHeight(loaded: true, unavailable: true))
+        let unchosen = LeadModelMenu([], digest: "read", current: .init(provider: nil, model: nil, effort: nil),
+                                    unavailable: false, working: false, short: true) { _ in }
+        let empty = Screen(unchosen.frame(width: 260))
+        defer { empty.close() }
+        try await until("a model has not been selected") { empty.exposes("No model selected") }
         let composer = Screen(LeadComposerControls(store: store))
         defer { composer.close() }
         try await until("Lead model") { composer.exposes("GPT-6.3 Astra") }
+        try expectOneLine(["New task", "lead.model"], in: composer)
         let firstHeight = composer.window.contentView?.fittingSize.height
         let clicks = CountedClicks()
-        let menu = try #require(composer.control("lead.model"))
-        try clicks.pickHigh(menu)
-        try await until("High in the menu") { clicks.count == 2 }
-        try await until("Saved effort") { composer.exposes("GPT-6.3 Astra, High") }
+        try clicks.press(composer, "Lead model")
+        try await until("Effort") { clicks.pressPopover(composer, "lead.effort") }
+        try await until("High") { clicks.pressPopover(composer, "lead.effort.high") }
+        #expect(clicks.count == 3)
+        try await until("Saved effort") { composer.exposes("GPT-6.3 Astra, High") && store.sampleLeadEffort == "high" }
         #expect(store.sampleLeadEffort == "high")
         #expect(!composer.exposes("Open on your Mac"))
         store.homeDraft.wrappedValue.text = "Keep the filter when switching tabs"
@@ -246,6 +243,43 @@ extension AccountSwitchTests {
             #expect(screen.window.attachedSheet == nil && !passwordSent)
             #expect(sentBy(path) == (place.hasSuffix("waiting") ? [] : ["alice"]))
         }
+    }
+
+    @Test("A second Lead pick waits for the new digest, even after the role catalog arrives")
+    func leadDigestOrder() async throws {
+        let path = "/settings/models/agent", scope = "installation"
+        func reply(_ digest: String) -> [String: Any] {
+            ["canChange": true, "roles": [], "lead": ["scope": scope, "digest": digest, "overridden": false,
+                "provider": "codex-subscription", "model": "astra", "projects": [], "catalog": []] as [String: Any]]
+        }
+        let store = opened(["/engine/models": reply("first"), path: ["ok": true, "outcome": "done", "words": "Saved."]])
+        let picker = MacLeadPicker()
+        await picker.load(store, scope: scope)
+        var choice = try #require(picker.state.read?.selection)
+        choice.effort = "high"
+        AccountEngine.with {
+            $0.afterPost[path] = ["/engine/models": reply("second")]
+            $0.holds = "/engine/models"
+        }
+        defer { AccountEngine.letGo() }
+        let save = try #require(picker.pick(choice, store: store, scope: scope))
+        #expect(picker.state.pending == choice)
+        #expect(picker.pick(choice, store: store, scope: scope) == nil)
+        try await until("role refresh") { AccountEngine.with { !$0.waiting.isEmpty } }
+        let releaseRole = AccountEngine.with { $0.waiting.removeFirst() }
+        releaseRole()
+        try await until("new Lead digest") { AccountEngine.with { !$0.waiting.isEmpty && $0.reads.last?.contains("lead=1") == true } }
+        #expect(picker.state.pending == choice)
+        #expect(picker.pick(choice, store: store, scope: scope) == nil)
+        AccountEngine.letGo()
+        await save.value
+        #expect(picker.state.pending == nil && picker.state.read?.digest == "second")
+        choice.effort = "low"
+        let second = try #require(picker.pick(choice, store: store, scope: scope))
+        await second.value
+        let posts = AccountEngine.with { $0.posts.filter { $0.path == path }.map(\.raw) }
+        try #require(posts.count == 2)
+        #expect(posts[0].contains("digest=first") && posts[1].contains("digest=second"))
     }
 
     @Test("Pinning inherited Lead effort signs the project on the original Mac", arguments: ["same", "sam"])

@@ -2,14 +2,24 @@ import enum ToolrollShared.HomeSample
 import SwiftUI
 import ToolrollCore
 import struct ToolrollShared.LiveShelfModel
+import struct ToolrollShared.ShelfMemory
 import ToolrollSharedUI
 
 @MainActor @Observable
 final class MacShelfPane {
-    var selection = LiveShelfModel.Selection()
+    let memory: ShelfMemory
+    var selection: LiveShelfModel.Selection
+
+    init(preferences: UserDefaults = .standard, demo: Bool = false) {
+        let saved = ShelfMemory(preferences)
+        memory = saved
+        selection = .init(expanded: !demo && saved.open)
+    }
+
     var mounts: Set<Namespace.ID> = []
     var mounted: Bool { !mounts.isEmpty }
-    var capturesEscape: Bool { mounted && selection.expanded }
+    var crewOpen = false
+    var capturesEscape: Bool { crewOpen || (mounted && selection.expanded) }
 }
 
 struct WindowVisibility: NSViewRepresentable {
@@ -57,6 +67,29 @@ extension View {
     }
 }
 
+struct MacShelfRow: View {
+    let store: WorkbenchStore
+    var pane: MacShelfPane? = nil
+    var lead = true
+
+    var body: some View {
+        let shelf = MacLiveShelf(store: store, pane: pane)
+        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
+            if store.modelsRead.canChange {
+                let expanded = (pane ?? store.primaryShelf).selection.expanded && !shelf.model.projects.isEmpty
+                ShelfRow(expanded: expanded, shown: lead) {
+                    shelf.equatable()
+                } pill: {
+                    LeadComposerControls(store: store, short: true, lead: lead)
+                }
+            } else {
+                shelf.equatable()
+            }
+            if store.changingLead, store.modelPasswordPrompt != nil { ModelChangeFeedback(store: store) }
+        }
+    }
+}
+
 struct MacLiveShelf: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store && lhs.pane === rhs.pane && lhs.decision == rhs.decision
@@ -101,7 +134,8 @@ struct MacLiveShelf: View, Equatable {
     var body: some View {
         @Bindable var owner = pane ?? store.primaryShelf
         let shelf = model
-        LiveShelfView(shelf, selection: $owner.selection, visible: visible, handlesEscape: store.ownsEscape(owner)) { thread in
+        LiveShelfView(shelf, selection: $owner.selection, visible: visible, handlesEscape: store.ownsEscape(owner) && !owner.crewOpen,
+                      chose: { if !store.activeProfile.isDemo { owner.memory.open = $0 } }) { thread in
             switch thread {
             case .task(let id): Task { await store.selectTask(id) }
             case .direct(let id): store.selectChatThread(id)
@@ -122,7 +156,7 @@ struct MacLiveShelf: View, Equatable {
         .onChange(of: owner.selection.expanded) { _, expanded in
             if expanded { store.focusedShelf = owner }
         }
-        .onChange(of: store.accountMark) { owner.selection = .init() }
+        .onChange(of: store.accountMark) { owner.selection = .init(expanded: owner.selection.expanded) }
         .onDisappear {
             store.mountedShelves = max(0, store.mountedShelves - 1)
         }

@@ -6,6 +6,25 @@ import ToolrollShared
 @testable import ToolrollCore
 
 @MainActor
+enum HomeWindowFocus {
+    private static var inUse = false
+    private static var waiting: [CheckedContinuation<Void, Never>] = []
+
+    static func acquire() async {
+        if inUse {
+            await withCheckedContinuation { waiting.append($0) }
+        } else {
+            inUse = true
+        }
+    }
+
+    static func release() {
+        if waiting.isEmpty { inUse = false }
+        else { waiting.removeFirst().resume() }
+    }
+}
+
+@MainActor
 @Suite("What was typed stays with its account", .serialized)
 struct AccountChatsTests {
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent("tr-" + UUID().uuidString)
@@ -58,6 +77,8 @@ struct AccountChatsTests {
     }
 
     private func onHome(_ store: WorkbenchStore) async throws -> (NSWindow, NSView) {
+        await AccountKeyboard.take()
+        defer { AccountKeyboard.release() }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 820), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: WorkHomeView(store: store))
@@ -74,6 +95,8 @@ struct AccountChatsTests {
         for (text, earlier) in [("Round the invoice", ""), ("Round the invoice", "Check the totals"), ("Use " + key, "Check the totals")] {
             let store = launched(), install = UUID().uuidString, home = homeKey("alice", install: install)
             if !earlier.isEmpty { save(earlier, for: home) }
+            await HomeWindowFocus.acquire()
+            defer { HomeWindowFocus.release() }
             let (window, host) = try await onHome(store)
             defer { window.close() }
             let offline = store.draftHistoryKey("home")
@@ -176,8 +199,12 @@ struct AccountChatsTests {
         defer { forget() }
         let store = launched()
         await join(store, "alice")
+        await HomeWindowFocus.acquire()
+        defer { HomeWindowFocus.release() }
         let (window, host) = try await onHome(store)
         defer { window.close() }
+        await AccountKeyboard.take()
+        defer { AccountKeyboard.release() }
         func box(_ view: NSView) -> NSTextField? {
             if let field = view as? NSTextField, field.isEditable { return field }
             return view.subviews.lazy.compactMap(box).first
@@ -266,6 +293,8 @@ struct AccountChatsTests {
             let store = launched()
             await join(store, account)
             store.inspectorTab = .lead
+            await AccountKeyboard.take()
+            defer { AccountKeyboard.release() }
             let screen = place == "New work" ? Screen(NewWorkCanvasView(store: store)) : Screen(InspectorView(store: store))
             try await settle(screen.window.contentView)
             return (store, screen, place == "New work" ? \.newWork : \.leadTab)
@@ -440,6 +469,8 @@ struct AccountChatsTests {
 
     private func shown(_ store: WorkbenchStore, _ name: String) async throws -> Screen {
         store.inspectorTab = .lead
+        await AccountKeyboard.take()
+        defer { AccountKeyboard.release() }
         let screen = name == "Home" ? Screen(WorkHomeView(store: store)) : name == "New work" ? Screen(NewWorkCanvasView(store: store)) : Screen(InspectorView(store: store))
         try await settle(screen.window.contentView)
         return screen

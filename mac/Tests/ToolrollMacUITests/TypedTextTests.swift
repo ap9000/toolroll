@@ -29,6 +29,17 @@ extension AccountSwitchTests {
 
     private func pause() async throws { for _ in 0..<40 { try await Task.sleep(for: .milliseconds(5)) } }
 
+    @Test("A standing direction's switches show only where they work, and only a server that keeps writers asks whose one is")
+    func directionControls() {
+        let store = opened([:])
+        let kept = ToolrollClient.StandingDirectionDTO(id: "r1", scope: "global", text: "Keep cents", enabled: true, source: "user", digest: "d", createdAt: "", updatedAt: "")
+        let older = ToolrollClient.StandingDirectionDTO(id: "r1", scope: "global", text: "Keep cents", enabled: true, source: "user", createdAt: "", updatedAt: "")
+        store.isLocalSession = true
+        #expect(store.changesDirectionsHere && store.asksWhoWrote(kept) && !store.asksWhoWrote(older))
+        store.isLocalSession = false
+        #expect(!store.changesDirectionsHere && !store.asksWhoWrote(kept))
+    }
+
     @Test("A first message that couldn't be sent is there again when its account returns", arguments: ["same", "alice", "sam"], ["busy", "key"])
     func firstMessageReturns(account: String, reply: String) async throws {
         let words = "Round the invoice " + UUID().uuidString, start = "/engine/direct-chats"

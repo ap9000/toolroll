@@ -1,5 +1,8 @@
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
+import enum ToolrollSharedUI.Vocabulary
+import struct ToolrollShared.LeadModel
 
 enum ProviderBrandPaths {
     static let vectors = [
@@ -32,15 +35,6 @@ public struct ProviderBrandGlyph: View {
         self.size = size
     }
 
-    private static func key(_ id: String) -> String {
-        switch id.lowercased() {
-        case "anthropic": "claude"
-        case "openai": "codex"
-        case "google": "gemini"
-        default: id.lowercased()
-        }
-    }
-
     private static let images: [String: NSImage] = {
         var images: [String: NSImage] = [:]
         let colors = ["claude": "#D97757", "gemini": "#4285F4", "qwen": "#615CED",
@@ -63,11 +57,11 @@ public struct ProviderBrandGlyph: View {
     }()
 
     static func image(for provider: String) -> NSImage? {
-        images[key(provider)]
+        images[LeadModel.logo(for: provider)]
     }
 
     public static func accentColor(for provider: String) -> Color {
-        switch key(provider) {
+        switch LeadModel.logo(for: provider) {
         case "claude": Color(red: 0.88, green: 0.54, blue: 0.41)
         case "gemini", "antigravity": Color(red: 0.47, green: 0.70, blue: 1.0)
         default: ToolrollPalette.ink
@@ -81,7 +75,8 @@ public struct ProviderBrandGlyph: View {
             } else if provider == "lead" || provider == "toolroll" {
                 ToolrollBrandMark(height: size * 0.92)
             } else {
-                Text(provider.prefix(1).uppercased()).font(.headline)
+                Image(systemName: Vocabulary.Symbols.agents).resizable().scaledToFit()
+                    .foregroundStyle(DesignTokens.textPrimary)
             }
         }
         .frame(width: size, height: size)
@@ -95,7 +90,7 @@ struct ModelMenuLabel: View {
 
     var body: some View {
         if let image = ProviderBrandGlyph.image(for: provider) {
-            Label { Text(title) } icon: { Image(nsImage: image) }
+            Label { Text(title) } icon: { Image(nsImage: image).accessibilityHidden(true) }
         } else {
             Text(title)
         }

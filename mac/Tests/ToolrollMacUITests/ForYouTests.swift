@@ -100,6 +100,25 @@ private final class QueueConsole: URLProtocol, @unchecked Sendable {
                 return send(200)
             }
             if url.path == "/work/rows", url.query?.contains("view=") != true { return send(200) }
+            if url.path == "/t/late/steps" {
+                reply = #"{"version":1,"task":{"id":"late","title":"Late"},"cards":[]}"#
+                return Self.hold(send)
+            }
+            if url.path == "/t/cart/steps" {
+                reply = #"{"version":1,"task":{"id":"cart","title":"Cart","state":"running"},"cards":[],"question":{"id":9,"text":"Include tax?","recap":"","options":[]}}"#
+                return send(200)
+            }
+            if url.path == "/t/cart/conversation" {
+                if url.query == "before=previous" {
+                    reply = #"{"version":1,"task":"cart","root":"cart","items":[{"kind":"answer","key":"w:7","at":"then","id":7,"text":"Yes","mine":false,"from":"person","by":"Sam"}]}"#
+                    return send(200)
+                }
+                reply = #"""
+                {"version":1,"task":"cart","root":"cart","older":"previous","items":[
+                  {"kind":"question","key":"d:9","at":"now","run":2,"ask":"decision","id":9,"text":"Include tax?","state":"open"}]}
+                """#
+                return send(200)
+            }
             if url.path == "/t/offpage/steps" {
                 reply = #"{"version":1,"task":{"id":"offpage","title":"Later page","state":"queued"},"cards":[]}"#
                 return send(200)
@@ -174,6 +193,38 @@ func accountChangeForgetsWork() async throws {
     #expect(!store.notifier.hasPendingTap && store.flowDecision == nil)
     await store.notifier.receive(["scope": scope, "taskId": "offpage"])
     #expect(store.stepCards?.task.id == "offpage")
+    await store.notifier.receive(["scope": scope, "taskId": "cart", "decision": "question:9"])
+    #expect(store.stepCards?.question?.id == 9 && store.taskChat.loaded)
+    let arrival = try #require(store.taskChat.arrival)
+    #expect(arrival.settled == nil && arrival.card == "question-card")
+    #expect(arrival.focus == "question-card")
+    store.taskChat.consume(arrival.id)
+    #expect(store.taskChat.arrival == nil)
+    let cart = try #require(store.stepCards?.task)
+    store.stepCards = .init(task: cart, question: .init(id: 7, text: "Shipping?"))
+    await store.notifier.receive(["scope": scope, "taskId": "cart", "decision": "question:7"])
+    #expect(store.taskChat.arrival?.settled == "Already answered by Sam.")
+    #expect(store.taskChat.arrival?.focus == "task-receipt")
+    func approval(_ key: String) -> String? {
+        let card = StepCard(key: "approve", label: "Plan", state: "current", mark: "current", sentence: "Review", needsYou: true, terms: .init(key: key))
+        return StepCardsResponse(task: cart, scopeDigest: "same", cards: [card]).notificationDecision
+    }
+    #expect(approval("old") != approval("new"))
+    let firstResult = StepCardsResponse(task: cart, review: .init(run: 7, receipt: "abc", source: "none"))
+    let nextResult = StepCardsResponse(task: cart, review: .init(run: 7, receipt: "def", source: "none"))
+    #expect(firstResult.notificationDecision != nextResult.notificationDecision)
+    func reply(_ target: String) throws -> StepCardsResponse {
+        let data = Data(#"{"task":{"id":"cart","title":"Cart"},"cards":[],"recovery":{"kind":"reply","task":"cart","summary":"Reply","target":"\#(target)","run":7}}"#.utf8)
+        return try JSONDecoder().decode(StepCardsResponse.self, from: data)
+    }
+    let firstReply = try reply("1"), secondReply = try reply("2")
+    #expect(firstReply.notificationDecision != secondReply.notificationDecision)
+    #expect(store.stepCards?.question?.id == 9 && store.taskChat.arrival?.card == "question-card")
+    store.stepCards = secondReply
+    let row = try #require(store.selectedRow)
+    #expect(store.taskDecision(row) == "task-recovery")
+    store.stepCards = StepCardsResponse(task: cart, retry: .init(run: 7, digest: "retry"))
+    #expect(store.taskDecision(row) == "task-recovery")
     await store.notifier.receive(["scope": scope, "taskId": "missing"])
     #expect(store.selectedTaskId == nil)
     let chat = String(repeating: "a", count: 32)
@@ -189,6 +240,12 @@ func accountChangeForgetsWork() async throws {
     await store.notifier.deliver()
     #expect(store.flowDecision == nil && !store.notifier.hasPendingTap)
     var asked = QueueConsole.asked.stream.makeAsyncIterator()
+    let lateTap = Task { await store.notifier.receive(["scope": scope, "taskId": "late"]) }
+    _ = await asked.next()
+    await store.selectTask("cart")
+    QueueConsole.answer()
+    await lateTap.value
+    #expect(!store.notifier.hasPendingTap && store.selectedTaskId == "cart")
     QueueConsole.holdCardRead()
     let earlierTap = Task { await store.notifier.receive(alert) }
     _ = await asked.next()

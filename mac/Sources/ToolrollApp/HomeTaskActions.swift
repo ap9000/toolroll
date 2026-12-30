@@ -222,13 +222,15 @@ struct HomeTaskActions: View {
 struct HomeMerge: View {
     let store: WorkbenchStore
     let client: ToolrollClient
-    let task: String
     let title: String
-    let finish: StepFinish
+    let snapshot: MergeConfirmation
+    private var task: String { snapshot.task }
+    private var finish: StepFinish { snapshot.finish }
     var ready = false
     var embedded = false
+    var reviewRow: WorkRow?
+    @State private var pending: MergeConfirmation?
     var merged: () -> Void = {}
-    @State private var confirming = false
 
     private var label: String { finish.anyway == nil ? "Merge" : "Merge anyway" }
     private var terms: String {
@@ -239,13 +241,25 @@ struct HomeMerge: View {
     }
 
     var body: some View {
-        if embedded || confirming {
-            confirmation
+        content
+            .onChange(of: snapshot) { close() }
+            .onDisappear { pending = nil }
+    }
+
+    @ViewBuilder private var content: some View {
+        if reviewRow != nil {
+            Button(label) { pending = snapshot }
+                .disabled(store.client !== client || store.busyLabel != nil)
+                .sheet(item: $pending) { pin in confirmation(pin) }
+        } else if embedded {
+            confirmation(snapshot).onAppear { pending = snapshot }
+        } else if let pending {
+            confirmation(pending)
         } else {
             VStack(alignment: .leading) {
                 if let risk = finish.anyway { Text(verbatim: risk) }
                 HStack {
-                    Button(label) { confirming = true }
+                    Button(label) { pending = snapshot }
                         .buttonStyle(KitButtonStyle(.primary)).accessibilityIdentifier("home.merge")
                         .environment(\.toolrollButtonAccent, ready ? DesignTokens.statusDone : DesignTokens.tintAction)
                     Button("Open result") { Task { await store.selectTask(task) } }.buttonStyle(.link)
@@ -255,29 +269,51 @@ struct HomeMerge: View {
         }
     }
 
-    private var confirmation: some View {
+    private func close() {
+        pending = nil
+        if embedded { store.flowDecision = nil }
+    }
+
+    private func confirmation(_ pin: MergeConfirmation) -> some View {
         StepUpConfirmationSheet(store: store, pressed: Pressed(client: client), title: label, message: terms,
                                 confirmLabel: label, onTouchID: {
             guard let password = await store.unlockPasswordWithTouchID(reason: "\(label) · \(title)") else { return "Cancelled." }
-            return await merge(password)
-        }, onSubmitPassword: merge, embedded: true, closeReview: {
-            if embedded { store.flowDecision = nil } else { confirming = false }
-        })
+            return await merge(password, pin: pin)
+        }, onSubmitPassword: { await merge($0, pin: pin) }, embedded: reviewRow == nil, closeReview: close)
     }
 
-    private func merge(_ password: String) async -> String? {
+    private func changed(_ pin: MergeConfirmation) async -> String {
+        close()
+        let reason = "The pull request changed. Review it again."
+        store.notice = WorkbenchNotice(kind: .refusal, message: reason)
+        if reviewRow != nil, store.selectedTaskId == pin.root { await store.loadSelectedTaskDetails(taskId: pin.root) }
+        else { await store.refreshWorkList() }
+        return reason
+    }
+
+    private func merge(_ password: String, pin: MergeConfirmation) async -> String? {
+        func unchanged() -> Bool {
+            guard pending == pin, snapshot == pin, store.terminalStore.isCurrent(generation: pin.session, client: client) else { return false }
+            guard let reviewRow else { return true }
+            guard let selected = store.selectedRow, selected.id == reviewRow.id else { return false }
+            return store.mergeConfirmation(for: selected) == pin
+        }
+        guard unchanged() else { return "Review the changed pull request." }
         guard store.client === client, store.busyLabel == nil else { return "Check the connection and try again." }
         store.busyLabel = "Merging…"
         defer { store.busyLabel = nil }
         do {
-            let fresh = try await client.fetchSteps(taskId: task)
-            guard store.client === client, store.isLocalSession else { return WorkbenchStore.reconnectedWords }
-            guard fresh.task.id == task, fresh.finish == finish, fresh.movedToRoadmap == nil else {
-                let reason = "The pull request changed. Review it again."
-                store.notice = WorkbenchNotice(kind: .refusal, message: reason)
-                await store.refreshWorkList()
-                return reason
+            if reviewRow != nil || pin.diff != nil {
+                var freshResult: TaskResultResponse?
+                if reviewRow != nil { freshResult = try? await client.fetchTaskResult(taskId: pin.root) }
+                guard store.client === client, unchanged() else { return "Review the changed result." }
+                let freshDiff = try? await client.fetchDiff(taskId: pin.root, runId: reviewRow == nil ? pin.diff?.run : nil)
+                guard store.client === client, unchanged() else { return "Review the changed result." }
+                guard freshResult == pin.result, freshDiff == pin.diff else { return await changed(pin) }
             }
+            let fresh = try await client.fetchSteps(taskId: pin.root)
+            guard store.client === client, store.isLocalSession, unchanged() else { return WorkbenchStore.reconnectedWords }
+            guard pin.matches(fresh) else { return await changed(pin) }
             let words = try await client.mergeResult(task: task, shown: finish, password: password)
             guard store.client === client else { return nil }
             store.notice = WorkbenchNotice(kind: .info, message: words)

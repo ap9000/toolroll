@@ -69,6 +69,8 @@ final class AccountChats {
     var newWork = ComposerDraft()
     var leadTab = ComposerDraft() { didSet { unshare(leadTab, with: \.home, was: \.leadTab) } }
     var drafts: [String: ComposerDraft] = [:]
+    var restoredSteer = Set<String>()
+    var taskSteerRuns: [String: Int] = [:]
     var taskSteerDrafts: [String: ComposerDraft] = [:]
     var fleetNotes: [String: String] = [:]
     var pendingChatReviewComments: [String: [InlineDiffComment]] = [:]

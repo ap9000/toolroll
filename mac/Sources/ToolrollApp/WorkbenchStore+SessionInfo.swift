@@ -10,7 +10,11 @@ extension WorkbenchStore {
     }
 
     var visibleInspectorTabs: [InspectorTab] {
-        InspectorTab.allCases.filter { $0 != .session || offersSessionInfo || inspectorTab == .session }
+        if workspaceMode == .workbench, selectedTaskId != nil, !isSetupOpen {
+            let tabs: [InspectorTab] = [.terminal, .diff]
+            return tabs.contains(inspectorTab) ? tabs : tabs + [inspectorTab]
+        }
+        return InspectorTab.allCases.filter { $0 != .session || offersSessionInfo || inspectorTab == .session }
     }
 
     var activeSessionInfoTarget: SessionInfoTarget? {

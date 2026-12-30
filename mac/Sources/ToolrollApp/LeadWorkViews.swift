@@ -332,13 +332,18 @@ struct LeadWaitingMessage: View {
 private struct CrewAbove: ViewModifier {
     let crew: CrewChatModel
     let wide: Bool
+    let store: WorkbenchStore
+    let pane: MacShelfPane
 
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
-            CrewHeader(crew)
-                .padding(.horizontal, wide ? 28 : 14)
-                .frame(maxWidth: wide ? 800 : nil)
-                .frame(maxWidth: .infinity)
+            CrewHeader(crew, handlesEscape: store.ownsEscape(pane))
+                .pageColumn(gutter: wide ? DesignTokens.space2xl : DesignTokens.spaceMd)
+                .onChange(of: crew.fanned, initial: true) { _, open in
+                    pane.crewOpen = open
+                    if open { store.focusedShelf = pane }
+                }
+                .onDisappear { pane.crewOpen = false }
             content
         }
     }
@@ -346,6 +351,7 @@ private struct CrewAbove: ViewModifier {
 
 struct LeadTranscript: View {
     let store: WorkbenchStore
+    let crew: CrewChatModel
     let wide: Bool
     var shelf: MacShelfPane? = nil
     @State private var memory = LeadThreadMemory()
@@ -386,8 +392,6 @@ struct LeadTranscript: View {
         let viewport: CGFloat
     }
 
-    @State private var crew = CrewChatModel()
-
     private var layout: LeadTranscriptLayout {
         LeadTranscriptLayout.build(
             messages: store.leadChat.messages,
@@ -406,7 +410,7 @@ struct LeadTranscript: View {
         if store.activeProfile.isDemo, let state = store.crewSample ?? CrewDemo.selected {
             let messages = store.leadChat.messages
             let on = messages.flatMap(\.cards).contains { $0.id == CrewSample.card && $0.state == "confirmed" }
-            await crew.demo(state, messages: state == "crew-card" ? messages.map { ($0.id, $0.at ?? "") } : [], cardOn: on)
+            await crew.demo(state, messages: CrewSample.inChat(state) ? messages.map { ($0.id, $0.at ?? "") } : [], cardOn: on)
             return
         }
         #endif
@@ -432,6 +436,8 @@ struct LeadTranscript: View {
         let sending = layout.visibleSending
         let current = !sentHere || sending != nil ? messages.endIndex : messages.lastIndex(where: \.isOperator) ?? messages.endIndex
         let keys = LeadAnswerKey.saved(messages)
+        let hasLive = current < messages.endIndex || sending != nil || store.leadIsWorking || !layout.afterLive.isEmpty
+        let lastCard = !hasLive && messages.last?.cards.isEmpty == false ? messages.last?.id : nil
         let replySignal = "\(messages.last?.id ?? 0):\(store.liveLeadTurn?.turnId ?? 0):\(store.liveLeadTurn?.text.count ?? 0):\(store.liveLeadTurn?.work?.parts.count ?? 0)"
         ScrollViewReader { proxy in
             ScrollView {
@@ -442,11 +448,11 @@ struct LeadTranscript: View {
                         LazyVStack(alignment: .leading, spacing: spacing) {
                             ForEach(messages[..<current]) { message in
                                 row(message, keys: keys, deliveries: layout.deliveryByMessageId)
-                                CrewRows(crew, after: message.id)
+                                crewPosts(after: message.id, startsPage: message.id == lastCard)
                             }
                         }
                     }
-                    if current < messages.endIndex || sending != nil || store.leadIsWorking || !layout.afterLive.isEmpty {
+                    if hasLive {
                         ZStack(alignment: .topLeading) {
                             if sentHere {
                                 Color.clear.containerRelativeFrame(.vertical) { height, _ in
@@ -483,10 +489,9 @@ struct LeadTranscript: View {
                     Color.clear.frame(height: bottom).id(Self.end)
                 }
                 .environment(\.newestLeadTasks, memory.newestTasks(messages))
-                .padding(.horizontal, wide ? 28 : 14)
+                .environment(crew)
                 .padding(.top, top)
-                .frame(maxWidth: wide ? 800 : nil, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .pageColumn(gutter: wide ? DesignTokens.space2xl : DesignTokens.spaceMd)
                 .onGeometryChange(for: ScrollFrame?.self) { geometry in
                     guard let bounds = geometry.bounds(of: .scrollView) else { return nil }
                     return ScrollFrame(top: bounds.minY.rounded(), height: geometry.size.height.rounded(), viewport: bounds.height.rounded())
@@ -562,11 +567,9 @@ struct LeadTranscript: View {
                 syncJumpState()
             }
         }
-        .modifier(CrewAbove(crew: crew, wide: wide))
+        .modifier(CrewAbove(crew: crew, wide: wide, store: store, pane: shelf ?? store.primaryShelf))
+        .leadAnswers(key: store.pageSessionID.uuidString, allowed: store.canChangeLeadAnswers && store.leadChat.past == nil, store.answerActs { [weak store] in await store?.refreshLeadChat() })
         .environment(\.providerMark) { id, size in AnyView(ProviderBrandGlyph(provider: id, size: size)) }
-        .onChange(of: crew.active, initial: true) { _, active in
-            if active { (shelf ?? store.primaryShelf).selection = .init(expanded: false) }
-        }
         .task(id: store.pageSessionID) { await openCrew() }
         .onChange(of: store.leadChat) { _, _ in Task { await openCrew() } }
         .onChange(of: layout.beforeLive.map(\.id)) { _, _ in
@@ -621,6 +624,19 @@ struct LeadTranscript: View {
         scroll.follow.resume()
         proxy.scrollTo(Self.end, anchor: .bottom)
         syncJumpState()
+    }
+
+    @ViewBuilder private func crewPosts(after id: Int, startsPage: Bool) -> some View {
+        if startsPage && crew.hasRows(after: id) {
+            ZStack(alignment: .topLeading) {
+                Color.clear.containerRelativeFrame(.vertical) { height, _ in
+                    max(0, height - bottom - spacing - DesignTokens.spaceSm)
+                }
+                CrewRows(crew, after: id)
+            }
+        } else {
+            CrewRows(crew, after: id)
+        }
     }
 
     @ViewBuilder private func row(_ message: LeadMessage, keys: [Int: String], deliveries: [Int: LeadDeliveryStatus]) -> some View {

@@ -8,13 +8,13 @@ import UserNotifications
 public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotificationCenterDelegate {
     public static let shared = DesktopNotifier()
     enum Selection: Equatable {
-        case alert(Int), task(String), chat(String), requests, home
+        case alert(Int), task(String, String? = nil), chat(String), requests, home
 
         init(_ info: [AnyHashable: Any], scope: String) {
             guard info["scope"] as? String == scope else { self = .home; return }
             if let id = info["alertId"] as? Int, id > 0 { self = .alert(id) }
             else if let id = info["chatThreadId"] as? String { self = .chat(id) }
-            else if let id = info["taskId"] as? String { self = .task(id) }
+            else if let id = info["taskId"] as? String { self = .task(id, info["decision"] as? String) }
             else if info["requests"] as? Bool == true { self = .requests }
             else { self = .home }
         }
@@ -85,7 +85,7 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 
-    public func notify(taskId: String, title: String, subtitle: String, body: String, playSound: Bool = true, scope: String? = nil) {
+    public func notify(taskId: String, decision: String? = nil, title: String, subtitle: String, body: String, playSound: Bool = true, scope: String? = nil) {
         guard isBundledApp else { return }
         let content = UNMutableNotificationContent()
         content.title = title
@@ -93,6 +93,7 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         content.body = body
         content.sound = playSound ? .default : nil
         content.userInfo = ["taskId": taskId]
+        content.userInfo["decision"] = decision
         content.userInfo["scope"] = scope
 
         let req = UNNotificationRequest(

@@ -1,6 +1,7 @@
 import Foundation
 import enum ToolrollShared.SendSetup
 import enum ToolrollShared.SecretText
+import struct ToolrollShared.LeadMessageCrew
 
 public enum SendOutcome: Equatable, Sendable {
     case sent, moved, failed(String)
@@ -17,6 +18,7 @@ public struct ComposerDraft: Sendable {
         public let expectedPredecessor: String?
         public let leadSession: Int?
         public let version: UUID
+        public let crew: LeadMessageCrew?
         fileprivate var setup: SendSetup?
         fileprivate let destination: [String?]
     }
@@ -258,6 +260,13 @@ public struct ComposerDraft: Sendable {
     public private(set) var delivered = false
     private var sending: Submission?
     public var retrySetup: SendSetup? { retry?.setup }
+
+    public func leadTarget(crew: LeadMessageCrew?, setup: SendSetup?) -> (crew: LeadMessageCrew?, setup: SendSetup?) {
+        if let setup { return (nil, setup) }
+        if let crew { return (crew, nil) }
+        return (nil, retrySetup)
+    }
+
     private(set) var retry: Submission?
 
     public init(text: String = "", attachments: [ComposerAttachment] = [], now: @escaping @Sendable () -> Date = { Date() }) {
@@ -289,8 +298,15 @@ public struct ComposerDraft: Sendable {
         problem = reason
     }
 
+    public mutating func useForAttempt(_ run: Int) {
+        guard !isSending, let retry, retry.run != run else { return }
+        self.retry = nil
+        problem = nil
+    }
+
     public mutating func begin(running: Bool = false, turn: String? = nil, run: Int? = nil,
-                               destination: [String?] = [], leadSession: Int? = nil, setup: SendSetup? = nil) -> Submission? {
+                               destination: [String?] = [], leadSession: Int? = nil, setup: SendSetup? = nil,
+                               crew: LeadMessageCrew? = nil) -> Submission? {
         guard !isSending, !isQueued, !isEmpty else { return nil }
         if let retry, retry.run != run {
             problem = "The attempt changed. Review and edit your note before sending."
@@ -310,14 +326,14 @@ public struct ComposerDraft: Sendable {
             queuedTurn = turn
             return nil
         }
-        if retry?.destination != destination || retry?.setup != setup { retry = nil }
+        if retry?.destination != destination || retry?.setup != setup || retry?.crew?.board != crew?.board { retry = nil }
         if let previous = retry?.leadSession, previous != 0, previous != leadSession {
             problem = "The Lead conversation changed. Review and edit your message before sending."
             return nil
         }
         let sent = retry ?? Submission(text: text, attachments: attachments, run: run,
                                        key: DirectChatDateParser.makeHex32RequestId(), expectedPredecessor: turn,
-                                       leadSession: leadSession, version: version, setup: setup, destination: destination)
+                                       leadSession: leadSession, version: version, crew: crew, setup: setup, destination: destination)
         sending = sent
         return sent
     }

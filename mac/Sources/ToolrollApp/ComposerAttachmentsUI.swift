@@ -592,6 +592,7 @@ public struct ComposerAttachMenuButton: View {
         .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
         .contentShape(Circle())
         .fixedSize()
+        .accessibilityIdentifier("composer.attach")
         .help(demoMode ? "Attach a sample folder" : "Add folder as context, attach image, or paste screenshot (⌘V)")
     }
 }
