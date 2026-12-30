@@ -15,7 +15,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { areaLanes, diffEntries, docsPath, parseNameStatus, releaseFilesOnly } from "../scripts/ci-scope.mjs";
 import { planWorkers } from "../scripts/ci-timings.mjs";
-import { measureAttempt, runMetrics, renderMetrics } from "../scripts/ci-run-metrics.mjs";
+import { measureAttempt, runMetrics, renderMetrics, typecheckSeconds } from "../scripts/ci-run-metrics.mjs";
 import { CI_REUSE_CHECKS } from "../scripts/ci-reuse.mjs";
 import { pullRequestPaths, swiftScope } from "../scripts/ci-swift-scope.mjs";
 import { pullRequestChanges, upgradeScope } from "../scripts/ci-upgrade-scope.mjs";
@@ -83,7 +83,6 @@ const NOT_REUSE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.out
 const NOT_REUSE_OR_RELEASE_FILES_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && !(needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true') }}";
 const RELEASE_FILES_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true' }}";
 const REPORT_AFTER_FAILURE_STEP = "${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
-const TYPECHECK_ONCE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && matrix.shard == 1 }}";
 const UPGRADE = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.upgrade == 'skip') }}";
 const UNPROVEN = "${{ always() && !(needs.proof.result == 'success' && needs.proof.outputs.proven == 'true') }}";
 /** install-smoke.yml, rust.yml and tui-bundle.yml: their advisory macOS smoke legs, left out of a release-* pull
@@ -199,6 +198,7 @@ const NATIVE_FENCE_SHARDS = ["native · linux fence shard 1/3", "native · linux
 const NATIVE = [...Object.values(NATIVE_JOBS) as string[], ...NATIVE_FENCE_SHARDS];
 const REPEAT = "Windows Job Object containment · c2 repeat";
 /** The newest Node's SQLite checks (ci.yml node-latest): an ordinary check on every pull request, never a required one. */
+const TYPES = ["Typecheck · tsconfig.json", "Typecheck · tsconfig.browser.json"];
 const LATEST = "node 26 · SQLite";
 /** gate-changes.yml: a changed judge without a Gate-change trailer fails it, on every pull request; advisory. */
 const GATE = "gate changes";
@@ -365,14 +365,14 @@ describe("the CI workflows", () => {
     // Node 22's joins still report (skipped) on every pull request under their written-out names; no release waits for them.
     const node22Joins = ["node 22 · ubuntu-latest", "node 22 · macos-latest"];
     expect(REQUIRED_PR_CHECKS.filter(name => name.startsWith("node 22"))).toEqual([]);
-    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...ENGINE_24, ...shardNames("22"), ...ENGINE_22, ...node22Joins, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY, ...SWIFT].sort();
+    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...ENGINE_24, ...shardNames("22"), ...ENGINE_22, ...node22Joins, ...TYPES, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY, ...SWIFT].sort();
     const change = pr(["src/release.ts"]);
     // Skipped, Node 22's shards report once each, unexpanded (GitHub skips a matrix job before expanding it); the
     // required names are written out, so they report exactly.
     const skippedShards = [`node 22 · shard \${{ matrix.shard }}/${SHARDS.linux}`, `node 22 · macos shard \${{ matrix.shard }}/${SHARDS.darwin}`];
     expect(names(change)).toEqual([...all.filter(name => !shardNames("22").includes(name)), ...skippedShards].sort());
     // An ordinary pull request: Node 22 reports skipped (main's protection reads that as passing a merge; a release never).
-    expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), ...ENGINE_24, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY, ...SWIFT].sort());
+    expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), ...ENGINE_24, ...TYPES, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY, ...SWIFT].sort());
     // The newest Node's SQLite checks run on every pull request, on the newest patch release, and are never required.
     expect((REQUIRED_PR_CHECKS as readonly string[]).includes(LATEST)).toBe(false);
     expect(workflow("ci.yml").jobs["node-latest"]?.steps?.find(step => step.uses?.startsWith("actions/setup-node@"))?.with).toMatchObject({ "node-version": "26", "check-latest": true });
@@ -541,9 +541,9 @@ describe("the CI workflows", () => {
     const skippedMacosShards = skippedMacosShardsName;
     expect(names(docs)).toEqual([...names(pr(["src/release.ts"])).filter(n => !macosShardNames("24").includes(n)), skippedMacosShards].sort());
     const linuxShards24 = shardNames("24").filter(s => !s.includes("macos"));
-    expect(executed(docs)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...ADVISORY.filter(name => name !== "upgrade path" && name !== "journeys · app (scripted)"), ...SWIFT].sort());
+    expect(executed(docs)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", ...TYPES, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...ADVISORY.filter(name => name !== "upgrade path" && name !== "journeys · app (scripted)"), ...SWIFT].sort());
     const web = pr(["src/browser/ui/chat.tsx", "docs/plans/x.md"]);
-    expect(executed(web)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", ...JOURNEY_CHECKS, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...WIRE, ...ADVISORY.filter(name => name !== "upgrade path"), ...SWIFT].sort());
+    expect(executed(web)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", ...JOURNEY_CHECKS, ...TYPES, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...WIRE, ...ADVISORY.filter(name => name !== "upgrade path"), ...SWIFT].sort());
     // One file beyond documentation, or a release branch, runs every lane.
     for (const event of [pr(["docs/a.md", "src/x.ts"]), pr(["docs/a.md"], "release-0.9.80"), pr(["docs/a.json"]), pr(["test/attacks/a.test.ts"])]) {
       expect(executed(event).filter(name => AREA.includes(name)).sort(), JSON.stringify(event)).toEqual([...AREA].sort());
@@ -1125,17 +1125,17 @@ describe("the CI workflows", () => {
         expect((shard.strategy as { "fail-fast"?: unknown })["fail-fast"]).toBe(false);
         expect(join.strategy?.matrix).toEqual(file === "ci.yml" && os !== "macos" ? { node: [node] } : undefined);
         // The macOS join reads the Linux shards' reports too: what Linux skipped must be in the macOS lane.
-        const expectedNeeds = file === "ci.yml" ? (os === "macos" ? ["macos-shard", "test-shard", "scope"] : [shardId, "scope"]) : (os === "macos" ? ["macos-shard", "test-shard"] : shardId);
+        const expectedNeeds = file === "ci.yml" ? (os === "macos" ? ["macos-shard", "test-shard", "scope"] : [shardId, "scope", "typecheck"]) : (os === "macos" ? ["macos-shard", "test-shard"] : shardId);
         expect(join.needs, `${file} ${joinId}`).toEqual(expectedNeeds);
         expect(checks(join, joinId, pr([]), file).map(check => check.name)).toEqual([`node ${node} · ${os}-latest`]);
         for (const job of [shard, join]) {
           expect(job["continue-on-error"] ?? false).toBe(false);
           for (const step of job.steps ?? []) {
-            // Typecheck is the one shard-1-only step (pipeline speed): types are the same on every shard and platform.
+            // Only the nightly Node 22 workflow still checks types on its first Linux shard.
             const typecheckOnce = (step.run ?? "").endsWith("npm run typecheck'") || (step.run ?? "").endsWith("npm run typecheck");
             if (file === "ci.yml") {
               const report = step.uses?.startsWith("actions/upload-artifact@") && step.with?.["path"] === "${{ runner.temp }}/shard-report.json";
-              expect(typecheckOnce ? [TYPECHECK_ONCE_STEP] : report ? [REPORT_AFTER_FAILURE_STEP] : [undefined, REUSE_STEP, NOT_REUSE_STEP, NOT_REUSE_OR_RELEASE_FILES_STEP, RELEASE_FILES_STEP], `${file} ${job.name}`).toContain(step.if);
+              expect(report ? [REPORT_AFTER_FAILURE_STEP] : [undefined, REUSE_STEP, NOT_REUSE_STEP, NOT_REUSE_OR_RELEASE_FILES_STEP, RELEASE_FILES_STEP], `${file} ${job.name}`).toContain(step.if);
             }
             else expect(step.if).toBe(typecheckOnce ? "${{ matrix.shard == 1 }}" : undefined);
             expect(step["continue-on-error"] ?? false).toBe(false);
@@ -1150,8 +1150,22 @@ describe("the CI workflows", () => {
         const buildDist = one.jobs["build-dist"]!;
         expect(runsOf(buildDist)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- npm run build:dist']));
         expect(buildDist.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: `dist-${node}-a\${{ github.run_attempt }}`, path: "${{ runner.temp }}/dist-out", "if-no-files-found": "error" });
-        // Types are checked once per run, on Linux shard 1 (the step above is gated to it); the macOS shards don't repeat it.
-        expect(runsOf(shard).filter(run => run.endsWith("npm run typecheck")).length, `${file} ${shardId}`).toBe(os === "macos" ? 0 : 1);
+        if (file === "ci.yml" && os === "ubuntu") {
+          const types = one.jobs["typecheck"]!;
+          // Expanding the local command must also expand the CI matrix and release evidence.
+          const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+          expect(pkg.scripts.typecheck).toBe("tsc --noEmit && tsc -p tsconfig.browser.json");
+          expect(types.needs).toBeUndefined();
+          expect(types["continue-on-error"]).toBeUndefined();
+          expect(types.steps?.some(step => step.if !== undefined || step["continue-on-error"] !== undefined)).toBe(false);
+          expect(types.strategy).toEqual({ "fail-fast": false, matrix: { project: ["tsconfig.json", "tsconfig.browser.json"] } });
+          expect(types.steps?.at(-1)).toEqual({ run: '"$RUNNER_TEMP/candidate" run -- node_modules/.bin/tsc --noEmit -p ${{ matrix.project }}' });
+          expect(join.steps?.find(step => step.name === "Both typechecks passed")).toEqual({
+            name: "Both typechecks passed", env: { TYPES: "${{ needs.typecheck.result }}" },
+            run: 'test "$TYPES" = success || { echo "Typechecks ended $TYPES" >&2; exit 1; }',
+          });
+        }
+        expect(runsOf(shard).filter(run => run.endsWith("npm run typecheck")).length, `${file} ${shardId}`).toBe(file === "release-candidate.yml" && os === "ubuntu" ? 1 : 0);
         expect(runsOf(shard).filter(run => run.includes("ci-shards"))).toEqual([]);
         expect(shard.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: `${artifact}-${shardNodeRef}-\${{ matrix.shard }}-a\${{ github.run_attempt }}`, path: "${{ runner.temp }}/shard-report.json", "if-no-files-found": "error" });
         expect(shard.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with?.["fetch-depth"]).toBe(0);
@@ -1291,7 +1305,7 @@ describe("H1: the root lanes run in a workflow run of their own", () => {
 });
 
 describe("H1: every phase that loads a candidate's code runs as its own user", () => {
-  const HARDENED = [["ci.yml", "build-dist"], ["ci.yml", "test-shard"], ["ci.yml", "macos-shard"], ["ci.yml", "node-latest"], ["ci.yml", "git-floor"], ["ci.yml", "git-247"], ["release-candidate.yml", "build-dist"], ["release-candidate.yml", "test-shard"], ["release-candidate.yml", "macos-shard"]] as const;
+  const HARDENED = [["ci.yml", "typecheck"], ["ci.yml", "build-dist"], ["ci.yml", "test-shard"], ["ci.yml", "macos-shard"], ["ci.yml", "node-latest"], ["ci.yml", "git-floor"], ["ci.yml", "git-247"], ["release-candidate.yml", "build-dist"], ["release-candidate.yml", "test-shard"], ["release-candidate.yml", "macos-shard"]] as const;
   const LOADS_CANDIDATE = /\bnpm (ci|run|test|install)\b|\bnpx\b|\bvitest\b|\btsc\b|\bnode scripts\/|^scripts\//;
   test.each(HARDENED)("%s %s: nothing of the candidate's runs outside the harness, the canary runs inside the job, and no token is left to find", (file, id) => {
     const job = workflow(file).jobs[id]!;
@@ -1305,7 +1319,8 @@ describe("H1: every phase that loads a candidate's code runs as its own user", (
     if (file === "ci.yml" && id === "macos-shard") {
       expect(prepare.split(" prepare ")[0]).toContain('node .trusted-base/scripts/ci-timings.mjs plan-macos-pr "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/.trusted-base"');
     }
-    expect(prepare).toContain("::warning::the base revision has no candidate harness yet");
+    if (id === "typecheck") expect(prepare).not.toContain("harness=scripts");
+    else expect(prepare).toContain("::warning::the base revision has no candidate harness yet");
     expect(job.steps?.findIndex(step => step.with?.["path"] === ".trusted-base")).toBeLessThan(runs.indexOf(prepare));
     // Install scripts off; the canary after the install it needs and before anything else loads the candidate's code.
     const install = runs.findIndex(run => run.includes("npm ci"));
@@ -2614,6 +2629,11 @@ describe("completed CI measurements never judge a PR", () => {
     expect(metrics.jobs[0]).toMatchObject({ startDelaySeconds: 15, jobWaitSeconds: 5, executionSeconds: 40 });
     expect(metrics.jobs[1]?.jobWaitSeconds).toBeNull();
     expect(renderMetrics(metrics)).toContain("Tests (30 s)");
+    const pair = TYPES.map((name, i) => ({ ...jobs[0], name, status: "completed", head_sha: run.head_sha, completed_at: iso(26 + i) }));
+    expect(typecheckSeconds(run, pair)).toBe(27);
+    for (const bad of [pair.slice(1), [...pair, pair[0]], [pair[0], { ...pair[1], conclusion: "skipped" }],
+      [pair[0], { ...pair[1], head_sha: "b".repeat(40) }]]) expect(typecheckSeconds(run, bad)).toBeNull();
+    expect(typecheckSeconds(previous, pair)).toBeNull();
     expect(() => runMetrics(run, jobs, [], { repository: "a/b", runId: 7, attempt: 2 })).toThrow(/attempt changed/);
     expect(() => runMetrics(run, [{ ...jobs[0], run_attempt: 2 }], [], { repository: "a/b", runId: 7, attempt: 1 })).toThrow(/another CI attempt/);
   });

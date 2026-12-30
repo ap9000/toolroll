@@ -154,6 +154,16 @@ The summary reports observed concurrency and waits.
 
 ## CI
 
+The two Typecheck jobs start independently on the PR head. Both must pass
+for the required Linux join, including when tests reuse a verified base.
+Run `npm run typecheck` to reproduce both projects locally. A passing pair
+only covers production types. Full tests still gate the merge.
+
+CI metrics measures from run creation to the later typecheck finish. It
+reports complete pairs out of the latest 30 first-pass green CI runs and
+warns at 30 seconds p50 or 60 seconds p95. Check sample coverage and queue
+wait before interpreting a change. The timing budget is observational.
+
 On pull requests and unproven main pushes, `.github/workflows/ci.yml` runs
 every Node 24 test file in twelve Ubuntu shards. Five Mac shards run
 `macos-pr` for host branches, capabilities, native attacks and named smoke
