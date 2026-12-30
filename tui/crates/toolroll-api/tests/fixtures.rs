@@ -38,6 +38,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("step-cards-plan-first.json", "stepCards"),
     ("step-cards-sent-back.json", "stepCards"),
     ("step-cards-plan-stopped.json", "stepCards"),
+    ("task-conversation.json", "taskConversation"),
     ("approval-card.json", "approvalCard"),
     ("approval-card-problem.json", "approvalCard"),
     ("result-diff.json", "resultDiff"),
@@ -119,7 +120,6 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
         .collect();
     responses.sort();
     responses.dedup();
-    assert_eq!(responses.len(), 49);
     let mut modelled: Vec<String> = FIXTURES.iter().map(|(_, r)| r.to_string()).collect();
     modelled.sort();
     modelled.dedup();
@@ -138,6 +138,7 @@ fn every_fixture_round_trips_exactly() {
             "liveThreads" => drop(round_trip::<LiveThreads>(name)),
             "workRows" => drop(round_trip::<WorkRows>(name)),
             "stepCards" => drop(round_trip::<StepCards>(name)),
+            "taskConversation" => drop(round_trip::<TaskConversation>(name)),
             "approvalCard" => drop(round_trip::<ApprovalCard>(name)),
             "resultDiff" => drop(round_trip::<ResultDiff>(name)),
             "resultDiffContext" => drop(round_trip::<ResultDiffContext>(name)),

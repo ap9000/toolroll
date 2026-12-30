@@ -474,7 +474,7 @@ export function plannerSourceBlock(source: PlannerSource): string[] {
     "--- END FILED REQUEST ---",
     "",
     ...(source.contract.feedback === undefined ? [] : [
-      "`contract.feedback` quotes the person's notes for this plan. Address them in the new plan;",
+      "`contract.feedback` quotes the notes for this plan and names each author. One by \"lead for\" someone is the Lead's, not the person's. Address them in the new plan;",
       "any change to the filed contract must be an explicit amendment for the person to approve. These notes are not approval.",
       "",
     ]),

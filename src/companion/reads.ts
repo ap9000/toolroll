@@ -12,6 +12,7 @@
  *  - a task or run the account can't see and one that doesn't exist get the same answer (`not_found`).
  * Nothing here mints an approval nonce or reads a browser session; spend and provider limits are never sent.
  */
+import { draftedFor } from "../actor.js";
 import { reviewerOffline } from "../runner.js";
 
 import { NEEDS } from "../needs-you.js";
@@ -22,7 +23,7 @@ import { Socket } from "node:net";
 import { defaults, parseAppearance, savedAppearance, writeAppearance } from "../appearance.js";
 import { directChatProviderLabel, isDirectChatProvider } from "../agent-thread/direct-host.js";
 import type { SessionViewState } from "../contracts/session-view.js";
-import { directThreadRoom, phoneChatText } from "./direct-chat.js";
+import { directThreadRoom, phoneChatText, scrubPhoneText } from "./direct-chat.js";
 import { ACTIVITY_WORDS } from "../activity-line.js";
 import { withSessionUsage } from "../session-usage.js";
 import { agentsLiveOf } from "../agents-live.js";
@@ -50,6 +51,7 @@ import { revisionSourceOf } from "../result-review.js";
 import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readChildWindow } from "../live-children-read.js";
 import { readMainWindow } from "../live-main-read.js";
+import { conversationReader, taskConversationOf } from "../task-conversation.js";
 import { familyStamp } from "./list-actions.js";
 import { archiveOf, runLiveCommands, type Run, type Store, type TaskFamily } from "../store.js";
 import type { HandlerContext } from "../server/handler-context.js";
@@ -184,6 +186,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       runtime.identities?.generation(), [...ceiling.repos].sort(), [...ceiling.roots].sort()]);
   }
 
+  const conversations = conversationReader(cursorKeyBuf);
   const runCommands = (run: number) => runLiveCommands(store, run, runtime.clock());
 
   /** The project a phone names by its task.projects id (companion/work.ts projectsOf): a known project the console's
@@ -604,8 +607,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         }
         const note = store.handle.prepare(`SELECT s.note, s.delivered_at, r.outcome, r.reason, r.provider FROM task_steer s
           LEFT JOIN run r ON r.id=s.attached_run AND r.task_ref=s.task_ref
-          WHERE s.task_ref=? AND s.author=? AND s.authorship_state='verified' AND s.superseded_at IS NULL
-          ORDER BY s.id DESC LIMIT 1`).get(ref, principal.accountName);
+          WHERE s.task_ref=? AND s.author IN (?,?) AND s.authorship_state='verified' AND s.superseded_at IS NULL
+          ORDER BY s.id DESC LIMIT 1`).get(ref, principal.accountName, draftedFor(principal.accountName, "lead", true));
         if (note) messages.push({ answer: false, text: phoneChatText(String(note["note"]), 500),
           agent: isDirectChatProvider(note["provider"]) ? directChatProviderLabel(note["provider"]) : null,
           receipt: note["delivered_at"] ? taskReceipt(note, true) : "sent" });
@@ -632,6 +635,25 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return { ...checkEngineResponse("stepCards", cards), held: releasable && cards.held ? { ...cards.held, reason: releasable.reason } : null,
         resultAsk, ...(earlier.length ? { earlier } : {}), passkey, finish, ...(question === null ? {} : { question }), decisionRun, taskReplies: true, agentQuestion,
         scopedHolds: true, releasable, holdReason, ruleProject, recheck, ...(messages.length ? { messages } : {}) };
+    }),
+
+    taskConversation: (principal, params) => asDevice(principal, async () => {
+      onlyKeys(params, ["task", "before"]);
+      const before = stringParam(params, "before");
+      if (before !== null && before.length > MAX_CURSOR) refuse("invalid_cursor", "Start again.");
+      const inView = () => {
+        const family = familyInView(params);
+        if (!family.versions.every(one => gate.canSee(principal, one.repo))) refuse("not_found", "No such task.");
+        return family;
+      };
+      const read = await taskConversationOf(conversations, { store, evidenceRoot: runtime.evidenceRoot, family: inView(), now: runtime.clock(), viewer: principal.accountName, ownNotesOnly: true, before,
+        localRunner: runtime.options.localRunner, commands: runCommands, clean: scrubPhoneText,
+        runVisible: run => runtime.runVisible(run) && gate.canSee(principal, runtime.taskRepoOf(run.taskRef)) });
+      if (!read.ok) refuse("invalid_cursor", "Start again.");
+      // Asked again after the read, and by the daemon until the last of the page has left.
+      const valid = () => stands(principal) && inContext(principal, () => { try { inView(); return read.stillAllowed(); } catch { return false; } });
+      if (!valid()) refuse("not_found", "No such task.");
+      return { page: checkEngineResponse("taskConversation", read.page), valid };
     }),
 
     taskDiff: (principal, params) => asDevice(principal, () => {
@@ -989,6 +1011,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
             if (read === null) { stop(); end?.("denied"); return; }
             const window = read.window;
             if (window !== null && window.ok) {
+              // Another file, or this one cut: what it holds doesn't follow what was sent. The phone reads again from its start.
+              if (window.restarted && one.cursor !== null) { stop(); end?.(); return; }
               one.cursor = window.cursor;
               for (const record of window.records) {
                 if (closed) return;

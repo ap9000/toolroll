@@ -22,7 +22,7 @@
  * runs can write:
  * - Every genuine note carries this attempt's key, which only the brief and
  *   the notes themselves name. A file in the folder without it was not
- *   written by the operator, and the brief tells the agent to act on none.
+ *   written by the operator or the Lead, and the brief tells the agent to act on none.
  *   (The brief rides the agent's argv, so a process that reads argv could
  *   learn it: this keeps ordinary repository code from posing as the
  *   operator, not a determined local process.)
@@ -34,6 +34,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { join } from "node:path";
 import { pending } from "./crew/delivery.js";
 import { fence } from "./brief-fence.js";
+import { noteFrom, noteSender } from "./steer-from.js";
 import { ANSWER_FILE_BYTES, findingAnswerSchema, findingLine, findingSourceWords, FINDING_ROUND_LIMIT, markFindingDelivered, markFindingRead, saveFindingAnswer, undeliveredFindings } from "./findings.js";
 import { FAILING_FIRST_FILE, failingFirstReportSchema, saveFailingFirstReport } from "./failing-first.js";
 import type { Store } from "./store.js";
@@ -142,7 +143,7 @@ function mailNotes(store: Store, box: SteerMailbox, now: Date): void {
     const number = highestNumber(box) + 1;
     const name = steerNoteName(number);
     const temp = `.${name}.tmp`;
-    const body = { version: 1, number, key: box.key, filedAt: note.createdAt, note: fence(note.note) };
+    const body = { version: 1, number, key: box.key, filedAt: note.createdAt, from: noteSender(noteFrom(store, note.author)), note: fence(note.note) };
     try {
       writeFileSync(join(box.dir, temp), `${JSON.stringify(body, null, 2)}\n`, { flag: "wx", mode: 0o600 });
       renameSync(join(box.dir, temp), join(box.dir, name));
@@ -306,7 +307,7 @@ export function claudeSteerHooks(dir: string, folder: string): { PostToolUse: { 
   const context = {
     hookSpecificOutput: {
       hookEventName: "PostToolUse",
-      additionalContext: `Operator steering waiting: %s unread note(s) in ${folder}/. Read them in number order now, act on each within the agreed scope, then move each into ${folder}/${STEER_HANDLED}/.`,
+      additionalContext: `Notes waiting: %s unread in ${folder}/. Each says who it is from. Read them in number order now, act on each within the agreed scope, then move each into ${folder}/${STEER_HANDLED}/.`,
     },
   };
   const command = `set -- ${shellQuote(dir)}/[0-9]*.json; [ -e "$1" ] || exit 0; printf ${shellQuote(`${JSON.stringify(context)}\n`)} "$#"`;

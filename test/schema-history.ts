@@ -29,7 +29,7 @@ import { V226_ALL_ADDED_DDL } from "../src/chat-timeline-schema.js";
 import { V223_ALL_ADDED_DDL } from "../src/library-schema.js";
 import { V221_ALL_ADDED_DDL } from "../src/plan-committee-schema.js";
 import { BASELINE_SCHEMA, V230_COLUMNS } from "../src/store-baseline.js";
-import { V231_LEDGER_RUN_INDEX_DDL } from "../src/query-index-schema.js";
+import { V231_LEDGER_RUN_INDEX_DDL, V241_DDL } from "../src/query-index-schema.js";
 import { V232_ALL_ADDED_DDL, V232_LEAD_THREAD_COLUMNS } from "../src/lead-thread-summary-schema.js";
 import { V240_DDL } from "../src/crew/schema.js";
 import { V238_DDL } from "../src/lead-pages-schema.js";
@@ -69,8 +69,11 @@ function withoutAdded(schema: string, added: string): string {
 export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
 /** The v226 baseline (Chat v2 timeline), before v227 let passkey_challenges record 'flow' challenges. */
 export const V229_SHAPE_SHA256 = "75388cc954e366ac832182c18de51bb65770ca1983c3e07b32732c23604c7da2";
+/** Before v241 added what a task's chat reads by. */
+export const V240_SHAPE_SHA256 = "6bb03b5772c67a1b73eab981843be0dd6647c093fbb40d66a5f57f1a6622f31a";
+export const v240Schema = (): string => [...V241_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
 export const V239_SHAPE_SHA256 = "32e090ea1fac42024b6ace5a8650a68c6d34936016e5fd36771185a162b31086";
-export const v239Schema = (): string => [...V240_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
+export const v239Schema = (): string => [...V240_DDL].reverse().reduce(withoutAdded, v240Schema());
 export const V238_SHAPE_SHA256 = "65b7b205db074e6a46bb777318a895586c08c620012f276405875844fe93223f";
 export const v238Schema = (): string => v239Schema().replace(V239_MEMORY_SESSION_KIND_CHECK, V238_MEMORY_SESSION_KIND_CHECK);
 export const V237_SHAPE_SHA256 = "6cafdea0f3846e2f9a2d2372a2042830bb6df15f36429c660504d8b93288f037";

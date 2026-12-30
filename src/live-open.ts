@@ -81,6 +81,30 @@ export type LineRead = {
   skipping: boolean;
 };
 
+/** The first line that starts after `from`, looking at most one window on. Null: none does. */
+export function nextLineStart(fd: number, size: number, from: number): number | null {
+  const buffer = Buffer.alloc(Math.max(0, Math.min(size - from, READ_WINDOW)));
+  const lf = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, from)).indexOf(0x0a);
+  return lf === -1 ? null : from + lf + 1;
+}
+
+/** The whole lines in the window before `to` (itself a line's start), oldest first, and where the first of them starts.
+ * No lines: the one that ends there is longer than a window, or the file shrank. */
+export function readLinesBack(fd: number, to: number): { lines: string[]; start: number } {
+  const from = Math.max(0, to - READ_WINDOW), buffer = Buffer.alloc(to - from);
+  let got = 0;
+  while (got < buffer.length) { const n = readSync(fd, buffer, got, buffer.length - got, from + got); if (n <= 0) return { lines: [], start: to }; got += n; }
+  const at = from === 0 ? 0 : buffer.indexOf(0x0a) + 1;
+  if (at === buffer.length) return { lines: [], start: to };
+  return { lines: buffer.toString("utf8", at, buffer.length - 1).split("\n"), start: from + at };
+}
+
+/** The last bytes before `to`, at most `most` of them. */
+export function bytesBefore(fd: number, to: number, most: number): Buffer {
+  const buffer = Buffer.alloc(Math.min(to, most));
+  return buffer.subarray(0, buffer.length === 0 ? 0 : readSync(fd, buffer, 0, buffer.length, to - buffer.length));
+}
+
 /** Read complete lines from `from` (discarding first through the next newline when `skipping`), within the budgets. */
 export function readLiveLines(fd: number, size: number, from: number, skipping = false): LineRead {
   const out: LineRead = { lines: [], next: from, skipped: 0, skipping: false };

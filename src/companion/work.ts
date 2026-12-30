@@ -64,7 +64,7 @@ import type { ServerRuntime } from "../server/runtime.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
 import { familyStamp, listPreferences, setListPreference } from "./list-actions.js";
 import { approverStandsNow } from "../tidy.js";
-import { archiveTaskFamily, restoreTaskFamily, PLAN_AGAIN_ACTIONS, planAgain, verifiedAuthor, type Store, type TaskRef } from "../store.js";
+import { archiveTaskFamily, markTypedByPerson, restoreTaskFamily, PLAN_AGAIN_ACTIONS, planAgain, verifiedAuthor, type Store, type TaskRef } from "../store.js";
 import { requestTaskStop } from "../task-control.js";
 import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
@@ -358,9 +358,18 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     catch (error) { if (error instanceof EngineError) return file(false, otherwise.setup); throw error; }
   }
 
+  /** `typed`: the words of a note that came from the app's own text field, typed or dictated, without anything the app
+   * filled in. Recorded with the note as this account's (store.ts markTypedByPerson), so a reader may say "you". An app
+   * that can't tell leaves it out, and an older one never sends it: the note is then only sent with their sign-in. It
+   * changes no approval and no rule. A Mac that knows it lists `task.conversation.v1`. */
+  function typedOf(given: Record<string, unknown>): { typed?: string } {
+    const typed = stringOf(given, "typed", false);
+    return typed === null || typed.trim() === "" ? {} : { typed };
+  }
+
   // ---- task.revise -------------------------------------------------------------------------------------------------
 
-  type PhoneComment = { path: string | null; line: number | null; side: "new" | "old" | null; note: string };
+  type PhoneComment = { path: string | null; line: number | null; side: "new" | "old" | null; note: string; typed?: string };
 
   function commentsOf(params: Record<string, unknown>): PhoneComment[] {
     const raw = params["comments"];
@@ -369,7 +378,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     return raw.map((one): PhoneComment => {
       if (one === null || typeof one !== "object" || Array.isArray(one)) return refuse("invalid_params", "each comment must be an object");
       const given = one as Record<string, unknown>;
-      onlyKeys(given, ["path", "line", "side", "note"]);
+      onlyKeys(given, ["path", "line", "side", "note", "typed"]);
       const path = stringOf(given, "path", true)!.trim();
       if (path === "" || path.length > 300 || hasForbiddenControls(path)) refuse("invalid_params", "Each comment names a changed file.");
       const line = given["line"];
@@ -378,13 +387,13 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       if (side !== "new" && side !== "old") refuse("invalid_params", "side must be new or old");
       const note = validateNote(stringOf(given, "note", true)!);
       if (!note.ok) return refuse("invalid_note", note.problem);
-      return { path, line: line as number, side: side as "new" | "old", note: note.note };
+      return { path, line: line as number, side: side as "new" | "old", note: note.note, ...typedOf(given) };
     });
   }
 
   function revise(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
     // 1. Parameters and words.
-    onlyKeys(params, ["task", "run", "source", "comments", "note", "idempotencyKey", "decision"]);
+    onlyKeys(params, ["task", "run", "source", "comments", "note", "typed", "idempotencyKey", "decision"]);
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
     if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
@@ -392,7 +401,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const source = stringOf(params, "source", true)!;
     if (!/^[A-Za-z0-9:._-]{1,200}$/.test(source)) refuse("invalid_params", "source must be the terms the diff was read against");
     const comments = commentsOf(params);
-    const overallRaw = stringOf(params, "note", false);
+    const overallRaw = stringOf(params, "note", false), typed = typedOf(params);
     const overall = overallRaw === null || overallRaw.trim() === "" ? null : validateNote(overallRaw);
     if (overall !== null && !overall.ok) refuse("invalid_note", overall.problem);
     if (comments.length === 0 && overall === null) refuse("empty_message", "Add a comment or a note first.");
@@ -406,7 +415,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const result = results.find(one => one.id === run);
     if (result === undefined) return refuse("not_found", "No such result.");
     const decision = params.decision;
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.revise", decision, root: family!.root.id, run, source, comments, note: overall !== null && overall.ok ? overall.note : null }));
+    const hash = sha256(JSON.stringify({ v: 1, method: "task.revise", decision, root: family!.root.id, run, source, comments, note: overall !== null && overall.ok ? overall.note : null, ...typed }));
     // 3. The receipt.
     const replay = receiptOf(principal, key, "task.revise", hash);
     if (replay !== null) return replay;
@@ -443,14 +452,15 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const terminal = store.artifactsFor(run).find(one => one.kind === "terminal-diff");
       if (terminal === undefined || !readVerifiedArtifact(runtime.evidenceRoot, terminal).ok) refuse("unverified", "The saved changes could not be verified. Open the result on your Mac.");
       // Each note under its own request key, made from this tap's key: a retry finds the same notes.
-      const notes: Array<{ path: string | null; line: number | null; note: string }> = [
-        ...comments.map(one => ({ path: one.path, line: one.side === "new" ? one.line : null, note: one.side === "old" ? `On the removed line ${one.line}: ${one.note}` : one.note })),
-        ...(overall !== null && overall.ok ? [{ path: null, line: null, note: overall.note }] : []),
+      const notes: Array<{ path: string | null; line: number | null; note: string; typed?: string }> = [
+        ...comments.map(one => ({ path: one.path, line: one.side === "new" ? one.line : null, note: one.side === "old" ? `On the removed line ${one.line}: ${one.note}` : one.note, ...typedOf(one) })),
+        ...(overall !== null && overall.ok ? [{ path: null, line: null, note: overall.note, ...typed }] : []),
       ];
       const ids: number[] = [];
       notes.forEach((one, index) => {
         const sourceKey = commentSourceKey(who.name, sha256(`phone-revise\0${principal.deviceId}\0${key}\0${index}`).slice(0, 32))!;
         const inserted = store.addDiffComment({ artifactId: terminal!.id, runId: run, path: one.path, line: one.line, note: one.note, author: who.name, words: "own", sourceKey, image: null }, now);
+        if (inserted !== null) markTypedByPerson(store, { comment: inserted }, who.name, one.typed, now);
         const id = inserted ?? store.diffCommentBySourceKey(sourceKey)?.id ?? null;
         if (id === null) refuse("idempotency_key_conflict", "This was already sent with different details. Check the task on your Mac.");
         ids.push(id!);
@@ -788,12 +798,13 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     },
     "task.steer": (principal, params, guard) => {
       let runId: number | null = null, note = "";
-      return taskControl(principal, params, "task.steer", guard ? ["board", "run", "note"] : ["run", "note"], () => {
+      const typed = typedOf(params);
+      return taskControl(principal, params, "task.steer", guard ? ["board", "run", "note"] : ["run", "note", "typed"], () => {
         runId = params["run"] === undefined || params["run"] === null ? null : idOf(params, "run", "run must be a run id");
         const checked = validateNote(stringOf(params, "note", true)!);
         note = checked.ok ? checked.note : refuse("invalid_note", checked.problem);
         noSecrets(note);
-        return { run: runId, note };
+        return { run: runId, note, ...typed };
       }, ({ who, task, ref, now, key }) => {
         guard?.();
         if (runId !== null) {
@@ -806,6 +817,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
             if (bound.reason === "attempt-ended" || bound.reason === "task-finished") refuse("attempt_ended", "That attempt ended before your note arrived. Refresh to check the task.");
             refuse(bound.reason === "invalid-note" ? "invalid_note" : "refused", bound.reason === "invalid-note" ? "That note couldn't be saved." : "Couldn't send that note.");
           }
+          if (bound.ok && !bound.replayed) markTypedByPerson(store, { steer: bound.id }, who.name, typed.typed, now);
           return { task, run: runId, noteId: (bound as { id: number }).id };
         }
         const filed = store.fileSteerNote(task, verifiedAuthor(who.name), note, now);
@@ -814,6 +826,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
           if (filed.reason === "invalid-note") refuse("invalid_note", filed.problem ?? "That note couldn't be saved.");
           refuse("not_found", NO_TASK);
         }
+        if (filed.ok) markTypedByPerson(store, { steer: filed.id }, who.name, typed.typed, now);
         return { task, run: null, noteId: (filed as { id: number }).id };
       });
     },

@@ -143,6 +143,7 @@ const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "work.rows",
   "decide.deck",
   "task.steps",
+  "task.conversation.read",
   "task.diff",
   "task.result",
   "task.result.image",
@@ -282,6 +283,8 @@ export const PUSH_REGISTER_FEATURE = "push.register.v1";
 const UPDATE_FEATURE = "update.v1";
 /** The phone shows a result's screenshots and check output (task.result, task.result.image). */
 const RESULT_FEATURE = "work.result.v1";
+/** `task.conversation.read`: a task and its revisions as one paged conversation. */
+const CONVERSATION_FEATURE = "task.conversation.v1";
 const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([
   "push.register.v1",
 ]);
@@ -346,6 +349,9 @@ export interface CompanionReadHandlers {
   /** "Swipe to decide" deck (`decide.deck`): read-only projection of Needs-you + Roadmap Inbox with fail-closed swipe rules. */
   decideDeck?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   taskSteps: (principal: PairedDevicePrincipal, params: Record<string, unknown>, taskRecovery?: boolean) => Promise<unknown> | unknown;
+  /** One page of a task's conversation (`task.conversation.read`). `valid`: its reader may still see every run in it and
+   * what those runs' commands showed; asked before each piece leaves. Absent: refused, and left out of device.hello. */
+  taskConversation?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<{ page: unknown; valid: () => boolean }>;
   taskDiff: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** Pure read helper (`mintNonce: false`) — NEVER calls GET /t/<task>/approval. */
   taskApprovalRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -1761,6 +1767,12 @@ export class CompanionDaemonEngine {
             "work.rows": () => r.workRows(p, params),
             ...(r.whatsNew && { "whats-new": () => r.whatsNew!(p, params) }),
             "decide.deck": () => r.decideDeck !== undefined ? r.decideDeck(p, params) : Promise.reject(Object.assign(new Error("Swipe to decide is not available on this Mac."), { code: "unsupported" })),
+            "task.conversation.read": async () => {
+              if (r.taskConversation === undefined) throw Object.assign(new Error("This version of Toolroll can't show a task as a chat."), { code: "unsupported" });
+              const { page, valid } = await r.taskConversation(p, params);
+              if (peer.streamGuard.isOpen(streamId)) peer.terminalValid.set(streamId, valid);
+              return page;
+            },
             "task.steps": () => r.taskSteps(p, params, peer.taskRecovery), "task.diff": () => r.taskDiff(p, params),
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
             "release.card": () => r.releaseCard !== undefined ? r.releaseCard(p, params) : Promise.reject(Object.assign(new Error("Update Toolroll on your Mac to approve releases here."), { code: "unsupported" })),
@@ -1890,6 +1902,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.releaseCard !== undefined && this.actions !== null && !features.includes(RELEASE_FEATURE)) features.push(RELEASE_FEATURE);
     if (this.handlers.taskResult !== undefined && this.handlers.taskResultImage !== undefined && !features.includes(RESULT_FEATURE)) features.push(RESULT_FEATURE);
     if (features.includes(RESULT_FEATURE) && process.platform === "darwin") features.push("work.result.thumbnail.v1");
+    if (this.handlers.taskConversation !== undefined && !features.includes(CONVERSATION_FEATURE)) features.push(CONVERSATION_FEATURE);
     if (this.handlers.workspaceEvents !== undefined && !features.includes(WORKSPACE_EVENTS_FEATURE)) features.push(WORKSPACE_EVENTS_FEATURE);
     if (this.handlers.runWatchSubscribe !== undefined && !features.includes(WATCHES_FEATURE)) features.push(WATCHES_FEATURE);
     if (this.handlers.whatsNew && !features.includes("whats-new.v1")) features.push("whats-new.v1");

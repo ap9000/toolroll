@@ -60,7 +60,7 @@ import { readStamps, stampDigest, stampRefusal, type CheckStamp, type StampReadi
 import { LEAD_FAILURE_DETAILS, LEAD_ROUTES, type LeadFailureDetail, type LeadRoute } from "./lead-latency-schema.js";
 import { LEAD_STOPPED_NOTICE, leadFailureText, leadTimeoutNotice } from "./lead-failure-copy.js";
 import { answeredMessagesInWork, readLeadWork } from "./lead-work-read.js";
-import { V231_LEDGER_RUN_INDEX_DDL, V190_DROPPED_INDEXES, V190_INDEXES, V190_STEPS } from "./query-index-schema.js";
+import { V231_LEDGER_RUN_INDEX_DDL, V241_DDL, V241_STEPS, V190_DROPPED_INDEXES, V190_INDEXES, V190_STEPS } from "./query-index-schema.js";
 import { adoptLeadThreadSummary, leadThreadSummaryShapeProblem, V232_STEPS } from "./lead-thread-summary-schema.js";
 import { adoptLeadPages, leadPagesShapeProblem, V238_STEPS } from "./lead-pages-schema.js";
 import { adoptTurbo, turboShapeProblem, V237_STEPS } from "./turbo-schema.js";
@@ -103,7 +103,7 @@ import { flowDefinitionForStore, flowDefinitionFromStore } from "./flows.js";
 import type { FlowCardChange, FlowCardFields } from "./contracts/flow-card.js";
 import { cardOutputsForStore, cardOutputsFromStore, shownOutputs, withWhoseWords } from "./contracts/stage-output.js";
 import { chatControlHref, chatResultHref } from "./chat-controls.js";
-import { actorLabel, currentActor, type Actor } from "./actor.js";
+import { actorLabel, currentActor, noteAuthor, type Actor } from "./actor.js";
 import { scanForSecrets } from "./evidence.js";
 import { withoutKeys } from "./secret-shapes.js";
 import { LIVE_ACTIVITY_KINDS, type LiveActivityKind } from "./live.js";
@@ -354,7 +354,7 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 240;
+export const SCHEMA_VERSION = 241;
 
 export const V230_STEPS = Object.freeze(["agent-now"] as const);
 export const V231_STEPS = Object.freeze(["ledger-run-index"] as const);
@@ -363,6 +363,20 @@ function ledgerRunIndexProblem(db: Database): string | null {
   const row = dbOne(db, "SELECT type, sql FROM sqlite_master WHERE name = 'action_ledger_run'");
   if (row === undefined) return "the index action_ledger_run is missing";
   return row["type"] === "index" && canonicalDdl(String(row["sql"])) === canonicalDdl(V231_LEDGER_RUN_INDEX_DDL) ? null : "the index action_ledger_run has an unknown shape";
+}
+
+/** Each v241 index, and the name it goes by. */
+const TASK_CHAT_INDEXES = V241_DDL.map(ddl => ({ ddl, name: ddl.split(" ")[2]! }));
+function adoptTaskChatIndexes(db: Database): void {
+  for (const { ddl, name } of TASK_CHAT_INDEXES) if (!dbExists(db, "SELECT 1 FROM sqlite_master WHERE name = ?", name)) db.exec(ddl);
+}
+function taskChatIndexProblem(db: Database): string | null {
+  for (const { ddl, name } of TASK_CHAT_INDEXES) {
+    const row = dbOne(db, "SELECT type, sql FROM sqlite_master WHERE name = ?", name);
+    if (row === undefined) return `the index ${name} is missing`;
+    if (row["type"] !== "index" || canonicalDdl(String(row["sql"])) !== canonicalDdl(ddl)) return `the index ${name} has an unknown shape`;
+  }
+  return null;
 }
 
 function agentNowShapeProblem(db: Database, adopt = false): string | null {
@@ -382,10 +396,10 @@ export const MIN_COMPAT_SCHEMA_VERSION = 190;
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
 const LEDGER_WALK_MS = 10 * 60_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241]);
 /** v201, v202, v204, v207, v208, v211, v222 and v235 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V236_STEPS, V237_STEPS, V238_STEPS, V239_STEPS, V240_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V236_STEPS)[number] | (typeof V237_STEPS)[number] | (typeof V238_STEPS)[number] | (typeof V239_STEPS)[number] | (typeof V240_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V236_STEPS, V237_STEPS, V238_STEPS, V239_STEPS, V240_STEPS, V241_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V236_STEPS)[number] | (typeof V237_STEPS)[number] | (typeof V238_STEPS)[number] | (typeof V239_STEPS)[number] | (typeof V240_STEPS)[number] | (typeof V241_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1748,7 +1762,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? phaseEffortShapeProblem(db) ?? turboShapeProblem(db) ?? leadPagesShapeProblem(db) ?? geminiMemorySessionsShapeProblem(db) ?? crewShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? phaseEffortShapeProblem(db) ?? turboShapeProblem(db) ?? leadPagesShapeProblem(db) ?? geminiMemorySessionsShapeProblem(db) ?? crewShapeProblem(db) ?? taskChatIndexProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1827,6 +1841,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("lead-pages", adoptLeadPages, leadPagesShapeProblem);
   runStep("gemini-memory-sessions", adoptGeminiMemorySessions, geminiMemorySessionsShapeProblem, true);
   runStep("crew-chat", adoptCrew, crewShapeProblem, true);
+  runStep("task-chat-indexes", adoptTaskChatIndexes, taskChatIndexProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -11302,11 +11317,11 @@ export class Store {
     });
   }
 
-  /** One verified note, with the identity a running build's stdin copy is sent under: filing it is also what queues
+  /** One verified note, under the name of whoever's words it holds (actor.ts noteAuthor), with the identity a running build's stdin copy is sent under: filing it is also what queues
    * its live delivery, in the same transaction (the builder's dispatcher sends whatever is filed and unsent). */
   private insertSteerNote(taskRef: number, author: VerifiedAuthor, note: string, now: Date): number {
     if (noteFromOutside()) keepAgentWords(this, this.externalIdFor(taskRef)!, now);
-    return this.insertId("INSERT INTO task_steer (task_ref, author, note, created_at, authorship_state, live_uuid) VALUES (?, ?, ?, ?, 'verified', ?)", taskRef, author as unknown as string, note, now.toISOString(), randomUUID());
+    return this.insertId("INSERT INTO task_steer (task_ref, author, note, created_at, authorship_state, live_uuid) VALUES (?, ?, ?, ?, 'verified', ?)", taskRef, noteAuthor(author as unknown as string, currentActor(), remoteWords()), note, now.toISOString(), randomUUID());
   }
 
   /** Every steering note of a task, filing order, delivery state included. */
@@ -11489,7 +11504,7 @@ export class Store {
    * pause is queued ahead of it, so the dispatcher writes the interrupt before the note. A repeated request id is the
    * same request; a run that no longer takes live input is stale. Pause never stops, holds or reclaims the attempt.
    */
-  requestPause(request: { taskId: string; runId: number; by: VerifiedAuthor; via: PauseVia; requestId: string; note?: string }, now: Date,): PauseRequestResult {
+  requestPause(request: { taskId: string; runId: number; by: VerifiedAuthor; via: PauseVia; requestId: string; note?: string; noteBy?: VerifiedAuthor }, now: Date,): PauseRequestResult {
     return this.transact((): PauseRequestResult => {
       const requestId = request.requestId.trim();
       if (!/^[A-Za-z0-9._:-]{8,100}$/.test(requestId)) return { ok: false, reason: "invalid-request", detail: "the request id is 8 to 100 letters, digits or . _ : -" };
@@ -11512,7 +11527,7 @@ export class Store {
       if (request.note !== undefined) {
         const valid = validateNote(request.note);
         if (!valid.ok) return { ok: false, reason: "invalid-note", detail: valid.problem };
-        noteId = this.insertSteerNote(taskRef, request.by, valid.note, now);
+        noteId = this.insertSteerNote(taskRef, request.noteBy ?? request.by, valid.note, now);
       }
       const inserted = this.runSql("INSERT INTO run_pause (run, task_ref, request_id, requested_by, requested_via, requested_at, note) VALUES (?, ?, ?, ?, ?, ?, ?)", request.runId, taskRef, requestId, request.by as unknown as string, request.via, now.toISOString(), noteId);
       this.bumpWake();
@@ -18881,11 +18896,12 @@ export function projectRowKnown(store: Store, path: string): boolean { return db
  * instant reads the person once instead of once per project. The same rule, the same answer. */
 export function accountAccessOf(store: Store, name: string): (repo: string | null) => boolean { const account = store.accountOf(name); return repo => account !== null && account.revokedAt === null && projectAccessAllows(account.projects, repo); }
 
-/** One-workspace S5: record what a signed-in person typed themselves into a Toolroll browser form, for the note it went
- * into. Call it in the transaction that saved the note, only from a browser session's own act, under that session's
- * account, with only the text of the person's own field (`words`), never text the page filled in for them. Nothing is
- * recorded when they typed nothing, or when the saved note doesn't hold their words. `question`: the agent's question a
- * reply answers. A repeat (a replayed form landing on the same note) records nothing more. Nothing else writes this. */
+/** One-workspace S5: record what a signed-in person typed themselves into Toolroll's own text field, for the note it went
+ * into. Call it in the transaction that saved the note, only from a browser session's own act or a paired phone's own
+ * request (companion/work.ts typedOf), under the account the server resolved for it, with only the text of the person's
+ * own field (`words`), never text the page or the app filled in for them. Only quotes read it: no approval does. Nothing
+ * is recorded when they typed nothing, or when the saved note doesn't hold their words. `question`: the agent's question
+ * a reply answers. A repeat (a replayed form landing on the same note) records nothing more. Nothing else writes this. */
 export function markTypedByPerson(store: Store, note: { comment: number } | { steer: number }, author: string, words: string | null | undefined, now: Date, question: string | null = null): boolean {
   const typed = (words ?? "").trim();
   if (typed === "" || typed.length > 8000) return false;

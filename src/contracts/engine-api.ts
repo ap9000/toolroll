@@ -17,6 +17,7 @@
  *                                    interactive agent threads are on (liveThreads)
  *   GET  /work/rows                  the Work list's rows and Needs-you groups (workRows)
  *   GET  /t/<task>/steps             a task's step cards (stepCards)
+ *   GET  /t/<task>/conversation[?before=]  a task and its revisions as one conversation, newest page first (taskConversation)
  *   GET  /t/<task>/approval          the approval waiting on a task, as the task page's approval form carries it, its
  *                                    yes posted to POST /t/<task>/approve as the page's form is (approvalCard)
  *   GET  /t/<task>/diff              a result's changed files, or one file's hunks with ?run=&file= (resultDiff, resultDiffFile),
@@ -294,6 +295,8 @@ export const forYouSchema = z.object({
   /** In order, on the first page only (empty after it). */
   groups: z.array(z.object({
     seen: z.boolean().optional(),
+    /** The heading task's agent, as on its own row. */
+    provider: z.string().optional(),
     id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), at: iso,
     kind: z.enum(["approve", "answer", "failed", "review", "other"]),
     /** "Unblocks 2 approved tasks and 2 more."; null when nothing waits on it. */
@@ -328,6 +331,10 @@ export const WORK_WORD_TONES = ["", "needs", "ask", "live", "done", "failed"] as
 const workRowSchema = z.object({
   seen: z.boolean().optional(),
   fileOverlap: z.string().optional(),
+  /** The agent behind the row, by its id ("claude", "codex"): its live or newest run's, else the one chosen for it. A
+   * client draws the agent's own logo from it. A phone always gets it, `GET /work/rows` with `x-toolroll-agents: 1`.
+   * Absent when no agent is known yet. */
+  provider: z.string().optional(),
   id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), age: z.string(),
   status: z.object({ label: z.string(), tone: z.enum(WORK_STATUS_TONES), token: z.string() }),
   word: z.object({ word: z.string(), tone: z.enum(WORK_WORD_TONES) }),
@@ -620,6 +627,59 @@ export const approvalCardSchema = z.object({
   nonce: z.string().regex(/^[0-9a-f]{32}$/).nullable(),
   terms: z.array(z.object({ label: z.string(), words: z.string() })),
   problem: z.string().nullable(),
+});
+
+// ---- Task conversation --------------------------------------------------------------------------------------------
+
+/** Whose words these are. `person`: typed by `by` themselves, as Toolroll recorded it when they did. `sent`: filed under
+ * `by`'s sign-in, with no record of who typed it (a command, a card, a note from before that was kept). A client says
+ * "you" only for `person` words that are `mine`. */
+export const CONVERSATION_WORDS = ["person", "sent", "lead", "agent", "outside"] as const;
+const conversationWords = z.enum(CONVERSATION_WORDS);
+const conversationItem = { key: z.string(), at: iso };
+/** One thing in a task's conversation (task-conversation.ts). `key` never changes for the same thing. `cut`: its text was
+ * shortened to fit. */
+const conversationItemSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("request"), ...conversationItem, text: z.string(), cut: z.literal(true).optional(), by: z.string().nullable(), mine: z.boolean(), from: conversationWords }),
+  /** A note to the agent. `context`: what was filled in around the person's words. `replyTo`: the question it answers. */
+  z.object({ kind: z.literal("message"), ...conversationItem, text: z.string(), cut: z.literal(true).optional(), by: z.string(), mine: z.boolean(), from: conversationWords,
+    context: z.string().optional(), replyTo: z.string().optional(),
+    receipt: z.enum(["sent", "received", "used", "stopped", "failed", "ended"]) }),
+  /** The agent's words. `handedIn`: what it handed in, rather than what it said on the way. */
+  z.object({ kind: z.literal("agent"), ...conversationItem, run: z.number().int(), text: z.string(), cut: z.literal(true).optional(), handedIn: z.literal(true).optional() }),
+  z.object({ kind: z.literal("step"), ...conversationItem, run: z.number().int(), tool: z.string(), target: z.string().optional(), webSearch: z.literal(true).optional(), why: z.string().optional(),
+    endedAt: iso.nullable(), ok: z.boolean().nullable(),
+    /** While it hasn't ended: the id its live `done` record carries. */
+    live: z.string().optional() }),
+  /** `ask`: `decision` answers through decision.answer, `reply` through a reply to the agent. */
+  z.object({ kind: z.literal("question"), ...conversationItem, run: z.number().int(), ask: z.enum(["decision", "reply"]), id: z.number().int(), text: z.string(), cut: z.literal(true).optional(),
+    state: z.enum(["open", "answered", "closed"]) }),
+  /** The choice someone made. `note`: words sent with it, and `from` says whose those are. */
+  z.object({ kind: z.literal("answer"), ...conversationItem, id: z.number().int(), text: z.string(), note: z.string().optional(), cut: z.literal(true).optional(), by: z.string(), mine: z.boolean(), from: conversationWords }),
+  z.object({ kind: z.literal("plan"), ...conversationItem, task: z.string(), version: z.number().int(), change: z.enum(["initial", "operator-edit", "builder-proposal"]),
+    status: z.enum(["applied", "blocked", "rejected"]), text: z.string(), cut: z.literal(true).optional() }),
+  z.object({ kind: z.literal("files"), ...conversationItem, run: z.number().int(), count: z.number().int(), additions: z.number().int(), deletions: z.number().int(),
+    files: z.array(z.object({ path: z.string(), additions: z.number().int().nullable(), deletions: z.number().int().nullable() })).max(12) }),
+  /** A result sent back: the notes that made the revision `task`. `more`: notes not shown here. */
+  z.object({ kind: z.literal("revision"), ...conversationItem, task: z.string(),
+    notes: z.array(z.object({ text: z.string(), cut: z.literal(true).optional(), path: z.string().nullable(), line: z.number().int().nullable(), by: z.string(), mine: z.boolean(), from: conversationWords, context: z.string().optional() })).max(20),
+    more: z.number().int() }),
+  z.object({ kind: z.literal("started"), ...conversationItem, run: z.number().int(), role: z.string(), provider: z.string(), agent: z.string(), model: z.string().nullable() }),
+  z.object({ kind: z.literal("ended"), ...conversationItem, run: z.number().int(), role: z.string(), outcome: z.enum(["built", "failed", "refused", "parked", "no-change", "interrupted"]), text: z.string().nullable() }),
+  /** Why a run's steps aren't here: past their keeping time, on another computer, stopped at the size limit, or unreadable. */
+  z.object({ kind: z.literal("gone"), ...conversationItem, run: z.number().int(), reason: z.enum(["expired", "elsewhere", "limit", "unreadable"]), computer: z.string().optional() }),
+]);
+/** `GET /t/<task>/conversation[?before=<older>]`: a task and every revision of it, oldest first within the page. `older`
+ * reads the page before this one (null: this is the beginning). `live`: the run working now, and where its live window
+ * continues after this page (null: nothing to read yet). */
+export const taskConversationSchema = z.object({
+  version,
+  task: z.string(), root: z.string(),
+  items: z.array(conversationItemSchema).max(40),
+  older: z.string().nullable(),
+  /** The newest run's agent: whom a message is for. */
+  agent: z.object({ provider: z.string(), name: z.string(), model: z.string().nullable() }).nullable(),
+  live: z.object({ run: z.number().int(), cursor: z.string().nullable() }).nullable(),
 });
 
 // ---- Result diff --------------------------------------------------------------------------------------------------
@@ -2272,6 +2332,7 @@ export const ENGINE_RESPONSES = {
   liveThreads: { route: "GET /agents/live/threads", schema: liveThreadsSchema },
   workRows: { route: "GET /work/rows", schema: workRowsSchema },
   stepCards: { route: "GET /t/<task>/steps", schema: stepCardsSchema },
+  taskConversation: { route: "GET /t/<task>/conversation", schema: taskConversationSchema },
   approvalCard: { route: "GET /t/<task>/approval", schema: approvalCardSchema },
   resultDiff: { route: "GET /t/<task>/diff", schema: resultDiffSchema },
   resultDiffFile: { route: "GET /t/<task>/diff?run=&file=", schema: resultDiffFileSchema },
@@ -2323,6 +2384,8 @@ export type ThreadFacts = z.infer<typeof threadFactsSchema>;
 export type LiveThreads = z.infer<typeof liveThreadsSchema>;
 export type WorkRows = z.infer<typeof workRowsSchema>;
 export type StepCards = z.infer<typeof stepCardsSchema>;
+export type TaskConversation = z.infer<typeof taskConversationSchema>;
+export type ConversationItem = TaskConversation["items"][number];
 export type StepCard = z.infer<typeof stepCardSchema>;
 export type ApprovalCard = z.infer<typeof approvalCardSchema>;
 export type ResultDiff = z.infer<typeof resultDiffSchema>;

@@ -60,6 +60,7 @@ import { installModeNow } from "../install-mode.js";
 import { packageVersion } from "../monitoring.js";
 import { readChildWindow, type ChildWindow } from "../live-children-read.js";
 import { readMainWindow, type MainWindow } from "../live-main-read.js";
+import { conversationReader, taskConversationOf } from "../task-conversation.js";
 import { runLiveCommands, typedNotesFor, type Run } from "../store.js";
 import { agentsReadOf, resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf, threadDiffFileOf, threadDiffOf, type ThreadChanges } from "../engine-reads.js";
 import { runSessionInfo } from "./session-info.js";
@@ -528,6 +529,28 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (family.problem === null) Object.assign(payload, openingFor(store, who.name, "task:" + family.current.id, ctx.now, null, payload.latestRun));
     if (payload.review !== null) payload.review.buildNow = who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true));
     return remoteStillSees(ctx, "steps") ? sendChecked(response, 200, "stepCards", payload) : undefined;
+  }
+
+  const conversations = conversationReader(cursorKey);
+  /** GET /t/<task>/conversation[?before=]: one page of the task's conversation, newest first. A signed-in session only, like
+   * the live output it holds, with the session, the family and every run it used proved again after the read. */
+  async function taskConversation(ctx: HandlerContext): Promise<void> {
+    const { url, who, request, response } = ctx;
+    if (who.via !== "cookie") return refusal(response, 403, "session");
+    const before = url.searchParams.get("before");
+    if ([...url.searchParams.keys()].some(key => key !== "before") || url.searchParams.size > 1 || (before !== null && before.length > 4_096)) return refusal(response, 400, "request");
+    const inView = () => {
+      if (rereadBrowser(runtime, request, who) === null) return null;
+      const family = familyAt(url, "conversation");
+      return family !== null && family.versions.every(one => runtime.visible(one.repo) && store.accountCanAccess(who.name, one.repo)) ? family : null;
+    };
+    const family = inView();
+    if (family === null) return refusal(response, 404, "task");
+    const read = await taskConversationOf(conversations, { store, evidenceRoot, family, now: clock(), viewer: who.name, ownNotesOnly: false, before,
+      localRunner: runtime.options.localRunner, commands: run => runLiveCommands(store, run, clock()),
+      runVisible: run => { const repo = runtime.taskRepoOf(run.taskRef); return repo !== null && runtime.runVisible(run) && store.accountCanAccess(who.name, repo); } });
+    if (!read.ok) return refusal(response, 400, "request");
+    return inView() !== null && read.stillAllowed() ? sendChecked(response, 200, "taskConversation", read.page) : refusal(response, 404, "task");
   }
 
   /** GET /t/<task>/approval: the approval waiting on the task's current version, as its page's approval form carries it
@@ -1107,7 +1130,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     registrations: [
       ...handlersOf("pages", { "engine.hello": hello, "engine.whats-new": whatsNew, "engine.agents": agents, "engine.agents-check": agentsCheck, "engine.agents-attest": agentsAttest, "engine.chat": leadChat, "agents.live.run": liveRun, "agents.live.run.diff": liveRunDiff, "agents.live.thread": liveThread, "agents.live.thread.diff": liveThreadDiff, "agents.live.threads": liveThreads,
         "agents.live.thread.answer": threadAnswer, "agents.live.thread.start": threadStart, "agents.live.thread.turn": threadTurn, "agents.live.thread.stop": threadClose("stop"), "agents.live.thread.end": threadClose("end"), "agents.live.thread.ship": threadShip, "agents.live.thread.ship-cancel": threadShipCancel, "agents.live.thread.ship-send-back": threadShipSendBack, "agents.live.thread.save": threadSave }),
-      ...handlersOf("tasks", { "task.steps": taskSteps, "task.approval": taskApproval, "task.diff": taskDiff, "task.result": taskResult }),
+      ...handlersOf("tasks", { "task.steps": taskSteps, "task.conversation": taskConversation, "task.approval": taskApproval, "task.diff": taskDiff, "task.result": taskResult }),
       ...handlersOf("people", {}, { "edge.login-link-json": redeemLink }),
       ...handlersOf("settings", createUpdateEngineHandlers({
         store, clock, checkRelease: runtime.checkRelease, options: runtime.options,

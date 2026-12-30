@@ -778,6 +778,8 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
       const exec1 = confirmLeadProposal(store, who, drafted[0]!.id, now, { authority: "full", via: "web", confirm: true, person: true });
       expect(exec1.ok, JSON.stringify(exec1)).toBe(true);
       expect(store.lookupRef("t-lead-1")?.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "codex" });
+      // The Lead wrote it and the person confirmed it: the next agent reads both.
+      expect(store.listSteerNotes(store.lookupRef("t-lead-1")!.id).map(note => note.author)).toEqual([`lead for ${who.name}, confirmed`]);
       const handedBrief = handoffBriefForTask(store, "", "t-lead-1", now)!;
       expect(handedBrief.brief).toMatchObject({
         version: 2,

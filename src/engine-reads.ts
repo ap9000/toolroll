@@ -490,6 +490,17 @@ export function waitingOf(store: Store, taskId: string, now: Date): Waiting | nu
   return waitingForTasks(store, [taskId], now).get(taskId) ?? null;
 }
 
+
+/** The agent behind each Work row, by the row's id: the run its thread shows (`run`), else its newest build or plan, else
+ * the agent chosen for it. One statement for the page; a row with no agent yet is left out. */
+export function agentsForRows(store: Store, rows: readonly { id: string; task: string; run: number | null }[]): Map<string, string> {
+  if (rows.length === 0) return new Map();
+  return new Map(store.handle.prepare(`SELECT json_extract(j.value,'$.id') AS id, COALESCE((SELECT provider FROM run WHERE id = json_extract(j.value,'$.run')),
+      (SELECT provider FROM run WHERE task_ref = t.id AND role <> 'reviewer' ORDER BY id DESC LIMIT 1), t.agent_provider, t.plan_provider) AS provider
+    FROM json_each(?) j JOIN task_ref t ON t.backend = 'built-in' AND t.external_id = json_extract(j.value,'$.task')`).all(JSON.stringify(rows))
+    .flatMap(row => typeof row["provider"] === "string" ? [[String(row["id"]), row["provider"]] as const] : []));
+}
+
 /**
  * waitingOf for many tasks at once (the Work rows read): one statement whatever the number of rows, never a few per
  * row. Tasks with nothing to wait on are absent.

@@ -1691,7 +1691,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       return respond(response, 200, "application/json", JSON.stringify(found ? { ...found.target, project: found.project } : {}));
     }
     await visitList(ctx, built => {
-      const rows = workRowsBodyOf(built);
+      const rows = workRowsBodyOf(built, request.headers["x-toolroll-agents"] === "1");
       if (request.headers["x-toolroll-alerts"] === "1") rows.alerts = recentAlerts(runtime, who.name, ctx.now);
       respond(response, 200, "application/json", JSON.stringify(rows));
     });
@@ -1699,7 +1699,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
 
   function readWorkRows(ctx: HandlerContext, threadRuns?: Map<string, number>): Promise<WorkRows | null> {
     return visitList(ctx, built => {
-      const rows = workRowsBodyOf(built);
+      const rows = workRowsBodyOf(built, true);
       for (const item of built.rows?.metadata ?? []) {
         if (item.threadRun != null) threadRuns?.set(item.rootId, item.threadRun);
       }
@@ -1707,20 +1707,22 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     });
   }
 
-  function workRowsBodyOf(built: WorkList): WorkRows {
+  /** `named`: with each row's and group's agent, for a client that draws its logo (a phone always, others by asking). */
+  function workRowsBodyOf(built: WorkList, named: boolean): WorkRows {
     const { view } = built, list = view.list;
     if (!built.rows) throw Error("Missing Work rows");
-    const { waiting, landed, spend, limits, metadata } = built.rows;
+    const { waiting, landed, spend, limits, agents, metadata } = built.rows;
+    const agent = (id: string) => { const provider = agents.get(id); return !named || provider === undefined ? {} : { provider }; };
     const needOf = (row: BrowserHomeRow) => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, ...(row.at === undefined ? {} : { at: row.at }), state: row.state, ask: row.ask,
       ...(row.group === undefined ? {} : { group: row.group }), reason: row.reason, line: row.line, action: row.action, question: row.question,
       ...(row.agentQuote == null ? {} : { agentQuote: row.agentQuote }) });
     const rawById = new Map(metadata.map(one => [one.rootId, one]));
     const body: WorkRows = {
-      version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, ...(built.rows.alertBadge === undefined ? {} : { alertBadge: built.rows.alertBadge }), ...(view.forYou === undefined ? {} : { forYou: view.forYou }), groups: list.groups,
+      version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, ...(built.rows.alertBadge === undefined ? {} : { alertBadge: built.rows.alertBadge }), ...(view.forYou === undefined ? {} : { forYou: { ...view.forYou, groups: view.forYou.groups.map(group => ({ ...agent(group.id), ...group })) } }), groups: list.groups,
       rows: list.rows.map(row => {
         const raw = rawById.get(row.id);
         const seen = raw?.seen;
-        return { ...(seen === undefined ? {} : { seen }), id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status,
+        return { ...(seen === undefined ? {} : { seen }), ...agent(row.id), id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status,
           // For a manual check the engine reports Ready with the exact requirement in detail.
           word: raw?.manual && row.chip !== null ? { word: row.chip, tone: "ask" } : row.word, ask: row.ask,
           ...(row.fileOverlap ? { fileOverlap: row.fileOverlap } : {}),

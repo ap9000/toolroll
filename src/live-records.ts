@@ -1241,6 +1241,35 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false },
   }
 }
 
+/**
+ * A file line's time and the bytes of text it carries, read without showing anything; null where parseLiveRecord would
+ * give null. Only words and output count: a key block runs through nothing else (keyedTarget).
+ */
+export function liveLineText(line: string): { at: string; text: number } | null {
+  if (line === "" || Buffer.byteLength(line, "utf8") > LIVE_RECORD_CAP) return null;
+  let record: Record<string, unknown> | null;
+  try { record = object(JSON.parse(line)); } catch { return null; }
+  const at = record?.["at"];
+  if (record === null || typeof at !== "string" || at.length > 40 || (at !== "" && Number.isNaN(Date.parse(at)))) return null;
+  switch (record["k"]) {
+    case "say": case "reviewer": case "done": {
+      const ended = record["k"] === "done", { id, ok } = record;
+      if (ended && (typeof id !== "string" || !STEP_ID.test(id) || !(ok === true || ok === false || ok === null))) return null;
+      const lines = ended ? record["out"] === undefined ? [] : strings(record["out"], OUT_LINES) : strings(record["t"], SAY_LINES);
+      if (lines === null || (!ended && lines.length === 0)) return null;
+      return { at, text: lines.reduce((sum, one) => sum + Buffer.byteLength(one, "utf8"), 0) };
+    }
+    case "step": {
+      const { id, kind, target, why, item } = record;
+      const readable = typeof id === "string" && STEP_ID.test(id) && typeof kind === "string" && KINDS.has(kind) && (target === undefined || typeof target === "string")
+        && (why === undefined || (typeof why === "string" && why.length <= SHORT_CAP))
+        && (item === undefined || (typeof item === "number" && Number.isInteger(item) && item >= 1 && item <= CHECKLIST_CAP));
+      return readable ? { at, text: 0 } : null;
+    }
+    default: return parseLiveRecord(line) === null ? null : { at, text: 0 };
+  }
+}
+
 /** Complete file lines (a window's text) into records; bad lines are skipped. */
 export function parseLiveRecords(text: string, keys: KeyState = { inKey: false }, commands = false): LiveRecord[] {
   const records: LiveRecord[] = [];
