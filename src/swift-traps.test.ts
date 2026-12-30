@@ -19,3 +19,15 @@ test("no Swift line reads the collection it is changing through an optional", ()
     .flatMap(name => readFileSync(join(root, folder, name), "utf8").split("\n").flatMap((line, at) => reads(line) ? [`${folder}/${name}:${at + 1}`] : [])));
   expect(found).toEqual([]);
 });
+
+/** iOS gets an async callback's answer on another thread, and ends the app when a tapped notification is answered there. */
+const ANSWERS_LATE = /\bfunc (?:application|userNotificationCenter)\([^{]*\)\s*async\b/;
+
+test("the iPhone app answers iOS about a notification itself, never through an async callback", () => {
+  expect(ANSWERS_LATE.test("func userNotificationCenter(\n    _ center: UNUserNotificationCenter,\n    didReceive response: UNNotificationResponse\n) async {")).toBe(true);
+  expect(ANSWERS_LATE.test("func userNotificationCenter(_ center: Center, withCompletionHandler done: @escaping () -> Void) {\n    Task { await other() }\n}")).toBe(false);
+  const root = join(import.meta.dirname, "..", "ios");
+  const found = readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter(name => name.endsWith(".swift") && !name.includes(".build") && ANSWERS_LATE.test(readFileSync(join(root, name), "utf8")));
+  expect(found).toEqual([]);
+});
