@@ -2426,7 +2426,7 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("63-first-item-page")
         approve.tap()
         // The page goes on to the plan that leads next.
-        waitFor("Build “Card payments”?", timeout: 30)
+        waitFor("Card payments works in the shop", timeout: 30)
 
         app.tabBars.buttons["For you"].tap()
         XCTAssertTrue(first.waitForNonExistence(timeout: 30), "an approved plan still asks")
@@ -2435,6 +2435,7 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("64-next-leads")
         // The task it holds up says so on its own page, and its link goes back to the plan.
         let held = app.buttons["for-you-row-shop-refunds"]
+        for _ in 0..<4 where !held.exists { app.swipeUp(velocity: .slow) }
         clearOfDock(held)
         held.tap()
         waitFor("Waits for Card payments")
