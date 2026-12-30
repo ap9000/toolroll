@@ -741,7 +741,7 @@ struct WorkInboxView: View {
                             .disabled(!appState.canSelectThreads)
                     }
                     Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
-                    Section { titleMenuItems }
+                    if canFilterProjects || appState.hasSeveralMacs { Section { titleMenuItems } }
                     if !appState.isOffline {
                         Section("Status") {
                             // Needs you and All live on the segmented control; this narrows All.
