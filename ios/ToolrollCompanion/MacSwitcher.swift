@@ -117,6 +117,7 @@ struct ProjectsSheet: View {
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
+        .presentationBackground(ToolrollTheme.paper)
     }
 
     private func choose(_ project: WorkProject?) {
@@ -155,6 +156,7 @@ struct MacsSheet: View {
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
+        .presentationBackground(ToolrollTheme.paper)
     }
 }
 
