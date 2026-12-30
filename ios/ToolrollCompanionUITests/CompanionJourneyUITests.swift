@@ -1605,9 +1605,9 @@ final class CompanionJourneyUITests: JourneyCase {
             waitFor(place, timeout: 30)
             XCTAssertTrue(app.buttons["models.scope"].waitForNonExistence(timeout: 10), "\(link) leaves the settings")
             shot("29d-link-\(place)")
-            app.tabBars.buttons["Lead"].tap()
-            XCTAssertFalse(app.buttons["models.scope"].exists)
-            if link == "toolroll://lead" { XCTAssertTrue(app.navigationBars["Lead"].exists) }
+            // The task opens in Threads, and the Lead tab keeps its page. The Lead's link closes that page.
+            if place == "Message" { XCTAssertTrue(app.navigationBars["Lead"].exists) }
+            else { XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected) }
         }
     }
 
