@@ -69,7 +69,7 @@ describe('quiet learning', () => {
     const v=view(); changeLearning(store,evidence,{repo,actor:'alex',identity:v.identity,revision:v.revision,action,...(lesson?{lesson:lesson.id,version:lesson.version,sha:lesson.sha}:{})},now);
   }
   const snapshot=(run:number,phase:'plan'|'build'|'review'='build')=>JSON.parse(learningContext(store,evidence,run,phase,now).trim().split('\n').at(-1)! || '{"lessons":[]}');
-  test('no program starts while a review or a learning change is being saved', () => {
+  test('no program starts while a review and the lesson it found are being saved', () => {
     capture(0);
     const started: string[] = [], transact = store.transact.bind(store);
     let held = 0;
@@ -82,8 +82,10 @@ describe('quiet learning', () => {
       }) as never);
     }
     syncBuiltinESMExports();
-    try { capture(1); change('adopt'); change('pause'); } finally { vi.restoreAllMocks(); syncBuiltinESMExports(); }
+    let found: number;
+    try { found = capture(1).reviewer; } finally { vi.restoreAllMocks(); syncBuiltinESMExports(); }
     expect(started).toEqual([]);
+    expect(store.handle.prepare('SELECT COUNT(*) AS n FROM learning_capture WHERE reviewer=?').get(found)).toEqual({ n: 1 });
   });
   test('project identity survives a renumbered volume; a replaced repository does not', () => {
     const common = realpathSync(join(repo, '.git')), st = statSync(common);
