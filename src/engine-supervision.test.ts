@@ -14,7 +14,7 @@
 import { tgit } from "../test/flexible-thread-world.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
@@ -321,6 +321,15 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         engine: executorClient,
         deadlineMs: 12_000,
         onEvent: ev => execSeen.push(ev),
+      }).catch((error: unknown) => {
+        // Capture the host's progress before cleanup removes the journal. Never print agent output.
+        const size = (path: string) => {
+          try { return statSync(path, { throwIfNoEntry: false })?.size ?? "absent"; }
+          catch { return "unreadable"; }
+        };
+        const journal = size(runHostEventsPath(hostDir)), exit = size(runHostExitPath(hostDir));
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`${message} Host journal bytes=${journal}, exit bytes=${exit}, Executor events=${execSeen.length}, Console events=${consoleEvents.length}.`, { cause: error });
       });
       expect(outcome.kind).toBe("exited");
       if (outcome.kind !== "exited") throw Error("expected exited");
