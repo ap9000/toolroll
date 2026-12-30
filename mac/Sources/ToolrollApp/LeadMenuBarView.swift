@@ -75,7 +75,11 @@ struct LeadMenuBarView: View {
         Color.black.opacity(colorScheme == .dark ? 0.40 : 0.12)
     }
 
-    private var primaryInk: Color { ToolrollPalette.ink }
+    private var primaryInk: Color {
+        var values = EnvironmentValues()
+        values.colorScheme = colorScheme
+        return Color(ToolrollPalette.ink.resolve(in: values))
+    }
 
     private var panelShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: DesignTokens.Radius.shelf, style: .continuous)
@@ -300,6 +304,7 @@ struct LeadMenuBarView: View {
                             answer: "menubar-\(message.id)",
                             account: store.activeProfile.account,
                             leadName: leadName,
+                            senderInk: primaryInk,
                             wide: false,
                             onOpenLink: { link in
                                 controller.openMainWindow()
@@ -410,7 +415,7 @@ struct LeadMenuBarView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(DesignTokens.typeCallout.weight(.medium))
-                        .foregroundStyle(ToolrollPalette.ink)
+                        .foregroundStyle(primaryInk)
                         .fixedSize(horizontal: false, vertical: true)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
@@ -474,7 +479,7 @@ struct LeadMenuBarView: View {
             if store.leadChat.canSend || store.activeProfile.isDemo, let problem = store.workDraft.problem {
                 Text(verbatim: problem)
                     .font(.callout)
-                    .foregroundStyle(ToolrollPalette.ink)
+                    .foregroundStyle(primaryInk)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 6)
             }
@@ -482,7 +487,7 @@ struct LeadMenuBarView: View {
             if let voiceError = voice.errorMessage, voice.errorOwner == controller.openSessionId {
                 Text(verbatim: voiceError)
                     .font(.callout)
-                    .foregroundStyle(ToolrollPalette.ink)
+                    .foregroundStyle(primaryInk)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 6)
             }

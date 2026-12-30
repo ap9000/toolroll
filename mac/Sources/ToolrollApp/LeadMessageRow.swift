@@ -308,6 +308,7 @@ struct LeadMessageRow: View {
     var answer: String = ""
     var account: String = ""
     var leadName: String = "Lead"
+    var senderInk: Color? = nil
     var wide: Bool = false
     var delivery: LeadDeliveryStatus? = nil
     var canTakeBack: Bool = false
@@ -411,7 +412,7 @@ struct LeadMessageRow: View {
             Text(message.updateTitle ?? (message.automatic == true ? "Automatic update" : leadName))
                 .font(.system(size: wide ? 12 : 11.5, weight: .semibold))
                 .tracking(-0.1)
-                .foregroundStyle(ToolrollPalette.ink)
+                .foregroundStyle(senderInk ?? ToolrollPalette.ink)
             if let sentAt {
                 Text(Self.clock.string(from: sentAt))
                     .font(.system(size: 11))
