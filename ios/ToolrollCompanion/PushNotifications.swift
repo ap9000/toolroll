@@ -217,40 +217,53 @@ final class ToolrollAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         // Expected on Simulator or when Push capability is unavailable; never crash or log sensitive details.
     }
 
+    // Each of these answers iOS itself, on the main thread. The async forms answer from another thread, and iOS 27
+    // stops the app when a tapped notification is answered there.
+
     func application(
         _ application: UIApplication,
-        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
-    ) async -> UIBackgroundFetchResult {
-        if let withdrawId = CompanionPushWithdrawal.withdrawId(from: userInfo) {
-            let badge = CompanionPushWithdrawal.badge(from: userInfo)
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        guard let withdrawId = CompanionPushWithdrawal.withdrawId(from: userInfo) else { return completionHandler(.noData) }
+        let badge = CompanionPushWithdrawal.badge(from: userInfo)
+        Task { @MainActor in
             await CompanionPushCoordinator.withdrawDeliveredNotification(withdrawId: withdrawId, badge: badge)
-            return .newData
+            completionHandler(.newData)
         }
-        return .noData
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
         let userInfo = notification.request.content.userInfo
-        if let withdrawId = CompanionPushWithdrawal.withdrawId(from: userInfo) {
-            let badge = CompanionPushWithdrawal.badge(from: userInfo)
-            await CompanionPushCoordinator.withdrawDeliveredNotification(withdrawId: withdrawId, badge: badge)
-            return []
+        let withdrawId = CompanionPushWithdrawal.withdrawId(from: userInfo)
+        let badge = CompanionPushWithdrawal.badge(from: userInfo)
+        nonisolated(unsafe) let answer = completionHandler
+        Task { @MainActor in
+            if let withdrawId {
+                await CompanionPushCoordinator.withdrawDeliveredNotification(withdrawId: withdrawId, badge: badge)
+                answer([])
+            } else {
+                // The same in the foreground as in the background, where iOS shows the push as the Mac sent it.
+                await CompanionPushCoordinator.shared.badgeChangedByPush()
+                answer([.banner, .sound, .badge])
+            }
         }
-        // The same in the foreground as in the background, where iOS shows the push as the Mac sent it.
-        await CompanionPushCoordinator.shared.badgeChangedByPush()
-        return [.banner, .sound, .badge]
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let route = CompanionPushWithdrawal.route(from: response.notification.request.content.userInfo)
-        await MainActor.run {
+        nonisolated(unsafe) let answer = completionHandler
+        Task { @MainActor in
             SystemRouter.shared.route(route)
+            answer()
         }
     }
 }
