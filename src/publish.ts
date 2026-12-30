@@ -559,15 +559,16 @@ async function observeOne(
   clock: () => Date,
   githubRepo: string,
   prNumber: number,
+  protection?: { base: string; checks: string[] },
 ): Promise<{ ok: true; state: string; headSha: string } | { ok: false; why: string; intentSettled?: boolean }> {
   const generation = store.reserveObservation(githubRepo, prNumber);
   const viewed = await exec(
     "gh",
-    ["pr", "view", String(prNumber), "--repo", githubRepo, "--json", "statusCheckRollup,headRefOid,state,isDraft,baseRefName,number,url"],
+    ["pr", "view", String(prNumber), "--repo", "github.com/" + githubRepo, "--json", "statusCheckRollup,headRefOid,state,isDraft,baseRefName,number,url,mergeStateStatus"],
     { timeoutMs: EXEC_TIMEOUT_MS },
   );
   if (viewed.code !== 0) return { ok: false, why: firstLine(viewed.stderr) || ("exit " + viewed.code) };
-  let payload: { statusCheckRollup?: unknown; headRefOid?: unknown; state?: unknown; isDraft?: unknown; baseRefName?: unknown; number?: unknown; url?: unknown };
+  let payload: { statusCheckRollup?: unknown; headRefOid?: unknown; state?: unknown; isDraft?: unknown; mergeStateStatus?: unknown; baseRefName?: unknown; number?: unknown; url?: unknown };
   try {
     payload = JSON.parse(viewed.stdout) as typeof payload;
   } catch {
@@ -583,50 +584,115 @@ async function observeOne(
     return observed.won ? { ok: false, why: "pr-merged", intentSettled: observed.settled } : { ok: false, why: "stale-observation" };
   }
   if (String(payload.state ?? "").toUpperCase() !== "OPEN") return { ok: false, why: "pr-" + String(payload.state ?? "gone").toLowerCase() };
-  const state = summarizeChecks(payload.statusCheckRollup);
+  if (protection !== undefined && (payload.baseRefName !== protection.base || payload.number !== prNumber
+      || payload.url !== `https://github.com/${githubRepo}/pull/${prNumber}` || payload.isDraft !== false)) {
+    return { ok: false, why: "pr-identity-changed" };
+  }
+  const summary = summarizeChecks(payload.statusCheckRollup);
+  const state = protection && summary === "passing" && !completeRequiredChecks(payload.statusCheckRollup, protection.checks)
+    ? "none" : summary;
   const settled = settleWithChecks(store, { githubRepo, prNumber, headSha, state, generation }, payload.statusCheckRollup, clock());
   // A losing settle is NO observation (round-4 finding 24).
   if (!settled.won) return { ok: false, why: "stale-observation" };
+  if (protection && payload.mergeStateStatus !== "CLEAN") return { ok: false, why: "GitHub has not confirmed this pull request is ready to merge" };
   return { ok: true, state, headSha };
 }
 
-/** A COMPLETE negative proof that no merge queue governs the base - or no
- * merge (round-4 finding 22): every rules page, plus the classic-protection
- * probe with a STRUCTURED status; any classic protection at all, or any
- * unreadable answer, refuses merge-queue-unknown, fail closed. */
+// GitHub accepts explicitly skipped conditional jobs (including the nightly
+// Node 22 joins on a PR). Missing jobs and an entirely skipped set provide
+// no evidence. CLEAN independently checks GitHub's branch and app bindings.
+function completeRequiredChecks(rollup: unknown, required: string[]): boolean {
+  if (!Array.isArray(rollup)) return false;
+  const seen = new Set<string>();
+  let passed = false;
+  for (const entry of rollup) {
+    if (!entry || typeof entry !== "object") return false;
+    const check = entry as Record<string, unknown>;
+    const run = check["__typename"] === "CheckRun";
+    const name = run ? check["name"] : check["context"];
+    if (typeof name !== "string" || !name || (run ? check["status"] !== "COMPLETED" : check["__typename"] !== "StatusContext")) return false;
+    const result = run ? check["conclusion"] : check["state"];
+    if (result !== "SUCCESS" && !(run && result === "SKIPPED")) return false;
+    if (required.includes(name)) {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      if (result === "SUCCESS") passed = true;
+    }
+  }
+  return passed && seen.size === required.length;
+}
+
+// Classic REST protection alone does not say whether a queue governs this
+// branch. Only admit a protected personal repository when GitHub also proves
+// the exact branch has strict, admin-enforced checks and explicitly no queue.
+const PROTECTED_BRANCH = `query($owner:String!,$name:String!,$branch:String!,$ref:String!){
+  repository(owner:$owner,name:$name){
+    nameWithOwner owner{__typename} mergeQueue(branch:$branch){id}
+    ref(qualifiedName:$ref){name prefix branchProtectionRule{
+      requiresStatusChecks requiresStrictStatusChecks isAdminEnforced requiredStatusCheckContexts
+    }}
+  }
+}`;
+
+async function strictPersonalBranch(exec: PublishExec, githubRepo: string, base: string): Promise<string[] | null> {
+  const [owner, name] = githubRepo.split("/");
+  if (!owner || !name || githubRepo !== owner + "/" + name) return null;
+  const result = await exec("gh", ["api", "graphql", "--hostname", "github.com", "-f", "query=" + PROTECTED_BRANCH,
+    "-f", "owner=" + owner, "-f", "name=" + name, "-f", "branch=" + base, "-f", "ref=refs/heads/" + base], { timeoutMs: EXEC_TIMEOUT_MS });
+  if (result.code !== 0 || result.timedOut || result.notFound) return null;
+  try {
+    const answer = JSON.parse(result.stdout) as { errors?: unknown; data?: { repository?: {
+      nameWithOwner?: unknown; owner?: { __typename?: unknown }; mergeQueue?: unknown;
+      ref?: { name?: unknown; prefix?: unknown; branchProtectionRule?: {
+        requiresStatusChecks?: unknown; requiresStrictStatusChecks?: unknown; isAdminEnforced?: unknown; requiredStatusCheckContexts?: unknown;
+      } };
+    } } };
+    const repo = answer.data?.repository, ref = repo?.ref, rule = ref?.branchProtectionRule;
+    const checks = rule?.requiredStatusCheckContexts;
+    return answer.errors === undefined && repo?.nameWithOwner === githubRepo && repo.owner?.__typename === "User"
+      && repo.mergeQueue === null && ref?.name === base && ref.prefix === "refs/heads/"
+      && rule?.requiresStatusChecks === true && rule.requiresStrictStatusChecks === true && rule.isAdminEnforced === true
+      && Array.isArray(checks) && checks.length > 0 && checks.every(check => typeof check === "string" && check.trim() !== "") ? checks : null;
+  } catch { return null; }
+}
+
 async function proveNoMergeQueue(
   exec: PublishExec,
   githubRepo: string,
   base: string,
-): Promise<{ ok: true } | { ok: false; why: "merge-queue" | "merge-queue-unknown" }> {
+): Promise<{ ok: true; protection?: { base: string; checks: string[] } } | { ok: false; why: "merge-queue" | "merge-queue-unknown" }> {
   const rules = await exec(
     "gh",
-    ["api", "--paginate", "--slurp", "repos/" + githubRepo + "/rules/branches/" + encodeURIComponent(base)],
+    ["api", "--paginate", "--slurp", "--hostname", "github.com", "repos/" + githubRepo + "/rules/branches/" + encodeURIComponent(base)],
     { timeoutMs: EXEC_TIMEOUT_MS },
   );
-  if (rules.code !== 0) return { ok: false, why: "merge-queue-unknown" };
+  if (rules.code !== 0 || rules.timedOut || rules.notFound) return { ok: false, why: "merge-queue-unknown" };
   try {
     const pages = JSON.parse(rules.stdout) as unknown;
-    if (!Array.isArray(pages)) return { ok: false, why: "merge-queue-unknown" };
+    if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) return { ok: false, why: "merge-queue-unknown" };
     const flat = (pages as unknown[]).flat();
     for (const rule of flat) {
-      if (typeof rule === "object" && rule !== null && (rule as Record<string, unknown>)["type"] === "merge_queue") {
+      if (typeof rule !== "object" || rule === null || !("type" in rule) || typeof rule.type !== "string" || !rule.type) return { ok: false, why: "merge-queue-unknown" };
+      if (rule.type === "merge_queue") {
         return { ok: false, why: "merge-queue" };
       }
     }
   } catch {
     return { ok: false, why: "merge-queue-unknown" };
   }
-  // Classic protection: the endpoint cannot PROVE queue absence, so any
-  // 200 refuses conservatively; only a structured 404 is a readable "no".
+  // A protected branch needs an independent, positive proof.
   const classic = await exec(
     "gh",
-    ["api", "--include", "repos/" + githubRepo + "/branches/" + encodeURIComponent(base) + "/protection"],
+    ["api", "--include", "--hostname", "github.com", "repos/" + githubRepo + "/branches/" + encodeURIComponent(base) + "/protection"],
     { timeoutMs: EXEC_TIMEOUT_MS },
   );
+  if (classic.timedOut || classic.notFound) return { ok: false, why: "merge-queue-unknown" };
   const statusLine = classic.stdout.split("\n")[0] ?? "";
-  if (classic.code === 0 && /^HTTP\/[\d.]+ 200/.test(statusLine)) return { ok: false, why: "merge-queue-unknown" };
-  if (/^HTTP\/[\d.]+ 404/.test(statusLine) || /HTTP 404/.test(firstLine(classic.stderr))) return { ok: true };
+  if (classic.code === 0 && /^HTTP\/[\d.]+ 200(?:\s|$)/.test(statusLine)) {
+    const checks = await strictPersonalBranch(exec, githubRepo, base);
+    return checks ? { ok: true, protection: { base, checks } } : { ok: false, why: "merge-queue-unknown" };
+  }
+  if (classic.code !== 0 && /^HTTP\/[\d.]+ 404(?:\s|$)/.test(statusLine)) return { ok: true };
   return { ok: false, why: "merge-queue-unknown" };
 }
 
@@ -775,14 +841,14 @@ export async function sweepMerges(
           publication, queue.why,
           "PR #" + prNumber + " will not auto-merge",
           queue.why === "merge-queue"
-            ? "The base branch requires a merge queue - out of this release's scope. Merge it on GitHub, or lift the queue and run: toolroll publish rearm " + prNumber + "."
-            : "The branch's protection could not be READ well enough to prove no merge queue governs it - auto-merge stays paused. Check access, then run: toolroll publish rearm " + prNumber + ".",
+            ? "This branch requires a merge queue. Add PR #" + prNumber + " to the queue on GitHub."
+            : "Toolroll could not verify the branch protection and queue settings. Review them on GitHub, then run toolroll publish rearm " + prNumber + ".",
         );
         continue;
       }
 
       // One fresh, winning observation - green on the EXACT publication head.
-      const seen = await observeOne(store, prospectiveExec, clock, grant.githubRepo, prNumber);
+      const seen = await observeOne(store, prospectiveExec, clock, grant.githubRepo, prNumber, queue.protection);
       if (mergeIntentRecoveryHeld(store, publication.id)) { report.skipped++; continue; }
       if (!seen.ok) {
         if (seen.why === "pr-merged" && seen.intentSettled === true) { report.merged++; continue; }
@@ -834,7 +900,7 @@ export async function sweepMerges(
         "gh",
         [
           "pr", "merge", String(prNumber),
-          "--repo", grant.githubRepo,
+          "--repo", "github.com/" + grant.githubRepo,
           "--" + method,
           "--match-head-commit", headSha,
           ...(grant.mergeDeleteBranch === true ? ["--delete-branch"] : []),
