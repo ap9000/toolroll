@@ -96,6 +96,18 @@ public struct ThreadLive: Decodable, Equatable, Sendable {
     }
 }
 
+public struct ThreadRowState: Equatable, Sendable {
+    public let state: String
+    public let spoken: String
+    public let tone: WorkTone
+
+    public static func cached(offline: Bool, stale: Bool) -> Self? {
+        guard offline || stale else { return nil }
+        let words = offline ? "Mac unreachable" : "Cached"
+        return Self(state: words, spoken: words, tone: .neutral)
+    }
+}
+
 public struct ThreadCard: Identifiable, Equatable, Sendable {
     public private(set) var seen: Bool?
     public enum Destination: Hashable, Sendable { case task(String), direct(String) }
@@ -106,10 +118,46 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public let age: String?
     public let host: String?
     public let agent: String
+    public let provider: String?
     public let status: ThreadStatus
     public let summary: String
 
     public var isUnread: Bool { seen == false && status.group != .busy }
+
+    public func rowState(offline: Bool, stale: Bool) -> ThreadRowState {
+        if let cached = ThreadRowState.cached(offline: offline, stale: stale) { return cached }
+        let tone: WorkTone = switch status {
+        case .asking: .needs
+        case .working: .live
+        case .stuck: .failed
+        case .fine: .done
+        case .waiting, .unknown: .neutral
+        }
+        let words = stateWords
+        var visible = words
+        if let activity, !activity.isEmpty, activity != words {
+            visible = status == .working && steps.isEmpty ? activity : "\(words) · \(activity)"
+        }
+        var spoken = visible
+        if case .direct = id, status == .asking, let activity, !activity.isEmpty {
+            spoken = "\(summary) · \(activity)"
+        } else if let name = agent == "Agent" ? provider : agent, !name.isEmpty, !visible.hasPrefix(name) {
+            spoken = "\(name) · \(visible)"
+        }
+        return ThreadRowState(state: visible, spoken: spoken, tone: tone)
+    }
+
+    public var stateWords: String {
+        let prefix = agent + " · "
+        let words = summary.hasPrefix(prefix) ? String(summary.dropFirst(prefix.count)) : summary
+        return switch words {
+        case "Answer", "Has a question": "Needs answer"
+        case "Approve plan": "Plan ready"
+        case "Review result": "Ready for review"
+        case "Unblock": "Blocked"
+        default: words == agent ? "Status unknown" : words
+        }
+    }
 
     /// Whose face it wears: the agent on the work or, before one has started, the lead that brings it to you.
     public var face: String { Self.face(agent: agent, status: status) }
@@ -117,6 +165,15 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public static func face(agent: String?, status: ThreadStatus) -> String {
         let known = agent.flatMap { $0 == "Agent" ? nil : $0 }
         return known ?? (status == .asking ? "Lead" : "Agent")
+    }
+    /// The agent's logo, or nil before one has started.
+    public var mark: String? { agent == "Agent" ? nil : agent.lowercased() }
+    /// `summary` without the agent's name, for a row that shows its logo.
+    public var state: String {
+        guard summary.hasPrefix(agent) else { return summary }
+        var words = summary.dropFirst(agent.count).drop { " ·,".contains($0) }
+        if words.hasPrefix("is ") { words = words.dropFirst(3) }
+        return words.prefix(1).uppercased() + words.dropFirst()
     }
     public let activity: String?
     public let signal: Date?
@@ -129,6 +186,15 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         id = .direct(chat.id)
         project = chat.project.isEmpty ? nil : chat.project
         self.host = host
+        provider = switch chat.agent {
+        case "": nil
+        case "GitHub Copilot": "copilot"
+        case "Grok Build": "grok"
+        case "Factory Droid": "droid"
+        case "Kiro CLI": "kiro"
+        case "Qwen Code": "qwen"
+        default: chat.agent.lowercased()
+        }
         agent = chat.agent
         let signalDate = RelativeTime.date(chat.live?.signalAt)
         age = signalDate.map { RepoPill.compactAge(RelativeTime.ago($0)) }
@@ -173,24 +239,29 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         switch provider?.lowercased() {
         case "codex": "Codex"
         case "claude": "Claude"
-        case "gemini": "Gemini"
+        case "gemini", "antigravity": "Gemini"
         case "openrouter": "OpenRouter"
+        case "grok": "Grok"
+        case "opencode": "OpenCode"
+        case "cursor": "Cursor"
+        case "copilot": "Copilot"
         case "pi": "Pi"
         case "lead": "Lead"
         default: nil
         }
     }
 
-    public init(_ row: WorkRow, tile: LiveFleetTile?, host: String? = nil) {
+    public init(_ row: WorkRow, tile: LiveFleetTile?, host: String? = nil, fallbackProject: String? = nil) {
         seen = row.isUnread || row.seen == true ? row.seen : nil
         id = .task(row.id)
         if row.kind == .running, let tile, tile.isActive { runId = tile.runId }
         title = row.title
-        project = row.project
+        project = row.project ?? fallbackProject
         age = RepoPill.compactAge(row.age)
         self.host = host
         let kind = row.kind
         let afterBuild = ["Checking", "Reviewing"].contains(kind.word(for: row))
+        provider = row.provider
         agent = row.threadAgent ?? Self.agentName(tile?.provider) ?? "Agent"
         // The fleet and work reads can land in either order. A newer answer from the
         // same run supersedes "Running", never a decision already on the work row.
@@ -228,7 +299,12 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         if let progress = ThreadLive.progress(steps), tile?.isPaused != true {
             summary = "\(agent), \(progress)"
         } else {
-            let word = kind == .queued && row.waitsFor == nil ? "Hasn’t started" : tile?.isPaused == true && kind == .running ? "Paused" : kind.word(for: row)
+            let word: String = switch kind {
+            case .queued where row.waitsFor == nil && row.waiting == nil: "Hasn’t started"
+            case .running where tile?.isPaused == true: "Paused"
+            case .decide where row.need == nil && row.word.word == "Answer": "Answer"
+            default: kind.word(for: row)
+            }
             summary = agent == "Agent" ? word : "\(agent) · \(word)"
         }
     }
@@ -262,6 +338,33 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         if seconds >= 3600 { return "Quiet for \(seconds / 3600) h" }
         if quiet(at: now) { return "Quiet for \(seconds / 60) minutes" }
         return seconds >= 60 ? "\(seconds / 60) min ago" : "\(seconds) s ago"
+    }
+}
+
+public struct ThreadSections {
+    public static let order: [ThreadBucket] = [.needsYou, .running, .settled]
+    private let query: String
+    private let project: String?
+    private var groups: [ThreadBucket: [ThreadCard]] = [:]
+
+    public init(query: String, project: String?) {
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.project = project
+    }
+
+    public var isEmpty: Bool { groups.isEmpty }
+
+    public mutating func add(_ card: ThreadCard, override: ThreadBucket? = nil) {
+        if let project, project != card.project { return }
+        if !query.isEmpty && ![card.title, card.project ?? "", card.agent, card.stateWords]
+            .contains(where: { $0.localizedStandardContains(query) }) { return }
+        let bucket = override ?? (card.status == .waiting ? .waiting : card.status.group.bucket)
+        groups[bucket, default: []].append(card)
+    }
+
+    public func rows(_ bucket: ThreadBucket) -> [ThreadCard] {
+        let rows = groups[bucket] ?? []
+        return bucket == .running ? rows + (groups[.waiting] ?? []) : rows
     }
 }
 

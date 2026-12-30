@@ -220,6 +220,7 @@ func diffDraftSurvivesRestart() throws {
                                     note: nil, idempotencyKey: "key-1")
     var entry = sampleEntry()
     entry.pending = pending
+    entry.filledIn = true
     try first.update(machineId: "m", deviceId: "d", task: "t-totals", run: 7, entry: entry)
 
     let restarted = CompanionDiffDraftStore(directory: first.directory, tombstones: tombstones)
@@ -236,13 +237,14 @@ func diffDraftSurvivesRestart() throws {
 }
 
 @Test("Drafts belong to one pairing: another Mac reads none, and forgetting a pairing deletes only its drafts for good")
-func diffDraftsPerPairing() throws {
+@MainActor func diffDraftsPerPairing() throws {
     let store = draftStore()
     var book = store.load(machineId: "m-a", deviceId: "d-a")
     let live = AnswerDraftID(task: "t-1", run: 1, kind: .live, id: 7, digest: "first")
     let decision = AnswerDraftID(task: "t-1", run: 1, kind: .decision, id: 7)
     let another = AnswerDraftID(task: "t-1", run: 2, kind: .live, id: 7, digest: "first")
-    book.answers = [live: "Keep it.", decision: "Review the diff.", another: "Check permissions."]
+    let message = AnswerDraftID(task: "t-1", run: 2, kind: .message, id: 0)
+    book.answers = [live: "Keep it.", decision: "Review the diff.", another: "Check permissions.", message: "Make it 60."]
     try store.save(book)
     #expect(store.load(machineId: "m-a", deviceId: "d-a").answers == book.answers)
     #expect(store.load(machineId: "m-b", deviceId: "d-b").answers == nil)
@@ -251,6 +253,19 @@ func diffDraftsPerPairing() throws {
     #expect(store.entry(machineId: "m-a", deviceId: "d-a", task: "t-1", run: 1)?.comments.first?.note == "for A only")
     #expect(store.entry(machineId: "m-a", deviceId: "d-b", task: "t-1", run: 1) == nil)
     #expect(store.load(machineId: "m-a", deviceId: "d-a").answers == book.answers)
+    let writer = CompanionDiffDraftWriter(store: store)
+    for id in [message, live, decision] {
+        let key = id == message ? "ghp_" + String(repeating: "fixture42", count: 4) : "/secret TEST_KEY example"
+        for text in [key, "example"] {
+            try writer.saveAnswer(text, for: id, machineId: "m-a", deviceId: "d-a")
+            #expect(try writer.answers(machineId: "m-a", deviceId: "d-a")[id] == text)
+            #expect(store.load(machineId: "m-a", deviceId: "d-a").answers?[id] == nil)
+            writer.releaseSavedBooks()
+        }
+        try writer.saveAnswer("", for: id, machineId: "m-a", deviceId: "d-a")
+        try writer.saveAnswer("Send this", for: id, machineId: "m-a", deviceId: "d-a")
+        #expect(store.load(machineId: "m-a", deviceId: "d-a").answers?[id] == "Send this")
+    }
     store.delete(machineId: "m-a", deviceId: "d-a")
     #expect(store.load(machineId: "m-a", deviceId: "d-a").answers == nil)
     #expect(store.entry(machineId: "m-a", deviceId: "d-a", task: "t-1", run: 1) == nil)

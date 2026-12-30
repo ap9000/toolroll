@@ -27,6 +27,8 @@ struct TaskDetailView: View {
     var linkedRun: Int?
     @State private var resultSelection = LinkedResultSelection.loading
     @State private var loadedTask: String?
+    @State private var pageTitleShown = true
+    @State private var barBottom: CGFloat = 0
     @State private var lastPlan: ApprovalTerms?
     private var visibleOpening: String? {
         guard loadedTask == taskId, steps.phase == .loaded, steps.failure == nil, liveSheet == nil, finishItem == nil, exceptionTarget == nil,
@@ -38,6 +40,7 @@ struct TaskDetailView: View {
     @State private var proposals: [PhoneChatCard] = []
     @State private var proposalReads = 0
     @State private var showHistory = false
+    @State private var chat = TaskChatModel()
     @State private var refreshed = 0
     @State private var actionSuccessCount = 0
     @State private var exceptionTarget: ExceptionTarget?
@@ -102,9 +105,11 @@ struct TaskDetailView: View {
     }
 
     private var row: WorkRow? { appState.row(taskId) }
+    @State private var settledBefore: String?
     private var steps: Loadable<StepCards> { appState.steps(taskId) }
     private var diff: Loadable<ResultDiff> { appState.diff(taskId) }
     private var next: NextStep {
+        if awaitsMac { return .none }
         // The Needs you refresh drops the answered row from the list but may leave it in the task cache.
         if let acceptedAnswer, steps.value?.question?.id == acceptedAnswer.id { return .none }
         let stale = acceptedAnswer != nil && row?.need?.ask == .answer
@@ -115,11 +120,86 @@ struct TaskDetailView: View {
 
     /// True from the list row alone, so the shelf doesn't open and then close while the steps load.
     private var asksSomething: Bool {
-        switch next {
+        guard !awaitsMac else { return false }
+        return switch next {
         case .approvePlan, .answerQuestion, .reviewChanges, .unblockTask: true
         case .watchLive, .viewChanges: false
         case .none: steps.value == nil && row?.need != nil
         }
+    }
+
+    /// The approval page needs the original request without the rest of the conversation.
+    private var planRequest: TaskChatWordsRow? {
+        guard reviewingPlan, let conversation = chat.currentConversation(for: taskId, app: appState),
+              case .request(_, _, let text, let cut, let by, let mine, let from) = conversation.items.first else { return nil }
+        return TaskChatWordsRow(text: text, cut: cut == true, by: by, mine: mine, from: from, request: true)
+    }
+
+    private var requestPage: String? {
+        guard reviewingPlan, !appState.isOffline, planRequest == nil else { return nil }
+        return chat.currentConversation(for: taskId, app: appState)?.older
+    }
+
+    private var showsChat: Bool {
+        !chat.failed && !reviewingPlan && (appState.readsConversations || (appState.awaitsMac && chat.loaded))
+    }
+
+    /// The chat is what this phone kept, and the Mac hasn't said yet what is true now: nothing is asked, and nothing decided.
+    private var awaitsMac: Bool {
+        guard chat.loaded, chat.fromCopy, !chat.failed, appState.readsConversations || appState.awaitsMac else { return false }
+        return appState.taskBox(taskId).stepsAreSaved || (steps.value == nil && chat.chat.isCopy)
+    }
+
+    /// The page has what someone came for, so it can go there.
+    private var arrived: TaskArrival? {
+        guard let arrival = appState.taskArrival, arrival.task == taskId, loadedTask == taskId, !awaitsMac, steps.value != nil,
+              !showsChat || (chat.loaded && chat.placed) else { return nil }
+        return arrival
+    }
+
+    private func arrive(_ arrival: TaskArrival) {
+        appState.taskArrival = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        settledBefore = arrival.settled
+        if let words = arrival.settled { AccessibilityNotification.Announcement(words).post() }
+        guard showsChat else { return }
+        if arrival.settled == nil, let row = questionRow(arrival.about) {
+            chat.scroll.open(asks: false, at: row)
+        } else if asksSomething || arrival.settled != nil {
+            chat.scroll.toAsk()
+        }
+    }
+
+    private func questionRow(_ about: TaskArrival.About) -> TaskChatPlace.Row? {
+        let ask: String
+        let key: String
+        switch about {
+        case .question(let id): ask = "decision"; key = id
+        case .note(let id): ask = "reply"; key = id
+        case .plan: return nil
+        }
+        guard let id = Int(key), !chat.chat.isCopy else { return nil }
+        return TaskChatPlace.question(id, ask: ask, in: chat.chat.rows(elsewhere: belowChat))
+    }
+
+    /// What this page shows in full below the chat.
+    private var belowChat: TaskChat.Elsewhere {
+        var below = TaskChat.Elsewhere()
+        if waitingForAnswer {
+            below.ask = activeQuestion == nil ? "reply" : "decision"
+            below.question = activeQuestion?.id ?? liveAsk?.id
+        }
+        guard let cards = steps.value, cards.liveRun == nil else { return below }
+        let result = appState.result(taskId).value.flatMap { $0.report != nil || $0.hasWrittenResult ? $0.run : nil }
+        below.leave(result: result, files: diff.value.flatMap { $0.files.isEmpty ? nil : $0.run }, to: bodyPage(cards), waiting: cards.waiting != nil)
+        return below
+    }
+
+    /// The branch `bodyContent` takes, by what it shows of a result.
+    private func bodyPage(_ cards: StepCards) -> TaskChat.Elsewhere.Page {
+        if cards.movedToRoadmap != nil { return .moved }
+        if liveAsk != nil || next == .approvePlan || (next == .answerQuestion && activeQuestion != nil) || (next == .unblockTask && cards.recovery != nil) { return .decision }
+        return next == .reviewChanges ? .review : .other
     }
 
     private var showsProgress: Bool {
@@ -136,6 +216,17 @@ struct TaskDetailView: View {
     private var tile: LiveFleetTile? {
         let run = steps.value?.liveRun ?? (waitingForAnswer || waitingToContinue ? steps.value?.latestRun ?? row?.threadRun : nil)
         return run.flatMap { appState.threadTile(run: $0) }
+    }
+
+    private var hasPageTitle: Bool { !reviewingPlan && (!showsChat || isRelease) }
+
+    private var headerProvider: String? {
+        let cards = steps.value
+        let build = cards?.models?.first { $0.phase == "build" || $0.phase == "builder" }
+        if reviewingPlan, let build { return build.provider }
+        if let provider = tile?.provider ?? chat.chat.agent?.provider { return provider }
+        if let agent { return agent.lowercased() }
+        return build?.provider ?? cards?.models?.first?.provider
     }
 
     private var agent: String? {
@@ -227,73 +318,169 @@ struct TaskDetailView: View {
         }
     }
 
+    /// What the task asks for or has made, below its chat.
+    @ViewBuilder
+    private func afterChat(_ proxy: ScrollViewProxy) -> some View {
+        if let settledBefore { TaskArrivalReceipt(words: settledBefore) }
+        if let receipt = steps.value?.setup?.receipt {
+            Text(receipt).font(.callout).foregroundStyle(DesignTokens.textSecondaryOpaque)
+        }
+        ForEach(proposals) { card in
+            PhoneWorkflowProposal(app: appState, card: card, openWorkflowSteps: { href in
+                Task { if let error = await appState.openFlowDecision(href: href) { appState.notice = error } }
+            }, refresh: { proposalReads += 1 })
+        }
+        if !reviewingPlan, showsProgress, let cards = steps.value {
+            if !showsChat { stages(cards) }
+            if case .watchLive(let run) = next { liveCard(cards, run: run) }
+        } else if !reviewingPlan, let waiting = steps.value?.cards?.first(where: { $0.key == .review && $0.mark == .wait }) {
+            Text(verbatim: waiting.sentence).fixedSize(horizontal: false, vertical: true)
+        }
+        if !reviewingPlan, !asksSomething { pageCards }
+        if next == .approvePlan, steps.value?.ruleProject != nil, appState.supportsModels {
+            Button("Review build rules") { showingRules = true }.buttonStyle(ThemeButtonStyle(.secondary))
+        }
+        if let acceptedAnswer, !waitingForAnswer { answerReceipt(acceptedAnswer) }
+        if !showsChat, !reviewingPlan, !waitingForAnswer, closedAsk == nil, let messages = steps.value?.messages {
+            TaskMessages(messages: messages.filter { !$0.answer || acceptedAnswer == nil })
+        }
+        leadAnswers
+        bodyContent
+        if let cards = steps.value, next != .reviewChanges { unsentAnswers(cards) }
+        if showsChat, chat.loaded, let cards = steps.value, cards.liveRun == nil, next == .none || next == .viewChanges {
+            TaskChatAfter(change: changeAfter(cards), askLead: { appState.leadChat.open(.task(taskId), title: title) })
+        }
+        if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
+        // What the page asks for comes first. A plan places the cards itself, under its terms.
+        if !reviewingPlan, asksSomething { pageCards }
+    }
+
+    private var resultPrompt: String? {
+        guard !awaitsMac, let cards = steps.value, let ask = cards.resultAsk,
+              ask.act != "task" || cards.retry != nil else { return nil }
+        if next == .reviewChanges, ask.act == "accept", ask.sentence == "Review this result before accepting it as complete.",
+           cards.review?.cannotAccept == false, cards.acceptAlwaysAsks == nil, !needsPasskeySetup,
+           !appState.isOffline, steps.failure == nil, !isDemoDone, sendBackTarget == nil, !writingRetry {
+            return nil
+        }
+        return ask.sentence
+    }
+
+    @ViewBuilder private var taskIntroduction: some View {
+        if reviewingPlan {
+            planRequest
+        } else if !waitingForAnswer {
+            if let sentence = resultPrompt {
+                Text(verbatim: sentence).font(DesignTokens.typeHeadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("result.ask")
+            } else if !showsChat || steps.value?.movedToRoadmap != nil {
+                statusLine
+            }
+        }
+        if hasPageTitle {
+            Text(isRelease ? (releaseCard?.title ?? title) : title)
+                .font(waitingForAnswer ? DesignTokens.typeCallout : DesignTokens.typeTitle2.bold())
+                .foregroundStyle(waitingForAnswer ? DesignTokens.textSecondaryOpaque : ToolrollTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("task.title")
+                .modifier(PageTitleWatch(barBottom: barBottom, shown: $pageTitleShown))
+        }
+
+        if let overlap = tile?.fileOverlap ?? steps.value?.fileOverlap {
+            Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if let failure = steps.failure, steps.value == nil {
+            loadFailure(failure)
+        } else if steps.value == nil, !awaitsMac {
+            HStack { Spacer(); ProgressView(); Spacer() }
+                .padding(.vertical, 32)
+        }
+        if appState.isOffline, steps.value != nil, !showsChat {
+            StaleDataBanner(lastUpdated: appState.lastUpdated)
+        }
+    }
+
+    private func taskDock(_ proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 6) {
+            // Above the chat it would push down what is being read.
+            if appState.isOffline, steps.value != nil || awaitsMac, showsChat {
+                StaleDataBanner(lastUpdated: appState.lastUpdated).frame(maxWidth: 680).pageGutter()
+            }
+            PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan),
+                           folded: asksSomething).equatable()
+                .frame(maxWidth: 680)
+                .pageGutter()
+            if let target = sendBackTarget {
+                SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
+                                 current: isCurrent(target), cancel: { sendBackTarget = nil }) { await sendBack(target) }
+            } else if writingRetry {
+                retryComposer
+            } else {
+                if pinTaskActions, !awaitsMac { dock(proxy: proxy) }
+                if showsChat, chat.loaded, !awaitsMac, !waitingForAnswer, let cards = steps.value, appState.supportsWorkV2 {
+                    let run = cards.steer?.canSteer == true ? cards.liveRun : nil
+                    if (run != nil && chat.chat.attempt != nil) || !chat.draft.text.isEmpty { TaskChatComposer(app: appState, model: chat, run: run) }
+                }
+            }
+        }
+    }
+
     private var currentTask: some View {
         ScrollViewReader { proxy in
             ShelfThreadScroll(proxy) {
                 VStack(alignment: .leading, spacing: 14) {
-                    if waitingForAnswer {
-                        Text(verbatim: title).font(.callout).foregroundStyle(Color.primary.opacity(0.74))
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if !reviewingPlan {
-                        if let ask = steps.value?.resultAsk, ask.act != "task" || steps.value?.retry != nil {
-                            Text(verbatim: ask.sentence).font(DesignTokens.typeHeadline)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("result.ask")
-                        } else { statusLine }
-                        Text(isRelease ? (releaseCard?.title ?? title) : title)
-                            .font(.title2.bold())
-                            .foregroundStyle(ToolrollTheme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
+                    taskIntroduction
+                    if showsChat {
+                        TaskChatView(app: appState, model: chat, elsewhere: belowChat, openChanges: { run in
+                            diff.value?.run == run ? { jumpToChanges(proxy) } : nil
+                        })
                     }
-
-                    if let overlap = tile?.fileOverlap ?? steps.value?.fileOverlap {
-                        Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if awaitsMac {
+                        if !appState.isOffline {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("Waiting for your Mac").font(.subheadline).foregroundStyle(ToolrollTheme.muted)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    } else {
+                        afterChat(proxy)
                     }
-                    if let failure = steps.failure, steps.value == nil {
-                        loadFailure(failure)
-                    } else if steps.value == nil {
-                        HStack { Spacer(); ProgressView(); Spacer() }
-                            .padding(.vertical, 32)
+                    if showsChat {
+                        Color.clear.frame(height: 1).id(TaskChatScroll.end).accessibilityHidden(true)
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).maxY } action: { chat.scroll.pageEnd(at: $0) }
                     }
-                    if appState.isOffline, steps.value != nil {
-                        StaleDataBanner(lastUpdated: appState.lastUpdated)
-                    }
-
-                    if let receipt = steps.value?.setup?.receipt {
-                        Text(receipt).font(.callout).foregroundStyle(DesignTokens.textSecondaryOpaque)
-                    }
-                    ForEach(proposals) { card in
-                        PhoneWorkflowProposal(app: appState, card: card, openWorkflowSteps: { href in
-                            Task { if let error = await appState.openFlowDecision(href: href) { appState.notice = error } }
-                        }, refresh: { proposalReads += 1 })
-                    }
-                    if !reviewingPlan, showsProgress, let cards = steps.value {
-                        stages(cards)
-                        if case .watchLive(let run) = next { liveCard(cards, run: run) }
-                    } else if !reviewingPlan, let waiting = steps.value?.cards?.first(where: { $0.key == .review && $0.mark == .wait }) {
-                        Text(verbatim: waiting.sentence).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !reviewingPlan, !asksSomething { pageCards }
-                    if next == .approvePlan, steps.value?.ruleProject != nil, appState.supportsModels {
-                        Button("Review build rules") { showingRules = true }.buttonStyle(ThemeButtonStyle(.secondary))
-                    }
-                    if let acceptedAnswer, !waitingForAnswer { answerReceipt(acceptedAnswer) }
-                    if !reviewingPlan, !waitingForAnswer, closedAsk == nil, let messages = steps.value?.messages {
-                        TaskMessages(messages: messages.filter { !$0.answer || acceptedAnswer == nil })
-                    }
-                    bodyContent
-                    if let cards = steps.value, next != .reviewChanges { unsentAnswers(cards) }
-                    if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
-                    // What the page asks for comes first. A plan places the cards itself, under its terms.
-                    if !reviewingPlan, asksSomething { pageCards }
                 }
                 // A short page (a title and nothing loaded yet) still fills the screen's width.
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, reviewingPlan ? 16 : 20)
+                .pageGutter()
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { barBottom = $0 }
+            .background { TaskChatReader(app: appState, task: taskId, chat: chat) }
+            // A planner's log can put the original request on an earlier page.
+            .task(id: requestPage) {
+                if requestPage != nil { await chat.readOlder(appState) }
+            }
+            // A chat opens at what it asks, where it was being read, or at its end. New words move it only at its end.
+            .onChange(of: showsChat && chat.loaded) { _, shown in
+                guard shown else { return }
+                chat.scroll.connect(go: { id, anchor in
+                    var still = Transaction(animation: nil)
+                    still.disablesAnimations = true
+                    withTransaction(still) { proxy.scrollTo(id, anchor: anchor) }
+                })
+                chat.position(asks: asksSomething)
+            }
+            .onChange(of: chat.chat.end) { if showsChat, chat.scroll.following { chat.scroll.apply() } }
+            .onChange(of: asksSomething) { _, asks in if showsChat { chat.scroll.asks(asks) } }
+            .onChange(of: arrived, initial: true) { _, arrival in if let arrival { arrive(arrival) } }
+            .onChange(of: chat.scroll.pastChat) { _, past in if past { chat.seen() } }
+            .modifier(ScrollPhases(scroll: chat.scroll))
+            .overlay(alignment: .bottom) { if showsChat { TaskChatJump(app: appState, model: chat) } }
             .background { TaskProposalReader(app: appState, task: taskId, reads: proposalReads, cards: $proposals) }
             .background(ToolrollTheme.paper.ignoresSafeArea())
             .environment(\.showsStaleData, appState.isOffline)
@@ -319,37 +506,30 @@ struct TaskDetailView: View {
             .sensoryFeedback(.success, trigger: actionSuccessCount)
             .scrollDismissesKeyboard(.interactively)
             .scrollPauseGate(appState.scrollGate, surface: "task:\(taskId)")
-            .composerBar {
-                VStack(spacing: 6) {
-                    PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan),
-                                   folded: asksSomething).equatable()
-                        .frame(maxWidth: 680)
-                        .padding(.horizontal, 12)
-                    if let target = sendBackTarget {
-                        SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
-                                         current: isCurrent(target), cancel: { sendBackTarget = nil }) { await sendBack(target) }
-                    } else if writingRetry {
-                        retryComposer
-                    } else {
-                        if pinTaskActions { dock(proxy: proxy) }
-                    }
-                }
+            .composerBar(softEdge: true) {
+                taskDock(proxy)
             }
         }
+        .leadAnswers(key: "\(appState.chatScope ?? "")-\(taskId)", allowed: appState.canRunActions, answerActs)
+        .onChange(of: answerToSendBack, initial: true) { _, answer in sendBackWith(answer) }
         .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
         .discardingLinks()
         .navigationTitle(Text(verbatim: title))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(ToolrollTheme.paper, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         // By where this page lives, not the tab on show: a task left open in Threads would hide the dock everywhere.
         .toolbar(inThreadsTab ? .visible : .hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 SessionTitle { unlocked in
+                    let repeats = pageTitleShown && hasPageTitle
                     if unlocked {
-                        Text(title).font(.headline).lineLimit(1)
+                        Text(repeats ? headerProject ?? title : title).font(.headline).lineLimit(1)
                     } else {
-                        ThreadBreadcrumbView(project: headerProject, title: title,
-                                             subtitle: steps.value?.latestRun.map { "#\($0)" }, compact: true)
+                        let run = steps.value?.latestRun.map { "#\($0)" }
+                        ThreadBarTitle(mark: headerProvider, title: repeats ? headerProject ?? "" : title,
+                                       details: repeats ? [run] : [headerProject, run])
                     }
                 }
             }
@@ -359,6 +539,7 @@ struct TaskDetailView: View {
         .onAppear { drafts.visible = true }
         .onDisappear {
             drafts.visible = false
+            if appState.taskArrival?.task == taskId { appState.taskArrival = nil }
             loadedTask = nil
         }
         .task(id: "\(taskId)#\(appState.refreshTick)") {
@@ -639,61 +820,67 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private var statusLine: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if let moved = steps.value?.movedToRoadmap {
-                StatusLabel(word: "Moved to Roadmap → \(moved.itemId)", tone: .neutral, size: .subheadline)
-            } else if case .watchLive = next {
-                if appState.isOffline {
-                    StatusLabel(word: "Offline · Last known progress", tone: .neutral, size: .callout)
-                } else if tile?.isPaused == true {
-                    StatusLabel(word: "Paused", tone: .neutral, size: .callout)
-                } else if tile?.isQuietOrOffline == true {
-                    StatusLabel(word: tile?.watchLine ?? "No recent updates", tone: .neutral, size: .callout)
-                } else if let tile, !tile.isActive {
-                    StatusLabel(word: tile.state == "failed" ? "Failed" : tile.state == "stopped" ? "Stopped" : "Waiting for an update",
-                                tone: tile.state == "failed" ? .failed : .neutral, size: .callout)
-                } else if tile?.state == "needs-you" {
-                    StatusLabel(word: acceptedAnswer == nil ? "Waiting for you" : "Waiting for an update",
-                                tone: .neutral, size: .callout)
-                } else {
-                    if let project = headerProject {
-                        Text(verbatim: project + (steps.value?.latestRun.map { " #\($0)" } ?? ""))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-            } else if waitingToContinue {
-                StatusLabel(word: appState.isOffline ? "Offline · Last known progress" : "Waiting for \(agent ?? "the agent") to continue",
-                            tone: .neutral, size: .callout)
-            } else if acceptedAnswer != nil, next == .none, row?.need?.ask == .answer {
-                if let checkIssue {
-                    StatusLabel(word: checkIssue == .failed ? "Checks failed" : "Checks unavailable",
-                                tone: checkIssue == .failed ? .failed : .neutral, size: .callout)
-                }
-            } else if next == .approvePlan, steps.value?.waitingTerms != nil {
-                StatusLabel(word: "Needs your approval", tone: .needs, size: .subheadline)
-                ageText(prefix: notice?.kind == .changed ? "Plan updated" : "Planned")
-            } else if next == .reviewChanges {
-                let tone = row?.workStatus(steps: steps.value) ?? (steps.value?.passedChecks == nil ? WorkTone.needs : .done)
-                StatusLabel(word: steps.value?.review?.checksFailed == true ? "Checks failed" : "Ready for your review", tone: tone, size: .subheadline)
-                ageText(prefix: "Finished")
-            } else if next == .unblockTask {
-                StatusLabel(word: steps.value?.phoneHold != nil ? "On hold" : "Blocked", tone: .needs, size: .subheadline)
-            } else if next != .approvePlan, row?.kind == .decide,
-                      row?.need?.ask.map({ [.approve, .release].contains($0) }) ?? true {
-                StatusLabel(word: steps.value?.headline ?? "Waiting", tone: .neutral, size: .subheadline)
-            } else if waitsFor != nil {
-                StatusLabel(word: row?.status.label ?? "Waiting", tone: .neutral, size: .subheadline)
-                ageText(prefix: nil)
-            } else if let row {
-                let word = row.check != nil || steps.value?.check != nil
-                    ? row.workSummary(steps: steps.value, diff: diff.value) : row.kind.word(for: row)
-                StatusLabel(word: word, tone: row.workStatus(steps: steps.value), size: .subheadline)
-                ageText(prefix: nil)
-            } else if let status = next.fallbackStatus {
-                StatusLabel(word: status.word, tone: status.tone, size: .subheadline)
-            }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) { statusWords }
+            VStack(alignment: .leading, spacing: 4) { statusWords }
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var statusWords: some View {
+        if let moved = steps.value?.movedToRoadmap {
+            StatusLabel(word: "Moved to Roadmap → \(moved.itemId)", tone: .neutral, size: .subheadline)
+        } else if case .watchLive = next {
+            if appState.isOffline {
+                StatusLabel(word: "Offline · Last known progress", tone: .neutral, size: .callout)
+            } else if tile?.isPaused == true {
+                StatusLabel(word: "Paused", tone: .neutral, size: .callout)
+            } else if tile?.isQuietOrOffline == true {
+                StatusLabel(word: tile?.watchLine ?? "No recent updates", tone: .neutral, size: .callout)
+            } else if let tile, !tile.isActive {
+                StatusLabel(word: tile.state == "failed" ? "Failed" : tile.state == "stopped" ? "Stopped" : "Waiting for an update",
+                            tone: tile.state == "failed" ? .failed : .neutral, size: .callout)
+            } else if tile?.state == "needs-you" {
+                StatusLabel(word: acceptedAnswer == nil ? "Waiting for you" : "Waiting for an update",
+                            tone: .neutral, size: .callout)
+            } else {
+                if let project = headerProject {
+                    Text(verbatim: project + (steps.value?.latestRun.map { " #\($0)" } ?? ""))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        } else if waitingToContinue {
+            StatusLabel(word: appState.isOffline ? "Offline · Last known progress" : "Waiting for \(agent ?? "the agent") to continue",
+                        tone: .neutral, size: .callout)
+        } else if acceptedAnswer != nil, next == .none, row?.need?.ask == .answer {
+            if let checkIssue {
+                StatusLabel(word: checkIssue == .failed ? "Checks failed" : "Checks unavailable",
+                            tone: checkIssue == .failed ? .failed : .neutral, size: .callout)
+            }
+        } else if next == .approvePlan, steps.value?.waitingTerms != nil {
+            StatusLabel(word: "Needs your approval", tone: .needs, size: .subheadline)
+            ageText(prefix: notice?.kind == .changed ? "Plan updated" : "Planned")
+        } else if next == .reviewChanges {
+            let tone = row?.workStatus(steps: steps.value) ?? (steps.value?.passedChecks == nil ? WorkTone.needs : .done)
+            StatusLabel(word: steps.value?.review?.checksFailed == true ? "Checks failed" : "Ready for your review", tone: tone, size: .subheadline)
+            ageText(prefix: "Finished")
+        } else if next == .unblockTask {
+            StatusLabel(word: steps.value?.phoneHold != nil ? "On hold" : "Blocked", tone: .needs, size: .subheadline)
+        } else if next != .approvePlan, row?.kind == .decide,
+                  row?.need?.ask.map({ [.approve, .release].contains($0) }) ?? true {
+            StatusLabel(word: steps.value?.headline ?? "Waiting", tone: .neutral, size: .subheadline)
+        } else if waitsFor != nil {
+            StatusLabel(word: row?.status.label ?? "Waiting", tone: .neutral, size: .subheadline)
+            ageText(prefix: nil)
+        } else if let row {
+            let word = row.check != nil || steps.value?.check != nil
+                ? row.workSummary(steps: steps.value, diff: diff.value) : row.kind.word(for: row)
+            StatusLabel(word: word, tone: row.workStatus(steps: steps.value), size: .subheadline)
+            ageText(prefix: nil)
+        } else if let status = next.fallbackStatus {
+            StatusLabel(word: status.word, tone: status.tone, size: .subheadline)
+        }
     }
 
     @ViewBuilder
@@ -726,10 +913,10 @@ struct TaskDetailView: View {
     @ViewBuilder
     private func ageText(prefix: String?) -> some View {
         if notice?.kind == .changed, prefix == "Plan updated" {
-            Text("Plan updated just now").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+            Text("Plan updated just now").font(.subheadline).foregroundStyle(ToolrollTheme.muted)
         } else if let age = row?.age, !age.isEmpty {
             Text(prefix.map { "\($0) \(age)" } ?? age)
-                .font(.footnote)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
     }
@@ -741,7 +928,7 @@ struct TaskDetailView: View {
         if let notice { NoticeView(notice: notice, verb: .approve).id("plan-notice") }
         else if lastPlan != nil { Text("Plan updated").font(.subheadline.weight(.semibold)) }
         TaskPlanView(terms: terms, cards: cards, changed: changedLabels(terms),
-                     waiting: appState.waitingPositionLine(for: taskId), age: row?.age)
+                     age: row?.age, request: planRequest?.text)
         if let decision = terms.decision, !pinDecisionActions {
             decisionActions(decision: decision, terms: terms, cards: cards)
         }
@@ -812,6 +999,10 @@ struct TaskDetailView: View {
                 } else {
                     let approvalTitle = cards.task.state == "done" ? "Approve plan" : "Approve and build"
                     let approve = Button {
+                        // Linked plans advance together. Capture the group before approval refreshes For you.
+                        let inbox = appState.latestInbox(.needsYou).value ?? appState.latestInbox(.all).value
+                        let linked = inbox?.groups?.groups.contains { $0.id == taskId } == true
+                        let stayInChat = appState.readsConversations && !linked
                         let owner = drafts
                         let note = owner.decisionNote
                         Task {
@@ -823,7 +1014,7 @@ struct TaskDetailView: View {
                                 doneToast = "Approved"
                                 approvedFlash = true
                                 try? await Task.sleep(for: .milliseconds(reduceMotion ? 250 : 650))
-                                if drafts === owner, scope == appState.chatScope, owner.decisionNote.isEmpty {
+                                if !stayInChat, drafts === owner, scope == appState.chatScope, owner.decisionNote.isEmpty {
                                     await advanceAfterPlanDecision(scope: scope)
                                 }
                                 if drafts === owner { approvedFlash = false }
@@ -917,6 +1108,7 @@ struct TaskDetailView: View {
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .card()
+            .accessibilityElement(children: .contain).accessibilityIdentifier("result.changed")
         }
         if cards.review != nil || cards.resultAsk != nil {
             ResultEvidenceSection(appState: appState, task: taskId, run: cards.review?.run ?? cards.resultAsk?.run, latestRun: cards.latestRun, passedSummary: passed,
@@ -963,12 +1155,14 @@ struct TaskDetailView: View {
 
     /// The task's readable result (`task.result`): a scout's report, or a build's handoff (what changed and how it
     /// was verified in view; risks and what wasn't done behind one disclosure) under the written summary when the Mac
-    /// sent one. "No written summary" only when there is neither a summary nor a handoff to show. Nothing
-    /// before there is a result, or for a Mac that doesn't send one; one plain line when it can't be read.
+    /// sent one. Only a failed read needs an explanation.
     @ViewBuilder
     private var resultSection: some View {
         let loaded = appState.result(taskId)
-        if let result = loaded.value, result.run != nil {
+        let missingScreenshots = loaded.value.map {
+            $0.reportShotCount > $0.screenshots.count || (!appState.supportsResultEvidence && $0.screenshotCount > 0)
+        } ?? false
+        if let result = loaded.value, result.run != nil, result.report != nil || result.hasWrittenResult || missingScreenshots {
             VStack(alignment: .leading, spacing: 10) {
                 if let report = result.report, report.ok {
                     SectionLabel("Report")
@@ -1022,10 +1216,8 @@ struct TaskDetailView: View {
                         }
                         .tint(ToolrollTheme.muted)
                     }
-                } else {
-                    resultLine("No written summary for this result.")
                 }
-                if result.reportShotCount > result.screenshots.count || (!appState.supportsResultEvidence && result.screenshotCount > 0) {
+                if missingScreenshots {
                     if let run = result.run, let url = appState.phoneURL("/r/\(run)") {
                         Link("View screenshots in the full report", destination: url).frame(minHeight: DesignTokens.targetTouch)
                     } else { resultLine("Some screenshots are unavailable.") }
@@ -1037,7 +1229,6 @@ struct TaskDetailView: View {
             .card()
         } else if loaded.value == nil, loaded.failure != nil {
             resultLine("Couldn't load this result. Pull to try again.")
-                .padding(.horizontal, 2)
         }
     }
 
@@ -1153,8 +1344,7 @@ struct TaskDetailView: View {
                 if let review = revisionTarget(cards), review.run == request.run {
                     Button("Send back to fix") {
                         let draft = DiffReviews.shared.review(task: taskId, run: review.run, app: appState)
-                        let note = "Fix finding #\(one.id): \(one.summary)"
-                        if !draft.overallNote.contains(note) { draft.overallNote += (draft.overallNote.isEmpty ? "" : "\n") + note }
+                        draft.fillIn("Fix finding #\(one.id): \(one.summary)")
                         deciding = nil
                         sendBackTarget = SendBackTarget(run: review.run, source: review.source, decision: request)
                     }
@@ -1300,30 +1490,51 @@ struct TaskDetailView: View {
         return notes
     }
 
+    private func chatNotice(_ cards: StepCards) -> String? {
+        if tile?.isPaused == true { return "Paused" }
+        if let reason = TaskChatWords.liveNotice(cards.liveProgress?.detail) { return reason }
+        if let tile {
+            if tile.isQuietOrOffline || tile.state == "blocked" || tile.state == "stuck" {
+                return tile.watchLine ?? "No recent updates"
+            }
+            if tile.state == "needs-you" { return "Waiting for you" }
+            return TaskChatWords.liveNotice(tile.watchLine)
+        }
+        return nil
+    }
+
+    @ViewBuilder
     private func liveCard(_ cards: StepCards, run: Int) -> some View {
         let progress = cards.liveProgress
-        return Button { liveSheet = LiveSheet(run: run) } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: progress?.title ?? tile?.watchLine ?? cards.headline ?? "Working")
-                        .font(.headline)
-                    if let detail = progress?.detail, !detail.isEmpty {
-                        Text(verbatim: detail).font(.body)
+        let reason = chatNotice(cards)
+        if !showsChat || reason != nil {
+            Button { liveSheet = LiveSheet(run: run) } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+                        if showsChat, let reason {
+                            Text(verbatim: reason).font(DesignTokens.typeCallout.weight(.medium))
+                        } else {
+                            Text(verbatim: progress?.title ?? tile?.watchLine ?? cards.headline ?? "Working")
+                                .font(.headline)
+                            if let detail = progress?.detail, !detail.isEmpty {
+                                Text(verbatim: detail).font(.body)
+                            }
+                        }
+                        if let start = RelativeTime.date(progress?.startedAt ?? tile?.startedAt), !appState.isOffline, tile?.isPaused != true {
+                            Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
-                    if let start = RelativeTime.date(progress == nil ? tile?.startedAt : progress?.startedAt), !appState.isOffline, tile?.isPaused != true {
-                        Text(start, style: .timer).monospacedDigit().font(.subheadline).foregroundStyle(.secondary)
-                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                .padding(DesignTokens.spaceLg).card(radius: 16)
             }
-            .padding(16).card(radius: 16)
+            .buttonStyle(.plain)
+            .multilineTextAlignment(.leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens Live output")
         }
-        .buttonStyle(.plain)
-        .multilineTextAlignment(.leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens Live output")
     }
 
     @ViewBuilder
@@ -1349,7 +1560,6 @@ struct TaskDetailView: View {
                         .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                 }
-                .padding(.horizontal, 2)
 
                 LazyVStack(spacing: 0) {
                     let protected = Set(steps.value?.passkey?.protectedPaths ?? [])
@@ -1392,7 +1602,8 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private func historySection(_ cards: StepCards) -> some View {
-        let finished = (cards.cards ?? []).filter {
+        // The chat already says what happened. Who approved it, and the ids behind it, stay under Details.
+        let finished = showsChat ? [] : (cards.cards ?? []).filter {
             $0.inChain && ($0.state == .done || $0.state == .skipped) && !($0.key == .checks && checkIssue != nil)
         }
         VStack(alignment: .leading, spacing: 0) {
@@ -1419,8 +1630,12 @@ struct TaskDetailView: View {
                 if let tile, let start = RelativeTime.date(tile.startedAt) {
                     Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
                 }
-                if let messages = cards.messages {
+                if !showsChat, let messages = cards.messages {
                     TaskMessages(messages: messages.filter { waitingForAnswer || ($0.answer && acceptedAnswer != nil) })
+                }
+                if showsChat, case .watchLive(let run) = next, chatNotice(cards) == nil {
+                    Button("Live output") { liveSheet = LiveSheet(run: run) }
+                        .frame(minHeight: DesignTokens.targetTouch)
                 }
                 detailsBlock(cards)
             }
@@ -1589,13 +1804,15 @@ struct TaskDetailView: View {
                 VStack(spacing: 8) {
                     decisionActions(decision: decision, terms: terms, cards: cards)
                 }
-                .padding(.horizontal, 16)
+                .pageGutter()
                 .padding(.vertical, 8)
-                .background(ToolrollTheme.paper)
-                .overlay(alignment: .top) { Divider() }
             }
         } else if waitingForAnswer && !appState.isOffline && (notice == nil || sendingAnswer) {
-            EmptyView()
+            if pinLiveAnswer, let ask = liveAsk, let cards = steps.value {
+                AnswerDraftContent { liveAnswerButton(ask, cards) }
+                    .padding(.horizontal, DesignTokens.phoneGutter)
+                    .padding(.vertical, DesignTokens.spaceSm)
+            }
         } else if notice != nil || (next != .none && !dockIsEmpty) || finishOffer != nil {
             VStack(spacing: 10) {
                 if !reviewingPlan, let notice, !(sendingAnswer && notice.kind == .confirmed) {
@@ -1624,14 +1841,8 @@ struct TaskDetailView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
-            .background {
-                ToolrollTheme.paper
-                    .overlay(alignment: .top) { Divider().overlay(ToolrollTheme.border) }
-                    .ignoresSafeArea(edges: .bottom)
-            }
+            .padding(.horizontal, pinTaskActions ? DesignTokens.phoneGutter : 0)
+            .padding(.vertical, DesignTokens.spaceSm)
         }
     }
 
@@ -1660,14 +1871,19 @@ struct TaskDetailView: View {
         question.agent ?? (row?.need?.question?.id == question.id ? row?.need?.question?.agent : nil) ?? agent
     }
 
+    // The keyboard keeps the field in sight, but the shelf can cover the button immediately below it.
+    private var pinLiveAnswer: Bool {
+        pinDecisionActions && waitingForAnswer && steps.value?.movedToRoadmap == nil
+            && !appState.isOffline && appState.shelfKeyboardUp
+    }
+
     private func liveQuestion(_ ask: AgentQuestion, _ cards: StepCards) -> some View {
         AnswerDraftContent { liveQuestionForm(ask, cards) }
     }
 
     private func liveQuestionForm(_ ask: AgentQuestion, _ cards: StepCards) -> some View {
         let draft = answerDraft
-        let original = draft.wrappedValue
-        let answer = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let answer = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
             HStack {
                 AgentFace(agent: ask.agent ?? "Agent", status: .asking, size: 44)
@@ -1676,42 +1892,49 @@ struct TaskDetailView: View {
             Text(verbatim: ask.text).font(DesignTokens.typeTitle2).accessibilityAddTraits(.isHeader)
             TextField("Your answer", text: draft, axis: .vertical)
                 .lineLimit(2...6).textFieldStyle(.plain)
+                .accessibilityIdentifier("question.answer")
                 .padding(.horizontal, 14).padding(.vertical, 12)
                 .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .accessibilityIdentifier("question.answer")
                 .disabled(sendingAnswer)
             if answer.utf16.count > 1500 {
                 Text("Shorten your answer to 1,500 characters.").foregroundStyle(ToolrollTheme.dangerInk)
             }
             if needsPasskeySetup {
                 ApprovalsNeedPasskeyCard(appState: appState)
-            } else {
-                Button {
-                    guard liveAsk == ask, !sendingAnswer else { return }
-                    let owner = drafts
-                    let scope = appState.chatScope
-                    sendingQuestion = ask.id
-                    dismissKeyboard()
-                    Task {
-                        defer { if owner === drafts, sendingQuestion == ask.id { sendingQuestion = nil } }
-                        guard owner === drafts, scope == appState.chatScope, liveAsk == ask,
-                              steps.value?.task.id == cards.task.id else { return }
-                        if await appState.respond(TaskResponse(task: cards.task.id, question: ask, answer: answer), on: taskId),
-                           scope == appState.chatScope {
-                            if draft.wrappedValue.utf8.elementsEqual(original.utf8) { draft.wrappedValue = "" }
-                            if owner === drafts { actionSuccessCount += 1 }
-                        }
-                    }
-                } label: { Label("Send answer", systemImage: "person.badge.key") }
-                .keyboardShortcut(.return, modifiers: .command)
-                .buttonStyle(ThemeButtonStyle(busy: sendingAnswer))
-                .disabled(answer.isEmpty || answer.utf16.count > 1500 || sendingAnswer || appState.actionInFlight || !appState.canRunActions)
-                .accessibilityIdentifier("question.submit")
+            } else if !pinLiveAnswer {
+                liveAnswerButton(ask, cards)
             }
         }
         .padding(DesignTokens.spaceLg)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusComposerPhone))
+    }
+
+    private func liveAnswerButton(_ ask: AgentQuestion, _ cards: StepCards) -> some View {
+        let draft = answerDraft
+        let original = draft.wrappedValue
+        let answer = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Button {
+            guard liveAsk == ask, !sendingAnswer else { return }
+            let owner = drafts
+            let scope = appState.chatScope
+            sendingQuestion = ask.id
+            dismissKeyboard()
+            Task {
+                defer { if owner === drafts, sendingQuestion == ask.id { sendingQuestion = nil } }
+                guard owner === drafts, scope == appState.chatScope, liveAsk == ask,
+                      steps.value?.task.id == cards.task.id else { return }
+                if await appState.respond(TaskResponse(task: cards.task.id, question: ask, answer: answer, typed: appState.readsConversations), on: taskId),
+                   scope == appState.chatScope {
+                    if draft.wrappedValue.utf8.elementsEqual(original.utf8) { draft.wrappedValue = "" }
+                    if owner === drafts { actionSuccessCount += 1 }
+                }
+            }
+        } label: { Label("Send answer", systemImage: "person.badge.key") }
+        .keyboardShortcut(.return, modifiers: .command)
+        .buttonStyle(ThemeButtonStyle(busy: sendingAnswer))
+        .disabled(answer.isEmpty || answer.utf16.count > 1500 || sendingAnswer || appState.actionInFlight || !appState.canRunActions)
+        .accessibilityIdentifier("question.submit")
     }
 
     @ViewBuilder
@@ -1722,7 +1945,7 @@ struct TaskDetailView: View {
                 Text(verbatim: ask.text)
                 Text(verbatim: outcome).font(DesignTokens.typeCallout)
                 if let review = cards.review, replacesSendBack,
-                   !appState.answerDrafts.keys.contains(where: { $0.task == cards.task.id && $0.run == review.run }) {
+                   !appState.answerDrafts.keys.contains(where: { $0.kind != .message && $0.task == cards.task.id && $0.run == review.run }) {
                     Button("Send back with an answer") {
                         sendBackTarget = SendBackTarget(run: review.run, source: review.source)
                     }
@@ -1744,7 +1967,7 @@ struct TaskDetailView: View {
         let scope = appState.chatScope
         let saved = appState.answerDrafts
         let current = draftID
-        let keys = saved.keys.filter { ($0.task == cards.task.id || $0.task == taskId) && $0 != current }
+        let keys = saved.keys.filter { $0.kind != .message && ($0.task == cards.task.id || $0.task == taskId) && $0 != current }
             .sorted { ($0.run, $0.kind.rawValue, $0.id, $0.digest) > ($1.run, $1.kind.rawValue, $1.id, $1.digest) }
         ForEach(keys, id: \.self) { key in
             if let text = saved[key] {
@@ -1768,7 +1991,7 @@ struct TaskDetailView: View {
                             Button("Use in send back") {
                                 let draft = DiffReviews.shared.review(task: taskId, run: review.run, app: appState)
                                 if draft.overallNote != text && !draft.overallNote.hasSuffix("\n\n" + text) {
-                                    draft.overallNote = [draft.overallNote, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                                    draft.addTyped(text)
                                 }
                                 sendBackTarget = SendBackTarget(run: review.run, source: review.source)
                             }
@@ -1833,7 +2056,6 @@ struct TaskDetailView: View {
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusComposerPhone))
-        .padding(.horizontal, -4)
     }
 
     private func pausedSteps(_ items: [PlanProgress.Step]) -> some View {
@@ -2316,6 +2538,44 @@ struct TaskDetailView: View {
         }
     }
 
+    /// Questions this task's agent asked that the Lead answered from what the person had settled.
+    @ViewBuilder private var leadAnswers: some View {
+        if let answered = steps.value?.leadAnswers, !answered.isEmpty {
+            LeadSentList(answered.map { LeadSentCard(id: $0.card, sent: $0.sent) }, open: nil)
+                .modifier(CrewMarks())
+        }
+    }
+
+    private var answerActs: LeadAnswerActs {
+        let scope = appState.chatScope
+        return LeadAnswerActs(send: appState.changesAnswers(), back: { task, note in
+            guard scope == appState.chatScope else { return }
+            appState.answerToSendBack = AnswerToSendBack(scope: scope, task: task, note: note)
+        }, changed: { await appState.loadTask(taskId, quiet: true) })
+    }
+
+    /// A new answer the person gave after the agent had finished, once this page has loaded its task.
+    private var answerToSendBack: AnswerToSendBack? {
+        guard let answer = appState.answerToSendBack, let cards = steps.value, answer.matches(scope: appState.chatScope, task: cards.task.id) else { return nil }
+        return answer
+    }
+
+    /// Opens Send back with the answer in its note. A result that was taken or changed meanwhile has nothing to send back.
+    private func sendBackWith(_ answer: AnswerToSendBack?) {
+        guard let answer else { return }
+        appState.answerToSendBack = nil
+        guard canSendBack, let review = steps.value?.review else { return }
+        let draft = DiffReviews.shared.review(task: taskId, run: review.run, app: appState)
+        draft.fillIn(answer.note)
+        sendBackTarget = SendBackTarget(run: review.run, source: review.source)
+    }
+
+    /// Change, once a run has ended: the same send back as a review, on the exact result shown.
+    private func changeAfter(_ cards: StepCards) -> (() -> Void)? {
+        guard canSendBack, let review = cards.review else { return nil }
+        return { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
+    }
+
     /// Send back goes to a Mac that takes it (work.v1), never offline; the demo refuses it in plain words when sent.
     private var canSendBack: Bool {
         !isDemoDone && !appState.isOffline && (appState.usesDemoData || appState.macFeatures?.contains(WorkFeature.flag) == true)
@@ -2376,9 +2636,7 @@ struct TaskDetailView: View {
         let owner = drafts
         let scope = appState.chatScope
         let review = DiffReviews.shared.review(task: taskId, run: behind.run, app: appState)
-        if !review.overallNote.contains(behind.note) {
-            review.overallNote = [behind.note, review.overallNote].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        }
+        review.fillIn(behind.note)
         guard review.canSend else {
             sendBackTarget = SendBackTarget(run: behind.run, source: behind.source)
             return
@@ -2505,6 +2763,7 @@ struct TaskDetailView: View {
     }
 
     private func jumpToChanges(_ proxy: ScrollViewProxy) {
+        chat.scroll.release()
         withAnimation(ToolrollMotion.page(reduceMotion: reduceMotion || appState.scrollGate.isScrolling)) { proxy.scrollTo("changes", anchor: .top) }
     }
 
@@ -2747,7 +3006,7 @@ struct SigningBanner: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .card()
-            .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+            .shadow(color: DesignTokens.separator.opacity(0.2), radius: 12, y: 4)
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .transition(.move(edge: .top).combined(with: .opacity))
@@ -2810,15 +3069,14 @@ private struct ExceptionAcceptSheet: View {
                         .focused($focused)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
-                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
+                        .background(DesignTokens.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous))
                         .accessibilityLabel("Why is it OK to accept?")
                         Text("Your note is saved with the approval and shown to your team.")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                     }
                 }
-                .padding(.horizontal, 20)
+                .pageGutter()
                 .padding(.top, 8)
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
@@ -2838,7 +3096,7 @@ private struct ExceptionAcceptSheet: View {
                         .foregroundStyle(ToolrollTheme.muted)
                         .multilineTextAlignment(.center)
                 }
-                .padding(.horizontal, 20)
+                .pageGutter()
                 .padding(.vertical, 12)
                 .background(ToolrollTheme.paper)
             }
@@ -3478,9 +3736,9 @@ struct DoneToast: View {
 private struct DoneToastGlass: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: Capsule())
+            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous))
         } else {
-            content.background(.regularMaterial, in: Capsule()).shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+            content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous)).shadow(color: DesignTokens.separator.opacity(0.25), radius: 10, y: 3)
         }
     }
 }
@@ -3536,18 +3794,28 @@ private struct DecisionNoteField<Actions: View>: View {
                 .lineLimit(1...4)
                 .font(.subheadline)
                 .foregroundStyle(ToolrollTheme.ink)
+                .accessibilityIdentifier("decision.note")
+                .accessibilityLabel("Anything to add?")
+                .accessibilityHint("Optional note sent with the button you press")
                 .padding(.horizontal, 12)
                 .padding(.vertical, 11)
                 .frame(minHeight: 44)
                 .composerFill()
                 .disabled(disabled)
-                .accessibilityIdentifier("decision.note")
-                .accessibilityLabel("Anything to add?")
-                .accessibilityHint("Optional note sent with the button you press")
         }
         let feedback = FeedbackNote(drafts.decisionNote)
         FeedbackCount(feedback)
         actions(feedback)
+    }
+}
+
+/// Whether the page's own title is still on screen under the bar, so the bar doesn't say it a second time.
+private struct PageTitleWatch: ViewModifier {
+    let barBottom: CGFloat
+    @Binding var shown: Bool
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > barBottom } action: { shown = $0 }
     }
 }
 

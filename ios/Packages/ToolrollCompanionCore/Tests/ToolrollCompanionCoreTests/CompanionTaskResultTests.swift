@@ -82,6 +82,33 @@ func handoffAndWrittenSummaryRules() throws {
     #expect(!empty.hasWrittenResult)
 }
 
+@Test("A task's chat is kept to open again, never in a snapshot, and goes with the task and the session")
+@MainActor
+func taskChatIsKeptOutOfSnapshots() throws {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let page = SavedTaskChat(chat: TaskChat(TaskConversation(task: "fix", root: "fix", items: [.agent(key: "a", at: "2026-12-20T10:00:00.000Z", run: 4, text: "Private customer notes")])),
+                             place: .init(id: "a", top: 12, height: 40))
+    let live = CompanionObservedStore()
+    live.noteOpened("fix", at: now)
+    live.taskBox("fix").chat = page
+    let snapshot = live.exportSnapshot(
+        machineId: "mac", deviceId: "phone", savedAt: now, workspaceLabel: "Studio",
+        consoleUrl: nil, update: nil, updateSeenAt: nil
+    )
+    #expect(!String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).contains("Private customer notes"))
+    #expect(live.taskBox("fix").chat == page)
+
+    // Only the tasks opened last keep one.
+    for index in 1...CompanionSnapshot.maxTasks { live.noteOpened("t\(index)", at: now.addingTimeInterval(Double(index))) }
+    #expect(live.taskBox("fix").chat == nil)
+
+    // Signing out, another Mac and a refused pairing all reset the store.
+    let box = live.taskBox("t1")
+    box.chat = page
+    live.reset()
+    #expect(box.chat == nil && live.taskBox("t1").chat == nil)
+}
+
 @Test("Offline task snapshots neither store private result text nor present a partial handoff as loaded")
 @MainActor
 func offlineTaskOmitsResult() throws {

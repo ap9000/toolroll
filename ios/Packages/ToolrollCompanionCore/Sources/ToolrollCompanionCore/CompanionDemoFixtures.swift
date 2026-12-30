@@ -20,13 +20,20 @@ public enum CompanionDemoFixtures {
         try SharedDemoFixtures.workRows()
     }
 
+    #if DEBUG
+    static func answerSteps(_ answers: [LeadAnswered]) -> StepCards {
+        StepCards(leadAnswers: answers, task: .init(id: runningTask, root: runningTask, title: "Keep the message list still", state: "running"),
+                  chain: .planFirst, headline: "Working")
+    }
+    #endif
+
     public static func steps(task: String) throws -> StepCards {
         if task == SharedDemoFixtures.questionTask {
             return StepCards(task: .init(id: task, root: task, title: SharedDemoFixtures.questionTitle, state: "running"),
                              chain: .planFirst, headline: "Needs you",
                              question: .init(id: 77, text: SharedDemoFixtures.question.sentence,
                                              recap: "Rounding each item can change the total by a cent.", agent: "Codex", options: [
-                                                .init(id: "order", label: "Whole order", consequence: "Matches the receipt.", recommended: true, reversible: true),
+                                                .init(id: "order", label: "Whole order", consequence: "Matches the receipt.", recommended: HomeSample.current != .noPick, reversible: true),
                                                 .init(id: "item", label: "Each item", consequence: "Matches individual prices.", recommended: false, reversible: true),
                                              ]))
         }

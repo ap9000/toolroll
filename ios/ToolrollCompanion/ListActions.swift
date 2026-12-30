@@ -250,9 +250,8 @@ struct HostedListActions<Extra: View, Preview: View>: ViewModifier {
     }
 }
 
-/// A card holds buttons of its own: its words take the hold, and the whole row takes the swipes, which a list
-/// reads only from the row itself.
-enum RowActionPart { case all, hold, swipe }
+/// A decision card is swiped to answer it, so its row actions are only behind press and hold.
+enum RowActionPart { case all, hold }
 
 /// A shared menu for the three ways to invoke a row action. Only Archive (or Restore)
 /// leads the trailing edge. A destructive role on a swipe would animate removal before consent.
@@ -293,7 +292,6 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
         switch part {
         case .all: swipes(held(content))
         case .hold: held(content)
-        case .swipe: swipes(content)
         }
     }
 

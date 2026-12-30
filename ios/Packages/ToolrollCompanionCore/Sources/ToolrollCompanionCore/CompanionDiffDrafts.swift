@@ -3,7 +3,8 @@ import Foundation
 import ToolrollShared
 
 public struct AnswerDraftID: Codable, Hashable, Sendable {
-    public enum Kind: String, Codable, Sendable { case live, decision }
+    /// `message`: words for the agent working on `run`, not an answer to a question.
+    public enum Kind: String, Codable, Sendable { case live, decision, message }
     public let task: String
     public let run: Int
     public let kind: Kind
@@ -40,8 +41,11 @@ public struct DiffDraftEntry: Codable, Equatable, Sendable {
     public var note: String
     public var pending: TaskReviseRequest?
     public var savedAt: Date
+    /// The app put text of its own in `note`.
+    public var filledIn: Bool?
 
-    public init(comments: [DiffDraftComment] = [], note: String = "", pending: TaskReviseRequest? = nil, savedAt: Date) {
+    public init(comments: [DiffDraftComment] = [], note: String = "", pending: TaskReviseRequest? = nil, savedAt: Date, filledIn: Bool? = nil) {
+        self.filledIn = filledIn
         self.comments = comments
         self.note = note
         self.pending = pending
@@ -113,6 +117,8 @@ public struct CompanionDiffDraftStore: Sendable {
     }
 
     public func save(_ book: CompanionDiffDraftBook) throws {
+        var book = book
+        book.answers = book.answers?.filter { !SecretText.mayHoldKey($0.value) }
         let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
         try tombstones.ifLive(key) {
             let target = url(machineId: book.machineId, deviceId: book.deviceId)
@@ -193,6 +199,7 @@ public final class CompanionDiffDraftWriter {
     private let store: CompanionDiffDraftStore
     private var books: [String: CompanionDiffDraftBook] = [:]
     private var dirty: Set<String> = []
+    private var held = [String: Set<AnswerDraftID>]()
 
     public init(store: CompanionDiffDraftStore) { self.store = store }
 
@@ -201,6 +208,9 @@ public final class CompanionDiffDraftWriter {
         guard !store.tombstones.isBuried(scope) else { throw CompanionMacRoutingError.notActive }
         if let cached = books[scope] { return cached }
         let loaded = try store.read(machineId: machineId, deviceId: deviceId)
+        for (id, text) in loaded.answers ?? [:] where SecretText.mayHoldKey(text) {
+            held[scope, default: []].insert(id)
+        }
         books[scope] = loaded
         return loaded
     }
@@ -224,6 +234,8 @@ public final class CompanionDiffDraftWriter {
     public func saveAnswer(_ text: String, for id: AnswerDraftID, machineId: String, deviceId: String) throws {
         let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
         var answers = try self.answers(machineId: machineId, deviceId: deviceId)
+        if text.isEmpty { held[scope]?.remove(id) }
+        else if SecretText.mayHoldKey(text) { held[scope, default: []].insert(id) }
         answers[id] = text.isEmpty ? nil : text
         books[scope]?.answers = answers
         dirty.insert(scope)
@@ -231,7 +243,8 @@ public final class CompanionDiffDraftWriter {
     }
 
     private func flush(_ scope: String) throws {
-        guard let book = books[scope] else { return }
+        guard var book = books[scope] else { return }
+        if let keys = held[scope] { book.answers = book.answers?.filter { !keys.contains($0.key) } }
         try store.save(book)
         dirty.remove(scope)
     }
@@ -243,11 +256,12 @@ public final class CompanionDiffDraftWriter {
     public func forget(machineId: String, deviceId: String) {
         let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
         dirty.remove(scope)
+        held[scope] = nil
         books[scope] = nil
         store.delete(machineId: machineId, deviceId: deviceId)
     }
 
     public func releaseSavedBooks() {
-        books = books.filter { dirty.contains($0.key) }
+        books = books.filter { dirty.contains($0.key) || held[$0.key]?.isEmpty == false }
     }
 }

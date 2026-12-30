@@ -620,6 +620,11 @@ func demoChatStreams() async throws {
     #expect(chat.messages.map(\.role) == [.operatorRole, .assistant])
     #expect(chat.messages[0].delivery?.state == .answered)
     #expect(chat.messages[0].key == "K1")
+
+    let crewThread = ChatThread.project(UUID().uuidString)
+    let sent = try await source.chatSend(thread: crewThread, text: "Check the empty list.", idempotencyKey: UUID().uuidString, crew: 8)
+    let saved = try await source.chatRead(thread: crewThread)
+    #expect(saved.messages.first { $0.id == sent.message }?.crew == LeadMessageCrew(board: 8, job: "Empty states"))
 }
 
 @Test("Replies split into prose and fenced code; bullets and headings become plain forms; an open fence is code so far")
@@ -960,8 +965,9 @@ func threadFacts() throws {
     let start = try #require(working.signal)
     #expect(working.steps.allSatisfy { $0.title == nil })
     #expect(working.summary == "Codex, step 2 of 2")
+    #expect(working.state == "Step 2 of 2" && working.mark == "codex")
     let waiting = try card(#"{"state":"running","startedAt":"2026-03-14T00:02:03Z","signalAt":null}"#)
-    #expect(waiting.summary == "Waiting for Codex")
+    #expect(waiting.summary == "Waiting for Codex" && waiting.state == "Waiting for Codex")
     #expect(waiting.age(at: start) == nil && !waiting.quiet(at: start))
     let stopped = try card(#"{"state":"stopped","problem":null,"steps":[{"state":"in_progress"}]}"#)
     #expect(stopped.steps.isEmpty && stopped.activity == nil && stopped.age(at: start) == nil)
@@ -974,6 +980,17 @@ func threadFacts() throws {
     #expect(active.steps.isEmpty && active.signal == nil)
     let held = try card(#"{"state":"held","steps":[{"state":"in_progress"}]}"#)
     #expect(held.status.group == .waiting && held.steps.isEmpty)
+    let asking = try card(#"{"state":"asking","activity":"Choose a branch"}"#)
+    for thread in [active, working, held, asking, stopped, try card(#"{"state":"completed"}"#)] {
+        for offline in [false, true] {
+            let cached = thread.rowState(offline: offline, stale: true)
+            #expect(cached.tone == .neutral)
+            #expect(cached.state == (offline ? "Mac unreachable" : "Cached"))
+            #expect(cached.spoken == cached.state)
+        }
+    }
+    #expect(active.rowState(offline: false, stale: false).state == "Reading a file")
+    #expect(asking.rowState(offline: false, stale: false).tone == .needs)
     #expect(try card(#"{"state":"completed"}"#).status.group == .finished)
     #expect(ThreadReceipt.words("unknown", agent: "Codex") == nil)
 }
@@ -987,6 +1004,43 @@ func directStoppedTurn() throws {
     #expect(try turn(#""receipt":"stopped","problem":null"#).stoppedByUser)
     #expect(try turn(#""problem":"Stopped""#).stoppedByUser)
     #expect(try !turn(#""receipt":"stopped","problem":"The agent reached its spending limit.""#).stoppedByUser)
+}
+
+@Test("Threads keeps unassigned work, puts queued tasks after live work and searches across sections")
+func threadSections() {
+    let question = WorkRow(provider: "claude", id: "ask", title: "Shop layout", href: "/t/ask", project: "Store",
+                           age: "", status: .init(label: "Question", tone: .attention, token: "question"),
+                           word: .init(word: "Answer", tone: .needs), group: .decide, rank: 0)
+    let queued = WorkRow(id: "next", title: "Shop prices", href: "/t/next", age: "",
+                         status: .init(label: "Queued", tone: .neutral, token: "queued"),
+                         word: .init(word: "Queued", tone: .none), group: .rest, rank: 2)
+    let direct = DirectChatSummary(id: "chat", agent: "Codex", title: "Shop hours", project: "Site",
+                                   live: ThreadLive(state: "completed"))
+    let live = DirectChatSummary(id: "live", agent: "Claude", title: "Payment", project: "Store",
+                                 live: ThreadLive(state: "running"))
+    func results(_ query: String, project: String? = nil) -> [ThreadCard] {
+        var sections = ThreadSections(query: query, project: project)
+        sections.add(ThreadCard(queued, tile: nil, fallbackProject: project))
+        sections.add(ThreadCard(direct))
+        sections.add(ThreadCard(live))
+        sections.add(ThreadCard(question, tile: nil))
+        return ThreadSections.order.flatMap { sections.rows($0) }
+    }
+    #expect(results("").map(\.id) == [.task("ask"), .direct("live"), .task("next"), .direct("chat")])
+    let matches = results(" SHOP ")
+    #expect(matches.map(\.id) == [.task("ask"), .task("next"), .direct("chat")])
+    #expect(matches.map(\.provider) == ["claude", nil, "codex"])
+    #expect(matches.first?.stateWords == "Needs answer")
+    let cached = matches.first?.rowState(offline: true, stale: false)
+    #expect(cached?.state == "Mac unreachable")
+    #expect(cached?.tone == .neutral)
+    #expect(results("hasn’t started").map(\.id) == [.task("next")])
+    #expect(results("shop", project: "Store").map(\.id) == [.task("ask"), .task("next")])
+    #expect(results("prices").map(\.id) == [.task("next")])
+    #expect(results("Store", project: "Store").last?.id == .task("next"))
+    #expect(results("missing").isEmpty)
+    let copilot = DirectChatSummary(id: "copilot", agent: "GitHub Copilot", title: "Payment", project: "Store")
+    #expect(ThreadCard(copilot).provider == "copilot")
 }
 
 @Test("A task's start is not a signal, and the fleet can already have a question or outcome")

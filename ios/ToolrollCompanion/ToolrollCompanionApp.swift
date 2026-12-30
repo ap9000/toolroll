@@ -27,17 +27,16 @@ struct ToolrollCompanionApp: App {
                             .compactMap({ ($0 as? UIWindowScene)?.keyWindow?.screen }).first else { return }
                     // The hardware shortcut strip leaves room for the drawer.
                     appState.shelfKeyboardUp = frame.intersection(screen.bounds).height > DesignTokens.targetTouch * 2
-                    if appState.shelfKeyboardUp { appState.shelfSelection = .init(expanded: false) }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
                     appState.shelfKeyboardUp = false
                 }
-                .onChange(of: appState.chatScope) { appState.shelfSelection = .init() }
+                .onChange(of: appState.chatScope) { appState.shelfSelection = .init(expanded: appState.shelfSelection.expanded) }
                 .environment(\.toolrollAppearance, appearance)
                 .environment(\.toolrollInterface, appearance.model.value.style(reduced: reduced))
                 .environment(\.toolrollButtonAccent, appearance.tint)
                 .environment(\.toolrollThemeColors, appearance.model.value.palette.colors)
-                .preferredColorScheme(appearance.model.value.colorScheme)
+                .preferredColorScheme(appearance.preferredScheme)
                 .tint(appearance.tintText)
                 .background {
                     // Cover the app as soon as it stops being active (C7), so the app switcher never keeps a snapshot
@@ -49,10 +48,18 @@ struct ToolrollCompanionApp: App {
                 }
                 #if DEBUG
                 .task { SystemSurfaces.shared.publishDemoIfAsked() }
+                .task { await SystemSurfaces.shared.endActivitiesIfAsked() }
                 // DEBUG only: `--siri-draft <words>` routes an "Ask the lead" draft; `--roadmap-draft <title>` routes
                 // an AddToRoadmapIntent / Share extension draft (opens pre-filled sheet; never silent-submits).
                 .task {
                     let args = ProcessInfo.processInfo.arguments
+                    #if DEBUG && targetEnvironment(simulator)
+                    if args.contains("--soft-passkey"), let i = args.firstIndex(of: "--task-alert"), i + 1 < args.count {
+                        SystemRouter.shared.route(CompanionPushWithdrawal.route(from: [
+                            "notificationId": args[i + 1], "taskId": "chat-question"
+                        ]))
+                    }
+                    #endif
                     if appState.isDemoMode && args.contains("--demo-alert") {
                         SystemRouter.shared.route(CompanionPushWithdrawal.route(from: [
                             "notificationId": "7", "url": "/?alert=7", "alertScope": CompanionPushWithdrawal.scope(device: "demo", id: 7)
@@ -93,6 +100,14 @@ struct ToolrollCompanionApp: App {
 }
 
 private struct RootView: View {
+    #if DEBUG
+    /// `--page-width 320` draws the whole demo app that wide, for screens narrower than the Simulator's own.
+    private static let pageWidth: CGFloat? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--demo"), let i = args.firstIndex(of: "--page-width"), i + 1 < args.count else { return nil }
+        return Double(args[i + 1]).map { CGFloat($0) }
+    }()
+    #endif
     @Bindable var appState: CompanionAppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -121,6 +136,9 @@ private struct RootView: View {
                 #endif
             }
         }
+        #if DEBUG
+        .frame(width: Self.pageWidth)
+        #endif
         // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
         .onOpenURL { SystemRouter.shared.open($0) }
         .animation(interactionSpring, value: appState.pairing)
@@ -389,11 +407,21 @@ extension View {
     /// `opensMenu`: the screen has a `toolbarTitleMenu`. A title of our own is only text to VoiceOver, so it says it can be pressed.
     /// Not `shown`: the bar draws no title, and VoiceOver still says it.
     func phoneTitle(_ title: String, opensMenu: Bool = false, shown: Bool = true) -> some View {
-        navigationTitle(title).toolbar {
+        phoneTitle(title, opensMenu: opensMenu, shown: shown) { if false { EmptyView() } }
+    }
+
+    /// `instead`: what takes the whole title line while it is there.
+    func phoneTitle<Instead: View>(_ title: String, opensMenu: Bool = false, shown: Bool = true, @ViewBuilder instead: () -> Instead?) -> some View {
+        let instead = instead()
+        return navigationTitle(title).toolbar {
             ToolbarItem(placement: .principal) {
-                if shown {
+                if let instead {
+                    instead.frame(maxWidth: .infinity)
+                } else if shown {
                     SessionTitle { _ in
-                        Text(title).font(.headline).lineLimit(1).accessibilityAddTraits(opensMenu ? .isButton : [])
+                        Text(title).font(.headline).lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .accessibilityAddTraits(opensMenu ? .isButton : [])
+                            .accessibilityShowsLargeContentViewer { Text(title) }
                     }
                 } else {
                     Color.clear.frame(width: 1, height: 1)
@@ -404,12 +432,23 @@ extension View {
     }
 }
 
+private struct SessionTicks: TimelineSchedule {
+    let until: Date
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> some Sequence<Date> {
+        sequence(first: startDate) { date in
+            guard date < until else { return nil }
+            return min(until, date.addingTimeInterval(60))
+        }
+    }
+}
+
 struct SessionTitle<Title: View>: View {
     @Environment(CompanionAppState.self) private var app
     @ViewBuilder let title: (Bool) -> Title
     var body: some View {
         if let until = app.approvalsUnlockedUntil(now: .now) {
-            TimelineView(.periodic(from: .now, by: 60)) { tick in
+            TimelineView(SessionTicks(until: until)) { tick in
                 if tick.date < until {
                     VStack(spacing: 0) {
                         title(true)
@@ -427,7 +466,7 @@ struct SessionIndicator: View {
 
     var body: some View {
         if let until = app.approvalsUnlockedUntil(now: .now) {
-            TimelineView(.periodic(from: .now, by: 60)) { tick in
+            TimelineView(SessionTicks(until: until)) { tick in
                 SessionMenu(until: until, now: tick.date)
             }
         }

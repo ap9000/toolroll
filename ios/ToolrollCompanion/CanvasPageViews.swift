@@ -886,19 +886,41 @@ private struct PhonePageWriting: View {
     }
 }
 
+extension CompanionAppState {
+    var canOpenPages: Bool {
+        RecentPages.available(terminal: isTerminal, offline: isOffline, features: usesDemoData ? nil : macFeatures)
+    }
+
+    var canOpenWorkflows: Bool {
+        editsWorkflows || macFeatures?.contains("workflows.v1") == true
+    }
+}
+
 struct PagesButton: View {
     let app: CompanionAppState
-    @State private var showing = false
+    /// Set where the page around it shows the sheet: a button in a menu can't.
+    var showing: Binding<Bool>? = nil
+    @State private var own = false
 
     var body: some View {
-        if RecentPages.available(terminal: app.isTerminal, offline: app.isOffline, features: app.usesDemoData ? nil : app.macFeatures) {
-            Button("Pages", systemImage: "doc.on.doc") {
+        if app.canOpenPages {
+            let button = Button("Pages", systemImage: "doc.on.doc") {
                 dismissKeyboard()
-                showing = true
+                if let showing { showing.wrappedValue = true } else { own = true }
             }
+            if showing == nil { button.modifier(PagesSheet(app: app, showing: $own)) } else { button }
+        }
+    }
+}
+
+struct PagesSheet: ViewModifier {
+    let app: CompanionAppState
+    @Binding var showing: Bool
+
+    func body(content: Content) -> some View {
+        content
             .sheet(isPresented: $showing) { CanvasProjectPages(app: app).id(app.canvasSession) }
             .onChange(of: app.canvasSession) { showing = false }
-        }
     }
 }
 
@@ -1567,7 +1589,7 @@ struct PhoneWorkflowToolbarButton: View {
     @Binding var presented: Bool
 
     var body: some View {
-        if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
+        if app.canOpenWorkflows {
             Button("Workflows", systemImage: "arrow.triangle.branch") {
                 dismissKeyboard()
                 presented = true

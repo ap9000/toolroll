@@ -330,6 +330,27 @@ func routeQueue() {
     #expect(action() == .unavailable)
     taps.cancelAlert()
     #expect(action(demo: true) == nil)
+    taps.push(.taskAlert(task: "task-7", id: 7, scope: CompanionPushWithdrawal.scope(device: "B", id: 7)), now: now)
+    #expect(action(demo: true) == .discard)
+    #expect(action() == .switchMac("B"))
+    taps.markAlertSwitched()
+    #expect(action("B", connected: false) == nil)
+    #expect(action("B", elapsed: .seconds(29)) == .task("task-7", 7))
+    taps.push(.taskAlert(task: "task-7", id: 7), now: now)
+    #expect(action(unlocked: false) == nil)
+    #expect(action(active: false) == nil)
+    #expect(action() == .ambiguous("task-7", 7))
+    #expect(action("B") == .ambiguous("task-7", 7))
+    #expect(action(demo: true) == .discard)
+    for mac in macs {
+        for connected in [false, true] {
+            let legacy = taps.alertAction(active: true, unlocked: true, protectedData: true, connected: connected,
+                                          demo: false, macs: [mac], activeMac: mac.id, now: now)
+            #expect(legacy == (connected ? .task("task-7", 7) : nil))
+        }
+    }
+    taps.push(.threads)
+    #expect(action() == nil)
     // Drafts are never the ones dropped while navigation can go.
     var mixed = CompanionRouteQueue()
     _ = mixed.push(.lead(draft: "keep me"))

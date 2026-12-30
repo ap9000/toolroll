@@ -86,9 +86,16 @@ final class DiffReview {
     let run: Int
     private(set) var files: [Int: FileState] = [:]
     private(set) var drafts: [Draft] = []
-    var overallNote = "" {
-        didSet { if overallNote != oldValue, !restoring { sendProblem = nil; save() } }
+    private(set) var overallNote = "" {
+        didSet {
+            guard overallNote != oldValue, !restoring else { return }
+            if overallNote.isEmpty { filledIn = false }
+            sendProblem = nil
+            save()
+        }
     }
+    /// The app put text of its own in the note, so it isn't only the person's words, however much of it they change.
+    @ObservationIgnored private var filledIn = false
     @ObservationIgnored private var restoring = true
     @ObservationIgnored private var retired = false
     private(set) var sending = false
@@ -122,6 +129,8 @@ final class DiffReview {
             if let saved = try file.writer.entry(machineId: file.machineId, deviceId: file.deviceId, task: task, run: run) {
                 drafts = saved.comments.map { Draft(key: $0.key, note: $0.note, quote: $0.quote) }
                 overallNote = saved.note
+                // An older app didn't say whether it had put something in.
+                filledIn = saved.filledIn ?? !saved.note.isEmpty
                 pending = saved.pending
             }
         } catch {
@@ -138,7 +147,7 @@ final class DiffReview {
         guard !retired else { return false }
         guard let file else { return true }
         let entry = DiffDraftEntry(comments: drafts.map { DiffDraftComment(key: $0.key, note: $0.note, quote: $0.quote) },
-                                   note: overallNote, pending: pending, savedAt: now())
+                                   note: overallNote, pending: pending, savedAt: now(), filledIn: filledIn)
         do {
             try file.writer.update(machineId: file.machineId, deviceId: file.deviceId, task: task, run: run, entry: entry)
             if sendProblem == Self.saveFailure { sendProblem = nil }
@@ -299,6 +308,21 @@ final class DiffReview {
         return true
     }
 
+    /// What the person types in the note's own field.
+    func type(_ note: String) { overallNote = note }
+
+    /// Adds words the person typed in another of this app's fields.
+    func addTyped(_ words: String) {
+        overallNote = [overallNote, words].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    /// Puts words that aren't the person's, the app's own or a reviewer's, before what they wrote.
+    func fillIn(_ words: String) {
+        guard !words.isEmpty, !overallNote.contains(words) else { return }
+        filledIn = true
+        overallNote = [words, overallNote].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
     func removeComment(_ key: DiffLineKey) {
         guard !retired, !sending else { return }
         drafts.removeAll { $0.key == key }
@@ -317,6 +341,7 @@ final class DiffReview {
         var request = TaskReviseRequest(task: task, run: run, source: source,
                                         comments: ordered.map { ReviseComment(path: $0.key.path, line: $0.key.line, side: $0.key.side, note: $0.note) },
                                         note: note.isEmpty ? nil : note, idempotencyKey: UUID().uuidString.lowercased(), decision: decision)
+        if app.readsConversations { request = request.typedHere(filledIn: filledIn) }
         if let pending, pending.sameAsk(request) { request = pending }
         // A switch or interruption can happen after the Mac accepts the request but before it replies.
         pending = request

@@ -45,7 +45,8 @@ struct DemoTurbo {
 
     var needs: [NeedRow] {
         let link = "/direct-chats/" + Self.thread
-        return pending.map {
+        // The chat takes one answer at a time, so like the Mac's it asks once.
+        return pending.prefix(1).map {
             NeedRow(id: "turbo:\($0.id)", title: "Allow this step?", href: link, project: Self.project,
                     age: "Just now", at: $0.askedAt, state: .needs, ask: .answer, group: .decide,
                     line: "Claude Direct Chat", action: NeedAction(label: "Open chat", href: link))

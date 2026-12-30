@@ -369,7 +369,7 @@ struct DiffFileView: View {
             guard !Task.isCancelled, session == appState.canvasSession else { return }
             if args.contains("--debug-send-back") { sendBackSource = list?.source }
             if args.contains("--debug-send-back-now") {
-                review.overallNote = "Also add a test for the rounding."
+                review.type("Also add a test for the rounding.")
                 if let source = list?.source { await send(source: source) }
             }
         }

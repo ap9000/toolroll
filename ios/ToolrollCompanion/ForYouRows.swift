@@ -127,6 +127,7 @@ struct WaitingRow: View {
     let offline: Bool
     var chevron = true
     let open: (String) -> Void
+    @ScaledMetric(relativeTo: .subheadline) private var logo: CGFloat = ThreadRowLabel.logo
 
     var body: some View {
         HStack {
@@ -142,7 +143,7 @@ struct WaitingRow: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, Self.text)
+                    .padding(.leading, logo + DesignTokens.spaceMd)
                     .padding(.bottom, 5)
                     .contentShape(Rectangle())
                     .onTapGesture { open(row.id) }
@@ -150,7 +151,4 @@ struct WaitingRow: View {
             if chevron { Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true) }
         }
     }
-
-    /// Where WorkRowCard's words start: its face and the space after it.
-    private static let text: CGFloat = 59
 }

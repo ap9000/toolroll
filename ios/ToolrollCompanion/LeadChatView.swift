@@ -500,9 +500,41 @@ struct LeadChatView: View {
     }
 
     @State private var crew = CrewChatModel()
+    @State private var composerFocused = false
+
+    // A keyboard in a sheet must not move the conversation behind it.
+    private var composerKeyboard: Bool { composerFocused && appState.shelfKeyboardUp }
+
+    @State private var narrowBar = false
+    @Environment(\.dynamicTypeSize) private var barSize
+
+    private var compactCrew: Bool { narrowBar || barSize >= .xLarge || crew.agents.count > 3 }
+    @State private var showPages = false
+
+    @ToolbarContentBuilder
+    private var crewToolbar: some ToolbarContent {
+        let workflows = chat.thread == .lead && appState.canOpenWorkflows
+        let pages = appState.canOpenPages
+        // iOS can reduce a stack of controls in one toolbar item to its first image.
+        ToolbarItem(placement: .topBarTrailing) { CrewPile(crew, compact: compactCrew).modifier(CrewMarks()) }
+        if workflows || pages {
+            ToolbarItem(placement: .topBarTrailing) {
+                LeadMoreMenu(workflows: workflows ? $showWorkflows : nil, pages: pages ? $showPages : nil)
+            }
+        }
+    }
 
     private var crewKey: String {
         "\(appState.chatScope ?? "")-\(chat.chat?.leadId ?? "")-\(chat.savedAt?.timeIntervalSince1970 ?? 0)-\(chat.stale)-\(appState.canRunActions)"
+    }
+
+    private var answerActs: LeadAnswerActs {
+        let scope = appState.chatScope
+        return LeadAnswerActs(send: appState.changesAnswers(), back: { task, note in
+            guard scope == appState.chatScope else { return }
+            appState.answerToSendBack = AnswerToSendBack(scope: scope, task: task, note: note)
+            openCardTask(task)
+        }, changed: { await chat.refresh() })
     }
 
     private func openCrew() async {
@@ -511,7 +543,7 @@ struct LeadChatView: View {
         #if DEBUG
         if appState.isDemoMode, let state = CrewDemo.selected {
             let on = read?.messages.flatMap(\.cards).contains { $0.id == CrewSample.card && $0.state == "confirmed" } == true
-            await crew.demo(state, messages: state == "crew-card" ? anchors : [], cardOn: on)
+            await crew.demo(state, messages: CrewSample.inChat(state) ? anchors : [], cardOn: on)
             return
         }
         #endif
@@ -526,6 +558,8 @@ struct LeadChatView: View {
     private var navigation: some View {
         NavigationStack(path: $path) {
             content
+                .environment(crew)
+                .leadAnswers(key: "\(appState.chatScope ?? "")-\(chat.thread.key)", allowed: appState.canRunActions && !chat.stale, answerActs)
                 .task(id: crewKey) { await openCrew() }
                 .onChange(of: ChatTimeline.anchors(chat.timeline).map(\.0)) { _, _ in
                     if !crew.isDemo { Task { await crew.follow(ChatTimeline.anchors(chat.timeline)) } }
@@ -539,26 +573,28 @@ struct LeadChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .softTopScrollEdge()
                 // Above the toolbar's fade, so the pinned words stay sharp.
-                .safeAreaInset(edge: .top, spacing: 0) { CrewBar(crew: crew, follow: scrollFollow) }
-                .environment(\.providerMark) { id, size in
-                    id == "lead" ? nil : AnyView(AgentMark(id: id.replacingOccurrences(of: "-subscription", with: ""), size: size))
-                }
-                .onChange(of: crew.active, initial: true) { _, active in
-                    if active { appState.shelfSelection = .init(expanded: false) }
-                }
+                .safeAreaInset(edge: .top, spacing: 0) { CrewBar(crew: crew, status: separateStatus && (!crew.fanned || crew.notice == nil) ? subtitle : nil) }
+                .modifier(CrewMarks())
                 // A tap anywhere on the conversation (or its empty, loading or offline state) puts the keyboard away,
                 // as in Messages. Simultaneous, so links, cards and buttons still get the same tap.
                 .contentShape(Rectangle())
-                .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
-            .environment(\.showsStaleData, chat.stale)
+                .simultaneousGesture(TapGesture().onEnded { dismissKeyboard(); crew.fanned = false })
+            .environment(\.showsStaleData, chat.stale || appState.connection == .connecting || chat.directListStale)
             .background(VisibleThread(app: appState, opening: visibleOpening))
-            .phoneTitle(navigationTitleText, opensMenu: true)
+            .onGeometryChange(for: Bool.self) { $0.size.width < 375 } action: { narrowBar = $0 }
+            .phoneTitle(navigationTitleText, opensMenu: true) {
+                if crew.fanned { CrewFan(crew).modifier(CrewMarks()) }
+            }
             .navigationBarTitleDisplayMode(.inline)
-            .modifier(LeadNavigationSubtitle(text: subtitle))
-            .toolbarTitleMenu { conversationMenu }
+            .modifier(LeadNavigationSubtitle(text: crew.fanned || separateStatus ? nil : subtitle))
+            .modifier(CrewNotice(crew))
+            // Not on the button: a crew that starts or ends swaps the buttons, and the open page must stay.
+            .modifier(PagesSheet(app: appState, showing: $showPages))
+            .toolbarTitleMenu { if !crew.fanned { conversationMenu } }
+            .toolbar(crew.active && composerKeyboard ? .hidden : .automatic, for: .tabBar)
             .sheet(isPresented: $showConversations) { conversationList }
             .toolbar {
-                if appState.supportsLists || supportsDirect {
+                if !crew.fanned && (appState.supportsLists || supportsDirect) {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             dismissKeyboard()
@@ -566,17 +602,25 @@ struct LeadChatView: View {
                             showConversations = true
                         } label: {
                             AgentFace(agent: "Lead", status: chat.chat?.busy == true ? .working : .fine, size: 38, badge: false)
-                                .frame(width: 44, height: 44)
+                                .frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityLabel("Conversations")
                     }
                 }
-                if chat.thread == .lead {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        PhoneWorkflowToolbarButton(app: appState, presented: $showWorkflows)
+                if crew.fanned {
+                    ToolbarItem(placement: .topBarTrailing) { CrewFanClose(crew).buttonStyle(.plain) }
+                } else if !crew.agents.isEmpty {
+                    crewToolbar
+                } else {
+                    if chat.thread == .lead {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            PhoneWorkflowToolbarButton(app: appState, presented: $showWorkflows)
+                        }
                     }
+                    ToolbarItem(placement: .topBarTrailing) { PagesButton(app: appState, showing: $showPages) }
                 }
-                ToolbarItem(placement: .topBarTrailing) { PagesButton(app: appState) }
             }
             .composerBar {
                 if chat.thread.isPast {
@@ -729,7 +773,7 @@ struct LeadChatView: View {
         .sheet(isPresented: $showWorkflows, onDismiss: {
             linkedWorkflow = nil
         }) {
-            if appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true {
+            if appState.canOpenWorkflows {
                 PhoneWorkflowSheet(app: appState, project: linkedWorkflow?.project, workflowID: appState.editsWorkflows ? linkedWorkflow?.id : nil, onOpenRun: openWorkflowRun)
             } else if appState.supportsUpdates, let mac = appState.activeMacID {
                 UpdateSheet(appState: appState, targetMacID: mac)
@@ -1037,7 +1081,7 @@ struct LeadChatView: View {
             }
         }
         Section {
-            if chat.thread == .lead && (appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true) {
+            if chat.thread == .lead && appState.canOpenWorkflows {
                 Button { dismissKeyboard(); showWorkflows = true } label: {
                     Label("Workflows", systemImage: "arrow.triangle.branch")
                 }
@@ -1195,14 +1239,22 @@ struct LeadChatView: View {
     }
 
     /// iOS 26 shows the subtitle under the title; earlier systems fold it into the title.
+    private var separateStatus: Bool {
+        guard crew.active else { return false }
+        if #available(iOS 26, *) { return compactCrew }
+        return true
+    }
+
     private var navigationTitleText: String {
+        if separateStatus { return chat.threadTitle }
         if #available(iOS 26.0, *) { return chat.threadTitle }
         return subtitle.map { "\(chat.threadTitle) · \($0)" } ?? chat.threadTitle
     }
 
     /// Only what the title alone doesn't say: demo, an unreachable Mac, which Mac, or the kind of conversation.
     private var subtitle: String? {
-        if crew.active && crew.filter != .all { return "\(crew.filter.rawValue) only" }
+        if crew.active && crew.notice == nil && crew.filter != .all { return "\(crew.filter.rawValue) only" }
+        if let line = crew.line, !appState.isOffline, !chat.stale { return appState.hasSeveralMacs ? "\(line) · \(appState.workspaceLabel)" : line }
         if appState.isDemoMode { return "Demo · scripted replies" }
         // With several Macs, the title names the one this conversation (and anything typed or sent here) belongs to.
         let mac = appState.hasSeveralMacs ? appState.workspaceLabel : nil
@@ -1282,7 +1334,8 @@ struct LeadChatView: View {
     }
 
     private var conversation: some View {
-        let items = crew.hidesChat ? [] : chat.timeline
+        let items = chat.timeline
+        let crewOnly = crew.active && items.isEmpty && !showsLiveFooter && chat.thread.taskId == nil
         let layout = ChatTimeline.partition(
             items: items,
             hasLive: showsLiveFooter,
@@ -1318,26 +1371,26 @@ struct LeadChatView: View {
                     }
                     CrewPageStart(crew)
                     CrewRows(crew)
-                        // With no conversation after it, the empty turn below would leave a gap.
-                        .padding(.bottom, items.isEmpty ? -LeadSpacing.rows - 12 : 0)
-                    ForEach(before[..<turn]) { conversationRow($0) }
-                    LeadTurn(room: asked != nil, answering: chat.isStreaming || chat.live != nil) {
-                        ForEach(before[turn...]) { conversationRow($0) }
-                        ending
-                        ForEach(layout.afterLive) { conversationRow($0) }
+                    if !crewOnly {
+                        ForEach(before[..<turn]) { conversationRow($0) }
+                        LeadTurn(room: asked != nil, answering: chat.isStreaming || chat.live != nil) {
+                            ForEach(before[turn...]) { conversationRow($0) }
+                            ending
+                            ForEach(layout.afterLive) { conversationRow($0) }
+                        }
+                        #if DEBUG
+                        .background {
+                            if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe() }
+                        }
+                        #endif
                     }
-                    #if DEBUG
-                    .background {
-                        if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe() }
-                    }
-                    #endif
                     CrewPageEnd(crew)
                     Color.clear
-                        .frame(height: LeadSpacing.end)
+                        .frame(height: crewOnly ? 1 : LeadSpacing.end)
                         .id(Self.bottomID)
                 }
                 .environment(\.newestLeadTasks, newest)
-                .padding(.horizontal, 16)
+                .pageGutter()
                 .padding(.top, 20)
                 .environment(\.workFolds, folds)
                 .containerRelativeFrame(.horizontal, alignment: .leading)
@@ -1620,6 +1673,9 @@ struct LeadChatView: View {
         LeadComposerDock(
             appState: appState,
             chat: chat,
+            crew: crew,
+            keyboardUp: composerKeyboard,
+            focusChanged: { composerFocused = $0 },
             stoppingReply: stoppingReply,
             onAttach: { attach($0) },
             onStop: { stopReply() },
@@ -1633,6 +1689,9 @@ private struct LeadComposerDock: View {
     @State private var focusRequest = 0
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
+    let crew: CrewChatModel
+    let keyboardUp: Bool
+    let focusChanged: (Bool) -> Void
     let stoppingReply: Bool
     let onAttach: (ChatAttachSource) -> Void
     let onStop: () -> Void
@@ -1643,8 +1702,18 @@ private struct LeadComposerDock: View {
         return "all"
     }
 
+    private func send(_ box: CrewBox) {
+        guard box.sends else { return }
+        if let agent = box.agent {
+            let words = chat.draft
+            guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            Task { await crew.tell(agent, words) }
+        } else if chat.send(setup: nil, crew: box.crew) { crew.sentToCrew() }
+    }
+
     var body: some View {
         if chat.phase != .notApprover && chat.phase != .unsupported {
+            let box = crew.box(chat.draft, files: !chat.attachments.isEmpty)
             VStack(alignment: .leading, spacing: 6) {
                 if let notice = chat.notice {
                     Text(notice)
@@ -1655,15 +1724,22 @@ private struct LeadComposerDock: View {
                 if chat.appliedPageThread == chat.thread {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
-                PhoneLiveShelf(app: appState).equatable()
                 if chat.thread.taskId == nil && (appState.supportsModels || appState.isDemoMode) {
-                    PhoneLeadModel(app: appState, project: leadProject, pairing: appState.chatScope, working: chat.isWorking)
+                    PhoneShelfRow(app: appState, project: leadProject, pairing: appState.chatScope,
+                                  working: chat.isWorking, lead: box.agent == nil, keyboardUp: keyboardUp)
                         .equatable().id([appState.chatScope, leadProject])
+                } else {
+                    PhoneLiveShelf(app: appState, keyboardUp: keyboardUp).equatable()
+                }
+                CrewTo(crew).modifier(CrewMarks())
+                if let note = box.note {
+                    Text(note).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("crew.to.note")
                 }
                 ChatComposer(
                     text: $chat.draft,
-                    canSend: chat.canSendNow,
-                    placeholder: chat.thread == .lead ? "Message the lead" : "Ask about this task",
+                    canSend: chat.canSendNow && box.sends,
+                    placeholder: box.placeholder ?? (chat.thread == .lead ? "Message Lead" : "Ask about this task"),
                     attachments: chat.attachments,
                     canAttach: chat.canAttach,
                     photosLeft: chat.photosLeft,
@@ -1676,9 +1752,15 @@ private struct LeadComposerDock: View {
                     stopping: stoppingReply,
                     canStop: chat.canStopTurn,
                     focusRequest: focusRequest,
-                    onSetup: { chat.send(setup: $0) },
-                    onSend: { chat.send() }
+                    focusChanged: focusChanged,
+                    onSetup: box.agent == nil && box.sends ? { if chat.send(setup: $0) { crew.sentToCrew() } } : nil,
+                    onSend: { send(box) }
                 )
+                .onChange(of: crew.chosen) { _, _ in focusRequest += 1 }
+                .onChange(of: crew.told) { _, told in
+                    if let told, told.text == chat.draft.trimmingCharacters(in: .whitespacesAndNewlines) { chat.draft = "" }
+                }
+                .onChange(of: chat.draft, initial: true) { _, words in crew.typed(words) }
                 .onChange(of: chat.canvasFocusTarget, initial: true) { _, target in
                     guard target == chat.thread else { return }
                     chat.canvasFocusTarget = nil
@@ -1699,7 +1781,37 @@ private struct LeadComposerDock: View {
                     .font(.footnote)
                 }
             }
-            .composerDock()
+            .composerDock(compact: keyboardUp)
+        }
+    }
+}
+
+/// Its own view, so opening the shelf doesn't redraw the composer.
+private struct PhoneShelfRow: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working
+            && lhs.lead == rhs.lead && lhs.keyboardUp == rhs.keyboardUp
+    }
+
+    let app: CompanionAppState
+    let project: String
+    let pairing: String?
+    let working: Bool
+    /// The Lead gets the message, so its model matters.
+    let lead: Bool
+    let keyboardUp: Bool
+    @State private var notice: String?
+
+    var body: some View {
+        let shelf = PhoneLiveShelf(app: app, keyboardUp: keyboardUp)
+        ShelfRow(expanded: app.shelfSelection.expanded && !keyboardUp && !shelf.feed.projects.isEmpty, shown: lead) {
+            shelf.equatable()
+        } pill: {
+            PhoneLeadModel(app: app, project: project, pairing: pairing, working: working, told: { notice = $0 }, short: true)
+                .equatable().id([pairing, project])
+        }
+        if lead, let notice {
+            Text(verbatim: notice).font(DesignTokens.typeFootnote).foregroundStyle(DesignTokens.textSecondaryOpaque)
         }
     }
 }
@@ -1856,11 +1968,79 @@ final class ChatScrollThrottler {
 /// Isolated task-steps live observer so `LeadChatView.body` does not subscribe to `appState.liveWorkTick`.
 private struct CrewBar: View {
     let crew: CrewChatModel
-    let follow: ChatScrollFollowModel
+    let status: String?
     @Environment(\.toolrollThemeColors) private var colors
     var body: some View {
-        // Reading further up needs the room. The line comes back with the newest message.
-        CrewHeader(crew, folded: follow.showsJumpButton).padding(.horizontal, 16).background(colors.surfaceWindow)
+        VStack(alignment: .leading, spacing: 0) {
+            if let status {
+                Text(verbatim: status).font(DesignTokens.typeFootnote)
+                    .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            CrewHeader(crew)
+        }
+        .pageGutter().background(colors.surfaceWindow)
+    }
+}
+
+/// The app's own provider logos, for the crew's shared views.
+struct CrewMarks: ViewModifier {
+    func body(content: Content) -> some View {
+        content.environment(\.providerMark) { id, size in
+            id == "lead" ? nil : AnyView(AgentMark(id: id, size: size))
+        }
+    }
+}
+
+// The toolbar sizes a SwiftUI Menu to 36 points even when its label is taller.
+private struct LeadMoreMenu: UIViewRepresentable {
+    let workflows: Binding<Bool>?
+    let pages: Binding<Bool>?
+
+    @MainActor final class Coordinator {
+        var workflows: Binding<Bool>?
+        var pages: Binding<Bool>?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(textStyle: .body)), for: .normal)
+        button.imageView?.adjustsImageSizeForAccessibilityContentSizeCategory = true
+        button.imageView?.contentMode = .scaleAspectFit
+        button.accessibilityLabel = "More"
+        button.accessibilityIdentifier = "crew.moreMenu"
+        button.showsMenuAsPrimaryAction = true
+        return button
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        CGSize(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        let target = context.coordinator
+        let changed = (workflows != nil) != (target.workflows != nil) || (pages != nil) != (target.pages != nil)
+        target.workflows = workflows
+        target.pages = pages
+        guard changed || button.menu == nil else { return }
+        var items: [UIMenuElement] = []
+        if workflows != nil {
+            let action = UIAction(title: "Workflows", image: UIImage(systemName: "arrow.triangle.branch")) { _ in
+                dismissKeyboard()
+                target.workflows?.wrappedValue = true
+            }
+            action.accessibilityIdentifier = "workflow.open"
+            items.append(action)
+        }
+        if pages != nil {
+            items.append(UIAction(title: "Pages", image: UIImage(systemName: "doc.on.doc")) { _ in
+                dismissKeyboard()
+                target.pages?.wrappedValue = true
+            })
+        }
+        button.menu = UIMenu(children: items)
     }
 }
 
@@ -2066,7 +2246,7 @@ struct JumpToLatestButton: View {
             .padding(.horizontal, newReply ? 16 : 0)
             .frame(minWidth: 44, minHeight: 44)
             .modifier(FloatingGlass())
-            .contentShape(Capsule())
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous))
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
@@ -2082,11 +2262,11 @@ struct JumpToLatestButton: View {
 private struct FloatingGlass: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: Capsule())
+            content.glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous))
         } else {
             content
-                .background(.regularMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous))
+                .shadow(color: DesignTokens.separator.opacity(0.25), radius: 8, y: 2)
         }
     }
 }
@@ -2201,8 +2381,8 @@ private struct LeadNavigationSubtitle: ViewModifier {
     let text: String?
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *), let text, !text.isEmpty {
-            content.navigationSubtitle(Text(verbatim: text))
+        if #available(iOS 26.0, *) {
+            content.navigationSubtitle(Text(verbatim: text ?? ""))
         } else {
             content
         }
@@ -2290,7 +2470,7 @@ struct NewLeadSheet: View {
                 }
                 .themedRowSurface()
                 if let problem {
-                    Section { Text(problem).foregroundStyle(.red) }
+                    Section { Text(problem).foregroundStyle(DesignTokens.textFailed) }
                         .themedRowSurface()
                 }
             }

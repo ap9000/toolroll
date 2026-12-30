@@ -152,6 +152,7 @@ func inboxStatusEvidence() throws {
     #expect(result(.other).workStatus(steps: review) == .neutral)
 
     #expect(ThreadCard.agentName("codex") == "Codex")
+    #expect(ThreadCard.agentName("antigravity") == "Gemini" && ThreadCard.agentName("grok") == "Grok")
     #expect(ThreadCard.agentName("unknown-model-v1") == nil)
     let checks = ToolrollCompanionCore.StepCard(key: .checks, label: "Checks", state: .done, mark: .done, sentence: "", needsYou: false, inChain: true)
     #expect(checks.stage(check: result(.failed).checkIssue(review), paused: true, offline: true) == .failed)

@@ -209,6 +209,18 @@ final class SystemSurfaces {
         }
         publish(sources: sources)
     }
+
+    /// DEBUG only, for ios/scripts/run-ui-journeys.sh: `--end-live-activities` ends them all, says how many are left and
+    /// quits. One left behind ends at the next install, and iOS then opens the app before a test can.
+    func endActivitiesIfAsked() async {
+        guard ProcessInfo.processInfo.arguments.contains("--end-live-activities") else { return }
+        liveActivityEnabled = false
+        let open = Activity<ToolrollWorkAttributes>.activities.map(\.id)
+        for id in open { await LiveActivityController.finish(id) }
+        let left = Activity<ToolrollWorkAttributes>.activities.filter { [.active, .stale].contains($0.activityState) }.count
+        print("live activities: \(open.count) open, \(left) left")
+        exit(left == 0 ? 0 : 1)
+    }
     #endif
 }
 
@@ -256,7 +268,11 @@ final class LiveActivityController {
         if LiveActivityPush.isEnabled {
             Task.detached { await LiveActivityPush.registrar.unregister(activityId: id) }
         }
-        Task.detached { await Self.activity(id)?.end(nil, dismissalPolicy: .immediate) }
+        Task.detached { await Self.finish(id) }
+    }
+
+    nonisolated static func finish(_ id: String) async {
+        await activity(id)?.end(nil, dismissalPolicy: .immediate)
     }
 
     /// Activities aren't Sendable: each task looks its own up by id.

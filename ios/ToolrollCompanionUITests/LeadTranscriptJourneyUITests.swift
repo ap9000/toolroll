@@ -6,19 +6,11 @@ import notify
 /// opened long work rows, "New reply" clear of text with a 44 pt target, and readable top fade.
 @MainActor
 final class LeadTranscriptJourneyUITests: JourneyCase {
-    private func messageField() -> XCUIElement {
-        let textView = app.textViews["Message"]
-        if textView.exists { return textView }
-        let textField = app.textFields["Message"]
-        if textField.exists { return textField }
-        return app.descendants(matching: .any)["Message"].firstMatch
-    }
-
     func testLeadCardOpensProjects() {
         launch(["--demo", "--lead-tab", "--sample-project-card"])
         let card = app.buttons["chat.destination.155"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10))
-        XCTAssertGreaterThanOrEqual(card.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(card.frame.height, minimumTouchTarget)
         waitFor("Manage Slack")
         XCTAssertFalse(app.buttons["Open settings"].exists)
         if !card.isHittable { app.swipeDown() }
@@ -32,7 +24,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         let name = app.buttons["chat.destination.158"].firstMatch
         if !name.isHittable { name.scrollIntoViewIfNeeded(in: app) }
         name.tap()
-        let draft = messageField()
+        let draft = app.editableField("Message")
         XCTAssertTrue((draft.value as? String)?.contains("Change your name to") == true)
         draft.tap()
         draft.typeText("Sam")
@@ -45,8 +37,8 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         tap("Ask Lead")
         waitGone("Ask Lead")
         waitFor("Cap message size and pace large replies")
-        XCTAssertTrue(messageField().waitForExistence(timeout: 10))
-        XCTAssertTrue(messageField().isHittable)
+        XCTAssertTrue(app.editableField("Message").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.editableField("Message").isHittable)
     }
 
     func testBuildersAndProjects() {
@@ -68,7 +60,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             shot("lead-builders-\(mode)")
             let expand = button("5 more")
             if !expand.isHittable { expand.scrollIntoViewIfNeeded(in: app) }
-            XCTAssertGreaterThanOrEqual(expand.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(expand.frame.height, minimumTouchTarget)
             expand.tap()
             let last = waitFor("Customer support and order history")
             last.scrollIntoViewIfNeeded(in: app)
@@ -84,7 +76,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             XCTAssertFalse(element(containing: "0 failed").exists)
             shot("lead-quiet-\(mode)")
             let more = button("8 more")
-            XCTAssertGreaterThanOrEqual(more.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(more.frame.height, minimumTouchTarget)
             more.tap()
             waitFor("Inventory")
         }
@@ -93,7 +85,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
     func testLiveShelf() {
         for mode in ["light", "dark"] {
             launch(["--demo", "--lead-tab", "--scheme", mode])
-            let field = messageField()
+            let field = app.editableField("Message")
             let bar = app.buttons["shelf.summary"].firstMatch
             let project = app.buttons["shelf.project.toolroll"].firstMatch
             let last = element(containing: "I added the refund calculation")
@@ -101,16 +93,14 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
                 XCTAssertTrue(header.isHittable && field.isHittable && last.isHittable)
                 XCTAssertLessThanOrEqual(last.frame.maxY, header.frame.minY + 1)
                 XCTAssertLessThan(header.frame.maxY, field.frame.minY)
-                XCTAssertGreaterThanOrEqual(header.frame.height, 44)
+                XCTAssertGreaterThanOrEqual(header.frame.height, minimumTouchTarget)
                 XCTAssertFalse(app.buttons["chat.jumpToLatest"].firstMatch.exists)
             }
             XCTAssertTrue(last.waitForExistence(timeout: 20))
             XCTAssertTrue(bar.waitForExistence(timeout: 10))
-            XCTAssertTrue(bar.label.contains("3 live · 2 projects") && bar.label.contains("needs you"))
-            XCTAssertTrue(project.waitForExistence(timeout: 10))
-            checkDock(bar)
-            bar.tap()
-            XCTAssertTrue(project.waitForNonExistence(timeout: 10))
+            // Closed until someone opens it. What waits stands in the row itself.
+            XCTAssertEqual(bar.label, "3 live · 1 needs you")
+            XCTAssertFalse(project.exists)
             checkDock(bar)
             shot("shelf-\(mode)-collapsed")
             bar.tap()
@@ -169,7 +159,8 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
                 XCTAssertLessThanOrEqual(send.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
                 bar.tap()
                 XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
-                XCTAssertFalse(project.exists)
+                XCTAssertTrue(project.wait(for: \.isHittable, toEqual: true, timeout: 5),
+                              "Dismissing the keyboard should restore the shelf opened before typing")
                 field.tap()
             }
             send.tap()
@@ -178,7 +169,8 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
 
             launch(["--demo", "--lead-tab", "--scheme", mode, "--shelf-seen"])
             XCTAssertTrue(bar.waitForExistence(timeout: 20))
-            XCTAssertEqual(bar.label, "3 live · 2 projects")
+            XCTAssertEqual(bar.label, "3 live · 1 needs you", "Opened isn't answered")
+            bar.tap()
             let seen = app.buttons["shelf.project.agent-clubhouse"].firstMatch
             XCTAssertTrue(seen.waitForExistence(timeout: 10))
             XCTAssertEqual(seen.label, "Make the refresh cookie strict, agent-clubhouse · Review the plan, 1 waiting")
@@ -188,12 +180,46 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             shot("shelf-\(mode)-one-task")
             let open = app.buttons["shelf.open.direct-" + String(repeating: "3", count: 32)].firstMatch
             XCTAssertTrue(open.waitForExistence(timeout: 10))
-            XCTAssertGreaterThanOrEqual(open.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(open.frame.height, minimumTouchTarget)
             open.tap()
             waitFor("Check the build")
             XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected)
             app.terminate()
         }
+    }
+
+    func testTheShelfStaysAsItWasLeftAfterARestart() {
+        let bar = app.buttons["shelf.summary"].firstMatch, project = app.buttons["shelf.project.toolroll"].firstMatch
+        let start = { (more: [String]) in
+            self.launch(["--demo", "--lead-tab", "--shelf-remembers"] + more)
+            XCTAssertTrue(bar.waitForExistence(timeout: 20))
+        }
+        start(["-toolroll.shelf.open", "NO"])
+        XCTAssertFalse(project.exists)
+        bar.swipeUp()
+        XCTAssertFalse(project.exists)
+        bar.tap()
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        start([])
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        start(["--debug-state", "crew"])
+        XCTAssertTrue(app.buttons["crew.pile"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(project.isHittable)
+        let input = app.descendants(matching: .any)["Message"].firstMatch
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(project.waitForNonExistence(timeout: 5))
+        bar.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        start(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        XCTAssertEqual(bar.label, "3 live · 1 needs you")
+        shot("shelf-restored-largest")
+        bar.tap()
+        XCTAssertTrue(project.waitForNonExistence(timeout: 10))
+        start([])
+        XCTAssertFalse(project.exists)
     }
 
     func testTheShelfStaysOutOfTheWayOnABlockedTask() {
@@ -242,18 +268,17 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
                 openSettledThread("Check the discount helper")
                 let page = app.buttons["Open in Canvas"].firstMatch
                 XCTAssertTrue(page.waitForExistence(timeout: 10))
-                XCTAssertTrue(project.waitForExistence(timeout: 10))
+                XCTAssertTrue(bar.waitForExistence(timeout: 10))
                 XCTAssertTrue(page.isHittable)
                 XCTAssertLessThanOrEqual(page.frame.maxY, bar.frame.minY + 1)
                 XCTAssertFalse(app.buttons["chat.jumpToLatest"].firstMatch.exists)
             } else {
                 waitFor("Tidy the footer links")
-                XCTAssertTrue(project.waitForExistence(timeout: 10))
+                XCTAssertTrue(bar.waitForExistence(timeout: 10))
             }
-            // The shelf folds while typing; closed first, only the keyboard moves the last row.
-            bar.tap()
-            XCTAssertTrue(project.waitForNonExistence(timeout: 10))
-            let field = messageField()
+            // Closed, the shelf stays still: only the keyboard moves the last row.
+            XCTAssertFalse(project.exists)
+            let field = app.editableField("Message")
             let samples = app.descendants(matching: .any)["chat.keyboardSamples"].firstMatch
             let jump = app.buttons["chat.jumpToLatest"].firstMatch
             XCTAssertTrue(samples.waitForExistence(timeout: 10))
@@ -315,7 +340,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             let ask = app.buttons["Ask the Lead to draft it"].firstMatch
             XCTAssertTrue(ask.waitForExistence(timeout: 10))
             ask.tap()
-            let field = messageField()
+            let field = app.editableField("Message")
             XCTAssertTrue(field.waitForExistence(timeout: 10))
             XCTAssertTrue(app.tabBars.buttons["Lead"].isSelected)
             waitFor("Shop")
@@ -381,7 +406,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
     }
 
     private func sendInComposer(_ text: String, buttonLabel: String? = nil) {
-        let field = messageField()
+        let field = app.editableField("Message")
         XCTAssertTrue(field.waitForExistence(timeout: 15), "Lead composer field missing")
         field.tap()
         field.typeText(text)
@@ -428,11 +453,11 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
     private func runDemoJourney(mode: String) {
         let device = XCUIDevice.shared
         let saved = device.appearance
-        defer { device.appearance = saved }
-        device.appearance = mode == "dark" ? .dark : .light
+        defer { device.look(saved) }
+        device.look(mode == "dark" ? .dark : .light)
 
         launch(["--demo", "--lead-tab", "--lead-long-answer", "--lead-hold-steps", "--scheme", mode])
-        XCTAssertTrue(messageField().waitForExistence(timeout: 20), "\(mode): Lead tab never loaded")
+        XCTAssertTrue(app.editableField("Message").waitForExistence(timeout: 20), "\(mode): Lead tab never loaded")
 
         // 1. Inspect the joined mid-answer bubble and stopped answer with work in the demo seed.
         let joinedContainer = app.descendants(matching: .any)["chat.joined.9"].firstMatch
@@ -466,8 +491,8 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         // Return to the end via the jump button (proving it appears when off screen and has >= 44 pt target).
         let jumpButton = app.buttons["chat.jumpToLatest"].firstMatch
         XCTAssertTrue(jumpButton.waitForExistence(timeout: 10), "\(mode): jump button should show while scrolled up")
-        XCTAssertGreaterThanOrEqual(jumpButton.frame.height, 44, "\(mode): jump button height must be at least 44 pt")
-        XCTAssertGreaterThanOrEqual(jumpButton.frame.width, 44, "\(mode): jump button width must be at least 44 pt")
+        XCTAssertGreaterThanOrEqual(jumpButton.frame.height, minimumTouchTarget, "\(mode): jump button height must be at least 44 pt")
+        XCTAssertGreaterThanOrEqual(jumpButton.frame.width, minimumTouchTarget, "\(mode): jump button width must be at least 44 pt")
         jumpButton.tap()
         XCTAssertTrue(jumpButton.waitForNonExistence(timeout: 10), "\(mode): jump button should hide at the end")
 
@@ -502,8 +527,8 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 300)))
         middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 300)))
         XCTAssertTrue(jumpButton.waitForExistence(timeout: 15), "\(mode): New reply / jump button never appeared")
-        XCTAssertGreaterThanOrEqual(jumpButton.frame.height, 44, "\(mode): New reply height must be at least 44 pt")
-        XCTAssertGreaterThanOrEqual(jumpButton.frame.width, 44, "\(mode): New reply width must be at least 44 pt")
+        XCTAssertGreaterThanOrEqual(jumpButton.frame.height, minimumTouchTarget, "\(mode): New reply height must be at least 44 pt")
+        XCTAssertGreaterThanOrEqual(jumpButton.frame.width, minimumTouchTarget, "\(mode): New reply width must be at least 44 pt")
 
         // Sending while scrolled up must NOT yank the reader away from what they were reading.
         sendInComposer("One quick note while reading.")
@@ -552,14 +577,14 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
 
     func testWaitingMessageCanBeRemoved() throws {
         launch(["--demo", "--lead-tab", "--lead-hold-answer", "--scheme", "light"])
-        XCTAssertTrue(messageField().waitForExistence(timeout: 20), "Lead tab never loaded")
+        XCTAssertTrue(app.editableField("Message").waitForExistence(timeout: 20), "Lead tab never loaded")
         sendInComposer("Check what blocks the release.", buttonLabel: "Send")
         let liveRow = app.descendants(matching: .any)["lead.live"].firstMatch
         XCTAssertTrue(liveRow.waitForExistence(timeout: 15), "live row never appeared")
         sendInComposer("Never mind this one.", buttonLabel: "Queue message")
         let remove = app.buttons["Remove"].firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout: 10), "a waiting message must offer Remove")
-        XCTAssertGreaterThanOrEqual(remove.frame.height, 44, "Remove needs a 44 pt target")
+        XCTAssertGreaterThanOrEqual(remove.frame.height, minimumTouchTarget, "Remove needs a 44 pt target")
         shot("lead-waiting-remove-light")
         remove.tap()
         let words = app.staticTexts.matching(NSPredicate(format: "label == %@", "Never mind this one.")).firstMatch

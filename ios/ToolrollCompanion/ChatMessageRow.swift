@@ -124,7 +124,7 @@ struct ChatMessageRow: View, Equatable {
             switch item {
             case .message(let message) where message.role == .operatorRole:
                 VStack(alignment: .trailing, spacing: 6) {
-                    if let receipt = message.setup?.receipt { Text(receipt).font(.footnote).foregroundStyle(DesignTokens.textSecondaryOpaque) }
+                    if let receipt = message.crew?.receipt ?? message.setup?.receipt { Text(receipt).font(.footnote).foregroundStyle(DesignTokens.textSecondaryOpaque) }
                     if !message.attachments.isEmpty {
                         ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .trailing, onOpen: onOpenAttachment)
                             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -192,7 +192,7 @@ struct ChatMessageRow: View, Equatable {
                 .accessibilityLabel(message.automatic == true ? "Automatic update" : "\(leadName) said")
             case .pending(let entry):
                 VStack(alignment: .trailing, spacing: 2) {
-                    if let receipt = entry.setup?.setup.receipt { Text(receipt).font(.footnote).foregroundStyle(DesignTokens.textSecondaryOpaque) }
+                    if let receipt = entry.crew?.receipt ?? entry.setup?.setup.receipt { Text(receipt).font(.footnote).foregroundStyle(DesignTokens.textSecondaryOpaque) }
                     if !entry.attachments.isEmpty {
                         ChatAttachmentGroup(attachments: entry.attachments.map(\.asMessageAttachment), loader: loader, alignment: .trailing, onOpen: onOpenAttachment)
                             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -251,7 +251,9 @@ struct ChatMessageRow: View, Equatable {
         if !message.attachments.isEmpty {
             ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .leading, onOpen: onOpenAttachment)
         }
-        ForEach(message.visibleCards.filter { $0.taskMention == nil }) { card in
+        let told = message.visibleCards.compactMap { card in card.sent.map { LeadSentCard(id: card.id, sent: $0, stopped: card.crew?.stopped == true) } }
+        if !told.isEmpty { LeadSentList(told, open: onOpenTask) }
+        ForEach(message.visibleCards.filter { $0.taskMention == nil && $0.sent == nil }) { card in
             proposal(card)
         }
         let shortcuts = message.taskShortcuts.compactMap(\.taskMention)

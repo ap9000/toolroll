@@ -86,6 +86,7 @@ public extension NeedRow {
 }
 
 public extension TurboRequest {
+    /// What will run, with nothing hidden in it, and the rest of the request apart from it.
     /// A nil result is deny-only, including when a newer Mac sends an unfamiliar envelope.
     var displayInput: (step: String, more: String?)? {
         guard !hidden, let object = try? JSONSerialization.jsonObject(with: Data(detail.utf8)) as? [String: Any],
@@ -99,9 +100,9 @@ public extension TurboRequest {
             step = "\(tool) \(path)"
             input.removeValue(forKey: "file_path")
         } else {
-            return (input.isEmpty ? tool : tool + "\n" + Self.describe(input), nil)
+            return ((input.isEmpty ? tool : tool + "\n" + Self.describe(input)).visibleLines, nil)
         }
-        return (step, input.isEmpty ? nil : Self.describe(input))
+        return (step.visibleLines, input.isEmpty ? nil : Self.describe(input).visibleLines)
     }
 
     private static func describe(_ value: Any) -> String {

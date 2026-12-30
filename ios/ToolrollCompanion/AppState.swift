@@ -81,9 +81,11 @@ final class CompanionAppState {
         didSet {
             if (oldValue == .demo) != (connection == .demo) {
                 resetScrollHold()
+                decisions.follow(chatScope)
             } else {
                 scrollGate.handleConnectionTransition(wasConnected: oldValue == .connected, isNowConnected: connection == .connected)
             }
+            if oldValue == .connected, connection != .connected { savedChatSweep.disconnected() }
         }
     }
     let shelfFeed = LiveShelfFeed()
@@ -132,10 +134,23 @@ final class CompanionAppState {
     private(set) var shelfAsks: Set<String> = []
     @ObservationIgnored private(set) var usageTiles: [LiveFleetTile] = []
     var shelfSelection = LiveShelfModel.Selection()
+    /// The demo starts closed and keeps nothing, unless a test asks it to.
+    private var demoKeepsShelf: Bool {
+        #if DEBUG
+        CommandLine.arguments.contains("--shelf-remembers")
+        #else
+        false
+        #endif
+    }
+
+    func choseShelf(_ open: Bool) {
+        if !isDemoMode || demoKeepsShelf { ShelfMemory().open = open }
+    }
     var shelfKeyboardUp = false
     @ObservationIgnored var shelfResizing = false
     /// The Lead tab's conversation (LeadChatModel); AppState only routes its lifecycle to it.
     @ObservationIgnored let leadChat = LeadChatModel()
+    @ObservationIgnored lazy var decisions = DecisionDesk(self)
     // Keep only the operation binding across Mac switches, never a grant or a passkey assertion.
     @ObservationIgnored var pendingTerminalStarts: [String: PhoneTerminalReview.Binding] = [:]
     @ObservationIgnored private lazy var liveTerminals = PhoneTerminalStore(app: self)
@@ -159,7 +174,7 @@ final class CompanionAppState {
     /// Which scan owns the pairing UI (a late callback from an older scan never overwrites a newer one).
     private var pairingGate = CompanionPairingGate()
     var pairing: CompanionPairingPhase { pairingGate.phase }
-    private(set) var pairedRecord: PairedWorkspaceRecord?
+    private(set) var pairedRecord: PairedWorkspaceRecord? { didSet { decisions.follow(chatScope) } }
     private(set) var workspaceLabel: String = "Your Mac"
     /// The last time live data was fetched successfully (or when the offline snapshot was saved).
     private(set) var lastUpdated: Date?
@@ -229,7 +244,7 @@ final class CompanionAppState {
     func sceneChanged(inactive: Bool) { systemSheet.sceneChanged(inactive: inactive) }
 
     /// Gate 2 passkey status for this Mac workspace (ADR 0005).
-    private(set) var passkeyStatus: PasskeyStatus?
+    private(set) var passkeyStatus: PasskeyStatus? { didSet { decisions.followUnlock() } }
     /// True while a passkey registration, approval or unlock is running.
     private var writeGate = PhoneWriteGate()
     private(set) var actionInFlight: Bool {
@@ -261,7 +276,8 @@ final class CompanionAppState {
         if isDemoMode, let demoIdle {
             // As on the Mac, a touch moves an open window and never opens a closed one.
             guard approvalsUnlockedUntil(now: Date()) != nil else { return }
-            passkeyStatus = passkeyStatus?.with(freshUntil: ISO8601DateFormatter().string(from: Date().addingTimeInterval(demoIdle)))
+            let until = Date().addingTimeInterval(demoIdle).ISO8601Format(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+            passkeyStatus = passkeyStatus?.with(freshUntil: until)
             return
         }
         #endif
@@ -333,6 +349,17 @@ final class CompanionAppState {
         return answersByPairing[scope] ?? [:]
     }
 
+    /// The unsent message to a task's agent, and the attempt it was written for.
+    func messageDraft(_ task: String) -> TaskChatDraft {
+        loadAnswers()
+        return answerDrafts.first { $0.key.kind == .message && $0.key.task == task }.map { TaskChatDraft(text: $0.value, run: $0.key.run) } ?? TaskChatDraft()
+    }
+
+    func saveMessageDraft(_ draft: TaskChatDraft, was: TaskChatDraft, task: String, scope: String?) {
+        if let run = was.run, run != draft.run { saveAnswer("", for: .init(task: task, run: run, kind: .message, id: 0), scope: scope, page: task) }
+        if let run = draft.run { saveAnswer(draft.text, for: .init(task: task, run: run, kind: .message, id: 0), scope: scope, page: task) }
+    }
+
     func saveAnswer(_ text: String, for id: AnswerDraftID, scope: String?, page: String) {
         guard let scope, scope == chatScope else { return }
         loadAnswers()
@@ -365,7 +392,10 @@ final class CompanionAppState {
             // once Always ask is on), so turning it off later can't bring an old window back.
             if alwaysAsk {
                 oweLock()
-                Task { await payOwedLock() }
+                Task {
+                    await payOwedLock()
+                    await reloadDecisions()
+                }
             }
         }
     }
@@ -395,6 +425,7 @@ final class CompanionAppState {
             archiveVisibility.changeProject()
             archiveFailure = nil
             store.clearInboxesForScopeChange()
+            clearDeck()
         }
     }
     /// The projects Work can show one of (`task.projects`); the menu appears with two or more.
@@ -425,7 +456,9 @@ final class CompanionAppState {
     /// Approvals and mutations never queue offline (ADR 0004).
     var canRunActions: Bool { !isOffline && (isDemoMode || connection == .connected) }
 
-    private(set) var archiveVisibility = ArchiveVisibility()
+    private(set) var archiveVisibility = ArchiveVisibility() {
+        didSet { if archiveVisibility.pending != oldValue.pending { decisions.recount() } }
+    }
     @ObservationIgnored private var archiveWorkChanged = false
     var archiveFailure: ArchiveBatch?
     #if DEBUG
@@ -467,6 +500,11 @@ final class CompanionAppState {
     @ObservationIgnored private var glanceReadAt: [String: Date] = [:]
     @ObservationIgnored private var noticeClear: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let snapshots = CompanionSnapshotStore.standard()
+    /// The page stored last, so the same words aren't written again.
+    @ObservationIgnored private var storedChat: TaskConversation?
+    @ObservationIgnored private let savedChatSweep = CompanionSavedChatSweep()
+    /// Set before a task is opened, or while it is open. Its page takes it.
+    var taskArrival: TaskArrival?
     @ObservationIgnored private var restoringSnapshots: Task<Void, Never>?
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var snapshotWriteTask: Task<Void, Never>?
@@ -474,6 +512,8 @@ final class CompanionAppState {
     /// Bumped whenever a mode or pairing changes: work started under an older one never publishes.
     @ObservationIgnored private var epoch = 0 {
         didSet {
+            decisions.takeBack()
+            taskArrival = nil
             discardedOnBackground.removeAll()
             needsForegroundRefresh = false
             invalidateAppBadge()
@@ -526,6 +566,7 @@ final class CompanionAppState {
     /// DEBUG-only: demo results shown with a failing check (`failed-check:<task>`), for journeys and screenshots.
     @ObservationIgnored private var debugFailedChecks: Set<String> = []
     @ObservationIgnored private var slowPictures = false
+    @ObservationIgnored private var failSampleLeadOnce = ProcessInfo.processInfo.arguments.contains("--demo-lead-save-failure")
     /// DEBUG-only: demo screenshots that fail the first time they're read (`--demo-picture-failure`).
     @ObservationIgnored private var debugFailedPictures: Set<Int> = ProcessInfo.processInfo.arguments.contains("--demo-picture-failure")
         ? [CompanionDemoResult.beforeArtifact, CompanionDemoResult.afterArtifact] : []
@@ -561,6 +602,7 @@ final class CompanionAppState {
         let minutes = UserDefaults.standard.integer(forKey: Self.unlockMinutesKey)
         unlockMinutes = minutes > 0 ? minutes : nil
         needsOrder = UserDefaults.standard.string(forKey: Self.needsOrderKey).flatMap(NeedsOrder.init(rawValue:)) ?? .newest
+        if !CommandLine.arguments.contains("--demo") || demoKeepsShelf { shelfSelection.expanded = ShelfMemory().open }
         let args = ProcessInfo.processInfo.arguments
         #if DEBUG
         if let i = args.firstIndex(of: "--screen"), i + 1 < args.count {
@@ -651,6 +693,12 @@ final class CompanionAppState {
 
     func saveSampleLead(_ change: ModelChange) async throws -> AgentSettings {
         guard isDemoMode, change.role == "lead" else { throw OfflineError() }
+        #if DEBUG
+        if failSampleLeadOnce {
+            failSampleLeadOnce = false
+            throw ApprovalLocalRefusal("Couldn’t save the model. Try again.")
+        }
+        #endif
         let saved = try await demoSource.saveSampleLead(change)
         leadSettings.clear()
         leadSettings.remember(saved, scope: leadScope(saved.project))
@@ -924,6 +972,7 @@ final class CompanionAppState {
     func protectedDataChanged(_ available: Bool) {
         guard protectedData.changed(to: available, live: !usesDemoData && pairing == .idle) else { return }
         if connection == .unpaired { restoreSavedWorkspace() }
+        if available { savedChatSweep.unlocked() }
         if lockState == .open && (connection == .connecting || isOffline) { startBackgroundReconnect() }
     }
 
@@ -1082,8 +1131,12 @@ final class CompanionAppState {
         snapshots.delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CompanionThreadSnapshotStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CompanionChatBookStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
+        savedChats.delete(.init(machineId: mac.record.machineId, deviceId: mac.record.deviceId))
+        savedChatSweep.forget(mac.scope)
+        storedChat = nil
         DiffReviews.shared.discard(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         answersByPairing[mac.scope] = nil
+        DecisionDesk.forget(mac.scope)
         CanvasImageCache.standard().delete(scope: mac.scope)
         macSnapshots[mac.id] = nil
         publishSurfaces()
@@ -1529,6 +1582,7 @@ final class CompanionAppState {
         connection = .connected
         leadChat.attachmentLoader.macReachable()
         restartLiveEvents()
+        checkStoredChats()
         if lockState == .open { Task { await self.payOwedLock() } }
         Task {
             guard self.sessions.active === session, await self.windowSafe(session) else { return }
@@ -1887,6 +1941,18 @@ final class CompanionAppState {
     /// screen now.
     func chatFetch<T: Sendable>(_ read: @escaping @Sendable (any CompanionDataSource) async throws -> T) async throws -> T {
         try await fetch(read)
+    }
+
+    /// A new answer that has to go back with a result: the task's page opens its Send back with it.
+    var answerToSendBack: AnswerToSendBack?
+
+    /// Sends the person's answer in place of one the Lead gave, only while the same Mac is on screen.
+    func changesAnswers() -> @MainActor (CrewCall) async throws -> CrewResult {
+        let scope = chatScope
+        return { [weak self] call in
+            guard let self else { throw CompanionMacRoutingError.notActive }
+            return try await self.chatFetch(scope: scope) { try await $0.crewChat(call) }
+        }
     }
 
     /// A send, upload or cancel that belongs to one pairing's book (`scope`, taken when it began): refused, with nothing
@@ -2373,6 +2439,7 @@ final class CompanionAppState {
                         self.noteShelfNeeds(merged, project: page.projectName)
                     }
                     self.noteSuccess(changed: changed)
+                    self.readPutOff()
                 }
                 #if DEBUG
                 DebugScrollBenchMetrics.withSpan("inbox.apply", detail: view.rawValue) { runBody() }
@@ -2390,7 +2457,8 @@ final class CompanionAppState {
                 scrollGate.applyOrDefer(key: "appBadge", scope: holdScope, version: seq) { [weak self] in
                     guard let self, seq > self.badgeFloor, self.currentScrollScope == holdScope else { return }
                     self.badgeFloor = seq
-                    CompanionPushCoordinator.shared.badgeWriter.submit(badge)
+                    let figures = InboxPage(firstPage: page).visibleCounts(total: page.askingCount, badge: badge, lists: self.lists, demo: false, away: self.store.away)
+                    CompanionPushCoordinator.shared.badgeWriter.submit(figures.unread)
                 }
             }
         } catch let error as CompanionRPCError where error.code == "not_found" && asked.project != nil {
@@ -2495,6 +2563,16 @@ final class CompanionAppState {
         if loadWalkRead(task) { return }
         #endif
         if !isDemoMode { store.noteOpened(task, at: .now) }
+        if readsConversations {
+            // The chat is on screen first. A result and its changes are read once there is no agent working on them.
+            await loadSteps(task, quiet: quiet)
+            let cards = store.taskBox(task).steps.value
+            guard cards?.liveRun == nil || cards?.review != nil else { return }
+            async let diff: Void = loadDiff(task, quiet: quiet)
+            async let result: Void = loadResult(task, quiet: quiet)
+            _ = await (diff, result)
+            return
+        }
         async let steps: Void = loadSteps(task, quiet: quiet)
         async let diff: Void = loadDiff(task, quiet: quiet)
         async let result: Void = loadResult(task, quiet: quiet)
@@ -2594,6 +2672,69 @@ final class CompanionAppState {
             guard started == epoch, demo == isDemoMode else { return }
             _ = box.setPhase(failurePhase(error, keeping: box.state))
         }
+    }
+
+    /// Whether this Mac serves a task as one chat.
+    var readsConversations: Bool { !isDemoMode && !isDebugFrozen && macFeatures?.contains(TaskChat.feature) == true }
+
+    func taskConversation(_ task: String, before: String? = nil) async throws -> TaskConversation {
+        try await fetch { try await $0.taskConversation(task: task, before: before) }
+    }
+
+    /// What this app last read of a task's chat, shown while the newest page is read. It goes with the pairing's session,
+    /// and with the task when the Mac says it is no longer there for this person.
+    func savedChat(_ task: String) -> SavedTaskChat? {
+        guard readsConversations || awaitsMac else { return nil }
+        if let chat = store.taskBox(task).chat { return chat }
+        guard let pairing = savedChatsPairing else { return nil }
+        return savedChats.load(TaskConversation.self, .task, task, of: pairing).map { SavedTaskChat(chat: TaskChat(stored: $0)) }
+    }
+
+    /// Nil takes it away, also from this phone's storage.
+    func keepChat(_ chat: SavedTaskChat?, of task: String, scope: String?) {
+        guard scope == chatScope, !isDemoMode, !isDebugFrozen, chat == nil || store.opened[task] != nil else { return }
+        store.taskBox(task).chat = chat
+        guard chat == nil, let pairing = savedChatsPairing else { return }
+        storedChat = nil
+        savedChats.delete(.task, task, of: pairing)
+    }
+
+    /// This app was opened and the Mac hasn't answered yet, so what it can do isn't known.
+    var awaitsMac: Bool { !usesDemoData && macFeatures == nil && isPaired && !isTerminal }
+
+    private var savedChats: CompanionSavedChats { .standard }
+    private var savedChatsPairing: CompanionSavedChats.Pairing? {
+        usesDemoData ? nil : pairedRecord.map { .init(machineId: $0.machineId, deviceId: $0.deviceId) }
+    }
+
+    /// Stores a chat's newest page on this phone, encrypted, for when it is opened before the Mac has answered.
+    func storeChat(_ page: TaskConversation, of task: String, scope: String?) {
+        guard scope == chatScope, let pairing = savedChatsPairing, storedChat?.task != task || storedChat?.items != page.items else { return }
+        storedChat = page
+        let chats = savedChats, revision = chats.nextRevision(.task, task, of: pairing)
+        Task.detached(priority: .utility) { _ = try? chats.save(page.toStore, .task, task, of: pairing, revision: revision) }
+    }
+
+    /// Asks the Mac whether this account may still see the tasks whose chats are stored here. One it no longer may goes now,
+    /// not only when it is opened.
+    private func checkStoredChats() {
+        guard readsConversations, let pairing = savedChatsPairing, let scope = chatScope else { return }
+        let chats = savedChats
+        savedChatSweep.connected(scope, .init(
+            ids: { await Task.detached(priority: .utility) { chats.ids(.task, of: pairing) }.value },
+            ask: { [weak self] task in
+                guard let self else { return .unclear }
+                do {
+                    _ = try await self.fetch { try await $0.taskSteps(task: task) }
+                    return .allowed
+                } catch { return TaskChatAccess.isGone((error as? CompanionRPCError)?.code) ? .gone : .unclear }
+            },
+            remove: { [weak self] task in self?.keepChat(nil, of: task, scope: scope) }))
+    }
+
+    /// The running agent's records after a chat page: `cursor` is the page's own, so nothing between them is missed.
+    func watchConversation(run: Int, cursor: String) async throws -> AsyncThrowingStream<LiveRecord, Error> {
+        try await fetch { try await $0.watchRun(run: run, cursor: cursor) }
     }
 
     /// The run's recent records and a live stream after them. Ending the stream stops watching only. Opening it again
@@ -3242,6 +3383,14 @@ final class CompanionAppState {
         return until
     }
 
+    // Publish expiry to the session indicator and the held answers in the same update.
+    func expireApprovals(through deadline: Date) {
+        guard let until = RelativeTime.date(passkeyStatus?.freshUntil), until <= deadline else { return }
+        if case .unlocked = approvalsAccess { approvalsAccess = nil }
+        passkeyStatus = passkeyStatus?.with(freshUntil: nil)
+        Task { await reloadDecisions() }
+    }
+
     private func clearApprovalState() {
         taskNotices = [:]
         noticeClear.values.forEach { $0.cancel() }
@@ -3348,6 +3497,7 @@ final class CompanionAppState {
             return false
         }
         await refreshPasskeyStatus()
+        Task { await reloadDecisions() }
         return true
     }
 
@@ -3504,25 +3654,92 @@ final class CompanionAppState {
     // MARK: Swipe to decide (`decide.deck` + Roadmap Inbox triage)
 
     var decideDeckState: Loadable<DecideDeckResponse> { store.decideDeck.state }
+    @ObservationIgnored private var deckPages = 1
 
-    func loadDecideDeck(quiet: Bool = false) async {
-        let started = epoch, demo = isDemoMode
+    /// An older Mac sends every project's decisions in one page, and names alone can't tell two projects apart: the rows
+    /// it lists for one project stay rows.
+    var decksFollowList: Bool { usesDemoData || macFeatures?.contains(DecideDeckQuery.flag) == true }
+    var showsDeck: Bool { workProject == nil || decksFollowList }
+
+    private struct DeckTicket: Equatable { let epoch: Int, demo: Bool, project: String?, order: NeedsOrder }
+    private var deckTicket: DeckTicket { DeckTicket(epoch: epoch, demo: isDemoMode, project: workProject?.id, order: needsOrder) }
+
+    /// Archived here, and not yet confirmed by the Mac.
+    func isArchiving(_ card: DecideCard) -> Bool {
+        let pending = archiveVisibility.pending
+        return !pending.isEmpty && (card.listIds.contains(where: pending.contains) || pending.contains("ask:" + card.id + ":" + (card.at ?? "")))
+    }
+
+    /// The tab and the app icon follow at once when a decision is put off, answered or back.
+    func setAway(_ cards: [DecideCard]) {
+        guard store.setAway(cards, demo: usesDemoData), workProject == nil, isActive, !usesDemoData, !isDebugFrozen, store.counts.alertBadge != nil else { return }
+        CompanionPushCoordinator.shared.badgeWriter.submit(store.counts.visibleUnread)
+    }
+
+    /// What a push says is the Mac's own figure. The Mac doesn't know what was put off here.
+    func badge(pushed count: Int) -> Int { max(0, count - store.away.filter { $0.seen != true }.count) }
+
+    /// Something was put off before the cards were read since the app opened: they are read for the figures alone.
+    private func readPutOff() {
+        guard !usesDemoData, store.decideDeck.state.value == nil, store.decideDeck.state.phase == .idle else { return }
+        decisions.follow(chatScope)
+        guard decisions.hasPutOff else { return }
+        Task { await loadDecideDeck(quiet: true) }
+    }
+
+    /// The decisions after the ones here, for a list longer than one page.
+    func loadMoreDecisions() async {
+        guard decksFollowList, store.decideDeck.state.value?.nextCursor != nil else { return }
+        let before = deckPages
+        deckPages += 1
+        if await !loadDecideDeck(quiet: true), deckPages == before + 1 { deckPages = before }
+    }
+
+    /// Approvals locked, so the cards say again which answers ask for the passkey.
+    func reloadDecisions() async {
+        if decideDeckState.value != nil { await loadDecideDeck(quiet: true) }
+    }
+
+    @discardableResult
+    func loadDecideDeck(quiet: Bool = false) async -> Bool {
+        let started = deckTicket
+        let asked = decksFollowList ? DecideDeckQuery(project: started.project, order: started.order) : DecideDeckQuery()
         let seq = nextReadSequence()
         if !quiet { _ = store.decideDeck.setPhase(.loading) }
         do {
-            let deck = try await fetch { try await $0.decideDeck() }
-            guard started == epoch, demo == isDemoMode else { return }
+            let deck = try await asked.read(pages: deckPages) { [self] page in
+                guard started == deckTicket else { throw CancellationError() }
+                return try await fetch { try await $0.decideDeck(page) }
+            }
+            guard started == deckTicket else { return false }
             // Decide deck holds approvals and questions — always apply immediately.
             let apply: @MainActor () -> Void = { [weak self] in
-                guard let self, started == self.epoch, demo == self.isDemoMode else { return }
+                guard let self, started == self.deckTicket else { return }
                 let changed = self.store.decideDeck.set(Loadable(value: deck, phase: .loaded))
+                self.decisions.follow(self.chatScope)
+                self.decisions.recount()
                 self.noteSuccess(changed: changed)
             }
             scrollGate.applyImmediately(clearingKey: "decideDeck", version: seq, apply)
+            return true
         } catch {
-            guard !quiet, started == epoch, demo == isDemoMode else { return }
-            _ = store.decideDeck.setPhase(failurePhase(error, keeping: store.decideDeck.state))
+            guard started == deckTicket else { return false }
+            if DecideDeckPolicy.endsAccess(error) {
+                // Not allowed to see them any more: they go, and so does an answer still waiting.
+                clearDeck()
+                _ = store.decideDeck.setPhase(.failed(loadFailureMessage(error)))
+            } else if !quiet {
+                _ = store.decideDeck.setPhase(failurePhase(error, keeping: store.decideDeck.state))
+            }
+            return false
         }
+    }
+
+    private func clearDeck() {
+        decisions.takeBack()
+        deckPages = 1
+        store.decideDeck.clear()
+        decisions.recount()
     }
 
     /// Dismisses an agent-reported harness problem alert from a Needs-you row or the Decide deck.
@@ -3545,181 +3762,269 @@ final class CompanionAppState {
         return result
     }
 
-    /// Executes one Swipe to decide choice strictly through existing Mac RPCs and passkey ceremonies (zero new authority).
-    func executeDeckChoice(card: DecideCard, choice: DecideChoice, idempotencyKey: String, note: String? = nil) async -> (ok: Bool, message: String) {
-        guard !choice.destructive else {
-            return (false, "Destructive actions can't be sent from the deck.")
+    /// Keys of deck answers whose outcome this phone doesn't know yet. An act names its Mac, so none is reused on another.
+    @ObservationIgnored private let deckKeys = ActionKeyLedger<DecideAct>()
+
+    private func deckFailure(_ error: Error) -> DecideOutcome {
+        if error is CancellationError { return .refused("Nothing was sent.") }
+        if ApprovalKeyLedger.outcomeUnknownToPhone(error) { return .unknown }
+        return .refused((error as? CompanionRPCError)?.message ?? (error as? ApprovalLocalRefusal)?.message ?? loadFailureMessage(error))
+    }
+
+    /// An act the task page also has: its own driver keeps the key while the outcome is unknown.
+    private func deckOutcome(_ ok: Bool, task: String, waiting: String?, done: String, failed: String) async -> DecideOutcome {
+        await loadDecideDeck(quiet: true)
+        if ok { return .done(done) }
+        if waiting != nil { return .unknown }
+        // The card says it. The task page's own alert is for its own acts.
+        if outcomeUnknownMessage != nil { outcomeUnknownMessage = nil; return .unknown }
+        return .refused(taskNotices[task]?.text ?? failed)
+    }
+
+    /// Sends one deck answer through the Mac's existing acts and passkey prompts, with no new authority. `scope`: the Mac
+    /// and account it was given to. Nothing goes to another.
+    func executeDeckChoice(card: DecideCard, choice: DecideChoice, scope: String, note: String? = nil) async -> DecideOutcome {
+        guard !choice.destructive else { return .refused("Destructive actions can't be sent from the deck.") }
+        guard scope == chatScope, let owner = actOwner() else { return .refused(DecideAnswers.takenBack) }
+        guard canRunActions || isDemoMode else { return .refused("Your Mac isn't connected. Nothing was sent.") }
+        let act = DecideAct(scope: scope, card: card, choice: choice, note: note)
+        let clean = FeedbackNote(note ?? "").text
+
+        /// One request of its own: tried again with the same key while its outcome is unknown.
+        func send(_ done: String, _ work: @escaping (String) async throws -> Void) async -> DecideOutcome {
+            await finish(done) {
+                try await ActionRetry.run(act, keys: self.deckKeys) { key in
+                    guard self.owns(owner.ticket, owner.session) else { throw CompanionMacRoutingError.notActive }
+                    try await work(key)
+                }
+            }
         }
-        guard canRunActions || isDemoMode else {
-            return (false, "Your Mac isn't connected. Nothing was sent.")
+        func finish(_ done: String, _ run: () async throws -> Void) async -> DecideOutcome {
+            do {
+                try await run()
+                await loadDecideDeck(quiet: true)
+                return .done(done)
+            } catch {
+                await loadDecideDeck(quiet: true)
+                return deckFailure(error)
+            }
         }
 
         switch choice.actKind {
         case "approve-plan":
-            guard let taskId = choice.taskId else { return (false, "Missing task details.") }
-            if card.kind == "release" {
-                await loadReleaseCard(taskId)
-                guard let releaseCard = releaseCards[taskId] else {
-                    return (false, supportsReleaseApproval ? releaseCardFailures[taskId] ?? ReleaseApprovalCopy.loadFailed : "\(ReleaseApprovalCopy.updateMac).")
-                }
-                let ok = await approveRelease(releaseCard)
-                if ok { await loadDecideDeck(quiet: true) }
-                return (ok, ok ? "Release approved." : (taskNotices[taskId]?.text ?? "Couldn't approve release."))
-            }
-            guard let digest = choice.digest else { return (false, "Open the card to approve this plan.") }
+            // A release is approved on its own sheet, where all of it is read.
+            guard card.kind != "release", let taskId = choice.taskId, let digest = choice.digest else { return .refused("Open the card to approve this.") }
             let ok = await perform(.approve(task: taskId, digest: digest))
-            if ok { await loadDecideDeck(quiet: true) }
-            return (ok, ok ? "Approved." : (taskNotices[taskId]?.text ?? "Approval was not completed."))
+            return await deckOutcome(ok, task: taskId, waiting: nil, done: "Approved.", failed: "Approval was not completed.")
 
         case "accept-result":
-            guard let taskId = choice.taskId, let digest = choice.digest else {
-                return (false, "Open the card to accept this result.")
-            }
+            guard let taskId = choice.taskId, let digest = choice.digest else { return .refused("Open the card to accept this result.") }
             let ok = await perform(.accept(task: taskId, runId: choice.runId, receiptDigest: digest, note: nil, publish: false))
-            if ok { await loadDecideDeck(quiet: true) }
-            return (ok, ok ? "Accepted." : (taskNotices[taskId]?.text ?? "Result was not accepted."))
+            return await deckOutcome(ok, task: taskId, waiting: nil, done: "Accepted.", failed: "Result was not accepted.")
 
         case "replan":
-            guard let taskId = choice.taskId else { return (false, "Missing task id.") }
-            let clean = FeedbackNote(note ?? "").text
-            guard !clean.isEmpty else { return (false, "Write a short note explaining what should change.") }
-            let ok = await runWorkControl(
-                task: taskId,
-                action: .replan(task: taskId, note: clean),
-                confirmMessage: "Sent back for a new plan."
-            ) { source, key in
+            guard let taskId = choice.taskId else { return .refused("Missing task id.") }
+            guard !clean.isEmpty else { return .refused("Write a short note explaining what should change.") }
+            let action = WorkAction.replan(task: taskId, note: clean)
+            let ok = await runWorkControl(task: taskId, action: action, confirmMessage: "Sent back for a new plan.") { source, key in
                 _ = try await source.replanTask(TaskReplanRequest(task: taskId, note: clean, idempotencyKey: key))
             }
-            if ok { await loadDecideDeck(quiet: true) }
-            return (ok, ok ? "Sent back for a new plan." : (taskNotices[taskId]?.text ?? "Couldn't send back this plan."))
+            return await deckOutcome(ok, task: taskId, waiting: owner.workKeys.pendingKey(for: action), done: "Sent back for a new plan.", failed: "Couldn't send back this plan.")
 
         case "send-back-result":
-            guard let taskId = choice.taskId, let runId = choice.runId else {
-                return (false, "Open the result to send it back.")
-            }
-            let clean = FeedbackNote(note ?? "").text
-            guard !clean.isEmpty else { return (false, "Write a short note explaining what should change.") }
-            guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
-            let sourceKey = choice.source ?? ""
-            do {
-                _ = try await withWorkProof {
+            guard let taskId = choice.taskId, let runId = choice.runId else { return .refused("Open the result to send it back.") }
+            guard !clean.isEmpty else { return .refused("Write a short note explaining what should change.") }
+            let outcome = await send("Sent back for revision.") { key in
+                _ = try await self.withWorkProof {
                     try await owner.source.reviseTask(
-                        TaskReviseRequest(task: taskId, run: runId, source: sourceKey, comments: [], note: clean, idempotencyKey: idempotencyKey)
+                        TaskReviseRequest(task: taskId, run: runId, source: choice.source ?? "", comments: [], note: clean, idempotencyKey: key)
                     )
                 }
-                if !isDemoMode { await refreshAfterAction(taskId) }
-                await loadDecideDeck(quiet: true)
-                return (true, "Sent back for revision.")
-            } catch {
-                return (false, error.localizedDescription)
             }
+            if case .done = outcome, !isDemoMode, owns(owner.ticket, owner.session) { await refreshAfterAction(taskId) }
+            return outcome
 
         case "answer-decision":
-            guard let taskId = choice.taskId, let decisionId = choice.decisionId, let optionId = choice.optionId else {
-                return (false, "Open the question to answer.")
+            guard let taskId = choice.taskId, let decisionId = choice.decisionId, let optionId = choice.optionId else { return .refused("Open the question to answer.") }
+            let words = clean.isEmpty ? nil : note?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ok = await answerDecision(taskId: taskId, decisionId: decisionId, choice: optionId, label: choice.label, note: words, confirm: false)
+            return await deckOutcome(ok, task: taskId, waiting: owner.workKeys.pendingKey(for: .answer(decision: decisionId, choice: optionId, note: words, confirm: false)),
+                                     done: "Answered: \(choice.label).", failed: "Couldn't save your answer.")
+
+        case "allow-step", "deny-step":
+            return await answerStep(card: card, choice: choice, note: note, act: act)
+
+        case "merge":
+            // Never "merge anyway". The Mac reads GitHub again; what it would merge must be the commit, branch and way on the card.
+            guard let taskId = choice.taskId, let run = choice.runId, choice.digest != nil, choice.source != nil, choice.optionId != nil else { return .refused("Open the result to merge it.") }
+            do {
+                let prepared = try await prepareFinish(.ship(task: taskId, runId: run, anyway: false))
+                guard owns(owner.ticket, owner.session) else { return .refused(DecideAnswers.takenBack) }
+                guard choice.mergesExactly(prepared.terms) else {
+                    await loadDecideDeck(quiet: true)
+                    return .refused(DecideDeckPolicy.changed)
+                }
+                let outcome = await confirmFinish(prepared)
+                await loadDecideDeck(quiet: true)
+                switch outcome {
+                case .done: return .done("Merged.")
+                case .cancelled: return .refused("Not merged.")
+                case .failed(let failure): return failure.kind == .outcomeUnknown ? .unknown : .refused(failure.message)
+                }
+            } catch {
+                // Only the terms were read: nothing was merged.
+                return .refused((error as? ApprovalLocalRefusal)?.message ?? loadFailureMessage(error))
             }
-            let ok = await answerDecision(taskId: taskId, decisionId: decisionId, choice: optionId, label: choice.label, note: nil, confirm: false)
-            if ok { await loadDecideDeck(quiet: true) }
-            return (ok, ok ? "Answered: \(choice.label)." : (taskNotices[taskId]?.text ?? "Couldn't save your answer."))
 
         case "unhold-task":
-            guard let taskId = choice.taskId, let hold = choice.holdId, let owner = actOwner(),
-                  let cards = try? await owner.source.taskSteps(task: taskId), owns(owner.ticket, owner.session)
-            else { return (false, "Couldn’t check this hold. Try again.") }
+            guard let taskId = choice.taskId, let hold = choice.holdId, let cards = try? await owner.source.taskSteps(task: taskId), owns(owner.ticket, owner.session)
+            else { return .refused("Couldn’t check this hold. Try again.") }
             guard cards.scopedHolds == true else {
                 openUpdateRoute(.updates)
-                return (false, "Check for updates before releasing this hold.")
+                return .refused("Check for updates before releasing this hold.")
             }
-            guard cards.task.id == taskId, cards.scopedRelease?.id == hold, cards.held?.id == hold else {
-                return (false, "This hold changed. Review the task again.")
-            }
+            guard cards.task.id == taskId, cards.scopedRelease?.id == hold, cards.held?.id == hold else { return .refused("This hold changed. Review the task again.") }
             let ok = await unholdTask(taskId: taskId, holdId: hold)
-            if ok { await loadDecideDeck(quiet: true) }
-            return (ok, ok ? "Hold released." : (taskNotices[taskId]?.text ?? "Couldn't release the hold."))
+            return await deckOutcome(ok, task: taskId, waiting: owner.workKeys.pendingKey(for: .unhold(task: taskId, hold: hold)), done: "Hold released.", failed: "Couldn't release the hold.")
 
         case "retry-task":
-            guard let taskId = choice.taskId else { return (false, "Missing task id.") }
+            guard let taskId = choice.taskId else { return .refused("Missing task id.") }
             let ok = await requeueTask(taskId: taskId, run: choice.runId, digest: choice.digest, note: nil)
-            if ok { await loadDecideDeck(quiet: true) }
-            return (ok, ok ? "Retrying build." : (taskNotices[taskId]?.text ?? "Couldn't retry the build."))
+            return await deckOutcome(ok, task: taskId, waiting: owner.workKeys.pendingKey(for: .requeue(task: taskId, run: choice.runId, digest: choice.digest, note: nil)), done: "Retrying build.", failed: "Couldn't retry the build.")
 
         case "roadmap-move":
-            guard let itemId = choice.roadmapItemId, let targetCol = choice.targetColumnId else {
-                return (false, "Missing target column.")
-            }
-            guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
-            do {
+            guard let itemId = choice.roadmapItemId, let targetCol = choice.targetColumnId else { return .refused("Missing target column.") }
+            return await send("Moved to \(choice.label).") { key in
                 _ = try await owner.source.roadmapMove(
-                    CompanionRoadmapMoveRequest(itemId: itemId, columnId: targetCol, version: choice.roadmapVersion, idempotencyKey: idempotencyKey)
+                    CompanionRoadmapMoveRequest(itemId: itemId, columnId: targetCol, version: choice.roadmapVersion, idempotencyKey: key)
                 )
-                await loadDecideDeck(quiet: true)
-                return (true, "Moved to \(choice.label).")
-            } catch {
-                return (false, error.localizedDescription)
             }
 
         case "roadmap-archive":
-            guard let itemId = choice.roadmapItemId else { return (false, "Missing Roadmap item id.") }
-            guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
-            do {
+            guard let itemId = choice.roadmapItemId else { return .refused("Missing Roadmap item id.") }
+            return await send("Archived from Inbox.") { key in
                 _ = try await owner.source.roadmapArchive(
-                    CompanionRoadmapArchiveRequest(itemId: itemId, version: choice.roadmapVersion, fromSwipe: true, idempotencyKey: idempotencyKey)
+                    CompanionRoadmapArchiveRequest(itemId: itemId, version: choice.roadmapVersion, fromSwipe: true, idempotencyKey: key)
                 )
-                await loadDecideDeck(quiet: true)
-                return (true, "Archived from Inbox.")
-            } catch {
-                return (false, error.localizedDescription)
             }
 
         case "dismiss-harness-problem":
-            let problemId: Int? = choice.incidentId ?? {
-                guard card.id.hasPrefix("harness-problem:") else { return nil }
-                return Int(card.id.dropFirst("harness-problem:".count))
-            }()
-            guard let problemId, problemId > 0 else {
-                return (false, "Missing harness problem id.")
+            let problemId: Int? = choice.incidentId ?? (card.id.hasPrefix("harness-problem:") ? Int(card.id.dropFirst("harness-problem:".count)) : nil)
+            guard let problemId, problemId > 0 else { return .refused("Missing harness problem id.") }
+            let outcome = await send("Dismissed.") { key in
+                let reply = try await owner.source.dismissHarnessProblem(HarnessProblemDismissRequest(id: problemId, idempotencyKey: key))
+                guard reply.ok, reply.id == problemId else { throw ApprovalLocalRefusal("Couldn't dismiss this report. Try again.") }
             }
-            return await dismissHarnessProblem(id: problemId, idempotencyKey: idempotencyKey)
+            if case .done = outcome { await loadInbox(.needsYou, quiet: true) }
+            return outcome
 
         case "roadmap-promote":
-            guard let itemId = choice.roadmapItemId else { return (false, "Missing Roadmap item id.") }
-            guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
-            do {
-                let preview = try await owner.source.roadmapPromotePreview(itemId: itemId, repo: choice.digest ?? card.repo)
-                guard let repo = preview.repo, !repo.isEmpty else {
-                    return (false, "Open this item in Roadmap and choose a project under Turn into task.")
-                }
-                if let expectedVersion = choice.roadmapVersion, preview.itemVersion != expectedVersion {
-                    await loadDecideDeck(quiet: true)
-                    return (false, "This Roadmap item changed. Review it again before turning it into a task.")
-                }
-                let promoted = try await owner.source.roadmapPromote(
-                    CompanionRoadmapPromoteRequest(
-                        itemId: itemId,
-                        itemVersion: preview.itemVersion,
-                        proposalDigest: preview.proposalDigest,
-                        repo: repo,
-                        title: preview.title,
-                        goal: preview.goal,
-                        acceptance: preview.acceptance,
-                        planning: preview.planning,
-                        deliverable: preview.deliverable,
-                        checks: preview.checks,
-                        allowAdditionalTask: preview.allowAdditionalTask,
-                        idempotencyKey: idempotencyKey
+            guard let itemId = choice.roadmapItemId else { return .refused("Missing Roadmap item id.") }
+            let outcome = await finish("Created unapproved task.") {
+                try await ActionRetry.run(act, keys: self.deckKeys) {
+                    let preview = try await owner.source.roadmapPromotePreview(itemId: itemId, repo: choice.digest ?? card.repo)
+                    guard let repo = preview.repo, !repo.isEmpty else { throw ApprovalLocalRefusal("Open this item in Roadmap and choose a project under Turn into task.") }
+                    if let expected = choice.roadmapVersion, preview.itemVersion != expected {
+                        throw ApprovalLocalRefusal("This Roadmap item changed. Review it again before turning it into a task.")
+                    }
+                    return (preview, repo)
+                } work: { (key: String, asked: (RoadmapPromotePreviewResponse, String)) in
+                    guard self.owns(owner.ticket, owner.session) else { throw CompanionMacRoutingError.notActive }
+                    let (preview, repo) = asked
+                    _ = try await owner.source.roadmapPromote(
+                        CompanionRoadmapPromoteRequest(
+                            itemId: itemId,
+                            itemVersion: preview.itemVersion,
+                            proposalDigest: preview.proposalDigest,
+                            repo: repo,
+                            title: preview.title,
+                            goal: preview.goal,
+                            acceptance: preview.acceptance,
+                            planning: preview.planning,
+                            deliverable: preview.deliverable,
+                            checks: preview.checks,
+                            allowAdditionalTask: preview.allowAdditionalTask,
+                            idempotencyKey: key
+                        )
                     )
-                )
-                await loadDecideDeck(quiet: true)
-                await loadInbox(.needsYou, quiet: true)
-                let label = promoted.taskId.map { "Created unapproved task \($0)." } ?? "Created unapproved task."
-                return (true, label)
-            } catch {
-                return (false, error.localizedDescription)
+                }
             }
+            if case .done = outcome { await loadInbox(.needsYou, quiet: true) }
+            return outcome
 
         default:
-            return (false, "Open the card to finish this decision.")
+            return .refused("Open the card to finish this decision.")
         }
+    }
+
+    /// A chat's waiting step, through the chat's own door: pinned to the request the card showed, sent once, and
+    /// unlocked with the passkey when the Mac asks for it. A note goes to the agent as a message after a no.
+    private func answerStep(card: DecideCard, choice: DecideChoice, note: String?, act: DecideAct) async -> DecideOutcome {
+        let allow = choice.actKind == "allow-step"
+        guard case .direct(let chat) = CompanionPushWithdrawal.route(from: ["url": card.href]), card.id.hasPrefix("turbo:"),
+              let id = Int(card.id.dropFirst("turbo:".count)), let digest = choice.digest else { return .refused("Open the chat to answer.") }
+        let request: TurboRequest
+        if let shown = card.request, shown.id == id, shown.digest == digest { request = shown }
+        else { request = TurboRequest(id: id, digest: digest, title: card.title, reason: "", detail: "", hidden: true, askedAt: "") }
+        guard !allow || request.displayInput != nil else { return .refused("Open the chat to read the whole request.") }
+        let demo = usesDemoData, ticket = sessions.ticket(), asked = alwaysAsk
+        let session = demo ? nil : sessions.current(ticket)
+        guard demo || session != nil else { return .refused("Your Mac isn’t connected. Nothing was sent.") }
+        do {
+            try beginPhoneWrite()
+            defer { finishPhoneWrite(session, ticket: ticket, asked: asked) }
+            try await TurboAction.answer(request, allow ? .allow : .deny).perform(unlocked: {
+                if demo { return true }
+                guard await self.windowSafe(session), !self.alwaysAsk, session?.lockOwed != true else { return false }
+                return self.approvalsUnlockedUntil(now: Date()) != nil
+            }, unlock: {
+                guard let session, self.isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+                if self.supportsPhoneActs {
+                    guard await self.windowSafe(session) else { throw CancellationError() }
+                } else {
+                    try await self.unlockApprovalsNow(ticket: ticket, session: session)
+                }
+            }, send: { answer in
+                if demo { try await self.demoSource.directTurbo(chat, action: answer); return }
+                guard let session, self.isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+                try await session.source.directTurbo(chat, action: answer)
+            })
+        } catch {
+            await loadDecideDeck(quiet: true)
+            return deckFailure(error)
+        }
+        // The answer stands whatever happens to the note, which goes to the chat on the same Mac.
+        var said = allow ? "Allowed once." : "Not allowed."
+        if !allow, let note = FeedbackNote(note ?? "").optionalText {
+            do {
+                try await ActionRetry.run(act, keys: deckKeys) { key in
+                    guard demo || session.map({ self.isCurrent(ticket, $0) }) == true else { throw CompanionMacRoutingError.notActive }
+                    let source: any CompanionDataSource = session?.source ?? self.demoSource
+                    _ = try await source.directSend(chat, message: note, key: key, asking: nil)
+                }
+            } catch {
+                said = ApprovalKeyLedger.outcomeUnknownToPhone(error) ? "The step wasn’t allowed. Your message may not have been sent. Check the chat."
+                    : "The step wasn’t allowed, but your message wasn’t sent. Send it in the chat."
+                await loadDecideDeck(quiet: true)
+                return .done(said, tell: true)
+            }
+        }
+        await loadDecideDeck(quiet: true)
+        await loadInbox(.needsYou, quiet: true)
+        return .done(said)
+    }
+
+    /// "Don't do this" on a plan's card: the task page's own Decline, on the steps as they are now.
+    func declineFromDeck(card: DecideCard, scope: String) async -> DecideOutcome {
+        guard case let .decline(task, note)? = card.declineAction, scope == chatScope, let owner = actOwner() else { return .refused(DecideAnswers.takenBack) }
+        await loadSteps(task, quiet: true)
+        guard owns(owner.ticket, owner.session) else { return .refused(DecideAnswers.takenBack) }
+        // The plan on the card, not a newer one.
+        guard let cards = steps(task).value, let terms = cards.waitingTerms, cards.liveRun == nil,
+              card.mainChoice?.actKind != "approve-plan" || card.mainChoice?.digest == terms.key else { return .refused(DecideDeckPolicy.changed(card)) }
+        let ok = await declineDecision(taskId: task, cards: cards, note: note)
+        return await deckOutcome(ok, task: task, waiting: owner.workKeys.pendingKey(for: .decline(task: task, note: FeedbackNote(note ?? "").optionalText)),
+                                 done: "Declined.", failed: "Couldn’t decline this plan.")
     }
 
     // MARK: Roadmap Slice 3 (`roadmap.v1`)
@@ -4152,13 +4457,6 @@ final class CompanionAppState {
         }
     }
 
-    /// Fallback `"1 of N waiting"` from loaded inbox rows when `decision.waiting` has no position.
-    func waitingPositionLine(for taskId: String) -> String? {
-        let ids = orderedWaitingTaskIds
-        guard let index = ids.firstIndex(of: taskId), !ids.isEmpty else { return nil }
-        return "\(index + 1) of \(ids.count) waiting"
-    }
-
     /// The next task waiting on the person once this one is answered (put-aside's order, the answered one left out), or
     /// nil when nothing else waits.
     func nextWaiting(after taskId: String) async -> String? {
@@ -4292,7 +4590,7 @@ final class CompanionAppState {
             action: .decline(task: taskId, note: cleanNote),
             confirmMessage: "Declined."
         ) { source, key in
-            _ = try await source.declineTask(TaskDeclineRequest(task: taskId, note: cleanNote ?? "Declined from the phone.", idempotencyKey: key))
+            _ = try await source.declineTask(TaskDeclineRequest(task: taskId, note: cleanNote ?? DecideCard.declineReason, idempotencyKey: key))
         }
     }
 
@@ -4311,17 +4609,19 @@ final class CompanionAppState {
         return !isDemoMode && !isDebugFrozen && isCurrent(ticket, session)
     }
 
-    func steerTask(taskId: String, run: Int?, note: String) async throws -> TaskSteerResult {
+    /// `typed`: every word came from a field on this screen that nothing else fills in.
+    func steerTask(taskId: String, run: Int?, note: String, typed: Bool = false) async throws -> TaskSteerResult {
         guard canRunActions, let owner = actOwner() else { throw OfflineError() }
-        return try await steerTask(taskId: taskId, run: run, note: note, owner: owner)
+        return try await steerTask(taskId: taskId, run: run, note: note, typed: typed, owner: owner)
     }
 
-    private func steerTask(taskId: String, run: Int?, note: String, owner: ActOwner) async throws -> TaskSteerResult {
+    private func steerTask(taskId: String, run: Int?, note: String, typed: Bool = false, owner: ActOwner) async throws -> TaskSteerResult {
         guard owns(owner.ticket, owner.session) else { throw CompanionMacRoutingError.notActive }
         let source = owner.source
+        let words = typed && readsConversations ? note : nil
         let res = try await ActionRetry.run(WorkAction.steer(task: taskId, run: run, note: note), keys: owner.workKeys) { key in
             guard self.owns(owner.ticket, owner.session) else { throw CompanionMacRoutingError.notActive }
-            return try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: key))
+            return try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: key, typed: words))
         }
         if owner.session != nil, owns(owner.ticket, owner.session) { await loadTask(taskId, quiet: true) }
         return res
@@ -4392,7 +4692,8 @@ final class CompanionAppState {
         defer { finishPhoneWrite(owner.session, ticket: owner.ticket, asked: asked) }
         let demo = owner.session == nil
         let source = owner.source, keys = owner.workKeys
-        let key = keys.key(for: action)
+        // A key kept from an unclear try stays, whatever happens before this one is sent (`ActionKeyLedger.settle`).
+        let key = keys.nextKey(for: action)
         var change: TaskChange?
         do {
             switch action {
@@ -4427,6 +4728,7 @@ final class CompanionAppState {
                     try await unlockApprovalsNow(ticket: owner.ticket, session: session)
                     guard owns(owner.ticket, session) else { throw CompanionMacRoutingError.notActive }
                 }
+                keys.restore(action, key: key)
                 try await ActionRetry.run(action, keys: keys) { key in try await work(source, key) }
             }
             if demo { demoDoneTasks.insert(task) }
@@ -4437,12 +4739,12 @@ final class CompanionAppState {
         } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired && !demo && !supportsPhoneActs && change == nil {
             // This act needs approvals unlocked (resume, unhold, an answer that can't be undone): one passkey unlocks them
             // on this Mac (its window, per this iPhone's setting there), then the same act — the same key — goes once more,
-            // to this Mac. Another Mac on screen meanwhile: the act stops (its key is kept for that Mac's retry).
-            keys.restore(action, key: key)
+            // to this Mac. Another Mac on screen meanwhile: the act stops.
             guard let session = owner.session, owns(owner.ticket, session) else { return false }
             do {
                 try await unlockApprovalsNow(ticket: owner.ticket, session: session)
                 guard owns(owner.ticket, session) else { throw CompanionMacRoutingError.notActive }
+                keys.restore(action, key: key)
                 try await ActionRetry.run(action, keys: keys) { key in try await work(source, key) }
                 guard owns(owner.ticket, session) else { return true }
                 setNotice(.init(kind: .confirmed, text: confirmMessage, at: Date()), for: task, clearAfter: .seconds(8))
@@ -4452,7 +4754,6 @@ final class CompanionAppState {
                 keys.settle(action, error: CancellationError())
                 return false
             } catch {
-                keys.settle(action, error: error)
                 guard owns(owner.ticket, session) else { return false }
                 await refreshAfterAction(task)
                 guard owns(owner.ticket, session) else { return false }
@@ -4730,6 +5031,7 @@ final class CompanionAppState {
     /// This iPhone's window on the Mac on screen must close: forget it here now, and send the lock at the next chance.
     private func oweLock() {
         lockRevision &+= 1
+        decisions.lock(asked: true)
         passkeyStatus = passkeyStatus?.with(freshUntil: nil)
         if case .unlocked = approvalsAccess { approvalsAccess = nil }
         guard pairedRecord != nil, !isDemoMode, !isDebugFrozen else { return }
@@ -5300,6 +5602,8 @@ final class CompanionAppState {
             lastUpdated = Date()
             passkeyStatus = DemoCompanionSource.demoPasskeyStatus
             connection = .connected
+        case "idle" where parts.count == 2:
+            demoIdle = TimeInterval(parts[1])
         case "unlocked":
             demoIdle = parts.count > 1 ? TimeInterval(parts[1]) : nil
             let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(demoIdle ?? 15 * 60))

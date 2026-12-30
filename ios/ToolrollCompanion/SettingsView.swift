@@ -111,7 +111,6 @@ struct SettingsView: View {
                                       keywords + " model " + (hasModel ? search : ""), modelQuery: hasModel ? search : ""))
         }
         links += [
-            SettingsLink(.general, "Swipe to decide", "swipe", "deck review roadmap inbox"),
             SettingsLink(.agents, "Project defaults", "scope", "all projects overrides reset"),
             SettingsLink(.approvals, "Fast", "fast", "lead plans green releases"),
             SettingsLink(.approvals, "Approval frequency", "policy", "passkey prompt ask every time minutes hours"),
@@ -498,13 +497,6 @@ struct SettingsView: View {
             }.id(scope).id("newTask")
         }
         Toggle("Keep images at full resolution", isOn: $fullResolution)
-        Section {
-            Toggle("Swipe to decide", isOn: Bindable(appearance).swipeToDecide)
-                .accessibilityIdentifier("appearance.swipeToDecide")
-                .id("swipe")
-        } footer: {
-            Text("Review decisions and Roadmap Inbox as a deck on this \(CompanionDeviceName.current).")
-        }
         if updates, let mac = appState.activeMacID {
             NavigationLink {
                 UpdateSheet(appState: appState, targetMacID: mac, embedded: true)

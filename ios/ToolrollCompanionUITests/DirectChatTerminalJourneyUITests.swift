@@ -23,7 +23,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
     }
 
     private func setAppearance(_ appearance: XCUIDevice.Appearance) {
-        XCUIDevice.shared.appearance = appearance
+        XCUIDevice.shared.look(appearance)
     }
 
     private func waitForSurfaceText(_ text: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) {
@@ -143,7 +143,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
             XCTAssertTrue(link.waitForExistence(timeout: 10))
             // An inline link keeps the text's spacing; its target reaches past its words (the tap below is outside them).
             if inline { XCTAssertLessThan(link.frame.height, 30) }
-            else { XCTAssertGreaterThanOrEqual(link.frame.height, 43.9) }
+            else { XCTAssertGreaterThanOrEqual(link.frame.height, minimumTouchTarget) }
             if !inline {
                 if let left { XCTAssertEqual(link.frame.minX, left, accuracy: 1) }
                 else { left = link.frame.minX }
@@ -170,7 +170,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
             waitFor("Details").tap()
             waitFor("12abc34")
             shot("canvas-evidence-\(label)-\(mode)")
-            app.navigationBars["Evidence"].buttons.firstMatch.tap()
+            app.navigationBars["Evidence"].buttons["BackButton"].firstMatch.tap()
             XCTAssertTrue(link.waitForExistence(timeout: 10))
             XCTAssertEqual(link.frame.midY, y, accuracy: 1)
             XCTAssertTrue(option.isSelected)
@@ -182,7 +182,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         XCTAssertTrue(element(containing: "Receipt discounts").label.contains("Next up"))
         let refresh = app.buttons["Refresh"].firstMatch
         XCTAssertTrue(refresh.waitForExistence(timeout: 10))
-        XCTAssertGreaterThanOrEqual(refresh.frame.height, 43.9)
+        XCTAssertGreaterThanOrEqual(refresh.frame.height, minimumTouchTarget)
         refresh.tap()
         waitFor("Updated ")
         shot("canvas-live-\(mode)")
@@ -191,7 +191,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         row.tap()
         waitFor("Plan ready")
         waitFor("Make the refresh cookie strict")
-        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertEqual(row.frame.midY, y, accuracy: 1)
         let changes = app.segmentedControls.buttons["Changes"].firstMatch
@@ -207,7 +207,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         func choose(_ version: String, in name: String) {
             let menu = app.buttons[name].firstMatch
             XCTAssertTrue(menu.waitForExistence(timeout: 10))
-            XCTAssertGreaterThanOrEqual(menu.frame.height, 43.9)
+            XCTAssertGreaterThanOrEqual(menu.frame.height, minimumTouchTarget)
             menu.tap()
             let row = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", version)).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -222,7 +222,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         waitFor("Added Discount totals")
         waitFor("Added Show savings beside each item.")
         shot("canvas-history-\(mode)")
-        app.navigationBars["History"].buttons.firstMatch.tap()
+        app.navigationBars["History"].buttons["BackButton"].firstMatch.tap()
         waitFor("Added Add the discounts first")
         let bar = app.navigationBars["How should we round discounts?"].firstMatch
         XCTAssertTrue(bar.exists)
@@ -254,7 +254,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         let savedOrientation = device.orientation
         defer {
             device.orientation = savedOrientation
-            device.appearance = savedAppearance
+            device.look(savedAppearance)
         }
         device.orientation = .portrait
         setAppearance(.light)
@@ -270,7 +270,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         // 1. Chat-only Direct Chat (Codex): Terminal button must be completely absent.
         waitFor("README describes the Shop pricing helpers.", timeout: 10)
         XCTAssertFalse(app.buttons["direct.terminal"].exists, "Terminal button must be absent for chat-only Direct Chat")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
 
         // 2. Dual-view Direct Chat (Claude): open chat, verify Turn 1, write a draft to preserve.
         let claudeRow = element(containing: "Check the discount helper")
@@ -352,7 +352,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         captureBothAppearances("ios-pending-prompt")
 
         // Check Threads list shows "Needs you" / "Claude · Needs you".
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         let waiting = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Check the discount helper' AND label CONTAINS 'Claude · Needs you · Claude is asking for permission'")).firstMatch
         XCTAssertTrue(waiting.waitForExistence(timeout: 10))
         // The list keeps its place, and the chat moved up into the first group: its title can be above the screen.

@@ -1,4 +1,6 @@
 import enum ToolrollShared.HomeSample
+import struct ToolrollShared.CrewCall
+import struct ToolrollShared.CrewResult
 import struct ToolrollShared.TaskRecovery
 import Foundation
 import CryptoKit
@@ -90,14 +92,18 @@ public struct TaskResponse: Encodable, Sendable {
     var challenge: String?
     var assertion: WebAuthnAssertion?
     var idempotencyKey: String?
+    /// The answer again, when the person typed all of it here (TaskSteerRequest.typed). Sent with the answer, never with the challenge.
+    var typed: String?
 
-    public init(task: String, question: AgentQuestion, answer: String) {
+    /// `typed`: only for a Mac that lists `TaskChat.feature`.
+    public init(task: String, question: AgentQuestion, answer: String, typed: Bool = false) {
         self.task = task
         action = "task-reply"
         target = question.id
         run = question.run
         digest = question.digest
         note = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.typed = typed ? note : nil
     }
 
     public init(task: String, recheck: StepCards.StopCheck) {
@@ -202,7 +208,9 @@ public struct TaskChange: Sendable {
 
 extension LiveCompanionSource {
     public func taskChallenge(_ response: TaskResponse) async throws -> ApprovalChallengeResponse {
-        try await client.call("approval.challenge", params: response)
+        var asked = response
+        asked.typed = nil
+        return try await client.call("approval.challenge", params: asked)
     }
 
     public func respond(_ response: TaskResponse, challenge: String, assertion: WebAuthnAssertion, key: String) async throws {
@@ -396,8 +404,9 @@ extension DemoCompanionSource {
         guard let project, let name = try await workProjects().projects.first(where: { $0.id == project })?.name else { return all }
         let mine = { (path: String?) in path.map { ($0 as NSString).lastPathComponent == name } ?? false }
         let needs = all.needs.map { NeedGroup(key: $0.key, label: $0.label, count: $0.rows.filter { mine($0.project) }.count, rows: $0.rows.filter { mine($0.project) }) }
-        return WorkRows(version: all.version, project: name, projectName: name, needsCount: needs.reduce(0) { $0 + $1.count }, groups: all.groups,
-                        rows: all.rows.filter { mine($0.project) }, needs: needs, next: nil, room: all.room, spend: all.spend, limits: all.limits)
+        let rows = all.rows.filter { mine($0.project) }
+        return WorkRows(version: all.version, project: name, projectName: name, needsCount: needs.reduce(rows.filter { $0.rank == 0 }.count) { $0 + $1.count }, groups: all.groups,
+                        rows: rows, needs: needs, next: nil, room: all.room, spend: all.spend, limits: all.limits)
     }
 
     /// The projects the demo's own work names (its tasks and asks), so the picker lists what the rows show.
@@ -467,6 +476,14 @@ extension DemoCompanionSource {
     public func declineTask(_ request: TaskDeclineRequest) async throws -> TaskDeclineResult {
         TaskDeclineResult(task: request.task, declined: true, replayed: false)
     }
+
+    #if DEBUG
+    public func crewChat(_ request: CrewCall) async throws -> CrewResult {
+        guard request.method == "crew.answer.change", let card = request.params.card, let words = request.params.answer else { throw URLError(.unsupportedURL) }
+        try await DemoChatBook.shared.change(card, to: words)
+        return CrewResult()
+    }
+    #endif
 
     public func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult {
         #if DEBUG
