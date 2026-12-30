@@ -39,6 +39,7 @@ import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
 import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel } from "./check-levels.js";
 import { suggestQuickChecks } from "./quick-checks.js";
+import { checkInsights } from "./ci-insights.js";
 import { quickCheckLines } from "./quick-checks-cli.js";
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks, warmCheckRequests } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
@@ -6734,8 +6735,9 @@ async function verifyCommand(
     const level = projectCheckLevel(store, repo);
     const quickSuggestions = quick === null && (activeRemote() === null || store.listProjects().some(one => one.path === repo)) ? await suggestQuickChecks(repo) : [];
     const suggestion = quickSuggestions[0]?.command;
+    const insights = checkInsights(store, repo);
     if (json) {
-      write(envelopeJson({ ok: true, command: "verify show", repo, verify: live, quick, level: level.level, ...(suggestion === undefined ? {} : { suggestedQuick: suggestion, quickSuggestions }) }));
+      write(envelopeJson({ ok: true, command: "verify show", repo, insights, verify: live, quick, level: level.level, ...(suggestion === undefined ? {} : { suggestedQuick: suggestion, quickSuggestions }) }));
       return EXIT.ok;
     }
     write(
@@ -6749,6 +6751,21 @@ async function verifyCommand(
       if (level.level === "quick" && live !== null) write("Quick runs the full check until you approve a quick command.");
       quickCheckLines(repo, quickSuggestions, write);
     }
+    for (const label of ["quick", "full"] as const) {
+      const { passed, failed, excluded } = insights[label];
+      if (passed.count + failed.count + excluded === 0) continue;
+      const times = (sample: typeof passed) => sample.p50Ms === null || sample.p95Ms === null ? ""
+        : ` (median ${(sample.p50Ms / 1000).toFixed(1)}s, p95 ${(sample.p95Ms / 1000).toFixed(1)}s)`;
+      write(`${CHECK_LEVEL_WORDS[label]} selection to result · ${passed.count} passed${times(passed)} · ${failed.count} failed${times(failed)} · ${excluded} excluded`);
+    }
+    if (insights.unknownLevel + insights.otherWorkloads) write(`Other workloads ${insights.otherWorkloads} · unknown level ${insights.unknownLevel}`);
+    for (const label of ["quick", "full"] as const) {
+      const { matched, missed, noPrediction, unknown, mixed } = insights.predictions[label];
+      if (matched + missed + noPrediction + unknown + mixed > 0) {
+        write(`${CHECK_LEVEL_WORDS[label]} failures · ${matched} suggested a failing file · ${missed} missed · ${noPrediction} without suggestions · ${mixed} mixed · ${unknown} unknown`);
+      }
+    }
+    if (insights.quick.budget === "over") write("Quick feedback exceeded the 30s median or 60s p95 target. See toolroll skills get ci-audit.");
     return EXIT.ok;
   }
 

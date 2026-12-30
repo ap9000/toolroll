@@ -4,8 +4,9 @@
  * answer pins the current version; later pages name that version and a cursor, so a refresh between pages never skips
  * or repeats entries. Everything it returns came from the repository and is labelled untrusted.
  */
+import { testHints } from "./ci-insights.js";
 import { codeMapOn, currentVersion, digestOfUrl, readRefresh, readVersionMap, versionRow, type Refresh, type VersionRow } from "./code-map-store.js";
-import { codeMapLabel, type CodeMap, type MapArea, type MapFile } from "./code-map-shape.js";
+import { codeMapLabel, isMapTest, type CodeMap, type MapArea, type MapFile } from "./code-map-shape.js";
 import { REFRESH_EVERY_MS } from "./code-map-build.js";
 import { remoteUrlProblem } from "./remote-main.js";
 import { trustedRemoteIdentity, type Store } from "./store.js";
@@ -133,7 +134,9 @@ export function answerMap(store: Store, question: MapQuestion, maxBytes = ANSWER
     const view = question.id === undefined ? null : fileView(map, question.id);
     if (view === null) return refused("not-found", "no file with that path in this version");
     header = { path: view.file.path, area: view.file.area, bytes: view.file.bytes, lang: view.file.lang, state: view.file.state, test: view.file.test };
-    items = [...view.file.symbols.map(one => ({ exported: one.name, kind: one.kind, line: one.line })), ...view.imports.map(one => ({ imports: one.path, kind: one.kind, line: one.line })), ...view.importedBy.map(one => ({ importedBy: one.path, kind: one.kind, line: one.line }))];
+    // Paging is pinned to the map. Keep live failure counts out of the ordering.
+    const hints = isMapTest(view.file.path) ? [] : testHints(map, [view.file.path]).map(({ path, distance }) => ({ suggestedTest: path, distance }));
+    items = [...view.file.symbols.map(one => ({ exported: one.name, kind: one.kind, line: one.line })), ...hints, ...view.imports.map(one => ({ imports: one.path, kind: one.kind, line: one.line })), ...view.importedBy.map(one => ({ importedBy: one.path, kind: one.kind, line: one.line }))];
   } else {
     if (question.query === undefined || wordsOf(question.query).length === 0) return refused("usage", "say what to search for");
     header = { query: question.query.slice(0, 200) };

@@ -82,9 +82,13 @@ const offer = { http: [], stdio: [{ name: "notes", command: "/bin/false", args: 
 async function inventory(w: Wire, prove: Proof) {
   const { provider, env, home, bin, acp } = w;
   const check = createConnectionChecker({ env, home, clock: now, verify: async () => { throw Error("Unexpected online check"); },
-    probe: (name, args) => run("/bin/sh", [join(bin, name), ...args], w.options()) });
-  // Detection gives a status command 0.8 s, which a busy machine can spend on starting the stand-in. Asked first, its answer is remembered.
-  if (provider === "claude" || provider === "codex") await check(provider);
+    probe: (name, args, options) => run("/bin/sh", [join(bin, name), ...args], w.options(options)) });
+  // Concurrent database setup can occupy the event loop past detection's deadline.
+  // Require the real fixture response first, then let detection read the same
+  // checker's result. agent-detect.test.ts covers cold and hung status commands.
+  if (provider === "claude" || provider === "codex") {
+    expect((await check(provider)).state).toBe("connected");
+  }
   const { agents: found } = await detectAgents({ env, home, check, clock: now, acpChecked: id => id === provider });
   expect(found.map(one => one.id).sort()).toEqual([...agents].sort());
   const agent = found.find(a => a.id === provider)!;

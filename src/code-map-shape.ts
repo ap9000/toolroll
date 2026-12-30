@@ -88,7 +88,7 @@ const stemOf = (name: string): string => name.replace(/\.[^.]*$/, "");
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 const TEST_NAME = /(?:\.(?:test|spec)\.[^.]+$|^test_.+\.py$|_test\.go$)/;
-const isTest = (path: string): boolean => TEST_NAME.test(baseOf(path)) || /(?:^|\/)__tests__\//.test(path);
+export const isMapTest = (path: string): boolean => TEST_NAME.test(baseOf(path)) || /(?:^|\/)__tests__\//.test(path);
 
 /** The source file a test belongs to, by name alone. */
 function pairedSource(path: string, all: ReadonlySet<string>, byStem: ReadonlyMap<string, string[]>): string | null {
@@ -108,7 +108,7 @@ function pairedSource(path: string, all: ReadonlySet<string>, byStem: ReadonlyMa
   const go = /^(.+)_test\.go$/.exec(name);
   if (go !== null && all.has(inDir(`${go[1]}.go`))) return inDir(`${go[1]}.go`);
   if (stem !== null && /(?:^|\/)tests?\//.test(path)) {
-    const found = (byStem.get(stem) ?? []).filter(file => /(?:^|\/)src\//.test(file) && !isTest(file));
+    const found = (byStem.get(stem) ?? []).filter(file => /(?:^|\/)src\//.test(file) && !isMapTest(file));
     if (found.length === 1) return found[0]!;
   }
   return null;
@@ -159,7 +159,7 @@ export function buildCodeMap(input: BuildInput): CodeMap {
     if (dirOf(entry.path) === area.root) { const list = direct.get(area.root); if (list === undefined) direct.set(area.root, [entry.path]); else list.push(entry.path); }
   }
   const source = new Map<string, string>();
-  for (const path of paths) if (isTest(path)) { const found = pairedSource(path, paths, byStem); if (found !== null) source.set(path, found); }
+  for (const path of paths) if (isMapTest(path)) { const found = pairedSource(path, paths, byStem); if (found !== null) source.set(path, found); }
 
   // A crowded folder's direct files are grouped by leading word; a test groups with its source.
   const areaOf = new Map<string, { id: string; name: string; root: string; package: string }>();
@@ -168,7 +168,7 @@ export function buildCodeMap(input: BuildInput): CodeMap {
   for (const [root, files] of direct) {
     if (files.length <= LIMITS.groupAbove) continue;
     const counts = new Map<string, number>();
-    for (const file of files) { if (isTest(file)) continue; const word = leadingWord(baseOf(file)); if (word !== "") counts.set(word, (counts.get(word) ?? 0) + 1); }
+    for (const file of files) { if (isMapTest(file)) continue; const word = leadingWord(baseOf(file)); if (word !== "") counts.set(word, (counts.get(word) ?? 0) + 1); }
     const words = new Map<string, string>();
     for (const file of files) {
       const owner = source.get(file);
@@ -255,7 +255,7 @@ export function buildCodeMap(input: BuildInput): CodeMap {
     const info = areaOf.get(file.path)!;
     const area = areas.get(file.area) ?? { id: info.id, name: info.name, root: idOf(info.root), package: idOf(info.package), files: 0, bytes: 0, languages: {}, tests: 0, entryPoints: [] };
     area.files++; area.bytes += file.bytes; area.languages[file.lang] = (area.languages[file.lang] ?? 0) + 1;
-    if (isTest(file.path)) area.tests++;
+    if (isMapTest(file.path)) area.tests++;
     if (entryPoints.has(file.path)) area.entryPoints.push(file.path);
     areas.set(file.area, area);
   }
