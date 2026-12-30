@@ -2462,6 +2462,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(first.waitForExistence(timeout: 30))
         // The plan and the task under it each show their own swipe actions, and neither opens.
         for card in [first, elements["for-you-row-service-listings"].firstMatch] {
+            for _ in 0..<4 where !card.exists { app.swipeUp(velocity: .slow) } // made only when it comes near
             clearOfDock(card)
             card.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
                 .press(forDuration: 0.05, thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5)))
@@ -2472,6 +2473,7 @@ final class CompanionJourneyUITests: JourneyCase {
             XCTAssertTrue(app.buttons["Archive"].firstMatch.waitForNonExistence(timeout: 5))
             XCTAssertTrue(app.tabBars.buttons["For you"].isSelected)
         }
+        for _ in 0..<4 where !first.isHittable { app.swipeDown(velocity: .slow) }
         first.press(forDuration: 0.8)
         XCTAssertTrue(app.navigationBars["1 selected"].waitForExistence(timeout: 5))
         let held = app.cells.containing(.any, identifier: "work.task.listing-page").firstMatch
