@@ -30,7 +30,17 @@ import { NOW, paginate, SET, worldDeps, child, makeWorld, plain, type WorldSpec 
 const tree = vi.hoisted(() => ({ unknown: false }));
 vi.mock("./process-tree.js", async original => {
   const real = await original<typeof import("./process-tree.js")>();
-  return { ...real, observeProcessTree: (...args: Parameters<typeof real.observeProcessTree>) => { real.observeProcessTree(...args); if (tree.unknown) args[1].onUnknown?.(); } };
+  return { ...real, observeProcessTree: (...args: Parameters<typeof real.observeProcessTree>) => {
+    real.observeProcessTree(...args);
+    if (tree.unknown) {
+      const report = args[1].onObservationFailure;
+      const context = { phase: "periodic", rootPid: args[0].pid ?? null, at: NOW.toISOString() } as const;
+      report?.({ ...context, operation: "exit-write", code: "SQLITE_BUSY", identityUnknown: false });
+      report?.({ ...context, operation: "snapshot", code: "ETIMEDOUT", identityUnknown: true });
+      args[1].onUnknown?.();
+      report?.({ ...context, operation: "snapshot", code: "EAGAIN", identityUnknown: true });
+    }
+  } };
 });
 
 let dir: string;
@@ -311,6 +321,7 @@ describe("a campaign", () => {
     tree.unknown = true;
     const ended = await runEvalCampaign(store, admitted.id, [paginate()], { ...worldDeps(dir, { runs: [{ api: 250_000 }] }), concurrency: 1, buildDigest: () => "build-a" });
     expect(ended).toEqual({ state: "incomplete", why: expect.stringMatching(/couldn't be proven stopped, so what it spent is unknown/) });
+    expect(store.handle.prepare("SELECT error_why FROM eval_attempt").get()?.["error_why"]).toMatch(/periodic snapshot: ETIMEDOUT$/);
     // One attempt, no replacement and no second attempt: an error whose money is unknown, its known dispatch still kept.
     expect(store.handle.prepare("SELECT outcome, api_microusd, subscription_microusd, usage_unknown FROM eval_attempt").all().map(row => ({ ...row })))
       .toEqual([{ outcome: "error", api_microusd: null, subscription_microusd: null, usage_unknown: 1 }]);
