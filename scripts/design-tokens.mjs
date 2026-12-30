@@ -70,6 +70,8 @@ export function derivedSurfaces(colors, mode) {
     "surface.raised": mixHex(content, selection, 0.66),
   };
 }
+/** The words that say how a thread stands, in its state's color. */
+const stateWords = ["text.needs","text.working","text.done","text.failed"];
 const derivedSurfaceKeys = ["surface.window", "surface.cell", "surface.raised", "surface.field"];
 // The rest of a named palette's chrome on the web: its own foreground for text (each theme's terminal.foreground, a tinted
 // near-black or near-white) and a separator drawn from that text over the card, so a theme repaints the window, the
@@ -93,7 +95,7 @@ export function checkContrast(source) {
     const get = key => source.colors[key].web[mode];
     for (const surface of ["window","cell","raised","field","content"]) {
       const bg = get("surface." + surface);
-      for (const key of ["text.primary","text.secondary","tint.action"]) requireAA(mode + " " + key, get(key), bg);
+      for (const key of ["text.primary","text.secondary","tint.action",...stateWords]) requireAA(mode + " " + key, get(key), bg);
       if (contrast(composite(get("separator"), bg), bg) < 1.3) throw new Error(mode + " separator vanishes on " + surface);
       requireAA(mode + " selection", get("text.primary"), composite(get("selection"), bg));
       for (const diff of ["diff.added","diff.removed"]) {
@@ -123,6 +125,7 @@ function checkTheme(name, mode, colors) {
     const chrome = derivedChrome(colors, mode);
     for (const key of [...derivedSurfaceKeys, "surface.content"]) {
       const bg = key === "surface.content" ? colors[key] : surfaces[key];
+      for (const word of stateWords) requireAA(`${name} ${mode} ${word} on ${key}`, tokens.colors[word].web[mode], bg);
       requireAA(`${name} ${mode} themed text on ${key}`, chrome["text.primary"], bg);
       requireAA(`${name} ${mode} muted text on ${key}`, chrome["text.muted"], bg);
     }
@@ -345,6 +348,9 @@ function swift(themes) {
   const secondary = tokens.colors["text.secondary"].web;
   const rgbValue = value => Number.parseInt(value.slice(1), 16);
   declarations.push(`    public static let textSecondaryOpaque = ToolrollColor.dynamic(light: ${rgbValue(secondary.light)}, dark: ${rgbValue(secondary.dark)})`);
+  // A provider's own color for its logo; the rest are drawn in ink.
+  declarations.push("    public static let brands: [String: Color] = [" + Object.entries(tokens.brands)
+    .map(([id, color]) => `${quote(id)}: ToolrollColor.dynamic(light: 0x${color.slice(1)}, dark: 0x${color.slice(1)})`).join(", ") + "]");
   const swiftThemeKeys = [...themeable, ...derivedSurfaceKeys];
   const dynamic = (a,b) => `ToolrollColor.dynamic(light: 0x${a.slice(1)}, dark: 0x${b.slice(1)})`;
   function value(theme,key) {

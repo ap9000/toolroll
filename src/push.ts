@@ -327,7 +327,7 @@ export async function pushPass(
         subscription.auth,
         // The badge count rides every push, computed at send time: what this person's own Needs you shows, where linked
         // tasks are one item.
-        buildPushPayload(fenced.notificationRow, phoneNeedsCount(store, subscription.approver, clock()), release),
+        buildPushPayload(fenced.notificationRow, phoneNeedsCount(store, subscription.approver, clock(), undefined, false), release),
       );
     } catch {
       // Off-curve or malformed subscriber material: the device, not us.

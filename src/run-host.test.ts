@@ -436,7 +436,7 @@ describe("detached run host (src/run-host.ts)", () => {
     }, {
       probe, secrets: { CLAUDE_CODE_OAUTH_TOKEN: token },
       command: () => ({ file: process.execPath, args: ["--input-type=module", "-e", `
-        import { writeFileSync } from "node:fs";
+        import { renameSync, writeFileSync } from "node:fs";
         import { createHash } from "node:crypto";
         import { readClaudePipe } from "${new URL("../dist/claude-pipe.js", import.meta.url).href}";
         let gate = "";
@@ -446,7 +446,8 @@ describe("detached run host (src/run-host.ts)", () => {
         const value = mac ? await readClaudePipe(3) : env;
         const safe = (!mac || env === undefined && JSON.parse(gate).claudePipe === true)
           && value && createHash("sha256").update(value).digest("hex") === "${proof}";
-        writeFileSync("receipt", safe ? "ok" : "failed");
+        writeFileSync("receipt.part", safe ? "ok" : "failed");
+        renameSync("receipt.part", "receipt");
       `] }),
     });
     tracker.track({ pid: host.pid, started: host.started, hostDir });

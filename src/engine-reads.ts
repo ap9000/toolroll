@@ -66,6 +66,7 @@ import { cleanFindingText, findingAppliesToCandidate, getFinding, findingFromWor
 import { FINDINGS_MAX } from "./contracts/review-findings.js";
 import { taskControlOf } from "./task-control.js";
 import { setupOfTask } from "./task-setup.js";
+import { leadAnswersOf } from "./lead-sent.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { taskWaits } from "./for-you.js";
 
@@ -267,12 +268,14 @@ export function stepCardsOf({ store, localRunner, family, phone, now, access, ev
     }
   }
   const recovery = recoveryOf();
+  const leadAnswers = family.versions.every(one => canSee(one.repo)) && canSee(current.repo) ? leadAnswersOf(store, family, viewer, phone !== undefined) : [];
   // A family can be waiting on a previous attempt. Never attach the options from another decision.
   const target = assignment?.primaryAction?.target;
   const question = includeQuestion && access.principal === "operator" && target?.decisionId && canSee(current.repo)
     ? store.getDecision(target.decisionId) : null;
   return {
     ...(recovery ? { recovery } : {}),
+    ...(leadAnswers.length > 0 ? { leadAnswers } : {}),
     version: ENGINE_API_VERSION,
     ...(question && question.run === target?.runId && question.state !== "answered" && !question.answeredAt && !question.supersededReason ? {
       question: {
@@ -347,7 +350,7 @@ export function stepCardsOf({ store, localRunner, family, phone, now, access, ev
     ...(movedMeta !== null ? {} : (() => { const offer = assignment === null || assignment.receipt?.taskId !== current.id ? null : behindMainOfferOf(store, assignment, scope?.digest ?? null); return offer === null ? {} : { behindMain: offer }; })()),
     // Every build of this task, its revisions' included, newest first: "attempt N" is the Nth of them, as the task page
     // numbers its results (one count the person reads everywhere; the console's build ids count across tasks).
-    familyBuilds: familyBuildsOf(store, family, current.refId, runs),
+    familyBuilds: familyBuildsOf(reader, family, current.refId, runs),
     // The findings sent to this family (omitted when empty), and the stopped attempt its Resume names (omitted when none;
     // skipped for done, cancelled, live, or ready-to-check tasks so ordinary step reads stay within wire/SQL budgets).
     ...(findings.length === 0 ? {} : { findings }),
@@ -517,7 +520,8 @@ export function waitingForTasks(store: Store, taskIds: readonly string[], now: D
       (SELECT hold.until FROM hold WHERE hold.task_ref = task_ref.id AND hold.owner_kind = 'backoff' AND (hold.until IS NULL OR hold.until > ?) ORDER BY hold.held_at, hold.id LIMIT 1) AS until,
       (SELECT run.outcome FROM run WHERE run.task_ref = task_ref.id AND run.role IN ('builder', 'scout', 'repair', 'planner') AND NOT (run.role = 'planner' AND run.parent_run IS NOT NULL) AND (run.finished_at IS NOT NULL OR run.outcome IS NOT NULL) ORDER BY run.id DESC LIMIT 1) AS outcome,
       (SELECT run.reason FROM run WHERE run.task_ref = task_ref.id AND run.role IN ('builder', 'scout', 'repair', 'planner') AND NOT (run.role = 'planner' AND run.parent_run IS NOT NULL) AND (run.finished_at IS NOT NULL OR run.outcome IS NOT NULL) ORDER BY run.id DESC LIMIT 1) AS reason,
-      (SELECT run.role FROM run WHERE run.task_ref = task_ref.id AND run.role IN ('builder', 'scout', 'repair', 'planner') AND NOT (run.role = 'planner' AND run.parent_run IS NOT NULL) AND (run.finished_at IS NOT NULL OR run.outcome IS NOT NULL) ORDER BY run.id DESC LIMIT 1) AS role
+      (SELECT run.role FROM run WHERE run.task_ref = task_ref.id AND run.role IN ('builder', 'scout', 'repair', 'planner') AND NOT (run.role = 'planner' AND run.parent_run IS NOT NULL) AND (run.finished_at IS NOT NULL OR run.outcome IS NOT NULL) ORDER BY run.id DESC LIMIT 1) AS role,
+      (SELECT run.handoff FROM run WHERE run.task_ref = task_ref.id AND run.role IN ('builder', 'scout', 'repair', 'planner') AND NOT (run.role = 'planner' AND run.parent_run IS NOT NULL) AND (run.finished_at IS NOT NULL OR run.outcome IS NOT NULL) ORDER BY run.id DESC LIMIT 1) AS handoff
     FROM task JOIN task_ref ON task_ref.backend = 'built-in' AND task_ref.external_id = task.id
     WHERE task.state = 'queued' AND task.id IN (${ids.map(() => "?").join(", ")})
       -- A person's hold (Stop retrying, a pause, a question, an incident) means it isn't waiting to try again.
@@ -528,7 +532,8 @@ export function waitingForTasks(store: Store, taskIds: readonly string[], now: D
     if (!failed && !held) continue;
     out.set(String(row["task"]), {
       retryAt: held && row["until"] != null ? String(row["until"]) : null,
-      lastFailure: failed ? failedAttemptSentence(row["reason"] == null ? null : String(row["reason"])).replace(/[.\s]+$/, "") : null,
+      lastFailure: !failed ? null : ((row["role"] === "planner" ? neverStartedWhy(row["reason"], row["handoff"]) : null) ??
+        failedAttemptSentence(row["reason"] == null ? null : String(row["reason"])).replace(/[.\s]+$/, "")),
       // The latest attempt that ended was a planning turn (the planner's own backoff): the plan is tried again, not a build.
       attempt: row["role"] === "planner" ? "plan" : "build",
     });
@@ -951,11 +956,16 @@ function latestFinishedPlanner(planners: readonly Run[]): Run | null {
   return latest;
 }
 
+/** Why a planner never started, in the words Toolroll kept on its run (invoke.ts). Null when none were. */
+function neverStartedWhy(reason: unknown, handoff: unknown): string | null {
+  return reason === "provider-init" && typeof handoff === "string" && handoff !== "" ? handoff.replace(/[.\s]+$/, "") : null;
+}
+
 /** The line a stopped plan reads as: what stopped it, in plain words (needs-you.ts), never the attempt's own message. */
-function planStoppedLine(kind: "plan" | "question" | "stalled", strikes: number, reason: string | null): string {
+function planStoppedLine(kind: "plan" | "question" | "stalled", strikes: number, reason: string | null, handoff: string | null): string {
   if (kind === "plan") return "The plan didn't pass its checks.";
   if (kind === "question") return "The planner's question didn't pass its checks.";
-  const why = failedAttemptSentence(reason).replace(/[.\s]+$/, "").replace(/^./, first => first.toLowerCase());
+  const why = neverStartedWhy(reason, handoff) ?? failedAttemptSentence(reason).replace(/[.\s]+$/, "").replace(/^./, first => first.toLowerCase());
   return `Planning stopped after ${Math.max(strikes, 1)} failed attempts in a row: ${why}.`;
 }
 
@@ -973,12 +983,12 @@ function planStoppedOf(store: Store, taskId: string, taskRef: number | null, pla
   const kind = PLANNER_INCIDENTS[String(row["kind"])];
   if (kind === undefined) return null;
   const run = Number(row["run"]);
-  const reason = planners.find(one => one.id === run)?.reason ?? null;
+  const attempt = planners.find(one => one.id === run);
   const strikes = Number(store.handle.prepare("SELECT plan_strikes FROM task_ref WHERE id = ?").get(taskRef)?.["plan_strikes"] ?? 0);
   const source = planSourceOf(store, taskId);
   const plan = store.handle.prepare("SELECT plan FROM task_ref WHERE id = ?").get(taskRef)?.["plan"];
   return {
-    incident: Number(row["id"]), kind, line: planStoppedLine(kind, strikes, reason),
+    incident: Number(row["id"]), kind, line: planStoppedLine(kind, strikes, attempt?.reason ?? null, attempt?.handoff ?? null),
     problems: planProblemsOf(store, run), agentSaid: agentSaidOf(store, run),
     again: source !== null && plan === "requested" ? { source } : null,
   };

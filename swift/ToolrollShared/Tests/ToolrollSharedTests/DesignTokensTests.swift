@@ -33,6 +33,24 @@ import SwiftUI
             let a = light(text), b = light(fill)
             return max(a, b) / min(a, b)
         }
+        for surface in [DesignTokens.surfaceWindow, DesignTokens.surfaceCell] {
+            for text in [DesignTokens.textPrimary, DesignTokens.textSecondaryOpaque, DesignTokens.textWorking,
+                         DesignTokens.textNeeds, DesignTokens.textDone, DesignTokens.textFailed] {
+                #expect(contrast(text, surface) >= 4.5, "Thread and crew text in \(scheme)")
+            }
+        }
+        for (id, ink) in DesignTokens.brands {
+            for surface in [DesignTokens.surfaceWindow, DesignTokens.surfaceCell, DesignTokens.surfaceRaised, DesignTokens.surfaceField] {
+                let backing = (CrewFace.backing(for: id, scheme: scheme) ?? .clear).resolve(in: env)
+                let base = surface.resolve(in: env)
+                func mix(_ top: Float, _ bottom: Float) -> Double {
+                    Double(top * backing.opacity + bottom * (1 - backing.opacity))
+                }
+                let fill = Color(.sRGB, red: mix(backing.red, base.red), green: mix(backing.green, base.green),
+                                 blue: mix(backing.blue, base.blue))
+                #expect(contrast(ink, fill) >= 3, "Provider \(id) in \(scheme)")
+            }
+        }
         let question = DesignTokens.surfaceQuestion
         #expect(contrast(.primary, question) >= 4.5)
         let background = question.resolve(in: env)

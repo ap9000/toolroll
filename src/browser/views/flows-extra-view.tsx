@@ -1,6 +1,9 @@
 import { CONNECTION_WORDS } from "../../tool-connection.js";
 import WorkflowPicker from "../workflow-picker.js";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { BrowserWorkspace } from "../../browser-workspace.js";
+import { onMutationKeyDelivery } from "../mutation-key.js";
+import { readWorkspace } from "../workspace-client.js";
 import { BRAND_ICONS, type BrandIconId } from "../../brand-icons.js";
 import { BrandIcon } from "../brand-mark.js";
 import {
@@ -371,7 +374,51 @@ function ConnectToolStepUp() {
   return <StepUpField proof="tools-connect" value={password} onChange={setPassword} />;
 }
 
-export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
+// Keep the draft in its original form. A key delivery in another tab is a reason to check this
+// session again, never proof by itself and never permission to replay a submit.
+function useGalleryConnection(workspace: BrowserWorkspace | null) {
+  const [connected, setConnected] = useState<BrowserWorkspace | null>(null);
+  const [problem, setProblem] = useState("");
+  const reconnect = connected === workspace ? undefined : workspace?.reconnect;
+  useEffect(() => {
+    if (!workspace || reconnect?.kind !== "password") return;
+    let generation = 0;
+    const check = async () => {
+      const request = ++generation;
+      try {
+        const read = await readWorkspace(workspace, null);
+        if (request !== generation || read.kind !== "changed") return;
+        const next = read.workspace;
+        if (next.user !== workspace.user || next.csrf !== workspace.csrf || next.view?.kind !== "gallery-use"
+          || workspace.view?.kind !== "gallery-use" || next.view.template.id !== workspace.view.template.id
+          || next.view.repo !== workspace.view.repo) {
+          setProblem("Your session or project changed. Copy your draft before reopening the workflow.");
+          return;
+        }
+        if (next.reconnect) setProblem("Toolroll restarted again. Reconnect to finish.");
+        else setConnected(workspace);
+      } catch {
+        if (request === generation) setProblem("Couldn’t check the connection. Your draft is still here.");
+      }
+    };
+    const stop = onMutationKeyDelivery(() => { void check(); });
+    return () => { generation++; stop(); };
+  }, [workspace, reconnect]);
+  return { reconnect, problem };
+}
+
+export function GalleryUseView({ view, workspace = null }: { view: BrowserGalleryUseView; workspace?: BrowserWorkspace | null }) {
+  const { reconnect, problem } = useGalleryConnection(workspace);
+  if (reconnect?.kind === "command") {
+    return <div className="fl-use" data-kit-page="" data-reconnect="command">
+      <KPhoneHeader title={view.template.name} back="/flows/new" />
+      <KDoc>
+        <KDocHeader title={view.template.name} back={["/flows/new", "New workflow"]} same />
+        <KInfoLine><span>Toolroll restarted. Run <code>{reconnect.command}</code> on this computer.</span></KInfoLine>
+        <KActs><KLinkButton href={workspace!.path} data-full-load="" label="Reopen workflow" /></KActs>
+      </KDoc>
+    </div>;
+  }
   const missing = view.tools.filter(t => t.state !== "connected" && t.state !== "taken");
   const toolStateLabel = { ...CONNECTION_WORDS, open: "Not connected", taken: "Added another way" };
   const creates = view.preview !== null;
@@ -400,7 +447,7 @@ export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
                     {tool.label}{" "}
                     {tool.state !== null && <KChip word={toolStateLabel[tool.state]} tone={tool.state === "connected" ? "done" : ""} dot={tool.state === "connected"} />}
                   </p>
-                  {(tool.state === "open" || tool.state === "not-connected" || tool.state === "sign-in") && view.canAct && (
+                  {(tool.state === "open" || tool.state === "not-connected" || tool.state === "sign-in") && view.canAct && !reconnect && (
                     <PostForm action="/settings/tools/connect">
                       <input type="hidden" name="repo" value={view.repo} />
                       <input type="hidden" name="shown" value={view.repo} />
@@ -415,7 +462,8 @@ export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
             </div>
           </section>
         )}
-        <PostForm action={`/flows/new/${view.template.id}`} data-gallery-use="" id="fl-use-form">
+        <PostForm action={`/flows/new/${view.template.id}`} data-gallery-use="" id="fl-use-form"
+          onSubmit={reconnect ? event => event.preventDefault() : undefined}>
           <input type="hidden" name="previewed" value={view.preview?.digest ?? ""} />
           {view.projects.length > 1 ? (
             <KField label="Project">
@@ -469,21 +517,28 @@ export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
               </KDisclose>
             </section>
           )}
-          {view.preview !== null && view.preview.anyone && (
+          {!reconnect && view.preview !== null && view.preview.anyone && (
             <ReauthProof kind="step-up" field="password">
               <KField label="Your password" hint="It brings in items from anyone.">
                 {({ id }) => <KInput id={id} name="password" type="password" autoComplete="current-password" />}
               </KField>
             </ReauthProof>
           )}
-          <KActs>
-            {creates && <KButton variant={missing.length > 0 ? "tinted" : "primary"} type="submit" docked name="intent" value="create" label="Create workflow" {...(missing.length > 0 ? { "data-without-tools": "" } : {})} />}
-            <KButton variant={creates ? "tinted" : "primary"} type="submit" docked={!creates} name="intent" value="preview" label={creates ? "Update preview" : "Preview"} />
-          </KActs>
-          {creates && <KNote>{view.preview!.anyone ? "Creating it asks for your password: it brings in items from anyone." : "Creating it needs no password."}</KNote>}
+          {reconnect ? <>
+            {/* A single text field can submit on Enter even before hydration. */}
+            <button type="submit" hidden disabled />
+            {problem ? <KNotice>{problem}</KNotice> : <KInfoLine>Toolroll restarted. Reconnect in a new tab, then return here to finish.</KInfoLine>}
+            <KActs><KLinkButton href={reconnect.href} target="_blank" rel="noopener" data-reconnect="password" label="Reconnect" /></KActs>
+          </> : <>
+            <KActs>
+              {creates && <KButton variant={missing.length > 0 ? "tinted" : "primary"} type="submit" docked name="intent" value="create" label="Create workflow" {...(missing.length > 0 ? { "data-without-tools": "" } : {})} />}
+              <KButton variant={creates ? "tinted" : "primary"} type="submit" docked={!creates} name="intent" value="preview" label={creates ? "Update preview" : "Preview"} />
+            </KActs>
+            {creates && <KNote>{view.preview!.anyone ? "Creating it asks for your password: it brings in items from anyone." : "Creating it needs no password."}</KNote>}
+          </>}
         </PostForm>
       </KDoc>
-      <KDock><KButton variant="primary" type="submit" form="fl-use-form" name="intent" value={creates ? "create" : "preview"} label={creates ? "Create workflow" : "Preview"} /></KDock>
+      {!reconnect && <KDock><KButton variant="primary" type="submit" form="fl-use-form" name="intent" value={creates ? "create" : "preview"} label={creates ? "Create workflow" : "Preview"} /></KDock>}
     </div>
   );
 }

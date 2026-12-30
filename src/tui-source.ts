@@ -258,7 +258,7 @@ function learningLine(store: Store, repos: readonly string[], now: Date, advance
       memory += waiting.notes + waiting.cleanups;
     }
   } catch { return null; }
-  const parts = [flaky === 0 ? "" : `${flaky} flaky test${flaky === 1 ? "" : "s"}: open the project's Flaky tests in the browser`, memory === 0 ? "" : `${memory} project memory suggestion${memory === 1 ? "" : "s"}: open Settings → Knowledge`].filter(Boolean);
+  const parts = [flaky === 0 ? "" : `${flaky} flaky test${flaky === 1 ? "" : "s"}: open the project's Flaky tests in the browser`, memory === 0 ? "" : `${memory} project memory suggestion${memory === 1 ? "" : "s"}: ask the Lead about project memory`].filter(Boolean);
   return parts.length === 0 ? null : parts.join(" · ");
 }
 

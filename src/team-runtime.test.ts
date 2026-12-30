@@ -1,3 +1,7 @@
+import { assignmentOf } from "./assignment.js";
+import { noteAssignmentStatus } from "./assignment-status.js";
+import { asTokenRequest, programSender, remoteWords } from "./remote-run.js";
+import { historyFor } from "./lead.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +39,41 @@ describe("a shared conversation's turn that never finishes", () => {
     vi.useRealTimers();
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a token waking one team runtime never names its account in another private thread", async () => {
+    store.saveApprover("bob", "b".repeat(64), T0);
+    const calls: { text: string; sender: string | null; remote: boolean }[] = [];
+    const runtime = createTeamRuntime({ store, repos: () => [REPO], evidenceRoot: dir, provider: () => ({ config: SUB, key: null }), clock: () => T0,
+      subscriptionRunner: async input => {
+        calls.push({ text: input.history.filter(row => row.role === "operator").map(row => row.text).join("\n"), sender: programSender(), remote: remoteWords() });
+        return reply("Done");
+      } });
+    const room = async (name: string) => {
+      const actor = { name, generation: store.accountOf(name)!.generation };
+      const lead = await runtime.execute(actor, { operation: "create-lead", args: { name: "Lead " + name, projects: [REPO] } });
+      const { leadId } = lead.result as { leadId: string };
+      const created = await runtime.execute(actor, { operation: "create-conversation", args: { leadId, title: "Plans", visibility: "private", projects: [REPO] } });
+      const { conversationId, threadId } = created.result as { conversationId: string; threadId: number };
+      expect(await runtime.execute(actor, { operation: "authorize", args: { conversationId, termsDigest: created.snapshot!.chatAuthorization!.termsDigest } })).toMatchObject({ ok: true });
+      return { actor, leadId, conversationId, threadId };
+    };
+    try {
+      const bob = await room("bob"), alex = await room("alex");
+      expect(await runtime.execute(bob.actor, { operation: "follow", args: { conversationId: bob.conversationId, enabled: true } })).toMatchObject({ ok: true });
+      expect(runtime.domain.recordTaskOwner("digest", bob.leadId, bob.conversationId, bob.actor, T0)).toBe(true);
+      const task = assignmentOf(store, "digest", T0, { principal: "operator", repos: [REPO] })!;
+      expect(noteAssignmentStatus(store, { ...task, state: "cancelled" }, T0)).not.toBeNull();
+      await asTokenRequest(() => runtime.execute(alex.actor, { operation: "send", args: { conversationId: alex.conversationId, text: "Check work", requestId: "trigger" } }), "alex");
+      await vi.waitFor(() => expect(calls.length).toBe(2));
+      const update = calls.find(call => call.text.includes("nightly digest"))!;
+      expect.soft(update).toMatchObject({ sender: null, remote: false });
+      expect.soft(update.text).not.toContain("alex");
+      expect.soft(update.text).toContain("From Toolroll:");
+      expect.soft(historyFor(store, bob.threadId, undefined, true).find(row => row.role === "operator")?.text).toContain("From Toolroll:");
+      expect.soft(store.listLeadMessages(bob.threadId, 10).find(row => row.role === "operator")?.activity).toBe("Automatic update");
+      expect.soft(calls.find(call => call !== update)?.text).toContain("From program for alex:");
+    } finally { await runtime.close(); }
   });
 
   test.each(['ended', 'generation', 'credential', 'ceiling', 'terms', 'daily', 'model', 'weekly', 'price', 'rotated-key', 'missing-key', 'missing-provider'])(
@@ -223,9 +262,9 @@ describe("a shared conversation never restyles the workbench", () => {
   });
 
   test("toolroll_view_set from a team conversation's lead is refused and the history holds no change", async () => {
-    const requests: { history: unknown }[] = [];
+    const requests: { history: unknown; data: string }[] = [];
     const subscriptionRunner: SubscriptionLeadRunner = request => {
-      requests.push({ history: request.history });
+      requests.push({ history: request.history, data: request.dataDocument });
       if (requests.length === 1) return Promise.resolve(reply("", [{ id: "f1", name: "find_tools", args: { query: "restyle the workbench theme" } }]));
       if (requests.length === 2) return Promise.resolve(reply("", [{ id: "v1", name: "toolroll_view_set", args: { theme: "light" } }]));
       return Promise.resolve(reply("I can't from here."));
@@ -239,6 +278,8 @@ describe("a shared conversation never restyles the workbench", () => {
     expect(await runtime.execute(actor, { operation: "send", args: { conversationId, text: "make my workbench light", requestId: "view" } })).toMatchObject({ ok: true });
     await runtime.pass();
     await vi.waitFor(() => expect(requests).toHaveLength(3));
+    expect(JSON.stringify(requests[0]!.history)).not.toContain("Launch lead");
+    expect(requests[0]!.data).toContain("Launch lead");
     expect(JSON.stringify(requests[2]!.history)).toContain("person's own conversation in the console on this computer");
     expect(store.handle.prepare("SELECT count(*) AS n FROM action_ledger WHERE action = 'workbench look changed'").get()?.["n"]).toBe(0);
     await runtime.close();

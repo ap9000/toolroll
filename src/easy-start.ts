@@ -344,10 +344,10 @@ export async function runEasyStart(mode: "start" | "open", args: EasyStartArgs, 
         const opened = await seams.openBrowser(href);
         return opened === false ? `Open ${href} in a browser.` : "Opened Task in your browser.";
       }
-      if (page === "projects" || page === "lead-providers") {
-        const href = new URL(page === "projects" ? "/projects" : "/settings/lead#lead-config", url).href;
+      if (page === "projects" || page === "lead-providers" || page === "standing-directions") {
+        const href = new URL(page === "projects" ? "/projects" : page === "standing-directions" ? "/settings/agents#standing-directions" : "/settings/lead#lead-config", url).href;
         const opened = await seams.openBrowser(href);
-        return opened === false ? `Open ${href} in a browser.` : `Opened ${page === "projects" ? "Projects" : "Lead settings"} in your browser.`;
+        return opened === false ? `Open ${href} in a browser.` : `Opened ${page === "projects" ? "Projects" : page === "standing-directions" ? "Standing directions" : "Lead settings"} in your browser.`;
       }
       const opened = await seams.openSignedIn(page);
       return opened.ok ? "Opened in your browser." : `The browser couldn't be opened: ${opened.message}.`;

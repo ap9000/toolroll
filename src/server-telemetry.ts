@@ -89,10 +89,15 @@ export class TimingHistogram {
   }
 }
 
+/** A save that held the database for a while: its name is one of Toolroll's own functions and the file it is in. */
+export type LongHold = { ms: number; save: string };
+/** Shorter ones are nobody's trouble, and naming one takes a stack trace. */
+const LONG_HOLD_SECONDS = 0.05;
+
 export type HealthSnapshot = {
   version: 1; windowSeconds: number; uptimeSeconds: number;
   requests: LatencySummary; routes: Partial<Record<RouteFamily, LatencySummary>>;
-  eventLoop: LatencySummary; writes: { wait: LatencySummary; hold: LatencySummary; statement: LatencySummary };
+  eventLoop: LatencySummary; writes: { wait: LatencySummary; hold: LatencySummary; statement: LatencySummary; longestHold?: LongHold | null | undefined };
   streams: { open: number; queuedBytes: number; maxQueuedBytes: number };
   budgetRefusals: number;
 };
@@ -106,6 +111,8 @@ export class ServerTelemetry {
   readonly writeStatement: TimingHistogram;
   readonly refusals = new Map<string, number>();
   private readonly recentRefusals = new Map<number, number>();
+  /** The longest hold of each ten-second slice. */
+  private readonly longHolds = new Map<number, LongHold>();
   private readonly streams = new Map<ServerResponse, StreamFamily>();
   private monitor: ELDHistogram | undefined;
   private timer: NodeJS.Timeout | undefined;
@@ -149,6 +156,21 @@ export class ServerTelemetry {
   private pruneRefusals(at: number): void {
     for (const key of this.recentRefusals.keys()) if (key <= at - TELEMETRY_WINDOW_MS / SLICE_MS) this.recentRefusals.delete(key);
   }
+  /** One write transaction, begin to end. `save` names it, and is asked only for one worth naming. */
+  observeHold(seconds: number, save: () => string): void {
+    this.writeHold.observe(seconds);
+    if (!(seconds >= LONG_HOLD_SECONDS)) return;
+    const at = Math.floor(this.clock() / SLICE_MS), ms = seconds * 1000;
+    this.pruneHolds(at);
+    if (ms > (this.longHolds.get(at)?.ms ?? 0)) this.longHolds.set(at, { ms, save: save() });
+  }
+  private pruneHolds(at: number): void {
+    for (const key of this.longHolds.keys()) if (key <= at - TELEMETRY_WINDOW_MS / SLICE_MS) this.longHolds.delete(key);
+  }
+  private longestHold(): LongHold | null {
+    this.pruneHolds(Math.floor(this.clock() / SLICE_MS));
+    return [...this.longHolds.values()].reduce<LongHold | null>((longest, one) => longest === null || one.ms > longest.ms ? one : longest, null);
+  }
   observeRequest(family: RouteFamily, milliseconds: number): void {
     this.requests.observe(milliseconds / 1000); this.routes.get(family)!.observe(milliseconds / 1000);
   }
@@ -166,7 +188,7 @@ export class ServerTelemetry {
     return {
       version: 1, windowSeconds: TELEMETRY_WINDOW_MS / 1000, uptimeSeconds: (this.clock() - this.started) / 1000,
       requests: this.requests.recent(), routes: Object.fromEntries([...this.routes].map(([route, histogram]) => [route, histogram.recent()]).filter(([, value]) => (value as LatencySummary).count > 0)),
-      eventLoop: this.eventLoop.recent(), writes: { wait: this.writeWait.recent(), hold: this.writeHold.recent(), statement: this.writeStatement.recent() },
+      eventLoop: this.eventLoop.recent(), writes: { wait: this.writeWait.recent(), hold: this.writeHold.recent(), statement: this.writeStatement.recent(), longestHold: this.longestHold() },
       streams: { open: queues.length, queuedBytes: queues.reduce((sum, bytes) => sum + bytes, 0), maxQueuedBytes: queues.reduce((max, bytes) => Math.max(max, bytes), 0) },
       budgetRefusals: [...this.recentRefusals.values()].reduce((sum, n) => sum + n, 0),
     };
@@ -200,6 +222,7 @@ export function healthWords(health: HealthSnapshot): string {
     `Event-loop delay: ${timing(health.eventLoop)}; 20 ms sampling interval.`,
     `SQLite write-lock waits: ${timing(health.writes.wait)}.`,
     `SQLite time holding a write transaction: ${timing(health.writes.hold)}.`,
+    ...(health.writes.longestHold ? [`  longest: ${ms(health.writes.longestHold.ms)}, ${health.writes.longestHold.save}.`] : []),
     `SQLite standalone writes, including lock waits: ${timing(health.writes.statement)}.`,
     `Live streams: ${health.streams.open} open; ${health.streams.queuedBytes} bytes waiting to send, largest queue ${health.streams.maxQueuedBytes} bytes.`,
     `Request-budget refusals: ${health.budgetRefusals}.`,

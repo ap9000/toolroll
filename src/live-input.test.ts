@@ -318,7 +318,7 @@ describe("the Claude stream transport with live input (a real child process)", (
     const session = new LiveInput({ maxTurns: 20, finished: () => finished });
     session.begin("brief", "brief-uuid");
     const box = { folder: "notes", key: "k", runId: 1, dir: join(dir, "notes"), waiting: new Map() } as unknown as Parameters<typeof liveReminderText>[0];
-    const note = { note: "keep the API" } as unknown as Parameters<typeof liveNoteText>[2];
+    const note = { author: "alex", note: "keep the API" } as unknown as Parameters<typeof liveNoteText>[2];
     await runClaudeStreamJsonl(process.execPath, [FAKE], {
       cwd: dir, timeoutMs: 20_000, liveInput: session,
       // The agent acts on notes but never moves the file: every follow-up the dispatcher may send arrives.

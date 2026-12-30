@@ -47,17 +47,84 @@ previously set a custom hooks path, restore the default yourself first.
 Remove `pre-push` and `toolroll-pre-push/` from that folder to uninstall
 or before refreshing the tools.
 
+Before `npm run ready` or `npm run e2e:phone:night` copies commits, it
+checks each build address against `toolroll-build-copies` beside the hook.
+If any are missing, it stops before copying and prints the file and the exact
+lines to add. Check that you own those folders, then add each address on its
+own line. The tools never add entries. Only an exact match lets a push to a
+build copy through without checks. GitHub addresses are never eligible.
+
 The hook checks each pushed branch commit against its remote tip or, for
 a new branch, its fork from `origin/main`. It ignores tags, deletions and
 uncommitted edits. Fetch first to update the rules and budgets it reads
-from `origin/main`. Wire tests run the pushed application code. The hook
-keeps failed tool logs under `toolroll-pre-push/evidence/` in Git’s hooks
+from `origin/main`. **The hook runs pushed code on your computer**, including
+build scripts, Rust workspace code and tests. Only push code you trust.
+The hook builds in separate folders and uses main's checks to judge the
+result. This separation is not a sandbox. The hook keeps failed tool logs under `toolroll-pre-push/evidence/` in Git’s hooks
 folder.
 
 The check reports missing `Gate-change:` trailers, including those needed
-when you commit local changes. Rust changes need Cargo for formatting.
+when you commit local changes. Changes to `tui/`, the engine API or its
+fixtures, or the Rust workflow run formatting, Clippy and workspace tests
+in that order. The hook and local `ready` runs reuse one Cargo build folder
+across worktrees. Each remote machine reuses its own. The checks print
+the folder so you can clear it when no build is running.
 Browser and server changes run the full wire budgets, which can take minutes
-and need loopback access. For the complete local checks, run `npm run check:push`.
+and need loopback access. They also build the console and visit each page
+once in Playwright's Chromium, to compare its bytes and requests with
+`test/perf/speed-ceilings.json`. Nothing is timed. The hook doesn't repeat
+either check for files that already passed. A change to the iPhone app, its
+journeys or the server's words also checks that every label the journeys look
+for still exists, which takes two seconds.
+
+When Toolroll itself pushes a finished task, the hook runs inside its guard,
+beside programs it can't trust. It then writes nothing, reads the commits from
+Git, and uses the rules installed with it, so refresh it when main's rules
+change. It leaves out the page budgets, and refuses Rust changes. For the
+complete local checks, run `npm run check:push`.
+
+`npm run ready` runs guard checks first on your last commit against
+`origin/main`. A failed commit or quick check stops the run before tests.
+Then it runs the tests and journeys once, including data limits, page sizes,
+and the Mac and iPhone builds and tests when they change. A changed screen
+brings the iPhone journeys that use it. Changes to shared controls add the
+smoke journeys too. A release branch runs them all.
+It lists all failures and says which checks only GitHub can settle. `npm run check:push` warns when
+the proof is missing, the code or main has changed, or the run covered
+less than the branch needs. Add `-- --plan` to see what
+would run, or `-- --repeat 5 src/a.test.ts` to run tests you name five more
+times after fixing a timing issue.
+
+The proof is about the code, and squashing or rewording a commit keeps it. The
+commit's own message can still fail, so run `npm run ready:commit` on the exact
+commit you are about to push. It runs guard checks and gate changes with
+`main`'s copy of the rules, as GitHub does, and looks for private names in the
+lines, file names and messages of every commit in the push: your account, your
+computers, and any words listed under `private` in the machines file. Taking a
+name out in a later commit isn't enough, so squash. `ready` and `check:push`
+run it too.
+
+It uses your computer alone unless `~/.config/toolroll-ready/machines.json`
+names more. Another machine needs SSH without a password, and Node in one of
+the folders in `path` (relative to `folder`). Each machine runs one `ready` at
+a time, and everything stays in the `ready` folder inside `folder`.
+If GitHub uses one of these machines as its own runner, `ready` warns you while
+a job runs there, because its load can fail that job.
+
+```json
+{
+  "machines": [
+    { "name": "this Mac", "folder": "~/.cache/toolroll-ready", "workers": 12, "sideBySide": 2 },
+    { "name": "second Mac", "host": "builder", "folder": "~/toolroll-builds", "workers": 5, "path": ["node/bin"] }
+  ]
+}
+```
+
+`sideBySide` is how many parts may run at once there (tests beside journeys).
+`env` sets variables for the tests, and `node26` names the folder of a Node 26
+to test SQLite with. `iphone` is the ID of a Simulator there; without one, no
+iPhone journey runs and `ready` says so. A new pull-request check must be added to
+`scripts/ready-checks.mjs`; a test fails until it is.
 
 `npm run check:clean` checks the same changelog and source rules across the
 tree. If you include `## Unreleased`, put it first. Inject a clock,

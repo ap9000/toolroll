@@ -8,9 +8,11 @@
  * tsx and this file, and marks this process as checked; without that mark this file refuses (exit 2).
  * Prints one JSON line: { url, name, password, tasks } once it listens (also <dir>/mac.json); SIGTERM / SIGINT stop it.
  */
-import { mkdirSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs";
 import { AsyncResource } from "node:async_hooks";
 import { syncBuiltinESMExports } from "node:module";
+import { channel } from "node:diagnostics_channel";
+import { Socket } from "node:net";
 import os from "node:os";
 import { dirname, join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -85,9 +87,10 @@ const protect = (paths: string[], at: Date) => store.setApprovalRules(repo, { pr
 protect(["security/**"], ago(600));
 store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 200, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, name, ago(600));
 
+const signedIn = { name, kind: "person" } as const;
 /** A task with an approved plan and a live build attempt (its lease lasts a day, so nothing sweeps it mid-journey). */
-function building(id: string, title: string, minutes: number): { ref: number; run: number; digest: string; lease: string } {
-  const filed = fileTaskProposal(store, { id, title, repo, filedVia: "cli", planning: "skip" }, ago(minutes + 5));
+function building(id: string, title: string, minutes: number, filedBy?: typeof signedIn): { ref: number; run: number; digest: string; lease: string } {
+  const filed = fileTaskProposal(store, { id, title, repo, filedVia: "cli", ...(filedBy && { filedBy }), planning: "skip" }, ago(minutes + 5));
   if (!filed.ok) throw new Error(`${id}: ${filed.reason}`);
   propose(store, { taskId: id, goal: title, touches: ["src/"], acceptance: [{ id: "c1", statement: "Tests pass", how: null, evidence: ["manual-review"] }], now: ago(minutes + 4) });
   const scope = store.getScope(id)!;
@@ -259,30 +262,39 @@ if (!addFlowTriggerTo(store, store.getFlow(desk)!, { kind: "schedule", schedule:
 const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo], "personal");
 if (!standing.ok) throw new Error("standing");
 const who: VerifiedApprover = standing.who;
-{
-  const { acceptAndCompleteAsOperator, assignmentOf } = await import("../src/assignment.js");
-  const { recordRunCheckLevel } = await import("../src/check-levels.js");
-  const taskId = "receipt-tax", path = "src/receipt.txt";
-  const { run, lease } = building(taskId, "Include tax on order receipts", 12);
+const { recordRunCheckLevel } = await import("../src/check-levels.js");
+type Commit = { head: string; patch: string; path: string };
+/** One changed file on a task's own branch. Made before the server starts: it leaves the checkout on main. */
+function commitFor(taskId: string, path: string, words: string): Commit {
   fixtureGit("checkout", "-qb", "toolroll/" + taskId);
   mkdirSync(join(repo, "src"), { recursive: true });
-  writeFileSync(join(repo, path), "Tax included\n");
+  writeFileSync(join(repo, path), words + "\n");
   fixtureGit("add", path);
-  fixtureGit("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "Add receipt tax");
-  const head = fixtureGit("rev-parse", "HEAD");
-  const patch = fixtureGit("diff", terminalCommit, head) + "\n";
+  fixtureGit("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", words);
+  const head = fixtureGit("rev-parse", "HEAD"), patch = fixtureGit("diff", terminalCommit, head) + "\n";
   fixtureGit("checkout", "-q", "main");
-  store.recordOutcomeFacts(run, { headRevision: head, handoff: "Receipts now include tax." });
-  store.finishRun(run, { outcome: "built", committed: true, now: ago(8) });
-  release(store, lease, ago(8));
-  store.setTaskState(taskId, "done", ago(8));
-  recordRunCheckLevel(store, { id: run, taskId, repo }, "full", "project", ago(8));
-  storeEvidence(store, evidenceRoot, run, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", ago(8), { captureStatus: "ok" });
+  return { head, patch, path };
+}
+/** A finished build of it whose project check passed. */
+function delivered(taskId: string, title: string, { head, patch, path }: Commit, handoff: string, minutes: number, filedBy?: typeof signedIn): ReturnType<typeof building> {
+  const build = building(taskId, title, minutes, filedBy), { run, lease } = build, then = ago(minutes - 4);
+  store.recordOutcomeFacts(run, { headRevision: head, handoff });
+  store.finishRun(run, { outcome: "built", committed: true, now: then });
+  release(store, lease, then);
+  store.setTaskState(taskId, "done", then);
+  recordRunCheckLevel(store, { id: run, taskId, repo }, "full", "project", then);
+  storeEvidence(store, evidenceRoot, run, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", then, { captureStatus: "ok" });
   const stat = { schema: 1, head, base: terminalCommit, filesTruncated: false, fileCount: 1, files: [{ path }] };
-  storeEvidence(store, evidenceRoot, run, "diff-stat", "diff-stat.json", Buffer.from(JSON.stringify(stat)), "git diff --numstat", ago(8), { captureStatus: "ok" });
-  storeEvidence(store, evidenceRoot, run, "check-log", "checks.txt", Buffer.from("1 passed\n"), "npm test", ago(8), { captureStatus: "ok" });
-  sealVerificationReceipt(store, evidenceRoot, run, head, store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode: 0 }, ago(8));
-  store.recordRunCheck(run, { status: "passed", exitCode: 0, suites: [] }, ago(8));
+  storeEvidence(store, evidenceRoot, run, "diff-stat", "diff-stat.json", Buffer.from(JSON.stringify(stat)), "git diff --numstat", then, { captureStatus: "ok" });
+  storeEvidence(store, evidenceRoot, run, "check-log", "checks.txt", Buffer.from("1 passed\n"), "npm test", then, { captureStatus: "ok" });
+  sealVerificationReceipt(store, evidenceRoot, run, head, store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode: 0 }, then);
+  store.recordRunCheck(run, { status: "passed", exitCode: 0, suites: [] }, then);
+  return build;
+}
+{
+  const { acceptAndCompleteAsOperator, assignmentOf } = await import("../src/assignment.js");
+  const taskId = "receipt-tax";
+  const { run } = delivered(taskId, "Include tax on order receipts", commitFor(taskId, "src/receipt.txt", "Tax included"), "Receipts now include tax.", 12);
   const receipt = assignmentOf(store, taskId, ago(7), { principal: "operator", repos: [repo] }, evidenceRoot)?.receipt;
   if (!receipt) throw Error("Missing receipt");
   const accepted = acceptAndCompleteAsOperator(store, taskId, { runId: run, receiptDigest: receipt.digest, note: null }, who, ago(7), evidenceRoot);
@@ -315,7 +327,7 @@ const shown = cards("A few things are ready for you. The footer task is finished
 ], ago(8));
 
 // The shop's plans are the person's, made at the Mac: bound here, outside the lead's turn, which may approve nothing.
-const planShop = AsyncResource.bind(() => linkShopTasks(store, name, password, repo));
+const planShop = AsyncResource.bind((scenario: "approve" | "archive") => linkShopTasks(store, name, password, repo, serverClock(), scenario));
 
 // The scripted lead: a message from the phone gets a pause card for the footer task, then a line of text.
 let replies = 0;
@@ -368,7 +380,8 @@ const directChats = new Set<string>();
 let finishExport: (() => void) | undefined;
 const directPrompt = "Check the export totals.\nCompare the footer with the rows above it.\nKeep the currency format.\nCheck refunds too.\nExplain any rounding differences.";
 const serverClock = () => new Date();
-const server = createDecisionServer({
+// Leave localRunner absent until a journey supplies a build log.
+const serverOptions: import("../src/serve.js").ServeOptions = {
   directChatSeams: {
     stateRoot: join(dir, "direct-state"), custody, bootId: () => custody.bootId(),
     locateBinary: () => join(dir, "scripted-codex"),
@@ -440,7 +453,7 @@ const server = createDecisionServer({
       // The new tasks reach the lead as news after its tool's answer, so the last entry isn't always the tool's.
       const tool = request.history.slice(request.history.findLastIndex(one => one.role === "operator")).findLast(one => one.role === "tool");
       if (tool === undefined) {
-        planShop();
+        planShop(operator.includes("catalog and billing") ? "archive" : "approve");
         return said("", [{ id: "find-card", name: "find_tools", args: { query: "show a card" } }]);
       }
       if (tool.name !== "find_tools") return said("Here is the shop’s work.");
@@ -460,7 +473,8 @@ const server = createDecisionServer({
     }
     return { ok: true, answer: { text: "Let me prepare that.", calls: [{ id: `hold-${replies}`, name: "propose_hold", args: { task: "tidy-footer", reason: "Review the footer copy before the next attempt." } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
   },
-});
+};
+const server = createDecisionServer(serverOptions);
 // The runner and the simulated agent share this Mac's throwaway folder. Only the runner knows when the
 // phone has left the thread, so advance the conversation on its cue instead of racing the navigation.
 const questions = join(dir, "receipt-question");
@@ -498,6 +512,215 @@ watchFile(releases, { interval: 100, persistent: false }, () => {
   writeFileSync(releases, "off");
 });
 server.on("close", () => unwatchFile(releases));
+// The task chat journeys' own tasks, each made only when its journey writes the name of it here, so no other journey's
+// lists change. "<name> ready" tells it the Mac has.
+const { attemptKeyOf, ingestStatus } = await import("../src/agent-board.js");
+const { escalateFindingToPerson, sendFinding } = await import("../src/findings.js");
+const { verifiedAuthor } = await import("../src/store.js");
+const { liveDir, liveLogPath } = await import("../src/live.js");
+const summaryCommit = commitFor("chat-evidence", "src/summary.txt", "Show the order summary");
+const roundingCommit = commitFor("chat-finding", "src/rounding.txt", "Round each line once");
+let asking: ReturnType<typeof building> | undefined, writing: ReturnType<typeof building> | undefined;
+/** Its agent is at work, so it takes messages. */
+function busy(build: ReturnType<typeof building>, minutes: number): void {
+  const at = ago(minutes).toISOString();
+  store.handle.prepare("UPDATE run SET provider_started_at = ? WHERE id = ?").run(at, build.run);
+  store.handle.prepare("INSERT INTO agent_now (task_ref, run, attempt_key, state, state_at, transcript_at) VALUES (?, ?, ?, 'busy', ?, ?) ON CONFLICT DO UPDATE SET run = excluded.run, attempt_key = excluded.attempt_key, state_at = excluded.state_at, transcript_at = excluded.transcript_at")
+    .run(build.ref, build.run, attemptKeyOf(store, build.run)!, at, at);
+}
+/** What a real build's log holds: words of every length, steps and their output, and a file of hundreds of kilobytes. Each
+ * thing the agent says begins "Part 001:", counted through both attempts of its task, so a journey sees one that is missing or twice. */
+let parts = 0, logging: ReturnType<typeof building> | undefined;
+function logParts(run: number, count: number, from: number, to: number): void {
+  const kinds = ["read", "search", "edit", "command", "read"] as const;
+  const lines: string[] = [];
+  let step = 0, time = from;
+  const pace = (to - from) / (count * 6);
+  const at = (): string => new Date(time += pace).toISOString();
+  mkdirSync(liveDir(evidenceRoot), { recursive: true });
+  const file = liveLogPath(evidenceRoot, run);
+  const known = existsSync(file) ? readFileSync(file, "utf8") : "";
+  step = (known.match(/"k":"step"/g) ?? []).length;
+  if (known === "") lines.push(JSON.stringify({ k: "open", at: at(), detail: "commands" }));
+  for (let one = 0; one < count; one += 1) {
+    parts += 1;
+    const said = [`Part ${String(parts).padStart(3, "0")}: ${["the writer keeps every column in the order it was asked for.", "I checked the totals against the old export, and they agree to the cent.",
+      "this file mixes reading rows and formatting them. I'll split the two, so each can be tested alone, and keep the old name as the way in.", "the check passes."][parts % 4]}`];
+    if (parts % 3 === 0) said.push("", "- Rows are read in batches of 500", "- Dates keep the time zone of the account", "- An empty column stays in the file, with its heading");
+    if (parts % 7 === 0) said.push("", ...Array.from({ length: 6 }, () => "The export used to build the whole file in memory before it wrote the first byte. A large account ran out of room there, so rows now go out as they are read, and the summary is counted along the way."));
+    if (parts % 9 === 0) said.push("", "```ts", "export async function writeRows(rows: AsyncIterable<Row>, out: Writable) {", "  for await (const row of rows) out.write(format(row));", "}", "```");
+    lines.push(JSON.stringify({ k: "say", at: at(), t: said }));
+    for (let work = 0; work < parts % 5; work += 1) {
+      step += 1;
+      const kind = kinds[(parts + work) % kinds.length]!;
+      lines.push(JSON.stringify({ k: "step", at: at(), id: `s${step}`, kind, target: kind === "command" ? "npm test" : kind === "search" ? "formatRow" : `src/export/part-${(step % 23) + 1}.ts` }));
+      lines.push(JSON.stringify({ k: "done", at: at(), id: `s${step}`, ok: step % 11 !== 0, out: Array.from({ length: 16 }, (_, line) => `${line + 1}  const column = columns.find(one => one.key === row.key); // ${step}`) }));
+    }
+  }
+  appendFileSync(file, `${lines.join("\n")}\n`);
+}
+/** A task with a real build's log: one attempt that failed, and one at work. */
+function longBuild(id: string, title: string, each = 70): void {
+  serverOptions.localRunner = "e2e-builder";
+  parts = 0;
+  logging = building(id, title, 170);
+  busy(logging, 169);
+  logParts(logging.run, each, ago(169).getTime(), ago(95).getTime());
+  store.finishRun(logging.run, { outcome: "failed", reason: "check-failed", now: ago(94) });
+  release(store, logging.lease, ago(94));
+  if (!store.fileSteerNote(id, verifiedAuthor(name), "Keep the old file name.", ago(92)).ok) throw Error("The note wasn't filed");
+  logging = attempt(id, logging.digest, 90);
+  busy(logging, 89);
+  logParts(logging.run, each, ago(89).getTime(), ago(1).getTime());
+}
+/** While true the Mac answers nobody. */
+let away = false;
+const connected = new Set<Socket>();
+// The console and the paired phone listen on separate servers in this fixture process.
+const arrivals = channel("net.server.socket");
+function trackConnection(event: unknown): void {
+  if (!event || typeof event !== "object" || !("socket" in event) || !(event.socket instanceof Socket)) return;
+  const { socket } = event;
+  if (away) { socket.destroy(); return; }
+  connected.add(socket);
+  socket.once("close", () => connected.delete(socket));
+}
+arrivals.subscribe(trackConnection);
+server.once("close", () => arrivals.unsubscribe(trackConnection));
+type Said = string | [kind: string, target: string, out?: string[], ok?: boolean];
+/** Pictures only: what an agent says and does, spread over the minutes given. */
+function story(run: number, from: number, to: number, told: Said[], open = false): void {
+  const start = ago(from).getTime(), pace = (ago(to).getTime() - start) / (told.length * 2 + 1);
+  let time = start, step = 0;
+  const at = (): string => new Date(time += pace).toISOString();
+  const lines = [JSON.stringify({ k: "open", at: at(), detail: "commands" })];
+  told.forEach((one, place) => {
+    if (typeof one === "string") { lines.push(JSON.stringify({ k: "say", at: at(), t: one.split("\n") })); return; }
+    step += 1;
+    lines.push(JSON.stringify({ k: "step", at: at(), id: `s${step}`, kind: one[0], target: one[1] }));
+    if (!open || place < told.length - 1) lines.push(JSON.stringify({ k: "done", at: at(), id: `s${step}`, ok: one[3] !== false, out: one[2] ?? [] }));
+  });
+  mkdirSync(liveDir(evidenceRoot), { recursive: true });
+  writeFileSync(liveLogPath(evidenceRoot, run), `${lines.join("\n")}\n`);
+}
+const storyCommit = commitFor("story-done", "src/receipt-total.txt", "Show the refund on the receipt");
+const chatTasks: Record<string, () => void> = {
+  stories() {
+    serverOptions.localRunner = "e2e-builder";
+    const working = building("story-working", "Show refunds in the monthly export", 14, signedIn);
+    busy(working, 13);
+    story(working.run, 13, 6, [
+      "I'll start with how the export builds its rows, then add refunds next to the order they belong to.",
+      ["read", "src/export/rows.ts", ["export function rows(orders: Order[]) {"]], ["search", "refundedAt", ["src/orders/refund.ts:18"]], ["read", "src/orders/refund.ts", ["refundedAt: Date"]],
+      "Refunds already carry the order number, so no new lookup is needed. Each refund becomes a row of its own:\n\n- the order's date and number\n- the amount, as a negative number\n- the reason, if there is one",
+      ["edit", "src/export/rows.ts", ["+ const refunds = orders.flatMap(refundRows)"]], ["edit", "src/export/rows.test.ts", ["+ test(\"a refund is a row\")"]], ["command", "npm test -- export", ["2 failed, 41 passed"], false],
+      "Two tests fail because the total counted refunds twice. The total should read the rows, not the orders.",
+      ["edit", "src/export/total.ts", ["- sum(orders)", "+ sum(rows)"]], ["command", "npm test -- export", ["43 passed"]],
+      "The export tests pass. I'm checking a large account next, because it writes its rows in batches.",
+      ["command", "npm run export -- --account large", []],
+    ], true);
+    if (!store.fileSteerNote("story-working", verifiedAuthor(name), "Put the refund's reason in its own column, please.", ago(5)).ok) throw Error("The note wasn't filed");
+    const question = building("story-question", "Send a receipt after each refund", 9, signedIn);
+    busy(question, 8);
+    story(question.run, 8, 2, [
+      "The receipt email exists already. I'll reuse it and change only its title and the amount.",
+      ["read", "src/email/receipt.ts", ["subject: Your receipt"]], ["search", "sendReceipt", ["src/orders/pay.ts:44"]], ["edit", "src/email/receipt.ts", ["+ refund?: Money"]],
+      "One thing isn't settled: an order can be refunded in several parts, and each part could send its own email.",
+    ]);
+    ingestStatus(store, question.run, attemptKeyOf(store, question.run)!, { nextOffset: 1, lines: [{ status: "needs-decision", key: "parts", question: "Should each partial refund send its own email, or one email a day for all of them?" }] }, serverClock());
+    fileTaskProposal(store, { id: "story-plan", title: "Keep a draft order for 30 days", repo, filedVia: "cli", filedBy: signedIn, planning: "skip" }, ago(3));
+    propose(store, { taskId: "story-plan", goal: "Keep an unfinished order for 30 days, then remove it with its items.", touches: ["src/orders/", "src/jobs/"], acceptance: [
+      { id: "c1", statement: "A draft opens again with all its items", how: null, evidence: ["manual-review"] },
+      { id: "c2", statement: "A draft is gone 30 days after its last change", how: null, evidence: ["manual-review"] }], now: ago(2) });
+    const done = delivered("story-done", "Show the refund on the receipt", storyCommit, "The receipt shows each refund under the total, with its date. An order without a refund looks the same as before.", 22, signedIn);
+    building("story-unknown", "Sort refunds by date", 11);
+    for (const id of ["story-working", "story-question", "story-plan", "story-done"]) {
+      if (store.taskFiler(id)?.name !== name) throw Error(`${id} has no signed-in sender`);
+    }
+    if (store.taskFiler("story-unknown")?.name != null) throw Error("Expected no sender");
+    story(done.run, 22, 19, [
+      "The receipt reads the order's total only. I'll add the refunds below it and leave the total as it is.",
+      ["read", "src/receipt-total.txt", ["Total"]], ["edit", "src/receipt-total.txt", ["+ Refunded"]], ["command", "npm test", ["1 passed"]],
+      "The receipt shows each refund under the total, with its date. An order without a refund looks the same as before.",
+    ]);
+  },
+  plan() {
+    fileTaskProposal(store, { id: "chat-plan", title: "Print the order number large", repo, filedVia: "cli", filedBy: signedIn, planning: "skip" }, ago(3));
+    propose(store, { taskId: "chat-plan", goal: "Print the order number at the top of each slip.", touches: ["src/slips/"], acceptance: [{ id: "c1", statement: "The order number is the largest text", how: null, evidence: ["manual-review"] }], now: ago(2) });
+  },
+  question() {
+    asking = building("chat-question", "Make the slip title bigger", 4);
+    busy(asking, 3);
+    ingestStatus(store, asking.run, attemptKeyOf(store, asking.run)!, { nextOffset: 1, lines: [{ status: "needs-decision", key: "size", question: "Should the slip title be 60 or 64 points?" }] }, serverClock());
+    const alert = store.handle.prepare("SELECT id FROM notification WHERE dedupe_key=?").get(`agent-question:${asking.run}:size`);
+    if (!alert) throw Error("The question didn't issue a notification");
+    writeFileSync(join(dir, "task-alert"), String(alert["id"]));
+  },
+  "second-question"() {
+    if (!asking) throw Error("No slip title task");
+    ingestStatus(store, asking.run, attemptKeyOf(store, asking.run)!, { nextOffset: 2, lines: [
+      { status: "needs-decision", key: "logo", question: "Should the logo go above the title?" },
+    ] }, serverClock());
+  },
+  // Something new in the same chat, while an answer is half written on the phone.
+  note() {
+    if (!asking || !store.fileSteerNote("chat-question", verifiedAuthor(name), "The printer trims two points at the top.", serverClock()).ok) throw Error("The chat's note wasn't filed");
+  },
+  evidence() {
+    const { run } = delivered("chat-evidence", "Show the order summary", summaryCommit, "The order summary shows above the total.", 9);
+    store.saveProofVerdict(run, "short", ["no proof for c1"], ago(5), [{ id: "c1", statement: "The summary fits on a phone", requiredEvidence: ["screenshot"], state: "missing", detail: ["no proof for c1"], answered: [], review: null }] as never, "short");
+  },
+  finding() {
+    const { run } = delivered("chat-finding", "Round order lines once", roundingCommit, "Each line is rounded once, before the total.", 9);
+    const sent = sendFinding(store, { taskId: "chat-finding", source: "person", by: name, summary: "Refunds may round twice.", severity: "MEDIUM", revision: store.getRun(run)!.headRevision, file: roundingCommit.path, line: 1 }, ago(4));
+    if (!sent.ok) throw Error(sent.message);
+    if (!escalateFindingToPerson(store, sent.id, name, "Refunds use another path.", ago(3)).ok) throw Error("The finding wasn't handed to a person");
+  },
+  message() {
+    writing = building("chat-message", "Align the slip barcode", 4);
+    busy(writing, 3);
+  },
+  // Its attempt fails and another one starts, while a message to the first is half written on the phone.
+  attempt() {
+    if (!writing) throw Error("There is no attempt to follow");
+    store.finishRun(writing.run, { outcome: "failed", reason: "check-failed", now: serverClock() });
+    release(store, writing.lease, serverClock());
+    busy(attempt("chat-message", writing.digest, 0), 0);
+  },
+  log: () => longBuild("chat-log", "Rewrite the export"),
+  "log-large": () => longBuild("chat-log-large", "Rewrite the import"),
+  "log-away": () => longBuild("chat-log-away", "Rewrite the archive"),
+  "log-start": () => longBuild("chat-log-start", "Rewrite the report", 24),
+  // The agent at work says three more things, one after another.
+  "log-more"() {
+    if (!logging) throw Error("There is no log to add to");
+    const end = serverClock().getTime();
+    logParts(logging.run, 3, end - 500, end);
+  },
+  away() {
+    away = true;
+    for (const socket of connected) socket.destroy();
+  },
+  back() { away = false; },
+  // Three pages of a chat: what is said, not steps, so each note is a row of its own.
+  long() {
+    building("chat-long", "Sort the export columns", 130);
+    for (let note = 1; note <= 120; note += 1) {
+      if (!store.fileSteerNote("chat-long", verifiedAuthor(name), `Note ${String(note).padStart(3, "0")}: keep column ${note} where it is.`, ago(125 - note)).ok) throw Error("A note wasn't filed");
+    }
+  },
+};
+const chatCue = join(dir, "task-chat");
+writeFileSync(chatCue, "");
+watchFile(chatCue, { interval: 100, persistent: false }, () => {
+  const wanted = readFileSync(chatCue, "utf8"), make = chatTasks[wanted];
+  if (make === undefined) return;
+  // More words, and the Mac going away, can come again. A task is made once.
+  if (!["log-more", "away", "back"].includes(wanted)) delete chatTasks[wanted];
+  make();
+  writeFileSync(chatCue, `${wanted} ready`);
+});
+server.on("close", () => unwatchFile(chatCue));
 // A journey can take the project's protected files away for a moment. "off" tells it the Mac has.
 const rules = join(dir, "protected");
 writeFileSync(rules, "");

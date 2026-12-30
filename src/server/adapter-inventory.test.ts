@@ -98,7 +98,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     // Settings → General: interactive agent threads on (a password typed into the form) or off (the handler re-checks
     // `flexible-switch` in its write).
     "settings.flexible=flexible-switch",
-    "settings.knowledge-note=memory-review", "settings.knowledge-tidy=memory-review", "settings.lead-on=choose-default-agent",
+    "settings.knowledge-note=memory-review", "settings.knowledge-tidy=memory-review", "settings.lead-on=choose-default-agent", "settings.learning-change=reduce-learning",
     // Results routing: lowering only, each in its exact act (route-store.ts proveRuleDoor re-checks it in the write).
     "settings.models-agent=change-models", "settings.models-apply=change-models", "settings.models-not-now=dismiss-suggestion", "settings.models-stop=trial-stop", "settings.models-suggest-off=dismiss-suggestion", "settings.models-turn-off=routing-turn-off",
     "settings.project-check-access=project-check-access",
@@ -183,7 +183,7 @@ test("every lead proposal kind and chat operation is decided, and the decisions 
   expect(Object.keys(CHAT_TASK_ACTION_LOCAL_ACTS).sort()).toEqual(Object.keys(CHAT_TASK_ACTIONS).sort());
   expect(Object.entries(CHAT_ACTION_LOCAL_ACTS).filter(([, act]) => act !== null).sort()).toEqual([
     ["code_map_switch", "code-map-switch"], ["direct_chat_promote", "file-task"], ["direct_chat_reply", "direct-chat-send"], ["direct_chat_ship", "direct-chat-ship"], ["direct_chat_start", "direct-chat-start"],
-    ["plugin_install", "skill-library"], ["release_start", "start-release"], ["result_accept", "complete-task"], ["roadmap_promote", "file-task"], ["roadmap_update", "roadmap-manage"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_handoff", "change-task-agents"], ["task_resume", "resume-run"],
+    ["lesson_decide", "reduce-learning"], ["plugin_install", "skill-library"], ["release_start", "start-release"], ["result_accept", "complete-task"], ["roadmap_promote", "file-task"], ["roadmap_update", "roadmap-manage"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_handoff", "change-task-agents"], ["task_resume", "resume-run"],
     // A Start card is the fast start's own act: the console's tasks.fast route, said in chat.
     ["task_start", "build-now"], ["trial_stop", "trial-stop"], ["workflow_orchestrate", "file-task"]]);
 });

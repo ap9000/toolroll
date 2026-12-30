@@ -40,7 +40,7 @@ export type LiveSteer = { box: SteerMailbox; session: LiveInput | null };
 export function liveNoteText(box: SteerMailbox, number: number, note: SentNote): string {
   const name = steerNoteName(number);
   return [
-    `${noteTitle(note.from ?? null, number)}, key ${box.key}, also saved as ${box.folder}/${name}:`,
+    `${noteTitle(note.from ?? null, number, note.author)}, key ${box.key}, also saved as ${box.folder}/${name}:`,
     fence(note.note),
     `Act on it within the agreed scope, under the brief's rules for steering notes, then move ${box.folder}/${name} into ${box.folder}/${STEER_HANDLED}/ — moving the file is how the operator learns you read it.`,
   ].join("\n");

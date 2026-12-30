@@ -106,6 +106,16 @@ test("theme validation rejects chrome, incomplete palettes, broken pairs and low
   expect(withLight({ "syntax.keyword": sample.light["surface.content"] })).toThrow(/contrast/);
 });
 
+test("the words that say how a thread stands read on every surface", async () => {
+  const { checkContrast } = await import("../scripts/design-tokens.mjs");
+  for (const key of ["text.needs", "text.working", "text.done", "text.failed"]) for (const mode of ["light", "dark"]) {
+    const source = JSON.parse(readFileSync(new URL("design/tokens.json", root), "utf8"));
+    expect(() => checkContrast(source)).not.toThrow();
+    source.colors[key].web[mode] = "#808080";
+    expect(() => checkContrast(source)).toThrow(`${mode} ${key} contrast`);
+  }
+});
+
 test("the TUI resolves status roles from the source", () => {
   const { colors, tuiPalette } = JSON.parse(readFileSync(new URL("design/tokens.json", root), "utf8"));
   const { status } = JSON.parse(readFileSync(new URL("design/vocabulary.json", root), "utf8"));

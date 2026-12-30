@@ -105,6 +105,9 @@ describe("the engine API's fixtures", () => {
     const steps = fixture("step-cards-just-code.json") as Record<string, unknown>;
     const legacy = { ...steps, liveRun: 1, steer: { canSteer: true, reason: null } };
     expect(ENGINE_RESPONSES.stepCards.schema.parse(legacy)).toEqual(legacy);
+    const merge = { ...steps, finish: { step: "merge", canAct: true, run: 7, pr: 42, canMerge: false, detail: "Waiting for CI." } };
+    expect(ENGINE_RESPONSES.stepCards.schema.parse(merge)).toEqual(merge);
+    expect(ENGINE_RESPONSES.stepCards.schema.safeParse({ ...steps, finish: { ...merge.finish, canMerge: "false" } }).success).toBe(false);
     const lines: string[] = [];
     const report = (route: string, issues: readonly { path: string; kind: string }[]) => { lines.push(`${route} ${issues.map(one => `${one.path} ${one.kind}`).join(",")}`); };
     for (const bad of [{ ...steps, version: ENGINE_API_VERSION + 1 }, { ...steps, cards: [{ key: "plan" }] }, { ...steps, liveRun: "1" }]) {

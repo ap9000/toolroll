@@ -32,7 +32,7 @@ import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api
 import { readWhatsNew } from "../server/whats-new.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
 import { releaseCheckScope } from "../scope.js";
-import { resolveAlert } from "../alert-place.js";
+import { resolveAlert, resolveTaskAlert } from "../alert-place.js";
 import { createHash } from "node:crypto";
 import { FOLLOW_UP_LOG } from "../result-follow-ups.js";
 import { assignmentChecksForRun } from "../assignment.js";
@@ -395,11 +395,12 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       if (WORK_ROUTE === undefined) refuse("unavailable", "Work isn't available.");
       if ("alert" in params) {
         onlyKeys(params, ["alert"]);
-        const found = resolveAlert(runtime, principal.accountName, stringParam(params, "alert"));
+        const alert = stringParam(params, "alert");
+        const found = resolveAlert(runtime, principal.accountName, alert);
         if (found?.target.place === "models" && found.project && runtime.managedRepos().includes(found.project)) {
           return { ...found.target, project: canvasProjectId(found.project, canvasIdKey(store)) };
         }
-        return found?.target ?? {};
+        return found?.target ?? resolveTaskAlert(runtime, principal.accountName, alert) ?? {};
       }
       const view = WORK_VIEWS.get(stringParam(params, "view") ?? "all");
       const cursor = stringParam(params, "cursor");
@@ -455,14 +456,17 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const nextCursor = rows.next === null ? null : new URL(rows.next, "http://companion.invalid").searchParams.get("cursor");
       const stamp = (task: string) => familyStamp(store, task, repo => gate.canSee(principal, repo));
       // Use the work index's chosen attempt, including a revision whose task id differs from the row's.
-      const providers = store.handle.prepare(`SELECT r.id,r.provider,t.repo FROM json_each(?) j
+      const providers = store.handle.prepare(`SELECT r.id,r.provider,r.outcome,t.repo FROM json_each(?) j
         JOIN run r ON r.id=j.value JOIN task_ref t ON t.id=r.task_ref`).all(JSON.stringify([...threadRuns.values()]));
       const admitted = new Set([...new Set(providers.map(r => r["repo"]))].filter(repo => typeof repo === "string" && gate.canSee(principal, repo)));
-      const agents = new Map(providers.filter(r => admitted.has(r["repo"])).map(r => [r["id"], r["provider"]]));
+      const attempts = new Map(providers.filter(r => admitted.has(r["repo"])).map(r => [r["id"], r]));
       const tasks = rows.rows.map(row => {
         const threadRun = threadRuns.get(row.id);
-        const provider = threadRun && agents.get(threadRun);
-        return { ...row, ...(account.role === "approver" ? { familyStamp: stamp(row.id) } : {}),
+        const attempt = threadRun === undefined ? undefined : attempts.get(threadRun);
+        const provider = attempt?.["provider"];
+        // A question can lead Needs you while its run still prevents Archive and Delete.
+        const running = !row.archived && attempt?.["outcome"] === null;
+        return { ...row, ...(account.role === "approver" ? { familyStamp: running ? null : stamp(row.id) } : {}),
           ...(isDirectChatProvider(provider) ? { threadRun, threadAgent: directChatProviderLabel(provider) } : {}) };
       });
       // A flow may be held on its current or primary task. Never infer the task from the displayed text.
@@ -491,10 +495,14 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return { ...writeAppearance(store, principal.accountName, value, params["migrate"] === "1"), saved: true };
     }),
     decideDeck: (principal, params) => asDevice(principal, async () => {
-      onlyKeys(params, ["project", "cursor"]);
+      onlyKeys(params, ["project", "cursor", "order"]);
       const rawProject = stringParam(params, "project");
-      const project = rawProject !== null && rawProject !== "" && rawProject !== "__all" ? rawProject : null;
-      if (project !== null && !runtime.visible(project)) refuse("not_found", "No such project.");
+      const asked = rawProject !== null && rawProject !== "" && rawProject !== "__all" ? rawProject : null;
+      // By its id, as the phone knows it. Two folders with one name are two projects.
+      const project = asked !== null && PROJECT_ID.test(asked) ? projectInView(principal, asked) : asked;
+      if (asked !== null && (project === null || !runtime.visible(project))) refuse("not_found", "No such project.");
+      const order = stringParam(params, "order");
+      if (order !== null && order !== "newest" && order !== "oldest") refuse("invalid_params", "Unknown order.");
       const rawCursor = stringParam(params, "cursor");
       const cursor = rawCursor !== null && rawCursor !== "" ? rawCursor : null;
       const account = store.accountOf(principal.accountName);
@@ -507,10 +515,10 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return workVisit(runtime, null, () => {
         const access = runtime.workAccess();
         const approver = account.role === "approver";
-        const passkeyUnlocked = approver && activePasskeyLease(store, principal.deviceId, principal.accountName, runtime.clock()) !== null;
+        const lease = approver ? activePasskeyLease(store, principal.deviceId, principal.accountName, runtime.clock()) : null;
         const managed = runtime.managedRepos().filter(repo => runtime.visible(repo));
         return {
-          kind: "deck", withEvidence: true, access, evidenceRoot: runtime.evidenceRoot, project, cursor,
+          kind: "deck", withEvidence: true, access, evidenceRoot: runtime.evidenceRoot, project, cursor, ...(order === null ? {} : { order }),
           projects: managed.map(path => ({ path, name: projectName(path) })),
           viewer: {
             name: principal.accountName,
@@ -521,14 +529,20 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
             passwordless: false,
             repos: access.repos,
             includeUnscoped: access.repos === null && runtime.visible(null),
-            passkeyUnlocked,
+            passkeyUnlocked: lease !== null,
+            passkeySession: lease?.session === true,
           },
           surface: "companion",
           asks: approver ? { name: principal.accountName, phone: true, managed: [], flows: managed, steps: null, blocked: [] } : null,
         };
       }, result => {
         if (result.kind !== "deck") refuse("unavailable", "Work is unavailable. Try again shortly.");
-        return checkEngineResponse("decideDeck", result.deck);
+        // A ready merge has no row in what waits, so its card carries what Archive checks.
+        const cards = result.deck.cards.map(card => {
+          const stamp = card.kind === "merge" ? familyStamp(store, card.rootId ?? card.taskId!, repo => gate.canSee(principal, repo)) : null;
+          return stamp === null ? card : { ...card, familyStamp: stamp };
+        });
+        return checkEngineResponse("decideDeck", { ...result.deck, cards });
       }, undefined, prove);
     }),
 

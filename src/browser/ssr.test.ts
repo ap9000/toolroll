@@ -34,6 +34,38 @@ test("one viewer's page never reaches the next: the second render is exactly a f
   expect(shared.renderWorkspace(locked, env)).toBe((await fresh()).renderWorkspace(locked, env));
 });
 
+test("a workflow draft stays in its tab until this session can submit it", async () => {
+  const shared = await fresh();
+  // A restarted console can still draw the form, but submitting it would replace the draft with a refusal.
+  const gallery = viewer("alex", "shop", {
+    path: "/flows/new/blank", refreshUrl: "/flows/new/blank",
+    view: {
+      kind: "gallery-use", template: { id: "blank", name: "Blank flow", promise: "", asks: [] },
+      name: "Checks", repo: "/r/shop", projects: [{ path: "/r/shop", name: "shop" }],
+      tools: [], steps: [], needsWords: "", said: null, problem: null, canAct: true,
+      preview: { digest: "current-digest", does: [], never: "", steps: [], startsFrom: [], anyone: false },
+      sendResult: { show: true, key: "send-result", title: "Send me the result", checked: true },
+    },
+  });
+  const href = "/login/rekey?return=%2Fflows%2Fnew%2Fblank";
+  const stale = shared.renderWorkspace({ ...gallery, reconnect: { kind: "password", href } }, env);
+  expect(stale).toContain('value="Checks"');
+  expect(stale).not.toContain('value="create"');
+  expect(stale).not.toContain('value="preview"');
+  const links = stale.match(/<a\b[^>]*href="\/login\/rekey[^"]*"[^>]*>/g);
+  expect(links).toHaveLength(1);
+  expect(links?.[0]).toContain(`href="${href}"`);
+  expect(links?.[0]).toContain('target="_blank"');
+  expect(links?.[0]).toContain('rel="noopener"');
+  const local = shared.renderWorkspace({ ...gallery, reconnect: { kind: "command", command: "toolroll --web" } }, env);
+  expect(local).toContain("toolroll --web");
+  expect(local).not.toContain('value="create"');
+  expect(local).not.toContain("/login/rekey");
+  const active = shared.renderWorkspace(gallery, env);
+  expect(active).toContain('value="create"');
+  expect(active).not.toContain("/login/rekey");
+});
+
 test("the Needs-you count is each page's own: a page without one never shows the last one drawn", async () => {
   const shared = await fresh();
   const work = (count: number) => [{ label: "Work", href: "/", active: false, count, countLabel: `${count} need you here` }, { label: "Settings", href: "/settings", active: true }];

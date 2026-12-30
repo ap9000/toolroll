@@ -31,16 +31,31 @@ export function claimActor(account: string): void {
   if (held !== undefined && held.actor === null) held.actor = { account, lead: false };
 }
 
+export const grokAuthor = (name: string): boolean => /^grok bot via\b/i.test(name.trimStart());
+
+export function validAccountName(name: string): boolean {
+  return name.trim() !== "" && !/[,\p{Cc}\u2028\u2029]/u.test(name) && !/^(?:program|lead) for/i.test(name.trimStart()) && !grokAuthor(name);
+}
+
+export function checkNewAccountName(name: string): void {
+  if (!validAccountName(name)) throw new Error("Choose an account name without commas, control characters or a sender label.");
+}
+
 const CONFIRMED = ", confirmed";
 /** Who a note's words are from when a model drafted them for this person: `by` once applied, `confirmed` when the person
  * sent the card. */
 export const draftedFor = (account: string, by: "lead" | "program", confirmed: boolean): string => `${by} for ${account}${confirmed ? CONFIRMED : ""}`;
 /** The author a note is saved under: a program or a Lead never as the person whose sign-in it holds, nor as confirmed by them. */
 export function noteAuthor(author: string, actor: Actor | null, program: boolean): string {
-  if (actor?.lead !== true && actor?.grok !== true && !program) return author;
-  if (author.endsWith(CONFIRMED)) return author.slice(0, -CONFIRMED.length);
-  if (/^(?:lead|program) for |^Grok Bot via /.test(author)) return author;
-  return actor?.lead === true || actor?.grok === true ? actorLabel({ ...actor, account: author }) : draftedFor(author, "program", false);
+  if (program) return draftedFor(actor?.account ?? author, "program", false);
+  if (!actor?.lead && !actor?.grok) return author;
+  if (author === actor.account || (actor.grok && author.startsWith("lead for "))) return actorLabel(actor);
+  if (/^(?:lead|program) for |^Grok Bot via /.test(author)) {
+    const label = author.endsWith(CONFIRMED) ? author.slice(0, -CONFIRMED.length) : author;
+    return label.endsWith(CONFIRMED) ? actorLabel(actor) : label;
+  }
+  if (author.endsWith(CONFIRMED)) return actorLabel(actor);
+  return actorLabel({ ...actor, account: author });
 }
 /** The person a Lead's note was sent for, and whether they confirmed it. */
 export function leadNoteFor(author: string): { account: string; confirmed: boolean } | null {

@@ -18,6 +18,7 @@ public struct HomePlanTerms: View {
     private let plan: PlanReview
     private let waiting: String?
     private var cardTitle: String?
+    private let taskPage: TaskPlanOverview?
     @State private var expanded = PlanExpansion()
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 22
     private var adaptiveRow: AnyLayout {
@@ -26,7 +27,9 @@ public struct HomePlanTerms: View {
     }
     @Environment(\.dynamicTypeSize) private var size
 
-    public init(version: String, plan: PlanReview, waiting: String? = nil, cardTitle: String? = nil) {
+    public init(version: String, plan: PlanReview, waiting: String? = nil, cardTitle: String? = nil,
+                taskPage: TaskPlanOverview? = nil) {
+        self.taskPage = taskPage
         self.cardTitle = cardTitle
         self.version = version
         self.plan = plan
@@ -51,6 +54,7 @@ public struct HomePlanTerms: View {
                     Text(verbatim: plan.summary).font(DesignTokens.typeCallout).lineLimit(2)
                 }
                 warnings
+                planningNotes
                 fullPlan
             } else {
                 detail
@@ -73,6 +77,14 @@ public struct HomePlanTerms: View {
             }
             .padding(cardTitle == nil ? DesignTokens.spaceLg : DesignTokens.spaceSm).frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.diffRemovedFill, in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    @ViewBuilder private var planningNotes: some View {
+        ForEach(Array(plan.planningNotes.enumerated()), id: \.offset) { _, note in
+            Text(verbatim: note.words).font(DesignTokens.typeFootnote)
+                .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -112,18 +124,24 @@ public struct HomePlanTerms: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 if let waiting { Text(verbatim: waiting).font(.footnote).foregroundStyle(.secondary) }
             }
-            warnings
-            Text(verbatim: plan.title).font(DesignTokens.typeTitle2.bold()).accessibilityAddTraits(.isHeader)
+            if taskPage == nil { warnings }
+            if plan.reading?.brief != nil || plan.summary != taskPage?.request {
+                Text(verbatim: plan.title).font(DesignTokens.typeTitle2.bold()).accessibilityAddTraits(.isHeader)
+            }
             if let brief = plan.reading?.brief {
                 Text(verbatim: brief.lead).font(DesignTokens.typeBody).foregroundStyle(.secondary)
                     .accessibilityLabel("Planner’s summary. \(brief.lead)")
+            } else if let taskPage, let goal = plan.groups.first?.checks.first?.statement, goal != taskPage.request {
+                Text(verbatim: goal).font(DesignTokens.typeBody).fixedSize(horizontal: false, vertical: true)
             }
         }
         if let brief = plan.reading?.brief {
             benefits("What you’ll get", brief.gains)
             if !brief.keeps.isEmpty { benefits("Stays the same", brief.keeps, keep: true) }
         }
-        if !plan.visible.isEmpty {
+        if let taskPage {
+            taskTerms(taskPage)
+        } else if !plan.visible.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 section("Before you approve")
                 group { lines(plan.visible).padding(.vertical, 16) }
@@ -175,16 +193,60 @@ public struct HomePlanTerms: View {
                 }
             }
             group {
-                if !plan.access.isEmpty {
+                if taskPage == nil, !plan.access.isEmpty {
                     disclosure("Files and access") { lines(plan.access).padding(.bottom, 16) }
                     Divider()
                 }
-                if !plan.cost.isEmpty {
-                    disclosure("Cost") { lines(plan.cost).padding(.bottom, 16) }
+                if taskPage == nil, !plan.cost.isEmpty {
+                    disclosure("Cost") { lines(plan.costRows).padding(.bottom, 16) }
                     Divider()
                 }
                 fullPlan
             }
+            if taskPage == nil { planningNotes }
+        }
+    }
+
+    private func taskTerms(_ page: TaskPlanOverview) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
+            ForEach(Array(page.risks.enumerated()), id: \.offset) { _, risk in
+                Label {
+                    Text(verbatim: risk.term.label + " · " + risk.term.words)
+                        .font(DesignTokens.typeCallout.weight(.semibold))
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(risk.high ? DesignTokens.statusFailed : DesignTokens.textSecondaryOpaque)
+                }
+                .padding(risk.high ? DesignTokens.spaceSm : 0)
+                .background(risk.high ? DesignTokens.diffRemovedFill : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.spaceSm))
+            }
+            let hasTerms = !plan.access.isEmpty || !plan.cost.isEmpty || !page.details.isEmpty
+            if hasTerms || !page.notices.isEmpty || !page.visible.isEmpty { section("Before you approve") }
+            if !page.notices.isEmpty { lines(page.notices) }
+            if hasTerms {
+                group {
+                    if !plan.access.isEmpty {
+                        termDisclosure("Files and access", preview: page.access, rows: plan.access)
+                    }
+                    if !plan.cost.isEmpty {
+                        if !plan.access.isEmpty { Divider() }
+                        termDisclosure("Cost", preview: page.cost, rows: plan.costRows)
+                    }
+                    if !page.details.isEmpty {
+                        if !plan.access.isEmpty || !plan.cost.isEmpty { Divider() }
+                        disclosure("Details") { lines(page.details).padding(.bottom, DesignTokens.spaceLg) }
+                    }
+                }
+            }
+            if !page.visible.isEmpty { lines(page.visible) }
+            planningNotes
+        }
+    }
+
+    private func termDisclosure(_ title: String, preview: [String], rows: [ApprovalTerm]) -> some View {
+        let summary = preview.isEmpty || expanded.keys.contains(title) ? nil : preview.joined(separator: "\n")
+        return disclosure(title, summary, stacked: true) {
+            lines(rows).padding(.bottom, DesignTokens.spaceLg)
         }
     }
 
@@ -238,7 +300,7 @@ public struct HomePlanTerms: View {
 
     @ViewBuilder
     private func disclosure<Detail: View>(_ title: String, _ count: String? = nil, id: String? = nil,
-                                          number: Int? = nil, @ViewBuilder detail: () -> Detail) -> some View {
+                                          number: Int? = nil, stacked: Bool = false, @ViewBuilder detail: () -> Detail) -> some View {
         let key = id ?? title
         let open = expanded.keys.contains(key)
         Button {
@@ -246,11 +308,18 @@ public struct HomePlanTerms: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let number { Text("\(number)").monospacedDigit().frame(minWidth: iconWidth).foregroundStyle(.secondary) }
-                adaptiveRow {
+                let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: DesignTokens.spaceXs)) : adaptiveRow
+                layout {
                     Text(verbatim: title).font(DesignTokens.typeCallout.weight(.semibold)).multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if let count { Text(verbatim: count).font(.subheadline).foregroundStyle(.secondary) }
+                    if let count {
+                        Text(verbatim: count).font(.subheadline)
+                            .foregroundStyle(stacked ? DesignTokens.textSecondaryOpaque : DesignTokens.textSecondary)
+                    }
                 }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, stacked ? DesignTokens.spaceSm : 0)
                 Image(systemName: open ? "chevron.down" : "chevron.right").font(.footnote)
                     .foregroundStyle(.secondary).accessibilityHidden(true)
             }.frame(minHeight: cardTitle == nil ? 48 : homeTarget).contentShape(Rectangle())
@@ -304,12 +373,11 @@ public struct HomePlanActions<Approve: View>: View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
             if editing {
                 TextField("What should change?", text: $draft, axis: noteAxis)
-                    .textFieldStyle(.plain).lineLimit(1...5).focused($focused)
+                    .textFieldStyle(.plain).lineLimit(1...5).modifier(NoteFocus(focus: $focused))
                     .padding(.horizontal, DesignTokens.spaceMd).frame(minHeight: homeTarget)
                     .background(DesignTokens.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
                     .accessibilityIdentifier("home.plan.note")
-                    .task { await Task.yield(); focused = true }
-                if note.tooLong { FeedbackCount(note) }
+                FeedbackCount(note)
             }
             layout {
                 if editing {

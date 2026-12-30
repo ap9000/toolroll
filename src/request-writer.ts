@@ -1,3 +1,4 @@
+import { detachedWork } from "./remote-run.js";
 import { Worker } from "node:worker_threads";
 import type { Database } from "./store.js";
 import type { LedgerEntry } from "./action-ledger.js";
@@ -170,11 +171,11 @@ export class RequestWriter {
       // Recovery can open a write transaction. Let the commit hook unwind first.
       this.checking = true;
       const { worker, noticeAt } = this;
-      setImmediate(() => {
+      detachedWork(() => setImmediate(() => {
         this.checking = false;
         if (this.worker === worker && !this.disabled && this.noticeAt === noticeAt && Atomics.load(this.state, 3)
           && this.local.exceedsWalLimit() && Atomics.load(this.state, 3)) this.died();
-      });
+      }));
     }
   }
 

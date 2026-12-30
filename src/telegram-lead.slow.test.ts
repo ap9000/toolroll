@@ -52,6 +52,7 @@ import { typedStartCard } from "./typed-start.js";
 import { confirmTypedStart } from "./lead-doors.js";
 import { setChatApproval } from "./chat-approval.js";
 import { addToolTo, validateToolSpec } from "./project-tools.js";
+import { playsAnotherProcess } from "../test/no-programs-in-saves.js";
 import { freePort } from "../test/free-port.js";
 
 const T0 = new Date("2026-09-16T09:00:00.000Z");
@@ -60,7 +61,7 @@ const reportOf = (result: Awaited<ReturnType<typeof bridgePass>>) => { if (!resu
 /** Another process writing: holds the database's write lock until it has turned this one away ten times, so that not only
  * a passing look met it. A wait at the lock is synchronous: whoever waits has given up before it is let go. */
 function heldElsewhere(file: string): void {
-  const other = new DatabaseSync(file);
+  const other = playsAnotherProcess(new DatabaseSync(file));
   other.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
   const letGo = () => { for (const spy of spies) spy.mockRestore(); other.exec("COMMIT"); other.close(); };
   let away = 0;

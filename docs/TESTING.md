@@ -31,6 +31,20 @@ on 993).
 A journey retried alone in a fresh world can pass when it failed from state an
 earlier journey left, so a flaky retry is a follow-up to look at, not proof.
 
+### iPhone journeys
+
+`ios/scripts/run-ui-journeys.sh <simulator>` runs the paired iPhone app against real Macs of its own. Name single
+journeys after the Simulator, or add `--smoke` for the short set.
+
+| Run | What it does |
+|---|---|
+| `node scripts/journey-words.mjs` | Every label and identifier the journeys look for must still exist in the app, the shared package, the server's words or the test world. It also refuses steps that rest on chance: a launch that names no screen, a button found by its place in the bar, a light or dark look nobody waits for. `--list` names what it can't judge. |
+| `node scripts/journey-words.mjs --affected` | The journeys your change concerns, and why. A changed file that no journey goes through is named too. |
+| `npm run e2e:phone:night` | Every paired journey on the machine with an `iphone` (CONTRIBUTING.md, "Before pushing"). It waits for GitHub's jobs on our runners, and stops when one starts. A journey that fails also runs on older commits, by halves, until the one that broke it is left. `summary.txt` says what failed, since which commit, and whether that commit changed the app or the journeys. |
+
+A journey starts on the screen it names: `launch(on: "Lead")`, or `on: nil` when how the app opens is what's tested.
+Find things by their identifier, inside their own screen.
+
 ### Scripted and real-model journeys
 
 Every journey says which it is, and `--groups` counts both:
@@ -400,7 +414,8 @@ takes, and the bytes before its first paint (the document and its stylesheets), 
 `test/perf/speed-ceilings.json`; and on every visit, that the server drew the page and that the app hydrated it as
 drawn (React reports a mismatch through `onRecoverableError`, which the app counts on the page). Those move only when the code or the world does (masks and nonces move
 a few bytes; the ceilings carry 3%). Rewrite them from a run with `--write-resource-ceilings`; the file is a gate, so a
-raise carries a `Gate-change:` trailer.
+raise carries a `Gate-change:` trailer. `npm run test:perf:size` judges the same gate from one first visit to each page
+and times nothing, in about half a minute: the pre-push hook runs it (CONTRIBUTING.md, "Before pushing").
 
 Every page is timed two ways: HTTP/1.1 straight to the console, and HTTP/2 over TLS through a local front (the shape
 of Tailscale's HTTPS front, which is how the owner reaches the console); the browser trusts the front's throwaway

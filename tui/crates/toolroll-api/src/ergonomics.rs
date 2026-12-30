@@ -30,9 +30,15 @@ pub struct StandingDirection {
 }
 
 /// Outcome of `GET /engine/directions` (with graceful `Unsupported` fallback on 404/405).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
 pub enum DirectionsListOutcome {
-    Listed(Vec<StandingDirection>),
+    Listed {
+        #[serde(default)]
+        directions: Vec<StandingDirection>,
+        scopes: Option<Vec<String>>,
+    },
+    #[serde(skip)]
     Unsupported,
 }
 

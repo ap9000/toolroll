@@ -2,6 +2,12 @@
 import type { Store } from "./store.js";
 
 export const LEAD_TRY_AGAIN_ACTION = "lead tried stuck work again";
+/** A direction the Lead worded itself for a task's agent, and the person's own sentence it passed on (lead-may.ts). */
+export const LEAD_DIRECTION_ACTION = "lead directed agent", LEAD_PASSED_ON_ACTION = "lead passed on words";
+/** An agent's question the Lead answered from what the person had settled (lead-answer.ts), and a result it sent back because
+ * Toolroll's own check failed (lead-step.ts). */
+export const LEAD_ANSWER_ACTION = "lead answered question", LEAD_SENT_BACK_ACTION = "lead sent result back";
+const LEAD_ACTS = [LEAD_TRY_AGAIN_ACTION, LEAD_DIRECTION_ACTION, LEAD_PASSED_ON_ACTION, LEAD_ANSWER_ACTION, LEAD_SENT_BACK_ACTION];
 /** What one more try is for: this approved plan, or this planning round. A changed one may be tried again. */
 function tryRoundOf(store: Store, runId: number, taskId: string): string {
   const run = store.getRun(runId);
@@ -32,7 +38,7 @@ export function leadSuggestionFor(store: Store, taskId: string, digest: string):
   return row?.["detail"] == null ? null : String(row["detail"]);
 }
 
-/** True when the lead set this task going again since `since`, so it no longer needs the person. */
+/** True when the lead did something about this task itself since `since`, so it no longer needs the person. */
 export function leadTriedSince(store: Store, taskId: string, since: Date): boolean {
-  return store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? AND at >= ? LIMIT 1").get(taskId, LEAD_TRY_AGAIN_ACTION, since.toISOString()) !== undefined;
+  return store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action IN (SELECT value FROM json_each(?)) AND at >= ? LIMIT 1").get(taskId, JSON.stringify(LEAD_ACTS), since.toISOString()) !== undefined;
 }

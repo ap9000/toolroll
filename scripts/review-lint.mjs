@@ -233,18 +233,26 @@ function checkoutPolicy() {
   if (ref !== "HEAD~1") return localPolicy(ref);
 }
 
-export function review(changed, policy = checkoutPolicy()) {
-  const candidate = readFileSync(baselinePath, "utf8");
+/** The checkout this runs in. A caller that judges a commit gives that commit's files instead. */
+const checkout = {
+  list: () => readdirSync("src", { recursive: true }).map(file => "src/" + file.replaceAll("\\", "/")),
+  text(file) {
+    const entry = lstatSync(file, { throwIfNoEntry: false });
+    if (!entry) return null;
+    if (!entry.isFile()) throw Error("Expected a source file");
+    return readFileSync(file, "utf8");
+  },
+};
+
+export function review(changed, policy = checkoutPolicy(), from = checkout) {
+  const candidate = from.text(baselinePath);
   const problem = policy && reviewBaselineProblem(policy.before, candidate, policy.messages);
   const baseline = JSON.parse(problem && policy.before ? policy.before : candidate);
   const all = !changed || changed.some(reviewInput);
-  const files = all ? readdirSync("src", { recursive: true }).map(file => "src/" + file.replaceAll("\\", "/")) : changed;
   const results = new Map();
-  for (const file of files.filter(production)) {
-    const entry = lstatSync(file, { throwIfNoEntry: false });
-    if (!entry) continue;
-    if (!entry.isFile()) throw Error("Expected a source file");
-    results.set(file, inspect(file, readFileSync(file, "utf8")));
+  for (const file of (all ? from.list() : changed).filter(production)) {
+    const text = from.text(file);
+    if (text !== null) results.set(file, inspect(file, text));
   }
   if (!all) {
     const scope = new Set(changed);

@@ -6,6 +6,30 @@ import AppKit
 import SwiftUI
 #endif
 
+@Test("A note retries only the first refusal, never a move away from the field")
+func noteFocusRetry() {
+    for (alreadyFocused, reports, expected) in [
+        (false, [false, false], [true, false]),
+        (false, [true, false], [false, false]),
+        (false, [false, true, false], [true, false, false]),
+        (true, [false], [false])
+    ] {
+        var request = NoteFocusRequest.idle
+        let unsolicited = request.shouldRetry(focused: false)
+        #expect(!unsolicited)
+        let initial = request.begin(alreadyFocused: alreadyFocused)
+        #expect(initial == !alreadyFocused)
+        let retries = reports.map { request.shouldRetry(focused: $0) }
+        #expect(retries == expected)
+    }
+
+    var beforeRequest = NoteFocusRequest.idle
+    let movedAway = [true, false].map { beforeRequest.shouldRetry(focused: $0) }
+    #expect(movedAway == [false, false])
+    let delayed = beforeRequest.begin(alreadyFocused: false)
+    #expect(!delayed)
+}
+
 @Test("Old plans keep the signed wording while the title and steps stay short")
 func planReviewFallback() {
     let previous = "Save drafts. Keep line breaks. — apply the note sent back on build #11 — apply the 2 notes sent back on build #12"
@@ -52,6 +76,34 @@ func planReviewFallback() {
     #expect(unsafe.groups.first?.checks.first?.statement == "Rotate the key.")
     #expect(unsafe.groups.first?.checks.first?.name == "No changes")
     #expect(unsafe.steps.first?.title == "Rotate keys")
+    let phone = TaskPlanOverview(unsafe)
+    #expect(phone.access == ["Network · Any host", "Files · Whole project"])
+    #expect(phone.cost == ["No cap", "Time limit · 2 hours"])
+    #expect(phone.notices.map(\.words) == ["Two people must approve.", "More time", "2 hours", "keys/", "More time"])
+    #expect(TaskPlanOverview(updated).notices.contains { $0.label == "Changed · May cost" && $0.words == "No cap" })
+    let outside = ApprovalTerm(label: "Note", words: "This request includes text from outside Toolroll.")
+    let access = ApprovalTerm(label: "Access", words: "This computer and the network")
+    let consent = TaskPlanOverview(PlanReview(reading: nil, terms: [outside, access]))
+    #expect(consent.notices == [outside])
+    #expect(consent.access == ["This computer and the network"])
+    let sizing = ApprovalTerm(label: "Note", words: "Planned first: task sizing is off (Settings → General)")
+    let similar = ApprovalTerm(label: "Note", words: sizing.words + ". This can delete files.")
+    let notes = PlanReview(reading: nil, terms: [sizing, similar, outside])
+    #expect(notes.warnings == [similar, outside])
+    #expect(notes.planningNotes == [sizing])
+    #expect(notes.terms == [sizing, similar, outside])
+    #expect(PlanReview(reading: nil, terms: [sizing], changed: ["note"]).warnings.first?.words == sizing.words)
+    #expect(PlanReview(reading: .init(risky: ["Note"]), terms: [sizing]).warnings == [sizing])
+
+    let uncapped = ApprovalTerm(label: "May cost", words: "No spend cap · stops at its time limit (20 min without progress)")
+    let timed = ApprovalTerm(label: "Time limit", words: "stops after 1000 turns or 20 min without progress")
+    let limits = PlanReview(reading: nil, terms: [uncapped], usual: [timed])
+    #expect(TaskPlanOverview(limits).cost == ["No spend cap", "Time limit · " + timed.words])
+    #expect(limits.terms == [uncapped] && limits.usual == [timed])
+    for other in [[], [ApprovalTerm(label: "Time limit", words: "stops after 120 min without progress")]] {
+        let different = PlanReview(reading: nil, terms: [uncapped], usual: other)
+        #expect(TaskPlanOverview(different).cost.first == uncapped.words)
+    }
     let changes = PlanReview(
         reading: .init(risky: ["Network"], differs: ["Time limit"], risks: ["Old tokens still work."], changes: ["Keep the old token."]),
         terms: [.init(label: "Plan changes", words: "Change the cookie."), .init(label: "Revision", words: previous)],

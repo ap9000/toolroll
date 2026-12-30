@@ -8,6 +8,7 @@
  * guards. Neither is ever chosen for anyone else: a password session, an API token, the lead, a chat bot or a machine
  * keeps the road it had.
  */
+import { askingFirst } from "./asked-first.js";
 import type { Store } from "./store.js";
 import { requestPlanOrRecover } from "./plan-approval.js";
 import { PLAN_AGAIN_ACTIONS, planAgain, refArchived, requeueEligibility } from "./store.js";
@@ -157,41 +158,49 @@ function localRetriesOf(store: Store, taskId: string, account: string, seal: Sea
  * Nothing about the scope, route, model, chain, budget or permissions is written.
  */
 export function retryAsLocalOwner(store: Store, taskId: string, pins: { run: number; digest: string }, now: Date): { ok: true; replayed: boolean; retries: number } | LocalActRefusal {
+  type Result = { ok: true; replayed: boolean; retries: number } | LocalActRefusal;
+  // Only probe the exact request that passed the read-only checks. Repeat every check under the lock.
+  const inspect = (): Result | { local: LocalPrincipal; ref: NonNullable<ReturnType<Store["lookupRef"]>>; seal: Seal; retried: number[] } => {
+    const local = localActNow(store, "retry-build");
+    if (local === null) return { ok: false, reason: "local-owner", message: LOCAL_OWNER_LAPSED };
+    const ref = store.lookupRef(taskId);
+    if (ref === null || store.getTask(taskId) === null || !approverStanding(store, local.account, ref.repo).ok) {
+      return { ok: false, reason: "not-found", message: "That task is unavailable in your projects." };
+    }
+    const person = personApprovalOf(store, taskId);
+    if (!person.ok || person.by !== local.account) {
+      return { ok: false, reason: "refused", message: "Only a build of your own approval can be retried without a password. Sign in with your password to retry it." };
+    }
+    const scope = store.getScope(taskId)!;
+    const seal: Seal = { by: scope.approvedBy!, at: scope.approvedAt!, digest: scope.approvedDigest! };
+    if (scope.digest !== pins.digest) return { ok: false, reason: "stale", message: LOCAL_TASK_CHANGED };
+    if (!scopeApprovedForDispatch(store, ref.id, now)) {
+      return { ok: false, reason: "refused", message: "This approval no longer stands. Approve the plan again, or sign in with your password." };
+    }
+    const eligible = localWorkEligible(store, local.account, taskId, { act: "retry" });
+    if (!eligible.ok) return { ok: false, reason: "refused", message: eligible.message };
+    const latest = store.lastBuilderRun(ref.id);
+    const retried = localRetriesOf(store, taskId, local.account, seal);
+    // The same request again: recognised from its own ledger row while that retry is still waiting or building, with
+    // the owner and approval proved above.
+    const state = store.getTask(taskId)!.state;
+    if (retried.includes(pins.run) && latest?.id === pins.run && (state === "queued" || state === "running")) return { ok: true, replayed: true, retries: retried.length };
+    if (store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND finished_at IS NULL LIMIT 1").get(ref.id) !== undefined) {
+      return { ok: false, reason: "stopping", message: LOCAL_RETRY_STOPPING };
+    }
+    if (latest === null || latest.id !== pins.run || store.retryRunMoved(ref.id, pins.run)) {
+      return { ok: false, reason: "stale", message: LOCAL_TASK_CHANGED };
+    }
+    for (const run of store.runsFor(ref.id)) {
+      if (store.stopQuiescenceFact(run.id) !== null) return { ok: false, reason: "stopping", message: LOCAL_RETRY_STOPPING };
+    }
+    return { local, ref, seal, retried };
+  };
   try {
-    return store.transact((): { ok: true; replayed: boolean; retries: number } | LocalActRefusal => {
-      const local = localActNow(store, "retry-build");
-      if (local === null) return { ok: false, reason: "local-owner", message: LOCAL_OWNER_LAPSED };
-      const ref = store.lookupRef(taskId);
-      if (ref === null || store.getTask(taskId) === null || !approverStanding(store, local.account, ref.repo).ok) {
-        return { ok: false, reason: "not-found", message: "That task is unavailable in your projects." };
-      }
-      const person = personApprovalOf(store, taskId);
-      if (!person.ok || person.by !== local.account) {
-        return { ok: false, reason: "refused", message: "Only a build of your own approval can be retried without a password. Sign in with your password to retry it." };
-      }
-      const scope = store.getScope(taskId)!;
-      const seal: Seal = { by: scope.approvedBy!, at: scope.approvedAt!, digest: scope.approvedDigest! };
-      if (scope.digest !== pins.digest) return { ok: false, reason: "stale", message: LOCAL_TASK_CHANGED };
-      if (!scopeApprovedForDispatch(store, ref.id, now)) {
-        return { ok: false, reason: "refused", message: "This approval no longer stands. Approve the plan again, or sign in with your password." };
-      }
-      const eligible = localWorkEligible(store, local.account, taskId, { act: "retry" });
-      if (!eligible.ok) return { ok: false, reason: "refused", message: eligible.message };
-      const latest = store.lastBuilderRun(ref.id);
-      const retried = localRetriesOf(store, taskId, local.account, seal);
-      // The same request again: recognised from its own ledger row while that retry is still waiting or building, with
-      // the owner and approval proved above.
-      const state = store.getTask(taskId)!.state;
-      if (retried.includes(pins.run) && latest?.id === pins.run && (state === "queued" || state === "running")) return { ok: true, replayed: true, retries: retried.length };
-      if (store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND finished_at IS NULL LIMIT 1").get(ref.id) !== undefined) {
-        return { ok: false, reason: "stopping", message: LOCAL_RETRY_STOPPING };
-      }
-      if (latest === null || latest.id !== pins.run || store.retryRunMoved(ref.id, pins.run)) {
-        return { ok: false, reason: "stale", message: LOCAL_TASK_CHANGED };
-      }
-      for (const run of store.runsFor(ref.id)) {
-        if (store.stopQuiescenceFact(run.id) !== null) return { ok: false, reason: "stopping", message: LOCAL_RETRY_STOPPING };
-      }
+    return askingFirst(store.handle, inspect, () => store.transact((): Result => {
+      const ready = inspect();
+      if ("ok" in ready) return ready;
+      const { local, ref, seal, retried } = ready;
       if (store.finalResultReason(pins.run) !== null) {
         return { ok: false, reason: "final", message: "This result was accepted or published, so it isn't built again. Send it back with a note instead." };
       }
@@ -210,7 +219,7 @@ export function retryAsLocalOwner(store: Store, taskId: string, pins: { run: num
       store.recordAction({ at: now.toISOString(), actor: `operator:${local.account}`, repo: ref.repo, taskId, runId: pins.run, action: LOCAL_RETRY_ACTION,
         outcome: "requeued", source: "request", detail: JSON.stringify({ v: 1, seal, via: local.transport }) });
       return { ok: true, replayed: false, retries: retried.length + 1 };
-    });
+    }));
   } catch (error) {
     if (error instanceof Undone) return error.result;
     if (error instanceof Error && error.message === LOCAL_OWNER_LAPSED) return { ok: false, reason: "local-owner", message: LOCAL_OWNER_LAPSED };

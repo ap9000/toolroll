@@ -1445,7 +1445,7 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
     } : null,
   };
   return {
-    attributes: { "data-result-panel": "", "data-result-place": o.place, "data-result-lead": lead, "data-result-task": detail.rootId ?? detail.taskId, "data-result-user": o.user, ...resultFactsAttributeMap(facts) },
+    attributes: { "data-result-panel": "", "data-result-place": o.place, "data-result-lead": lead, "data-result-task": detail.rootId ?? detail.taskId, "data-result-version": detail.taskId, "data-result-user": o.user, ...resultFactsAttributeMap(facts) },
     back: o.back,
     failed: o.failed ?? null,
     showHeadStatus: o.headStatus !== false,

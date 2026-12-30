@@ -806,7 +806,7 @@ export type BrowserChatFallbackView = {
   mint: null | { subscription: boolean; providerLabel: string; weeklyCeilingWords: string; returnTo: string; follow: boolean };
   coordinatorProposals: BrowserCoordinatorProposal[];
   lastTurn: { staticError: string | null; reply: string | null; proposalsDiscarded: boolean } | null;
-  candidates: { key: string; title: string; kind: string; goal: string; outOfScope: string | null; touches: string[]; repoName: string }[];
+  candidates: { key: string; title: string; kind: string; goal: string; outOfScope: string | null; touches: string[]; doneWhen: string[]; repoName: string }[];
   recentTurns: { id: number; state: string; failureReason: string | null; tokensIn: number | null; tokensOut: number | null; costWords: string }[];
 };
 

@@ -71,6 +71,8 @@ describe("the rules", () => {
     // In the body, not the trailer block: not a trailer.
     expect(parseTrailers(`Subject\n\nGate-change: a.json — in the body\n\n${SIGNED}`).trailers).toEqual([]);
     // A last paragraph with prose in it is no trailer block.
+    // Git reads the block after any number of blank lines, and so does this.
+    expect(trailerBlock(`Subject\n\nWhy.\n\n \n\nGate-change: a.json — because\n${SIGNED}\n\n`)).toEqual(["Gate-change: a.json — because", SIGNED]);
     expect(trailerBlock("Subject\n\nGate-change: a.json — reason\nand some prose")).toEqual([]);
     // A subject alone has no trailer block.
     expect(trailerBlock("Gate-change: a.json — a subject is not a trailer")).toEqual([]);

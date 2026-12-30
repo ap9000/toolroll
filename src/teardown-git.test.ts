@@ -623,6 +623,19 @@ test("MEDIUM: legacy-encoded git config is accepted like git, while NUL bytes an
   }
 });
 
+test("the service and the engine name the same worktree state files", () => {
+  const names = (file: string, start: string) => {
+    const text = readFileSync(join(import.meta.dirname, file), "utf8"), from = text.indexOf(start);
+    expect(from).toBeGreaterThan(-1);
+    return [...text.slice(from + start.length, text.indexOf("];", from)).matchAll(/"([^"]+)"/g)].map(one => one[1]).sort();
+  };
+  const engine = "../tui/crates/toolroll-engine/src/git_guard.rs";
+  const files = names("teardown-git.ts", "const WORKTREE_STATE = [");
+  expect(files).toContain("MERGE_LABELS");
+  expect(names(engine, "const WORKTREE_STATE: &[&str] = &[")).toEqual(files);
+  expect(names(engine, "const WORKTREE_STATE_DIRS: &[&str] = &[")).toEqual(names("teardown-git.ts", "const WORKTREE_STATE_DIRS = ["));
+});
+
 test("MEDIUM: TS and Rust share one LFS allowlist source of truth (src/lfs-allowlist.json)", async () => {
   const allowlist = JSON.parse(readFileSync(join(import.meta.dirname, "lfs-allowlist.json"), "utf8")) as {
     plain: string[];

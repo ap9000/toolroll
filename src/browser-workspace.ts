@@ -222,6 +222,10 @@ export type BrowserCardBlock =
 export type BrowserActionCard = {
   workflow?: boolean;
   taskHeadline?: string;
+  /** The Lead's own crew change, shown as one quiet line. */
+  crew?: { board: number; on?: boolean; task?: string; stopped?: true };
+  /** What the Lead told, asked or stopped (lead-sent.ts). */
+  sent?: import('./contracts/engine-api.js').LeadChatCard['sent'];
   id: number; kind: string; label: string;
   state: 'drafting' | 'pending' | 'confirming' | 'confirmed' | 'refused' | 'dismissed' | 'expired';
   body: BrowserCardBlock[];
@@ -514,6 +518,8 @@ export type BrowserTaskLeadBlock =
   | { key: 'questions'; instance?: string; cards: BrowserDecisionCard[] }
   | { key: 'plan-revisions'; instance?: string; ledger: BrowserPlanRevisionLedger }
   | { key: 'route-change'; instance?: string; text: string }
+  /** Questions the Lead answered from what the person had settled, each with its card's id. */
+  | { key: 'lead-answers'; instance?: string; csrf: string; cards: { card: number; sent: NonNullable<BrowserActionCard['sent']> }[] }
   | { key: 'fast-grown'; instance?: string; text: string; action: string }
   | { key: 'pull-request'; instance?: string; pr: BrowserTaskPullRequest }
   | { key: 'landed' | 'landing'; instance?: string; landing: BrowserTaskLanding }

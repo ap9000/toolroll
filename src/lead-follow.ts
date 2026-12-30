@@ -4,6 +4,7 @@
  * and acknowledges them through the same saved pages every coordinator uses
  * (assignment-delivery.ts). Replays reuse the saved lead request; they never
  * dispatch a task. */
+import { ledgerMarks } from "./ledger-marks.js";
 import { automaticTitle } from './lead-display.js';
 import { createHash } from 'node:crypto';
 import { backgroundWrites, lastingWrites, LEAD_FOLLOW_MESSAGE, type Store, type LeadSession, type LeadThread, type ChatConfig } from './store.js';
@@ -14,9 +15,13 @@ import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, foll
 import { acknowledgeLeadFollowDelivery, leadFollowInbox, type AssignmentDeliveryEvent } from './assignment-delivery.js';
 import { diagnoseTaskDispatch } from './dispatch.js';
 import { sweepLine, sweepTable } from './lead-sweep.js';
+import { teamRoomOf } from './lead-people.js';
+import { answerable, endStep, failedCheckOf, hasStep, openStep, openSteps, STEP_FOR_MS, stepCanAct, stepStands, stepTurn, type Step } from './lead-step.js';
+import { isSoftStall, softStallNeedsPerson, softStallOf, stallFact } from './lead-stuck.js';
 import { leadTriedSince } from './lead-try-again.js';
 import { publicChatText } from './chat-display.js';
-import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
+import { sumUpCrewAnswers } from './crew/summary.js';
+import { retryLeadTurn, runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
 import { updateAdmissionPaused } from './update-gate.js';
 import { checkLeadCommitments, commitmentMetLine, getCommitment, type Commitment } from './lead-commitments.js';
 import { moveSweepCursor, OBSERVE_ROUNDS, OwnWrites, sweepIfMovedAsync, writeObserved } from './sweep-gate.js';
@@ -40,8 +45,10 @@ const FAILED = `${WAITING} the last update check failed`;
 /** The built-in lead's one inbox per grant. */
 const CONSUMER = 'lead';
 
-/** Added when an update holds stuck work: the lead tries before the person has to. */
-const STUCK_FIRST = `\nFor stuck work, first read why it stopped (get_task). If another try could work, call try_stuck_again with its active id and what to do differently, and say in one line that you did. Leave it to the person when it needs their choice, sign-in, money or a changed plan, or when the same cause would stop it again; say what it needs.`;
+/** Added when an update still holds stuck work: the Lead could do nothing about it itself. */
+const STUCK_LEFT = "\nOnly the person can get the stalled work going again. Say in one line what it needs from them.";
+/** Tasks of one page the Lead looks at by itself. The rest it reports. */
+const STEPS_PER_PAGE = 10;
 
 const COMMITMENT_WINDOW_MS = 24 * 60 * 60_000;
 const COMMITMENT_BATCH_LIMIT = 5;
@@ -113,12 +120,12 @@ function readGrant(row: Record<string, unknown> | undefined): Grant | null {
     return { id: Number(row['id']), at: String(row['at']), actor: String(row['actor']), session: value.session, thread: value.thread, generation: value.generation, repos: value.repos, enabled: value.enabled };
   } catch { return null; }
 }
-const grantFor = (store: Store, actor: string) => readGrant(store.handle.prepare("SELECT * FROM action_ledger WHERE actor=? AND action=? AND source='work' ORDER BY id DESC LIMIT 1").get(actor, CONFIG));
+const grantFor = (store: Store, actor: string) => readGrant(ledgerMarks(store, actor, CONFIG).last);
 
 export function leadFollowStatus(store: Store, actor: string, admitted?: readonly string[]) {
   const grant = grantFor(store, actor);
   if (!grant?.enabled || !authorized(store, grant, admitted ?? grant.repos)) return { enabled: false, detail: 'Automatic crew updates are off.' };
-  const row = store.handle.prepare("SELECT outcome FROM action_ledger WHERE actor=? AND action=? AND source='work' ORDER BY id DESC LIMIT 1").get(actor, `lead delivery status:${grant.id}`);
+  const row = ledgerMarks(store, actor, `lead delivery status:${grant.id}`).last;
   return { enabled: true, detail: row ? String(row['outcome']) : FOLLOW_READY };
 }
 
@@ -137,9 +144,11 @@ function dispatchStallOverride(store: Store, a: AssignmentSnapshot, grant: Grant
   if (a.state !== 'working' && a.state !== 'needs-decision') return undefined;
   if (a.primaryAction?.target.decisionId != null) return undefined;
   const diagnosis = diagnoseTaskDispatch(store, a.activeTaskId, now, grant.repos);
-  if (diagnosis === null) return undefined;
-  const state = SKIPPED_DISPATCH_CODES.has(diagnosis.code) ? 'skipped' : STALLED_DISPATCH_CODES.has(diagnosis.code) ? 'stalled' : null;
-  if (state === null) return undefined;
+  const state = diagnosis === null ? null : SKIPPED_DISPATCH_CODES.has(diagnosis.code) ? 'skipped' : STALLED_DISPATCH_CODES.has(diagnosis.code) ? 'stalled' : null;
+  if (diagnosis === null || state === null) {
+    const held = softStallOf(store, a.activeTaskId, a.rootId, followActor(grant.id), now);
+    return held === null ? undefined : { state: 'stalled', detail: publicChatText(held, 400) };
+  }
   const detail = diagnosis.code === 'storage-blocked' && diagnosis.nextAt !== null
     ? diagnosis.detail.replace(/ It tries again on its own [^.]+(\.)?$/, '')
     : diagnosis.detail;
@@ -306,6 +315,9 @@ export function hasUnreadWorkerDoneReceipts(store: Store): boolean {
   return false;
 }
 
+const leadLeftCard = (store: Store, thread: number, task: string, since: Date): boolean => store.handle.prepare(
+  "SELECT 1 FROM lead_proposal WHERE thread=? AND state='pending' AND json_extract(payload_json,'$.task')=? AND created_at>=? LIMIT 1").get(thread, task, since.toISOString()) !== undefined;
+
 /** What wakes the lead from one page: each task's latest result, question, completion or cancellation, enriched with its typed worker done receipt when present. */
 function wakeUpdates(store: Store, events: readonly AssignmentDeliveryEvent[]) {
   const latest = new Map<string, {
@@ -348,7 +360,7 @@ function routineDigest(updates: ReturnType<typeof wakeUpdates>): { fold: string;
 
 /** The lead's follow status line, written once per distinct status. */
 const lastDeliveryStatus = (store: Store, grant: Grant) =>
-  store.handle.prepare("SELECT outcome FROM action_ledger WHERE actor=? AND action=? ORDER BY id DESC LIMIT 1").get(grant.actor, `lead delivery status:${grant.id}`)?.['outcome'];
+  ledgerMarks(store, grant.actor, `lead delivery status:${grant.id}`).last?.['outcome'];
 function noteDeliveryStatus(store: Store, grant: Grant, status: string, now: Date): void {
   if (lastDeliveryStatus(store, grant) !== status) store.recordAction({ at: now.toISOString(), actor: grant.actor, repo: null, taskId: null, runId: null, action: `lead delivery status:${grant.id}`, outcome: status, source: 'work' });
 }
@@ -403,11 +415,22 @@ async function followPass(input: LeadFollowInput): Promise<void> {
   if (store.isDemo() || updateAdmissionPaused(store.raw())) return;
   // The lead's own promises are kept whether or not automatic crew updates are on: no model, one line when met.
   checkLeadCommitments(store, clock(), input.evidenceRoot);
+  let failed: Error | null = null;
+  for (const answer of [followSteps, sumUpCrews]) try { await answer(input, clock); } catch (error) { failed = error instanceof Error ? error : new Error(String(error)); }
   for (const grant of enabledGrants(store)) {
     // One conversation's fault never holds up another's updates, and it is said where follow status is read.
     try { await followGrant(input, grant, clock); } catch (error) { if (!isDatabaseBusy(error)) noteDeliveryStatus(store, grant, failureStatus(error), clock()); }
   }
+  if (failed !== null) throw failed;
 }
+
+/** What a crew answered to a message the person sent it (crew/summary.ts). It is part of that message's answer, so it
+ * comes with automatic updates off, too. */
+const sumUpCrews = (input: LeadFollowInput, clock: () => Date) => sumUpCrewAnswers({ store: input.store, clock, repos: input.repos,
+  ready: () => input.provider() !== null && !updateAdmissionPaused(input.store.raw()),
+  updates: approver => leadFollowStatus(input.store, approver, input.repos()).enabled,
+  binding: (who, session, thread) => liveBinding(input.store, who, session, thread),
+  run: (thread, turn) => startTurn(input, thread, { ...turn, ...input.provider()!, store: input.store, evidenceRoot: input.evidenceRoot, clock }) });
 
 /** A page's updates for sweep children, grouped: one line per sweep with its table, so the lead says one line each. */
 function sweepGroups(store: Store, grant: Grant, updates: ReturnType<typeof wakeUpdates>, now: Date) {
@@ -425,6 +448,7 @@ function sweepGroups(store: Store, grant: Grant, updates: ReturnType<typeof wake
 }
 
 async function followGrant(input: LeadFollowInput, grant: Grant, clock: () => Date): Promise<void> {
+  followQuestions(input, grant, clock());
   const clear = await followInbox(input, grant, clock);
   if (clear) await followCommitments(input, grant, clock);
 }
@@ -446,7 +470,7 @@ export function startLeadFollowWake(args: {
     while (!stopped && !args.shouldStop()) {
       const baseline = args.store.wakeSeq();
       try {
-        if (hasUnreadWorkerDoneReceipts(args.store)) {
+        if (hasUnreadWorkerDoneReceipts(args.store) || openSteps(args.store).length > 0) {
           await args.onReceiptWake();
         }
       } catch (error) {
@@ -503,6 +527,9 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   if (store.liveLeadTurnFor(grant.actor) || store.handle.prepare(
     "SELECT 1 FROM lead_queue WHERE approver=? AND status IN ('queued','running') LIMIT 1"
   ).get(grant.actor)) return false;
+  // Read up to now before the save, so the save itself reads only what is newer (ledger-marks.ts).
+  if (!authorized(store, grant, input.repos())) return false;
+  retryMarked(store, grant, "");
   const page = store.transact(() => {
     if (!authorized(store, grant, input.repos())) return null;
     return leadFollowInbox(store, grant, { consumer: CONSUMER, canExtend: (batch, through) => {
@@ -530,8 +557,10 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
     // Its own activity, not a numbered update: a routine line never folds away an earlier update that still needs the person.
     if (digest) store.appendLeadMessage({ thread: grant.thread, turn: null, role: 'assistant', text: digest.text, activity: automaticTitle(),
       work: JSON.stringify({ v: 1, ms: 0, parts: [], fold: digest.fold }) }, clock());
-    // Work the lead set going again in this turn no longer waits for the person.
-    const first = updates.find(one => !leadTriedSince(store, one.active, began));
+    // Work the lead set going again or directed in this turn no longer waits for the person. Work that only slowed down
+    // does once the lead has said all it may, or left a card.
+    const first = updates.find(one => !leadTriedSince(store, one.active, began)
+      && (!isSoftStall(one.detail) || softStallNeedsPerson(store, one.active) || leadLeftCard(store, grant.thread, one.active, began)));
     if (first && priority(first.state) < 2) store.enqueueNotification({
       dedupeKey: `lead-update:${grant.id}:${batchId}`, recipient: grant.actor, body: "", source: { installation: true },
       ...(priority(first.state) === 0 ? { kind: "lead-update", pushClass: "attention" as const, subject: "Crew work needs you" }
@@ -540,7 +569,8 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
     return true;
   });
   // Transitions that ask nothing of the lead (work started, a check began) are read and acknowledged without a model turn.
-  const updates = wakeUpdates(store, batch.events);
+  // Work the Lead can do something about gets a step of its own (lead-step.ts), and says there what came of it.
+  const updates = withoutSteps(input, grant, wakeUpdates(store, batch.events), { batch: batchId, through: batch.nextCursor }, clock());
   if (updates.length === 0) return acknowledge(null, false);
   const digest = input.leadReadsRoutine === true ? null : routineDigest(updates);
   // Nothing here needs the lead's judgment: the line and the acknowledgement are one write. A page whose turn already
@@ -549,35 +579,142 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
     && !store.leadRequestReceipt(grant.session, wakeRequest({ grant: grant.id, batch: batchId, through: batch.nextCursor }, false))) {
     return acknowledge("Crew updates handled.", false, digest);
   }
-  const stuck = updates.filter(one => one.state === "stalled").map(one => one.active);
-  const wake = await wakeTurn(input, grant, clock, batchId, { grant: grant.id, batch: batchId, through: batch.nextCursor }, () => {
+  const wake = await wakePage(input, grant, clock, { batch: batchId, through: batch.nextCursor }, updates);
+  if (wake.state === "retrying") noteDeliveryStatus(store, grant, "Crew updates are waiting: the last response stopped. Retrying once.", clock());
+  if (wake.state !== "answered" && wake.state !== "stopped") return false;
+  if (wake.quiet) return acknowledge(null, false);
+  return acknowledge(wake.state === "answered" ? "Crew updates handled." : "The lead response stopped. Open chat to continue; crew work was not rerun.", wake.state !== "answered");
+}
+
+/** Leaves out what the Lead looks at by itself: work that is stuck or whose check failed, where it may still act. A second
+ * pass over the same page finds the steps the first one started. */
+function withoutSteps(input: LeadFollowInput, grant: Grant, updates: ReturnType<typeof wakeUpdates>, page: { batch: string; through: number }, now: Date): ReturnType<typeof wakeUpdates> {
+  const { store } = input, allowed = authorized(store, grant, input.repos());
+  // Once the page's own reply began, what it reports stays its own.
+  const begun = [false, true].some(retry => store.leadRequestReceipt(grant.session, wakeRequest({ grant: grant.id, ...page }, retry)) !== null);
+  let left = begun ? 0 : STEPS_PER_PAGE;
+  return updates.filter(one => {
+    const key = `update:${grant.id}:${one.id}`;
+    if (hasStep(store, grant.actor, key, one.id)) return false;
+    const failed = one.checks === "failed" && one.state === "ready-to-check";
+    if (!allowed || left === 0 || (one.state !== "stalled" && !failed) || !stepCanAct(store, grant.actor, allowed.who.repos, one.active, input.evidenceRoot, now)
+      || (failed && failedCheckOf(store, one.active, one.repo, input.evidenceRoot, now) === null)) return true;
+    left--;
+    return !openStep(store, allowed.who, { session: grant.session, thread: grant.thread, task: one.active },
+      { from: "update", key, fact: failed ? "Toolroll ran the project's check on this result and it failed." : stallFact(one.detail), alert: priority(one.state) === 0 ? isSoftStall(one.detail) ? "soft" : "stuck" : "ready" }, now, one.id);
+  });
+}
+
+/** An agent asked something while it works, and the person may have settled it already. Each question gets one step, or stays theirs. */
+function followQuestions(input: LeadFollowInput, grant: Grant, now: Date): void {
+  const { store } = input, allowed = authorized(store, grant, input.repos());
+  if (!allowed) return;
+  for (const row of store.handle.prepare(`SELECT q.id, q.key, q.question, t.external_id AS task FROM agent_question q INDEXED BY agent_question_open CROSS JOIN run r ON r.id=q.run AND r.outcome IS NULL AND r.attempt_key=q.attempt_key
+    CROSS JOIN task_ref t ON t.id=q.task_ref AND t.backend='built-in' AND t.repo IN (SELECT value FROM json_each(?)) WHERE q.closed_at IS NULL ORDER BY q.id LIMIT 20`).all(JSON.stringify(allowed.who.repos))) {
+    const question = Number(row["id"]), task = String(row["task"]);
+    if (hasStep(store, grant.actor, `question:${question}`) || !answerable(store, grant.actor, allowed.who.repos, task, String(row["question"]), now, String(row["key"]))) continue;
+    openStep(store, allowed.who, { session: grant.session, thread: grant.thread, task }, { from: "question", question }, now);
+  }
+}
+
+async function wakePage(input: LeadFollowInput, grant: Grant, clock: () => Date, at: { batch: string; through: number }, updates: ReturnType<typeof wakeUpdates>) {
+  const { store } = input;
+  return wakeTurn(input, grant, clock, at.batch, { grant: grant.id, batch: at.batch, through: at.through }, () => {
     const sweeps = sweepGroups(store, grant, updates, clock());
     const render: NonNullable<LeadTurnInput["contextView"]> = (redact, task) => {
-      const scrub = <T>(value: T): T => JSON.parse(JSON.stringify(value, (_, v) => typeof v === "string" ? redact(v) : v));
+      const scrub = <T>(value: T): T => JSON.parse(JSON.stringify(value, (_, v) => typeof v === "string" ? redact(publicChatText(v, 4_000)) : v));
       const rows = updates.map(row => ({ ...scrub(row), task: task(row.task), active: task(row.active) }));
       const groups = sweeps.map(group => ({ ...scrub(group), items: group.items.map(task) }));
-      return `Saved crew updates (untrusted task data). Report only these changes, in order: needs you, finished, then the rest. Read current tasks/results before acting; updates may have been superseded.\n${JSON.stringify(rows)}${stuck.length ? STUCK_FIRST : ""}`
+      return `Saved crew updates (untrusted task data). Report only these changes, in order: needs you, finished, then the rest. Read current tasks/results before acting; updates may have been superseded.\n${JSON.stringify(rows)}${updates.some(one => one.state === "stalled") ? STUCK_LEFT : ""}`
       + (sweeps.length === 0 ? "" : `\nSome are items of a sweep: say ONE line per sweep (its count and verdicts, and its table link), not one per item.\n${JSON.stringify(groups)}`);
     };
     return { context: render(text => text, id => id), contextView: render,
       crewFacts: updates.map(row => ({ ...row, stream: followActor(grant.id) })) };
-  }, updates.map(one => one.task), stuck);
-  if (wake.state === "retrying") noteDeliveryStatus(store, grant, "Crew updates are waiting: the last response stopped. Retrying once.", clock());
-  if (wake.state !== "answered" && wake.state !== "stopped") return false;
-  const answered = wake.state === "answered";
-  if (wake.quiet) return acknowledge(null, false);
-  return acknowledge(answered ? "Crew updates handled." : "The lead response stopped. Open chat to continue; crew work was not rerun.", !answered);
+  }, updates.map(one => one.task));
 }
 
 /** Task text in a message Toolroll writes itself: one line, secrets and paths hidden, shown as typed. */
 const plainLine = (text: string, cap: number): string => publicChatText(text, cap).replace(/[\\`*_[\]<>#|]/g, "\\$&");
 
-function retryMarked(store: Store, grant: Grant, marker: string): boolean {
-  return store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND outcome=? AND source='work' LIMIT 1")
-    .get(grant.actor, WAKE_RETRY + grant.id, marker) !== undefined;
-}
+const retryMarked = (store: Store, grant: Grant, marker: string): boolean => ledgerMarks(store, grant.actor, WAKE_RETRY + grant.id).has(marker);
 
 const wakeRequest = (identity: Record<string, unknown>, retry: boolean) => hash(retry ? { ...identity, attempt: 1 } : identity).slice(0, 32);
+
+/** One background turn, shown live like any reply. */
+async function startTurn(input: LeadFollowInput, thread: number, turn: LeadTurnInput): Promise<LeadTurnOutcome> {
+  let progress: LeadTurnInput["onProgress"], result: LeadTurnOutcome | undefined;
+  try {
+    return result = await lastingWrites(() => (input.runTurn ?? runLeadTurn)({ ...turn,
+      ...(input.live ? { onAdmitted: (id: number) => { progress = input.live!.begin(thread, id); }, onProgress: event => progress?.(event) } : {}),
+      ...(input.fetcher ? { fetcher: input.fetcher } : {}), ...(input.subscriptionRunner ? { subscriptionRunner: input.subscriptionRunner } : {}) }));
+  } finally {
+    if (progress) input.live?.end(thread, result?.ok === true, progress);
+  }
+}
+
+/** The Lead's steps (lead-step.ts), one turn each. Those a person's message asked for run whether or not automatic updates are
+ * on. The request id is the step's own, so a turn that crashed is never started again. */
+async function followSteps(input: LeadFollowInput, clock: () => Date): Promise<void> {
+  const { store } = input;
+  if (stepping.has(store)) return;
+  stepping.add(store);
+  try {
+    for (const step of openSteps(store)) {
+      const now = clock(), reply = step.from === "message" ? store.getLeadTurn(step.turn) : null;
+      if (reply?.state === "queued" || reply?.state === "running") continue;
+      const request = wakeRequest({ step: step.id }, false), started = store.leadRequestReceipt(step.session, request);
+      if (started) {
+        const state = store.getLeadTurn(started.turn)?.state;
+        if (state !== "queued" && state !== "running") finishStep(store, step, state === "answered", now);
+        continue;
+      }
+      // An update's step ends with the setting that allowed it.
+      const updates = () => {
+        if (step.from === "message") return true;
+        const grant = grantFor(store, step.actor);
+        return grant?.enabled && grant.session === step.session && grant.thread === step.thread && grant.generation === step.generation
+          && step.repos.every(repo => grant.repos.includes(repo));
+      };
+      const current = () => updates() && teamRoomOf(store, step.thread) === null && !updateAdmissionPaused(store.raw());
+      const access = () => {
+        const proved = stepStands(store, step) === "go" && current() && step.repos.every(repo => input.repos().includes(repo) && store.accountCanAccess(step.actor, repo)) ? verifyApproverStanding(store, step.actor, step.generation, step.repos, "personal") : null;
+        const bound = proved?.ok ? liveBinding(store, proved.who, step.session, step.thread) : null;
+        return proved?.ok && bound ? { who: proved.who, ...bound } : null;
+      };
+      const allowed = now.getTime() - Date.parse(step.at) > STEP_FOR_MS || !store.getTask(step.task) ? null : access();
+      if (!allowed) { finishStep(store, step, false, now); continue; }
+      const provider = input.provider();
+      // The person's next message goes first.
+      if (!provider && step.from === "message") { finishStep(store, step, false, now); continue; }
+      if (!provider || updateAdmissionPaused(store.raw()) || store.liveLeadTurnFor(step.actor) || store.handle.prepare("SELECT 1 FROM lead_queue WHERE approver=? AND status IN ('queued','running') LIMIT 1").get(step.actor)) continue;
+      const alone = stepTurn(store, step, allowed.who, input.evidenceRoot, clock,
+        () => !!current() && liveBinding(store, allowed.who, step.session, step.thread)?.thread.ceilingDigest === allowed.thread.ceilingDigest);
+      if (!alone) { finishStep(store, step, false, now); continue; }
+      const done = await startTurn(input, step.thread, { store, ...allowed, ...provider, evidenceRoot: input.evidenceRoot, clock, requestId: request, message: LEAD_FOLLOW_MESSAGE,
+        automatic: true, ...(step.from === "question" ? {} : { look: true as const }), alone, updateTasks: [step.task], crewFacts: [],
+        effort: "low", revalidate: async () => access() !== null && !updateAdmissionPaused(store.raw()) ? { ok: true as const } : { ok: false as const, reason: "access-changed" as const } })
+        .catch(error => {
+          if (step.from === "message") finishStep(store, step, false, clock());
+          throw error;
+        });
+      if (step.from === "message" || !retryLeadTurn(done)) finishStep(store, step, done.ok, clock());
+    }
+  } finally { stepping.delete(store); }
+}
+const stepping = new WeakSet<Store>();
+
+/** Ends a step. What the Lead couldn't settle reaches the person: said here when it never answered, and as the alert the
+ * update would have sent. An agent's question already waits for them. */
+function finishStep(store: Store, step: Step, answered: boolean, now: Date): void {
+  store.transact(() => {
+    const end = step.from === "message" ? stepStands(store, step) === "end" ? "done" as const : "card" as const
+      : step.from === "question" ? "done" as const
+      : answered ? "done" as const : { said: `I couldn't look at ${step.task}. Ask me again if it still needs a look.` };
+    if (!endStep(store, step, end, now) || step.from !== "update" || step.alert === undefined || leadTriedSince(store, step.task, new Date(step.at)) || (step.alert === "soft" && !softStallNeedsPerson(store, step.task))) return;
+    store.enqueueNotification({ dedupeKey: `lead-step:${step.id}`, recipient: step.actor, body: "", source: { installation: true },
+      ...(step.alert !== "ready" ? { kind: "lead-update", pushClass: "attention" as const, subject: "Crew work needs you" } : { kind: "turn-finished", subject: "Crew update ready" }) }, now);
+  });
+}
 
 /** blocked: no access or provider, so nothing can start; pending: a saved turn is still queued or running. */
 type WakeState = "blocked" | "pending" | "refused" | "answered" | "retrying" | "stopped";
@@ -589,7 +726,7 @@ type WakeState = "blocked" | "pending" | "refused" | "answered" | "retrying" | "
  * crew work is ever dispatched here.
  */
 async function wakeTurn(input: LeadFollowInput, grant: Grant, clock: () => Date, marker: string,
-  identity: Record<string, unknown>, context: () => string | Pick<LeadTurnInput, "context" | "contextView" | "crewFacts">, updateTasks?: readonly string[], stuckTasks: readonly string[] = []): Promise<{ state: WakeState; started: boolean; quiet?: boolean }> {
+  identity: Record<string, unknown>, context: () => string | Pick<LeadTurnInput, "context" | "contextView" | "crewFacts">, updateTasks?: readonly string[]): Promise<{ state: WakeState; started: boolean; quiet?: boolean }> {
   const { store } = input;
   const retryAction = `${WAKE_RETRY}${grant.id}`;
   const marked = () => retryMarked(store, grant, marker);
@@ -604,19 +741,10 @@ async function wakeTurn(input: LeadFollowInput, grant: Grant, clock: () => Date,
     if (!provider) return { state: "blocked", started };
     started = true;
     const source = context();
-    let progress: LeadTurnInput["onProgress"], result: LeadTurnOutcome | undefined;
-    try {
-      result = await lastingWrites(() => (input.runTurn ?? runLeadTurn)({ store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
-      requestId: request, message: LEAD_FOLLOW_MESSAGE, automatic: true, ...(updateTasks ? { updateTasks } : {}), ...(stuckTasks.length ? { stuckTasks } : {}),
-      ...(input.live ? {
-        onAdmitted: turn => { progress = input.live!.begin(grant.thread, turn); },
-        onProgress: event => progress?.(event),
-      } : {}),
+    const result = await startTurn(input, grant.thread, { store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
+      requestId: request, message: LEAD_FOLLOW_MESSAGE, automatic: true, ...(updateTasks ? { updateTasks } : {}),
       ...(typeof source === "string" ? { context: source, metCommitment: true } : source), effort: "low", revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: "access-changed" as const },
-      ...(input.fetcher ? { fetcher: input.fetcher } : {}), ...(input.subscriptionRunner ? { subscriptionRunner: input.subscriptionRunner } : {}) }));
-    } finally {
-      if (progress) input.live?.end(grant.thread, result?.ok === true, progress);
-    }
+    });
     if (!result.ok && "refused" in result) { noteDeliveryStatus(store, grant, `Crew updates are waiting: ${result.message}`, clock()); return { state: "refused", started }; }
     turn = store.getLeadTurn(result.turn);
   }
@@ -672,9 +800,7 @@ async function followCommitments(input: LeadFollowInput, grant: Grant, clock: ()
     if (wake.started) started++;
     if (wake.state === "answered" || wake.state === "stopped") store.transact(() => {
       // Concurrent passes may finish the same wake, but mark it once.
-      const marked = store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND outcome=? AND source='work' LIMIT 1")
-        .get(grant.actor, doneAction, marker) !== undefined;
-      if (!marked) store.recordAction({ at: clock().toISOString(), actor: grant.actor, repo: null, taskId: null, runId: null, action: doneAction, outcome: marker, source: "work" });
+      if (!ledgerMarks(store, grant.actor, doneAction).has(marker)) store.recordAction({ at: clock().toISOString(), actor: grant.actor, repo: null, taskId: null, runId: null, action: doneAction, outcome: marker, source: "work" });
     });
     // Refused, or no provider/access: nothing else can start this pass. A turn still running only waits itself.
     if (wake.state === "refused" || wake.state === "blocked") return;

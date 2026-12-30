@@ -1,4 +1,5 @@
 // Assignment tracking grants no repair authority or attempts.
+import { endingLeases } from "./host-custody.js";
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
 import { recordAgentSaid } from "./store.js";
 import { failLaunch, launchVerdictWords } from "./launch-failures.js";
@@ -196,7 +197,15 @@ function emitWorkerDoneReceipt(
   }
 }
 
-export function disposeBuildOutcome(context: DisposeContext, result: BuildResult): Disposition {
+/** What ending the run will ask the engine is asked first, with no transaction open. */
+export const disposeBuildOutcome = (context: DisposeContext, result: BuildResult): Disposition =>
+  endingLeases(context.store, () => {
+    const lease = context.leaseId ?? context.store.getRun(context.runId)?.leaseId;
+    return lease === undefined ? [] : [lease];
+  }, context.clock(), () =>
+    context.store.askedBefore(context.clock(), () => disposeAndSave(context, result), { ending: context.runId }));
+
+function disposeAndSave(context: DisposeContext, result: BuildResult): Disposition {
   // Stop and every terminal side effect compete under the same SQLite
   // write lock. A separate preliminary transaction leaves a completion gap.
   // Pending receipt intents commit atomically inside this transaction; the receipt itself

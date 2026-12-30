@@ -29,12 +29,13 @@ import { TEXT_LIMITS } from "./text-limits.js";
 import { publicChatBody, publicChatText } from "./chat-display.js";
 import { gateWords } from "./approval-policy.js";
 import { checkLeadIdentity } from "./lead-identity.js";
-import { hasForbiddenControls } from "./decision.js";
+import { hasForbiddenControls, validateNote } from "./decision.js";
 import { activeUnattendedGrant, candidatesDigestOf, FLOW_ACCEPTANCE, parseUnattendedAsk, revokeUnattended, sealUnattended, unattendedCandidates, unattendedSignProblem, untilWords, workReposOf, type UnattendedAsk } from "./flow-unattended.js";
 import { UNATTENDED_RULE_WORDS, unattendedCoverWords, unattendedHeadWords, unattendedLimitWords } from "./flow-unattended-words.js";
 import { CHECK_ACTION, checkFindingAt, cleanFindingText, familyInReach, FINDING_EXCERPT_LIMIT, FINDING_ROUND_LIMIT, FINDING_TEXT_LIMIT, findingLine, findingStandingWords, getFinding, resendFinding, REVIEW_ACTION, reviewFindingAt, sendCheckFinding, sendFinding, sendReviewFinding } from "./findings.js";
-import { lessonNoteOf } from "./lesson-notes.js";
-import { decideProposal, listProposals } from "./memory-pass.js";
+import { lessonNoteOf, type LessonNote } from "./lesson-notes.js";
+import { identityWords } from "./flaky.js";
+import { decideProposal, lessonNoteWhy, listProposals } from "./memory-pass.js";
 import { authPauseOf, liftAuthPause } from "./provider-auth.js";
 import { isProviderId, validModelId } from "./provider.js";
 import {
@@ -123,6 +124,8 @@ import { answerSubagentQuestion } from "./subagent-work.js";
 import { callWords, checkRule, defaultRule, revokeTool, ruleLoosens, ruleWords, setToolRules } from "./subagent-tools.js";
 import { aboutYouOf, checkAboutYouLine, saveAboutYou, withAboutYouLine } from "./lead-about.js";
 import { CHAT_ACTION_FIELDS, readChatActionRequest, readSharedAction, SHARED_ACTION_VERSION, type ChatActionOperation, type SharedAction } from "./contracts/chat-actions.js";
+import { changeLearning, learningAccess, learningRevision } from "./project-learning.js";
+import { learnedLesson, learningOn } from "./review-lessons.js";
 import { soloChatSeatRefusal } from "./install-mode.js";
 
 export { CHAT_ACTION_FIELDS, type SharedAction };
@@ -234,6 +237,7 @@ export const CHAT_ACTIONS = {
   task_move_to_roadmap: { label: "Move to Roadmap", protected: false, password: false },
   incident_resolve: { label: "Resolve incident", protected: false, password: false },
   memory_decide: { label: "Decide memory proposal", protected: false, password: false },
+  lesson_decide: { label: "Decide a lesson", protected: false, password: false },
   // Follow-through (findings.ts): not an approval. A person's yes to words shown on the card sends them to the agent.
   finding_send: { label: "Send finding", protected: false, password: false },
   finding_resend: { label: "Send finding back", protected: false, password: false },
@@ -278,10 +282,24 @@ export const CHALLENGE_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["
 /** Actions about the person themselves, in no project: their card carries no project (repo ""). */
 export const OWNER_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["lead_about_you", "provider_resume", "worker_note", "lead_identity", "roadmap_update"]);
 /** Actions the console refuses a project-limited account (route table: limited "deny"): the same here. */
-const INSTANCE_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["plugin_install", "mode_revoke", "flow_unattended_off", "flow_unattended", "provider_resume", "worker_note", "lead_identity", "incident_resolve", "memory_decide"]);
+const INSTANCE_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["plugin_install", "mode_revoke", "flow_unattended_off", "flow_unattended", "provider_resume", "worker_note", "lead_identity", "incident_resolve", "memory_decide", "lesson_decide"]);
 export function isChatAction(value: unknown): value is ChatAction {
   return typeof value === "string" && Object.hasOwn(CHAT_ACTIONS, value);
 }
+/** What a lesson note is about, for a card an iPhone can confirm: names in full while they fit, then how many more there are. */
+function lessonNoteFacts(note: LessonNote): string[] {
+  const named = (all: readonly string[], room: number): string => {
+    const shown: string[] = [];
+    for (const one of all.map(name => publicChatText(name, 160))) {
+      if (shown.length > 0 && (room -= one.length + 2) < 0) break;
+      shown.push(one);
+    }
+    return shown.length === 0 ? "nothing readable" : `${shown.join(", ")}${all.length > shown.length ? ` and ${all.length - shown.length} more` : ""}`;
+  };
+  return [`Failed in build #${note.failedRun}: ${named(note.identities.map(identityWords), 160)}`, `Passed in build #${note.passingRun}, a revision of that work`, `Changed in between: ${named(note.changedPaths, 200)}`];
+}
+/** A lesson note says only what failed and then passed; what it means is the person's to say. */
+const LESSON_WORDS_NEEDED = "A lesson note is accepted in your own words. Ask the person what future work should know, then pass their sentence as note.";
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const nonceHash = (value: string) =>
@@ -847,7 +865,9 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       const job = crewJob(store,who,input,turn);
       const choice = explainSetup(input,true);
       if (!choice.related) throw Error("Use crew chat when agents share files or depend on one another.");
-      return { state:{...job,setup:choice.snapshot}, title:"Turn on crew chat for "+job.title.slice(0,160)+"?",
+      const title = publicChatText(job.title, 160);
+      const original = title === job.title ? {} : { titleDigest: cardTermsDigest(job.title) };
+      return { state:{...job,title,...original,setup:choice.snapshot}, title:"Turn on crew chat for "+title+"?",
         // The apps show the first three and keep the rest one tap away: why, what changes, the cost.
         terms:[choice.lines[0]!, "They share one chat, and you can read all of it.", choice.cost,
           "Tasks "+job.tasks.join(", "), "Work and approvals stay the same.", ...choice.lines.slice(1).filter(line=>line!==choice.cost)] };
@@ -1739,7 +1759,23 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       const id = integer(input, "proposal"), decision = input["decision"] === "accept" ? "accept" : "reject";
       const proposal = listProposals(store, repo).find(one => one.id === id);
       if (proposal === undefined) throw Error("That proposal isn't waiting any more.");
-      if (decision === "accept" && lessonNoteOf(store, id) !== null) throw Error("A lesson note is accepted in your own words: write it on the Knowledge page.");
+      const lesson = lessonNoteOf(store, id), words = input["note"] === undefined ? null : text(input, "note", TEXT_LIMITS.decisionClaimBytes);
+      if (words !== null && (lesson === null || decision !== "accept")) throw Error("Only accepting a lesson note takes a sentence of your own.");
+      if (lesson !== null) {
+        if (decision === "accept" && (words === null || words === proposal.afterText.trim())) throw Error(LESSON_WORDS_NEEDED);
+        const line = proposal.evidence[0]?.quote;
+        return {
+          state: { proposal: id },
+          title: `${decision === "accept" ? "Accept" : "Reject"} a lesson note`,
+          terms: [
+            ...lessonNoteFacts(lesson),
+            ...(line === undefined ? [] : [`Test output, not advice: ${publicChatText(line, 160)}`]),
+            // Everything an accepted note saves, word for word, and who reads it. The lines above stay in the note.
+            ...(words === null ? ["Nothing is added to project memory."]
+              : [`Saved, your words: ${words}`, `Saved, the reason: ${lessonNoteWhy(lesson)}`, "Agents and people working in this project read both later. Toolroll keeps counting how these tests do."]),
+          ],
+        };
+      }
       return {
         state: { proposal: id },
         title: `${decision === "accept" ? "Accept" : "Reject"} a memory proposal`,
@@ -1748,8 +1784,48 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     },
     run: ({ store, req, repo, actor, now }) => {
       const decision = req["decision"] === "accept" ? "accept" : "reject";
-      decideProposal(store, { repo, actor, id: Number(req["proposal"]), decision }, now);
+      decideProposal(store, { repo, actor, id: Number(req["proposal"]), decision, ...(typeof req["note"] === "string" ? { claim: req["note"] } : {}) }, now);
       return actionDone(decision === "accept" ? "Added to project memory." : "Rejected.", `/settings/knowledge?repo=${encodeURIComponent(repo)}`);
+    },
+  },
+  lesson_decide: {
+    prepare: ({ store, repo, input, who, now }) => {
+      const access = learningAccess(store, repo);
+      if (!access) throw Error("This project is unavailable.");
+      const state = { identity: access.identity, revision: learningRevision(store, repo) };
+      if (input["on"] === false) {
+        if (!learningOn(store, repo, access.accepted)) throw Error("Lessons are already off.");
+        return { state, title: "Turn off lessons", terms: ["Stop using and adding lessons for this project."] };
+      }
+      const id = integer(input, "proposal"), accept = input["decision"] === "accept";
+      const lesson = learnedLesson(store, repo, access.accepted, id, now);
+      if (!lesson || lesson.owner !== who.name || !(accept ? lesson.state === "waiting" || lesson.state === "off" : input["decision"] === "reject" && lesson.state !== "off"))
+        throw Error("That lesson can't take that choice now. Read the project's lessons again.");
+      const cases = lesson.cases.filter(one => one.state === "counts" || one.state === "outside");
+      const bound = { ...state, lesson: id, version: lesson.version, sha: lesson.sha };
+      if (input["task"] !== undefined) {
+        const item = cases.find(one => one.task === input["task"]);
+        if (accept || !item) throw Error("Choose a task that counts toward this lesson.");
+        return { state: { ...bound, family: item.family }, title: "Doesn’t count", terms: [lesson.rule, `Exclude ${item.task} from this lesson.`] };
+      }
+      return {
+        state: { ...bound, readopt: lesson.state === "off" },
+        title: accept ? "Use a lesson" : lesson.state === "active" ? "Turn off a lesson" : "Dismiss a lesson",
+        terms: [
+          `The lesson: ${lesson.rule}`,
+          ...cases.map(one => `Seen in: ${publicChatText(one.title, 120)}${one.state === "outside" ? " (includes words from outside)" : ""}`),
+          accept ? cases.length < 2 ? "It applies once a second task needs it. Planning and building then read it as advice. It changes no check or approval." : "Planning and building in this project read it as advice. It changes no check or approval."
+            : "Planning and building stop reading it. It stays off, also when another task needs it.",
+        ],
+      };
+    },
+    run: ({ store, req, repo, options, actor, now, payload: { state } }) => {
+      if (options.authority === "local-owner" && currentLocalOwner() === null) throw Error("Sign in again.");
+      const action = req["on"] === false ? "pause" : req["task"] !== undefined ? "drop-case" : req["decision"] !== "accept" ? "disable" : state["readopt"] ? "readopt" : "adopt";
+      changeLearning(store, options.root ?? "", { repo, actor, identity: String(state["identity"]), revision: Number(state["revision"]), action,
+        ...(action === "pause" ? {} : { lesson: Number(req["proposal"]), version: Number(state["version"]), sha: String(state["sha"]), family: String(state["family"]) }) }, now);
+      const said = action === "pause" ? "Lessons are off." : action === "drop-case" ? "That task no longer counts." : action === "disable" ? "The lesson is off." : "Lesson saved.";
+      return actionDone(said, `/settings/learning?repo=${encodeURIComponent(repo)}`);
     },
   },
   finding_send: {
@@ -2112,6 +2188,7 @@ function sharedActionContentNeedsReview(action: SharedAction): boolean {
   const approval = APPROVAL_ACTIONS.has(action.operation), cap = approval ? APPROVAL_TERM_CHARS : 1200;
   const content = [action.title, ...action.terms];
   return (
+    (action.operation === "crew_enable" && action.state["titleDigest"] !== undefined) ||
     action.terms.join("\n").length > cap ||
     (workflowCard(action.operation) && (action.title.length > 200 || content.some(value => publicChatBody(value) !== value || /[^\S \n]/u.test(value)))) ||
     content.some((value, index) => publicChatText(value, index === 0 ? 200 : cap) !== value.replace(/\s+/g, " ").trim())
@@ -2607,7 +2684,7 @@ function fileSweep(store: Store, who: VerifiedApprover, proposal: number, payloa
 /** Shared actions a paired iPhone may ever confirm: each lowers authority or changes no one's reach, and none is
  * protected, password-gated, a credential act, an approval or a challenge act (checked again in phoneSharedActionAllowed). */
 export const PHONE_SHARED_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>([
-  "crew_enable", "finding_send", "finding_resend", "memory_decide", "lead_about_you", "lead_identity", "task_archive", "task_restore",
+  "crew_enable", "finding_send", "finding_resend", "memory_decide", "lesson_decide", "lead_about_you", "lead_identity", "task_archive", "task_restore",
   "suggestion_not_now", "trial_stop", "mode_revoke", "flow_unattended_off", "flow_browser_off", "flow_trigger_pause",
   "flow_archive", "decision_record", "worker_note", "subagent_note", "subagent_ask", "subagent_answer",
 ]);
@@ -2636,8 +2713,13 @@ function taskHandoffAction(): ActionSpec {
     if (!isProviderId(toAgent)) throw Error(`"${toAgent}" isn't an agent Toolroll can hand a task to.`);
     const toModel = typeof input["toModel"] === "string" && input["toModel"].trim() !== "" ? input["toModel"].trim() : null;
     if (toModel !== null && !validModelId(toModel)) throw Error("Invalid target model id.");
-    const note = typeof input["note"] === "string" ? input["note"].trim().slice(0, 1000) : "";
-    if (note !== "" && scanForSecrets(note).length > 0) throw Error("Handoff note cannot contain credentials.");
+    const note = typeof input["note"] === "string" ? input["note"].trim() : "";
+    if (note !== "") {
+      const valid = validateNote(note);
+      if (!valid.ok) throw Error(valid.problem);
+      if (note.length > 1_000) throw Error("Shorten the handoff note to 1,000 characters or fewer.");
+      if (scanForSecrets(note).length > 0) throw Error("Handoff note cannot contain credentials.");
+    }
     const rawIntent = input["handoffIntent"];
     const parsedIntent = rawIntent !== undefined && rawIntent !== null && typeof rawIntent === "object" && !Array.isArray(rawIntent)
       ? parseHandoffIntentInput(rawIntent as Record<string, unknown>, null, { allowUserWordsField: true })

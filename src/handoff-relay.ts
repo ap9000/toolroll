@@ -162,7 +162,7 @@ export function noteBelongsTo(note: WaitingHandoffNote, pick: AppliedPick): bool
 
 /**
  * File `note` as a steering note for `taskId` — called inside the same write that applies its pending change and lets
- * the task go, so the new builder can't start without it. Filing twice is a no-op (a note with this text, filed since it
+ * the task go, so the new builder can't start without it. Filing twice is a no-op (a note with this text and sender, filed since it
  * was held, counts as delivered). Returns whether the task has it now.
  */
 export function fileWaitingHandoffNote(store: Store, taskId: string, note: WaitingHandoffNote, now: Date): boolean {
@@ -175,7 +175,7 @@ export function clearWaitingHandoffNote(store: Store, taskId: string, note: Wait
   const state = readRelayState(store);
   const entry = state.tasks[taskId];
   const waiting = entry?.waitingNote ?? null;
-  if (entry === undefined || waiting === null || waiting.at !== note.at || waiting.body !== note.body) return;
+  if (entry === undefined || waiting === null || waiting.at !== note.at || waiting.by !== note.by || waiting.body !== note.body) return;
   state.tasks[taskId] = { ...entry, waitingNote: null };
   writeRelayState(store, state);
 }
@@ -210,7 +210,7 @@ export function sweepWaitingHandoffNotes(store: Store, now: Date): void {
 function handoffNoteFiled(store: Store, taskId: string, note: WaitingHandoffNote): boolean {
   const ref = store.lookupRef(taskId);
   if (ref === null) return false;
-  return store.handle.prepare("SELECT 1 AS hit FROM task_steer WHERE task_ref = ? AND note = ? AND created_at >= ? LIMIT 1").get(ref.id, note.body, note.at) !== undefined;
+  return store.handle.prepare("SELECT 1 AS hit FROM task_steer WHERE task_ref = ? AND author = ? AND note = ? AND created_at >= ? LIMIT 1").get(ref.id, note.by, note.body, note.at) !== undefined;
 }
 
 /** Persist a task's typed HandoffBrief v2 atomically in its own per-task file (no cross-task RMW races). */

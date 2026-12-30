@@ -5,7 +5,8 @@
  * Retry needs the exact build and plan it was pressed on, and never renews a person's fast-start window.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -14,13 +15,14 @@ import { liveCommandsShown, savedCommands } from "../live-detail.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
 import { addApprover, approve, propose } from "../scope.js";
-import { openStore, type Store } from "../store.js";
+import { openStore, verifiedAuthor, type Store } from "../store.js";
 import { flowFromSteps } from "../flows.js";
 import { workflowProject } from "../workflow-edit.js";
 import { enrollAndUnlock, simulatedPasskey, assertionPayload } from "../../test/webauthn-test-support.js";
 import { createCompanionActions, type CompanionActionHandlers } from "./actions.js";
 import { PHONE_SHARED_ACTIONS } from "../chat-actions.js";
 import { PHONE_TASK_ACTIONS } from "../lead-doors.js";
+import { LEAD_ANSWER_ACTION } from "../lead-try-again.js";
 import { cardAct, cardActs, phoneAct, phoneParams } from "./phone-policy.js";
 import { PHONE_METHODS, type PairedDevicePrincipal } from "./daemon.js";
 import { PHONE_COVERAGE, observePhoneSessions, phoneActivity, activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPasskeyApprovalWindowMinutes, setPhoneApprovalPolicy } from "./passkey-gate.js";
@@ -32,7 +34,7 @@ import { phoneTerminal } from "../../test/phone-terminal.js";
 import { TerminalConnection } from "./terminals.js";
 import { Crew } from "../crew/board.js";
 import { CrewPostInputSchema } from "../contracts/crew.js";
-import { crewSweep } from "../../test/crew.js";
+import { anchorRelease, crewSweep } from "../../test/crew.js";
 import { FrameType, TerminalTag, type CompanionFrame } from "./framing.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { ownerModeSetting, setOwnerMode } from "../owner-mode.js";
@@ -75,6 +77,8 @@ test("every phone method has a policy and unknown routes fail closed", () => {
     ["crew.board.resolve", {}, "none"],
     ["crew.board.redirect", {}, "none"],
     ["crew.board.stop", {}, "none"],
+    ["crew.note.again", {}, "none"],
+    ["crew.answer.change", {}, "none"],
     ["chat.stop", {}, "none"], ["task.stop", {}, "none"], ["task.decline", {}, "decline"],
   ] as const) expect(phoneAct(method, params), method).toBe(expected);
   expect(cardAct("hold", undefined)).toBe("control");
@@ -125,6 +129,23 @@ function taskWithRun(taskId: string): { refId: number; runId: number; digest: st
   const runId = store.startRun({ taskRef: ref, leaseId: `lease-${taskId}`, runner: "local", branch: `so/${taskId}`, worktree: `/pool/${taskId}`, route: route.stamp, now: clock() });
   store.stampRun(runId, { scopeDigest: scope.digest });
   return { refId: ref, runId, digest: scope.digest };
+}
+/** The Lead's card for a note this attempt was reminded of and never read. */
+function missedNote(thread: number, task: string, run: number): number {
+  const note = store.fileSteerNoteForRun(task, verifiedAuthor("lead"), "Use the shared parser.", clock(), { run, key: `missed-${task}` });
+  if (!note.ok) throw new Error(note.reason);
+  store.markSteerMailed(note.id, run, clock());
+  store.recordLiveSend(note.id, run, clock());
+  store.markLiveMissed(note.id, run, clock());
+  const session = store.mintLeadSession({ approver: "alex", approverGeneration: store.accountOf("alex")!.generation, credentialKey: task, ceilingMicrousd: 10_000_000, ceilingDigest: store.getLeadThread(thread)!.ceilingDigest, termsDigest: "fixture" }, clock());
+  const turn = store.openLeadTurn({ approver: "alex", session, thread, credentialKey: task, reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, clock());
+  if (!turn.ok) throw new Error(turn.reason);
+  const started = store.startLeadTurn(turn.id, clock());
+  if (!started.ok) throw new Error("start");
+  const card = store.draftLeadProposal({ thread, turn: turn.id, kind: "steer", payload: { task }, ceilingDigest: store.getLeadThread(thread)!.ceilingDigest }, clock());
+  store.finalizeLeadTurn(turn.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "Done.", activity: "" } }, clock());
+  if (!store.casLeadProposal(card, "pending", "confirmed", "alex", { ok: true, kind: "steer", taskId: task, note: note.id }, clock())) throw new Error("card");
+  return card;
 }
 async function codeOf(fn: () => unknown): Promise<string> {
   try { await fn(); return "ok"; } catch (err) {
@@ -197,21 +218,24 @@ test("Ask every time refuses control aliases without a live proof", async () => 
   expect(await w.call(phone, "task.stop", { task: "control", run, idempotencyKey: KEY(9) })).toMatchObject({ stopping: true });
 });
 
-test.each([false, true])("a locked phone can stop and redirect follows task steering (protected %s)", async protectedWork => {
+test.each(["ordinary", "protected", "release"] as const)("a locked phone can stop, and every other crew change asks like task steering (%s work)", async kind => {
+  const asks = kind !== "ordinary";
   const phone = pairPhone("control"), handlers = actions(), key = simulatedPasskey(), w = work();
   const { runId: run } = taskWithRun("control");
   await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
   store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes: 0, by: "alex", via: "phone", now: clock() }));
-  taskWithRun("other");
-  const { sweep } = crewSweep(store, repo, ["control", "other"], clock());
+  const { runId: other } = taskWithRun("other");
+  const { thread, sweep } = crewSweep(store, repo, ["control", "other"], clock());
   const { board } = await w.call(phone, "crew.board.configure", { sweep, enabled: true, idempotencyKey: KEY(2) }) as { board: number };
   const steer = { task: "control", run, note: "Focus on search first." };
   const claim = new Crew(store).post(board,{kind:"lane",lane:"control"},
     CrewPostInputSchema.parse({kind:"claim",body:"Checking search",files:["src/search.ts"]}),"first",clock());
   if (!claim.ok) throw Error(claim.reason);
-  store.setApprovalRules(repo, { notRequester: false, protectProject: protectedWork, protectedPaths: [] }, "alex", clock());
+  const cards = Object.fromEntries((["control", "other"] as const).map(task => [task, missedNote(thread, task, task === "control" ? run : other)]));
+  store.setApprovalRules(repo, { notRequester: false, protectProject: kind === "protected", protectedPaths: [] }, "alex", clock());
+  if (kind === "release") anchorRelease(store, repo, "control", clock());
   const base = await codeOf(() => w.call(phone, "task.steer", { ...steer, idempotencyKey: KEY(3) }));
-  expect(base).toBe(protectedWork ? "passkey_step_up_required" : "ok");
+  expect(base).toBe(asks ? "passkey_step_up_required" : "ok");
   const changes = work();
   const writes = [
     ["configure",{enabled:true}], ["post",{kind:"finding",body:"Check empty results."}],
@@ -223,7 +247,22 @@ test.each([false, true])("a locked phone can stop and redirect follows task stee
     expect.soft(code,act).toBe(base);
   }
   expect(await codeOf(() => w.call(phone, "crew.board.redirect", { ...steer, board, idempotencyKey: KEY(5) }))).toBe(base);
-  if (protectedWork) {
+  expect(await codeOf(() => changes.call(phone, "crew.note.again", { card: cards.control, idempotencyKey: KEY(31) }))).toBe(base);
+  // The person's answer in place of the Lead's is a direction to the same agent.
+  store.handle.prepare("UPDATE run SET attempt_key='a' WHERE id=?").run(run);
+  const question = Number(store.handle.prepare("INSERT INTO agent_question (run,task_ref,attempt_key,key,question,asked_at) SELECT id,task_ref,'a','parser','Which parser?',? FROM run WHERE id=?").run(clock().toISOString(), run).lastInsertRowid);
+  store.recordAction({ at: clock().toISOString(), actor: "lead for alex", repo, taskId: "control", runId: run, action: LEAD_ANSWER_ACTION, outcome: String(question), source: "work", detail: JSON.stringify({ kind: "plan", ref: "control", words: "The shared one.", note: null, card: cards.control }) });
+  store.handle.prepare("UPDATE lead_proposal SET outcome_json=? WHERE id=?").run(JSON.stringify({ taskId: "control", answered: question }), cards.control!);
+  expect(await codeOf(() => work().call(phone, "crew.answer.change", { card: cards.control, answer: "The old one.", idempotencyKey: KEY(41) }))).toBe(base);
+  // The other agent's work is ordinary, so only a protected project asks for it.
+  const elsewhere = kind === "protected" ? "passkey_step_up_required" : "ok";
+  const besides = [
+    ["crew.note.again", { card: cards.other }], ["crew.board.redirect", { board, task: "other", run: other, note: "Keep the names short." }],
+    ["crew.board.post", { board, kind: "finding", body: "The names are in one file.", toLane: "other" }],
+  ] as const;
+  for (const [i, [method, fields]] of besides.entries())
+    expect.soft(await codeOf(() => work().call(phone, method, { ...fields, idempotencyKey: KEY(32 + i) })), method).toBe(elsewhere);
+  if (asks) {
     const method = "crew.board.redirect", body = JSON.stringify({ ...steer, board, idempotencyKey: KEY(6) }), salt = "s".repeat(32);
     const digest = createHash("sha256").update([salt, method, body].join("\n")).digest("hex");
     const { challenge } = await handlers.approvalChallenge(phone, { verb: "policy", action: "phone", digest }) as { challenge: string };
@@ -233,6 +272,9 @@ test.each([false, true])("a locked phone can stop and redirect follows task stee
     expect(await redirect(body)).toMatchObject({ task: "control", run });
   }
   expect(await w.call(phone, "crew.board.stop", { board, task: "control", run, idempotencyKey: KEY(8) })).toMatchObject({ stopping: true });
+  // Turning the chat off is free in ordinary projects only.
+  expect(await codeOf(() => work().call(phone, "crew.board.configure", { board, enabled: false, idempotencyKey: KEY(9) }))).toBe(base);
+  expect(store.handle.prepare("SELECT enabled FROM crew_board WHERE id=?").get(board)!["enabled"]).toBe(asks ? 1 : 0);
 });
 
 test("session idle, absence, dropped link, explicit lock and hard deadlines never depend on polling", async () => {
@@ -1349,6 +1391,57 @@ describe("one terminal approval per writer", () => {
       expect(preparations).toBe(1);
       expect(f.exits).toHaveLength(0);
     } finally { await f.stop(); }
+  });
+
+  const moveOn = (repo: string) => execFileSync("git", ["-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "later"]);
+  /** Do `change` once, after git was asked and just before the save it was asked for. */
+  function justBeforeTheSave(change: () => void): () => boolean {
+    const db = store.handle, exec = db.exec.bind(db);
+    let done = false;
+    const spy = vi.spyOn(db, "exec").mockImplementation(sql => {
+      if (!done && sql.startsWith("BEGIN IMMEDIATE")) { done = true; spy.mockRestore(); change(); }
+      exec(sql);
+    });
+    return () => done;
+  }
+
+  test.each([
+    ["the phone's access is turned off", (f: Awaited<ReturnType<typeof fixture>>) => { f.change(f.p, "off", null, false); }, "refused"],
+    ["the phone is removed", (f: Awaited<ReturnType<typeof fixture>>) => { expect(revokePairedDeviceRecord(store.handle, f.p.deviceId, clock())).toBe(true); }, "refused"],
+    ["the project moves to another commit", (f: Awaited<ReturnType<typeof fixture>>) => { moveOn(f.repo); }, "failed"],
+  ] as const)("%s after git was asked and before the approval is saved: nothing starts", async (_name, change, end) => {
+    const f = await fixture();
+    try {
+      allowFixtureStart(f);
+      f.change(f.p, "control");
+      const signed = await f.sign({ action: "start-and-control", project: f.project() });
+      const changed = justBeforeTheSave(() => change(f));
+      if (end === "refused") await expect(f.call("commit", signed)).rejects.toThrow();
+      else expect(await f.call("commit", signed)).toMatchObject({ outcome: "failed" });
+      expect(changed()).toBe(true);
+      expect(store.handle.prepare("SELECT outcome FROM terminal_operation WHERE operation=?").get(signed.operation)).toEqual(end === "refused" ? undefined : { outcome: "failed" });
+      expect(f.exits).toHaveLength(0);
+      expect(f.host.list(f.p.accountName)).toEqual([]);
+    } finally { await f.stop(); }
+  });
+
+  test.each([
+    ["the project moved to another commit", (repo: string) => { moveOn(repo); }],
+    ["git can't read the project", (repo: string) => { renameSync(join(repo, ".git"), join(repo, "git-away")); }],
+  ] as const)("%s after the phone asked: the approval is refused and nothing is saved", async (_name, change) => {
+    const f = await fixture();
+    try {
+      allowFixtureStart(f);
+      f.change(f.p, "control");
+      const signed = await f.sign({ action: "start-and-control", project: f.project() });
+      change(f.repo);
+      await expect(f.call("commit", signed)).rejects.toMatchObject({ code: "commit_changed" });
+      expect(store.handle.prepare("SELECT 1 FROM terminal_operation WHERE operation=?").get(signed.operation)).toBeUndefined();
+      expect(f.exits).toHaveLength(0);
+    } finally {
+      if (existsSync(join(f.repo, "git-away"))) renameSync(join(f.repo, "git-away"), join(f.repo, ".git"));
+      await f.stop();
+    }
   });
 
   test.each(["none", "prepared", "spawned"] as const)("start consumes once, redemption is exclusive, revocation at %s", async revoke => {

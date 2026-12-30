@@ -12,13 +12,13 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { NOW, ORIGIN, setupCompletedTask } from "../test/landing-world.js";
 import { serverRequest } from "../test/server-request.js";
+import type { Runner } from "./backend.js";
+import { run as execRun } from "./exec.js";
 import { createDecisionServer } from "./serve.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { verifyApproverStanding } from "./principal.js";
 import { asLocalOwner } from "./local-owner.js";
 import { keptHandoffOf, land, pendingLocalLandOf, queueLandWhenClean, readLanding, runPendingLocalLands } from "./local-landing.js";
-import type { Runner } from "./backend.js";
-import { run as execRun } from "./exec.js";
 
 test("clean checked-out main fast-forwards in place with no handoff command and no password in fast mode", async () => {
   const { dir, repo, evidenceRoot, store, password, taskId } = setupCompletedTask("so-land-clean-");

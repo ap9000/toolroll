@@ -1,6 +1,7 @@
 /** Live views push on write (live-bus.ts): a committed write reaches every open task and flow page at once as one
  * opaque change; a rolled-back or quiet write says nothing; an idle open page does no database work; a slow page gets
  * one reload and closes; and the 30 s safety net heals a signal that never came. */
+import { asTokenRequest, programSender } from "./remote-run.js";
 import { EventEmitter, once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import { Socket } from "node:net";
@@ -612,12 +613,16 @@ describe("order and synced, for a page handing over", () => {
 
 test("a summary waits for its reader, coalesces changes, and drops late or revoked deliveries", async () => {
   const pending: Array<(data: string) => void> = [];
-  const rooms = createLiveRooms<string, LiveViewer>({ read: () => new Promise<string>(resolve => pending.push(resolve)) }, null, { bus });
+  const sources: (string | null)[] = [];
+  const rooms = createLiveRooms<string, LiveViewer>({ read: () => {
+    sources.push(programSender());
+    return new Promise<string>(resolve => pending.push(resolve));
+  } }, null, { bus });
   const page = new Page(), connection = new LiveConnection(response(page), { frames: true });
   let valid = true;
   const join = (connection: LiveConnection) => rooms.join("scope", { name: "alex", room: "summary", connection, valid: () => valid });
   try {
-    join(connection);
+    asTokenRequest(() => join(connection), "alex");
     connection.synced();
     expect(page.sent).toEqual([]);
     for (let i = 0; i < 5; i++) bus.publish({ revision: String(i) });
@@ -626,6 +631,7 @@ test("a summary waits for its reader, coalesces changes, and drops late or revok
     await vi.advanceTimersByTimeAsync(0);
     expect(page.sent).toEqual([]);
     expect(pending).toHaveLength(2);
+    expect.soft(sources).toEqual([null, null]);
     pending[1]!("current");
     await vi.advanceTimersByTimeAsync(0);
     expect(page.sent.map(one => /^event: (\S+)/.exec(one)?.[1])).toEqual(["change", "synced"]);

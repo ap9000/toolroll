@@ -130,7 +130,10 @@ export const chatActionRequestSchemas = {
   revision_accept: z.strictObject({ task: words, revision: id.optional() }),
   revision_reject: z.strictObject({ task: words, revision: id.optional() }),
   flow_unattended: z.strictObject({ flow: id, days: z.int().min(1), budget: words.optional(), runs: words.optional(), include: z.array(id).optional() }),
-  memory_decide: z.strictObject({ repo: words, proposal: id, decision: z.enum(["accept", "reject"]) }),
+  /** `note`: the person's own sentence, needed to accept a lesson note and never taken for anything else. */
+  memory_decide: z.strictObject({ repo: words, proposal: id, decision: z.enum(["accept", "reject"]), note: words.optional() }),
+  /** A lesson from reviews, by its number: accept puts it in use, reject turns it off. */
+  lesson_decide: z.strictObject({ repo: words, proposal: id.optional(), decision: z.enum(["accept", "reject"]).optional(), task: words.optional(), on: z.literal(false).optional() }),
   /** The line, and (from 1) the line it replaces; 0 or none adds it. */
   lead_about_you: z.strictObject({ line: words, replaces: z.int().min(0).optional() }),
   scope_approve: z.strictObject({ task: words }),
@@ -201,7 +204,14 @@ const isOperation = (value: unknown): value is ChatActionOperation => typeof val
 
 /** One action's data, refused by path (`card: required`, `payload: unknown key 'cards' (did you mean card?)`). */
 export function readChatActionRequest(operation: ChatActionOperation, input: unknown): ContractResult<Record<string, unknown>> {
-  return parseContract(chatActionRequestSchemas[operation] as z.ZodType<Record<string, unknown>>, input);
+  const request = parseContract(chatActionRequestSchemas[operation] as z.ZodType<Record<string, unknown>>, input);
+  if (request.ok && operation === "lesson_decide") {
+    const { on, proposal, decision, task } = request.value;
+    if (on === false ? proposal !== undefined || decision !== undefined || task !== undefined
+      : proposal === undefined || decision === undefined || (task !== undefined && decision !== "reject"))
+      return { ok: false, issues: [{ path: "payload", kind: "bad-value", line: "payload: choose one lesson or turn off lessons for the project" }] };
+  }
+  return request;
 }
 
 export const SHARED_ACTION_VERSION = 1;

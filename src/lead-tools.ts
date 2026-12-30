@@ -1,3 +1,4 @@
+import { savedProgram } from "./lead-join.js";
 import { defaultCrewSize } from "./crew/board.js";
 import { chatChoice, readSetup, withoutDefaultChat } from "./task-setup.js";
 import { chatSuggestion } from "./contracts/workflow-draft.js";
@@ -13,7 +14,6 @@ import { LEAD_FOLDER_UNAVAILABLE } from "./lead-progress.js";
 import { logEvent } from "./log.js";
 import { localOwnerBinding, projectRowKnown } from "./store.js";
 import { sessionStandsIn } from "./install-mode.js";
-import { tryStuckWorkAgain } from "./lead-unstick.js";
 import { currentLocalOwner } from "./local-owner.js";
 import { sessionYesPossible } from "./server/send-back-build.js";
 import { attachmentByHandle, attachmentTextOf, textPiece, type AttachmentFiles } from "./companion/attachments.js";
@@ -159,8 +159,8 @@ export type LeadToolContext = {
   /** The conversation and turn this call runs in: where a promise (commit_to) is reported. Absent: no promise can be kept. */
   thread?: number;
   turn?: number;
-  /** The stuck tasks in the automatic update this turn answers: the only ones try_stuck_again may act on. */
-  stuckTasks?: readonly string[];
+  /** This reply can propose a retry. */
+  retriesStuck?: boolean;
   /** The verbatim human message for this turn (null on automated wake/follow turns), used as default HandoffBrief.userWords. */
   setup?: import("./contracts/task-setup.js").TaskSetup;
   operatorMessage?: string | null;
@@ -212,7 +212,7 @@ import { deskOf, routinesOf } from "./subagent-desk.js";
 import { undoFor, weekOf, weekWords } from "./subagent-week.js";
 import { PERSON_ID, personEntry, teamRoomOf } from "./lead-people.js";
 import { aboutYouOf, checkAboutYouLine } from "./lead-about.js";
-import { addStandingDirection, listStandingDirections, normalizeDirectionScope } from "./standing-directions.js";
+import { addStandingDirection, directionMatchesProject, listStandingDirections, normalizeDirectionScope, visibleDirectionProjects, waitingDirection } from "./standing-directions.js";
 import { steerStandingWords } from "./steer-status.js";
 import { agentQuestion, openAgentQuestions } from "./agent-board.js";
 import { utcMinute } from "./when.js";
@@ -508,6 +508,21 @@ function soloProblem(ctx: LeadToolContext, repo: string, picked?: { start: strin
   const { setup, problem } = readSetup(ctx.store, ctx.setup?.planning, ctx.setup?.communication, { actor: ctx.who.name, repo, ...(picked && { picked }) });
   return problem ?? (setup?.communication === "crew" && !setup.communicationBy ? "This work uses crew chat. Propose a job with several tasks, or ask the person to choose separate work." : null);
 }
+/** Whether these are the person's own words: their whole message, or whole sentences or lines of it, in a row. Part of a sentence
+ * can say the opposite, so it never counts. A new line or a full stop ends one only when what follows doesn't go on in
+ * lower case. Spacing, a last full stop, list marks and quotation marks may differ. */
+export function wroteIt(message: string | null | undefined, words: string): boolean {
+  const flat = (value: string) => value.replace(/\s+/g, " ").replace(/^[\s\-*•"“”]+|[\s"“”]+$/g, "");
+  const wanted = flat(words), parts = (message ?? "").split(/(?<=[.!?]["”]?)\s+(?=\P{Ll})|\n\s*(?:\n\s*|(?=\P{Ll}))/u);
+  if (wanted === "") return false;
+  return parts.some((_, from) => {
+    for (let to = from + 1, run = ""; to <= parts.length && run.length <= wanted.length; to++) {
+      run = flat(parts.slice(from, to).join(" "));
+      if (run === wanted || run === `${wanted}.` || `${run}.` === wanted) return true;
+    }
+    return false;
+  });
+}
 function draftSharedAction(
   ctx: LeadToolContext,
   operation: ChatAction,
@@ -535,6 +550,9 @@ function draftSharedAction(
         input = {...input,communication:related && input.reason ? "crew" : "isolated"};
     }
   }
+  // A lesson note is saved in the person's own words, so what its card saves is what they wrote in this turn.
+  if (operation === "memory_decide" && typeof input["note"] === "string" && !wroteIt(ctx.operatorMessage, input["note"]))
+    return { ok: false, message: "Use the person's whole message, or whole sentences of it, exactly as written. If they haven't said it, ask what future work should know." };
   let action: ReturnType<typeof prepareSharedAction>;
   if (opts.catchErrors === false) {
     action = prepareSharedAction(ctx.store, ctx.who, operation, input, ctx.evidenceRoot, ctx.now, ctx.turn);
@@ -1197,7 +1215,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         return id === null ? tooMany() : { ok: true, body: { proposal: id, label: action.title, awaiting: "human review in the secure confirmation screen", executed: false } };
       }
       const input:Record<string,unknown>={...args};delete input['operation'];
-      if(operation.startsWith("skill_")||operation.startsWith("knowledge_")||operation.startsWith("tool_")||operation==='mode_revoke'||operation==='memory_decide'){
+      if(operation.startsWith("skill_")||operation.startsWith("knowledge_")||operation.startsWith("tool_")||operation==='mode_revoke'||operation==='memory_decide'||operation==='lesson_decide'){
         const repo=repoPathOf(ctx.who,args['repo']);if(repo===null)return {ok:false,message:'Choose a project from list_repos.'};input['repo']=repo;
       }
       if(operation==='skill_test')input['nonce']=randomUUID();
@@ -1205,14 +1223,14 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   try_stuck_again: {
-    description: "In automatic updates: one more try for stuck work, noting what to do differently.",
+    description: "One more try for stuck work on its approved plan. Once per plan; never what a person stopped.",
     handle: (ctx, args) => {
       const task = taskIdOf(args);
       if (task === null || admittedRef(ctx, task) === null) return notFound();
-      if (!ctx.stuckTasks?.includes(task)) return { ok: false, message: "That task isn't stuck work in this update. Propose a retry with propose_task_action." };
-      if (args["note"] !== undefined && !honest(args["note"], LIMITS.note)) return { ok: false, message: `a note is plain text up to ${LIMITS.note} characters` };
-      const tried = tryStuckWorkAgain(ctx.store, ctx.who, task, args["note"] ?? null, ctx.now);
-      return tried.ok ? { ok: true, body: { done: tried.said } } : tried;
+      if (ctx.retriesStuck !== true) return { ok: false, message: "Only the person's own message can start this. Propose a retry with propose_task_action." };
+      const stamp = chatTaskStamp(ctx.store, ctx.who, task);
+      if (stamp === null) return notFound();
+      return draftProposal(ctx, "task_action", { task, taskTitle: ctx.store.getTask(task)!.title, operation: "retry", stamp }, { done: "Proposed a retry. It waits for confirmation.", action: CHAT_TASK_ACTIONS.retry.label, awaiting: "confirmation" });
     },
   },
   propose_task_action: {
@@ -1501,7 +1519,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_review: {
-    description: "Read get_result first. revise uses saved_notes plus optional note on the SAME task; note saves only. Omitted saved_notes stay untouched. Eligible local revisions build on the same terms by default; planned work replans, build_now false always replans. Screenshot: use get_result_images ids, or link to Comment and say feedback still needs submitting.",
+    description: "Read get_result first. revise uses saved_notes plus optional note on the SAME task; note saves only. Omitted saved_notes stay untouched. Leave building to the person. Never set build_now. Screenshot: use get_result_images ids, or link to Comment and say feedback still needs submitting.",
     handle: (ctx, args) => {
       const read = ctx.readResults?.get(Number(args["run"]));
       if (read === undefined || read.step >= ctx.step) return { ok: false, message: "Read this result with get_result in an earlier step first." };
@@ -1637,7 +1655,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
             owner: card.owner === null ? null : card.owner === ctx.who.name ? "you" : "another person", following: ctx.store.flowCardWatchers(card.id).includes(ctx.who.name),
             ...(() => {
               const said = ctx.store.flowComments(card.id).filter(one => one.kind === "comment");
-              return said.length === 0 ? {} : { comments: said.length, discussion: said.slice(args["card"] === card.id ? -30 : -3).map(one => ({ by: one.author === ctx.who.name ? "you" : one.author.includes("@") ? "an email reply" : "another person", at: one.at, text: one.body.slice(0, args["card"] === card.id ? 2000 : 400) })) };
+              return said.length === 0 ? {} : { comments: said.length, discussion: said.slice(args["card"] === card.id ? -30 : -3).map(one => ({ by: savedProgram(one.author) ? "a program" : one.author === ctx.who.name ? "you" : one.author.includes("@") ? "an email reply" : "another person", at: one.at, text: one.body.slice(0, args["card"] === card.id ? 2000 : 400) })) };
             })(),
           })).filter(card => args["card"] === undefined || card.card === args["card"]),
           scripts: ctx.store.flowScripts(flow.repo).map(script => ({ name: script.name, about: script.about, version: script.version, timeoutMinutes: script.timeoutMinutes, body: script.body.slice(0, 1500) })),
@@ -1933,8 +1951,18 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const thread = ctx.store.liveLeadThreadFor(ctx.who.name, { kind: "task", key: root });
       if (thread === null || !ctx.who.acceptsHistory(thread.ceilingDigest)) return { ok: true, body: { task: root, messages: [], notice: "No conversation about this task yet." } };
       // What the lead reads of a task's conversation is what it has been told: admitted messages only (v128).
-      const messages = ctx.store.listLeadHistory(thread.id, limit).map(one => ({ from: one.role === "operator" ? "operator" : "lead", text: one.text.length > 1_200 ? `${one.text.slice(0, 1_200)}…` : one.text, at: one.createdAt }));
-      return { ok: true, body: { task: root, title: family?.root.title ?? null, messages, notice: messages.length === limit ? "Only the most recent messages are shown." : null } };
+      const rows = ctx.store.listLeadHistory(thread.id, limit);
+      // The conversation contract reserves messages for people and Leads. Keep programs separate and preserve order.
+      const messages = [];
+      const programMessages = [];
+      for (const [index, row] of rows.entries()) {
+        const sender = savedProgram(row.activity);
+        const text = row.text.length > 1_200 ? `${row.text.slice(0, 1_200)}…` : row.text;
+        if (sender) programMessages.push({ index, from: sender, text, at: row.createdAt });
+        else messages.push({ from: row.role === "operator" ? "operator" : "lead", text, at: row.createdAt });
+      }
+      return { ok: true, body: { task: root, title: family?.root.title ?? null, messages, ...(programMessages.length ? { programMessages } : {}),
+        notice: rows.length === limit ? "Only the most recent messages are shown." : null } };
     },
   },
   get_attachment: {
@@ -2069,37 +2097,41 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     description: "List persistent Standing Directions (global or project rules injected whole into Lead and workers), or add one when the person says 'always remember...' or states a standing rule. A direction you add starts turned off: it steers every build, so the person turns it on in Settings → Standing directions; tell them so. Turning one on or off and removing one are theirs alone, there.",
     handle: (ctx, args) => {
       const action = args["action"];
-      const resolveScope = (): string | null => {
-        if (typeof args["repo"] === "string" && args["repo"].trim() !== "") {
-          const repoPath = repoPathOf(ctx.who, args["repo"]);
-          if (repoPath === null) return null;
-          return projectName(repoPath);
-        }
-        if (typeof args["scope"] === "string" && args["scope"].trim() !== "") {
-          const rawScope = args["scope"].trim();
-          if (/^r\d+$/.test(rawScope)) {
-            const repoPath = repoPathOf(ctx.who, rawScope);
-            return repoPath === null ? null : projectName(repoPath);
-          }
-          return normalizeDirectionScope(rawScope);
-        }
-        return "global";
+      const resolveScopes = (): string[] => {
+        const alias = (id: string) => {
+          const path = repoPathOf(ctx.who, id);
+          return path === null ? [] : [path];
+        };
+        if (typeof args["repo"] === "string" && args["repo"].trim() !== "") return alias(args["repo"]);
+        const scope = normalizeDirectionScope(typeof args["scope"] === "string" ? args["scope"] : "global");
+        if (scope === "global") return ctx.who.allProjects ? [scope] : [];
+        if (/^r\d+$/.test(scope)) return alias(scope);
+        return ctx.who.repos.filter(repo => directionMatchesProject({ scope }, repo));
       };
       try {
         if (action === "list") {
           const hasFilter = (typeof args["repo"] === "string" && args["repo"].trim() !== "") || (typeof args["scope"] === "string" && args["scope"].trim() !== "");
-          const scope = hasFilter ? resolveScope() : undefined;
-          if (scope === null) return { ok: false, message: "Choose a project from list_repos or use scope 'global'." };
-          const directions = listStandingDirections(ctx.store, scope === undefined ? {} : { scope });
+          const scopes = hasFilter ? resolveScopes() : undefined;
+          if (scopes?.length === 0) return { ok: false, message: "Choose a project from list_repos or use scope 'global'." };
+          const enrolled = canvasEnrollment(ctx.store);
+          const all = [...new Set([...ctx.who.repos, ...(enrolled ?? []), ...ctx.store.knownRepos()])];
+          const directions = listStandingDirections(ctx.store).filter(row => {
+            if (waitingDirection(row)) return false;
+            if (row.scope === "global") return ctx.who.allProjects && (scopes === undefined || scopes.includes("global"));
+            if (!enrolled && !row.exactScope) return false;
+            const matches = visibleDirectionProjects(row, ctx.who.repos, all);
+            return matches.some(path => scopes === undefined || scopes.includes(path));
+          });
           return { ok: true, body: { action: "list", directions } };
         }
         if (action === "add") {
-          const scope = resolveScope();
-          if (scope === null) return { ok: false, message: "Choose a project from list_repos or use scope 'global'." };
+          const scopes = resolveScopes();
+          if (scopes.length !== 1) return { ok: false, message: "Choose one project from list_repos or use scope 'global'." };
+          const scope = scopes[0]!;
           const text = typeof args["text"] === "string" ? args["text"] : "";
           // A direction steers every later lead turn and build: the lead drafts it, a person turns it on. Whatever the
           // model asked for, it starts off, so words the lead read (a file, a page, a team chat) can't become a rule.
-          const direction = addStandingDirection(ctx.store, { scope, text, enabled: false, source: "lead" }, ctx.now);
+          const direction = addStandingDirection(ctx.store, { scope, text, enabled: false, source: "lead", by: "lead", ...(scope === "global" ? {} : { exactScope: true }) }, ctx.now);
           return { ok: true, body: { action: "add", direction, next: "Added turned off. Tell the person to turn it on in Settings → Standing directions." } };
         }
         if (action === "toggle" || action === "remove") {
@@ -2543,7 +2575,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_steer: {
-    description: "Send guidance within existing scope: a running Claude build gets it in seconds, another running build reads it when it next checks for notes, otherwise the next attempt does. mode pause stops a running Claude build's current turn and keeps the build (its next note continues it); pause-and-steer pauses, then sends the note; resume continues a paused build without a note. None stops work; get_task liveBuild says when a pause or resume is possible. With question (from get_task agentQuestions, mode note) the note is the reply to that open question.",
+    description: "Send guidance within existing scope. A running Claude build gets it in seconds, another when it next checks for notes, otherwise the next attempt does. mode pause stops a running Claude build's current turn (its next note continues it); pause-and-steer pauses, then sends the note; resume continues without one. None stops work; get_task liveBuild says when pause or resume is possible. With question (mode note) it answers that one. Under an approved plan, the person's own sentence to the one agent it names goes at once: pass it on unchanged. When you word it yourself, you look at that task alone right after this reply and direct the agent there. Answers, unapproved plans and protected projects wait for a tap.",
     handle: (ctx, args) => {
       const taskId = taskIdOf(args);
       const ref = taskId === null ? null : admittedRef(ctx, taskId);
@@ -2554,6 +2586,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         if (typeof args["note"] === "string" && args["note"].length > LIMITS.note) return { ok: false, message: `guidance is ${args["note"].length} characters; the limit is ${LIMITS.note}. Shorten it and propose again.` };
         if (!honest(args["note"], LIMITS.note)) return { ok: false, message: `guidance is plain text up to ${LIMITS.note} characters` };
       }
+      if (args["why"] !== undefined && !honest(args["why"], 400)) return { ok: false, message: "why is one short line of plain text" };
       if (task.state === "done" || task.state === "cancelled") return { ok: false, message: "that task is finished, so guidance has no next attempt to reach" };
       // A pause binds to the build running now: confirming it later reaches that build or none.
       const sawRun = mode === "note" ? null : ctx.store.liveInputRun(ref.id, ctx.now);
@@ -2569,6 +2602,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         ...(mode === "pause" || mode === "resume" ? {} : { note: args["note"] }),
         ...(mode === "note" ? {} : { mode, sawRun, request: `lead-${randomUUID()}` }),
         ...(asked === null ? {} : { question: asked.id, questionKey: asked.key }),
+        ...(typeof args["why"] === "string" && args["why"].trim() ? { why: args["why"].trim() } : {}),
       }, { task: taskId, mode, awaiting: "the operator's confirmation" });
     },
   },

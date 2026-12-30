@@ -1,6 +1,6 @@
 import { phoneNeedsCount } from "./counts.js";
 import { openingFor, recordThreadOpening } from "../thread-opening.js";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -274,11 +274,15 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
     await session.call("device.hello");
     await session.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN, onlyWhenNeeded: false });
-    const bodies: string[] = [];
+    const bodies: string[] = [], alerts: string[] = [];
     const coordinator = new ApnsPushCoordinator({
       store, config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem(), showTitles },
       clock: () => nowRef.value, probe: () => ({ screenLocked: true, idleMs: 600_000 }),
-      transport: async req => { bodies.push(JSON.parse(req.body).aps.alert.body); return { status: 200, apnsId: "ok", reason: null }; },
+      transport: async req => {
+        alerts.push(req.body);
+        bodies.push(JSON.parse(req.body).aps.alert.body);
+        return { status: 200, apnsId: "ok", reason: null };
+      },
     });
     const now = new Date(++nowRef.value);
     store.createTask({ id: "t-watch", title: "Check the clock" }, now);
@@ -302,8 +306,25 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     await coordinator.pass();
     expect(bodies.length).toBeGreaterThan(0);
     expect(bodies.some(body => body.includes("waiting on CI token"))).toBe(showTitles);
+    for (const raw of alerts) {
+      const payload = JSON.parse(raw);
+      expect(payload.taskScope).toBe(createHash("sha256").update(phone.deviceId + ":" + payload.notificationId).digest("hex").slice(0, 24));
+      expect(payload).not.toHaveProperty("alertScope");
+    }
     expect(bodies.join(" ")).not.toMatch(/Work (started|finished|in progress)/);
     expect(bodies.some(body => body.endsWith(" · just now"))).toBe(true);
+    store.enqueueNotification({ dedupeKey: "clock-ask", kind: "task-ask", subject: "Timing",
+      body: "Keep the clock?", pushClass: "attention", source: { taskRef } }, now);
+    await coordinator.pass();
+    const id = store.listNotifications("pending").find(row => row.dedupeKey === "clock-ask")!.id;
+    const payload = alerts.map(raw => JSON.parse(raw)).find(one => one.notificationId === String(id));
+    expect(payload).toEqual({
+      notificationId: String(id), taskId: "t-watch", url: "/n/" + taskRef,
+      taskScope: createHash("sha256").update(phone.deviceId + ":" + id).digest("hex").slice(0, 24),
+      aps: { alert: showTitles ? { title: "Timing", body: "Keep the clock?" } : { title: "Toolroll", body: "#" + taskRef + " has a question" },
+        sound: "default", category: "TOOLROLL_DECISION", "interruption-level": "time-sensitive", "thread-id": "toolroll",
+        badge: phoneNeedsCount(store, "owner", now) },
+    });
     store.enqueueNotification({ dedupeKey: "flow-card:3:teammate-q:9:owner", kind: "flow-card", subject: "Question",
       body: "A prefix without its original", pushClass: "attention", source: { taskRef } }, new Date(++nowRef.value));
     await coordinator.pass();
@@ -365,6 +386,14 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
       "task:t-share", token, now, {}, () => true, () => true);
     ask("first");
     expect(await coordinator.pass()).toMatchObject({ sent: 3 });
+    const scopes = new Set<string>();
+    for (const { body } of requests) {
+      const payload = JSON.parse(body);
+      expect(payload).toMatchObject({ taskScope: expect.stringMatching(/^[0-9a-f]{24}$/), taskId: "t-share", url: "/n/" + taskRef });
+      expect(payload).not.toHaveProperty("alertScope");
+      scopes.add(payload.taskScope);
+    }
+    expect(scopes.size).toBe(3);
     const token = load();
     for (let i = 0; i < 2050; i++) load();
     ask("next");

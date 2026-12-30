@@ -10,6 +10,7 @@
  *   integrity and queue it for central worker build & check verification (never claiming
  *   central checks already passed).
  */
+import { fence } from "./brief-fence.js";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -26,7 +27,8 @@ import { rowVisible, type ProjectCeiling } from "./project.js";
 import type { Admission } from "./request-budget.js";
 import type { BrowserKeys } from "./server/mutation-key.js";
 import type { Who } from "./server/session.js";
-import type { Store, TaskFamily } from "./store.js";
+import { draftedFor } from "./actor.js";
+import { verifiedAuthor, type Store, type TaskFamily } from "./store.js";
 import { teardownGit } from "./teardown-git.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "./terminal-connection.js";
 import { csrfMatches } from "./server/csrf-mask.js";
@@ -40,11 +42,18 @@ const CANDIDATE_ID = /^cand-[a-f0-9]{16}$/;
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
 const MAX_SMALL_BODY = 8 * 1024;
 
+// Older files carry just the account. Every candidate came through the token-only upload endpoint.
+function readCandidate(file: string): HandoffCandidateMeta {
+  const meta = JSON.parse(readFileSync(file, "utf8")) as HandoffCandidateMeta;
+  return { ...meta, noteAuthor: draftedFor(meta.author, "program", false) };
+}
+
 type HandoffCandidateMeta = {
   id: string;
   taskId: string;
   rootId: string;
   author: string;
+  noteAuthor: string;
   createdAt: string;
   baseCommit: string | null;
   files: string[];
@@ -337,7 +346,7 @@ export async function handleListCandidatesHttp(
       if (!CANDIDATE_ID.test(id)) continue;
       if (!existsSync(join(dir, `${id}.patch`))) continue;
       try {
-        const parsed = JSON.parse(readFileSync(join(dir, file), "utf8")) as HandoffCandidateMeta;
+        const parsed = readCandidate(join(dir, file));
         if (parsed && parsed.id === id && typeof parsed.patchSha256 === "string") {
           const stale = parsed.promotedAt === null && parsed.baseCommit !== null && currentBaseCommit !== null && parsed.baseCommit !== currentBaseCommit;
           const liveCheckState = typeof parsed.runId === "number"
@@ -395,7 +404,7 @@ export async function handlePromoteCandidateHttp(
   let meta: HandoffCandidateMeta;
   let patch: string;
   try {
-    meta = JSON.parse(readFileSync(metaPath, "utf8")) as HandoffCandidateMeta;
+    meta = readCandidate(metaPath);
     patch = readFileSync(patchPath, "utf8");
   } catch {
     return sendJson(response, 500, { ok: false, error: "candidate_unreadable", message: "Could not read saved candidate." });
@@ -437,12 +446,11 @@ export async function handlePromoteCandidateHttp(
       taskRef: found.family.current.refId,
       taskId: found.family.current.id,
       candidateId,
-      author: meta.author,
+      author: meta.noteAuthor,
       promoter: caller.account,
       baseCommit: effectiveBase,
       patch,
       patchSha256: actualSha,
-      note: meta.note,
       now,
     });
     if (!materialized.ok) {
@@ -474,7 +482,7 @@ export async function handlePromoteCandidateHttp(
     : checks?.status === "not-configured"
       ? " (no project check command configured yet)"
       : "";
-  const detail = `Promoted Candidate ${candidateId} (sha256:${actualSha.slice(0, 12)}, ${meta.files.length} file${meta.files.length === 1 ? "" : "s"}, by ${meta.author})${runWords}${checkWords}.`;
+  const detail = `Promoted Candidate ${candidateId} (sha256:${actualSha.slice(0, 12)}, ${meta.files.length} file${meta.files.length === 1 ? "" : "s"}, by ${fence(meta.noteAuthor).slice(2)})${runWords}${checkWords}.`;
   options.store.recordAction({
     at: now.toISOString(),
     actor: caller.account,
@@ -488,7 +496,7 @@ export async function handlePromoteCandidateHttp(
   });
   const standing = verifyApproverStanding(options.store, caller.account, caller.generation, [found.repo]);
   if (standing.ok) {
-    options.store.fileSteerNote(found.family.current.id, standing.who.name as unknown as Parameters<Store["fileSteerNote"]>[1], detail, now);
+    options.store.fileSteerNote(found.family.current.id, verifiedAuthor(standing.who.name), detail, now);
   }
   options.store.bumpWake();
 
@@ -540,7 +548,7 @@ export async function handleOpenCandidatePrHttp(
   }
   let meta: HandoffCandidateMeta;
   try {
-    meta = JSON.parse(readFileSync(metaPath, "utf8")) as HandoffCandidateMeta;
+    meta = readCandidate(metaPath);
   } catch {
     return sendJson(response, 500, { ok: false, error: "candidate_unreadable", message: "Could not read saved candidate." });
   }

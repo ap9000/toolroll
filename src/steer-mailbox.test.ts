@@ -159,6 +159,7 @@ describe("Claude's steering doorbell", () => {
     writeFileSync(join(dir, "handled", "003.json"), "{}");
     const said = JSON.parse(ring(dir));
     expect(said).toEqual({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: expect.stringContaining("Notes waiting: 2 unread in STANDING-ORDERS-STEER-0123456789abcdef/. Each says who it is from") } });
+    expect(said.hookSpecificOutput.additionalContext).toContain("Check each file's sender");
     // It never quotes a note: the agent reads the file itself.
     expect(said.hookSpecificOutput.additionalContext).toContain("move each into STANDING-ORDERS-STEER-0123456789abcdef/handled/");
   });

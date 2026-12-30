@@ -117,7 +117,7 @@ one release during migration.
 
 | Roles | Meaning |
 |---|---|
-| `text.primary`, `text.secondary`, `text.tertiary`, `separator` | Body, supporting words, decoration and list separators. Reserve tertiary for marks that carry no information alone. |
+| `text.primary`, `text.secondary`, `text.tertiary`, `text.needs`, `separator` | Body, supporting words, decoration, the words on a decision that say it waits for you, and list separators. Reserve tertiary for marks that carry no information alone. |
 | `tint`, `tint.action`, `tint.onAction` | Use the person’s Mac accent through `Color.accentColor` and `.tint`, blue on iPhone and web. Use contrast-adjusted action blue for links and filled buttons, with its paired label. |
 | `selection`, `focus` | System selection and keyboard focus. On web use a tint wash for selection and a visible ring with a three-pixel halo. In the TUI use reversal and weight. |
 | `status.needs`, `working`, `done`, `failed`, `neutral` | Keep [status glyphs](#status-glyph-vocabulary) independent of the accent. Use ink for ordinary requests and cautions. |
@@ -215,7 +215,7 @@ Use the shared `--tr-type-*` scale on web and semantic `DesignTokens.type…` fo
 
 ## Spacing, radii and elevation
 
-Use a four-point grid with steps of 4, 8, 12, 16, 20, 24 and 32. Give inset groups 16pt side margins on iPhone, 20pt in Mac forms, 16px on web phones and 24px on desktop web. Aim for 28–32pt list rows on Mac and 44pt on iPhone. Touch targets are at least 44pt or 44 CSS pixels. Desktop web buttons are 32px high.
+Use a four-point grid with steps of 4, 8, 12, 16, 20, 24 and 32. Give inset groups 16pt side margins on iPhone, 20pt in Mac forms, 16px on web phones and 24px on desktop web. On one page the text, cards, live panel, composer and dock all start and end at that same margin; Mac pages use one 800pt column with 24pt margins. Inside the live panel, words, separators and chevrons keep a card's 16pt inset. Aim for 28–32pt list rows on Mac and 44pt on iPhone. Touch targets are at least 44pt or 44 CSS pixels. Desktop web buttons are 32px high.
 
 Use continuous corners and `DesignTokens.Radius` on Apple platforms. On iPhone and iPad use 8pt for small elements,
 18pt for fields, 20pt for cards and 28pt for composers and shelves. On Mac use 6, 10, 14 and 24pt respectively.

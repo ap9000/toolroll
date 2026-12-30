@@ -433,7 +433,9 @@ export class ApnsPushCoordinator {
     const now = new Date(this.clock());
     const badge = phoneNeedsCount(this.store, live.accountName, now);
     const update = runAlertOf(this.store, notif, now);
-    const lookup = notif.taskRef === null && alertPlace(notif.kind) !== null;
+    const task = notif.taskRef !== null;
+    const scope = createHash("sha256").update(live.deviceId + ":" + notif.id).digest("hex").slice(0, 24);
+    const lookup = !task && alertPlace(notif.kind) !== null;
     // A queued alert may contain only the start of a question. Check the full original at delivery.
     const hidden = notif.kind === "flow-card" && (noticeQuestion(this.store, notif.dedupeKey) === null
       || hiddenText(notif.subject, notif.body, item.detailedTitle ?? "", item.detailedBody ?? ""));
@@ -442,7 +444,8 @@ export class ApnsPushCoordinator {
       {
         notificationId: String(item.notificationId),
         body: update?.body ?? item.body,
-        ...(lookup ? { alertScope: createHash("sha256").update(live.deviceId + ":" + notif.id).digest("hex").slice(0, 24) }
+        ...(task && { taskScope: scope }),
+        ...(lookup ? { alertScope: scope }
           : { detailedTitle: hidden ? "Question hidden" : item.detailedTitle,
             detailedBody: hidden ? HIDDEN_QUESTION : update?.detailedBody ?? item.detailedBody, taskId: item.taskId }),
         timeSensitive: item.timeSensitive,

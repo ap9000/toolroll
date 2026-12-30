@@ -310,9 +310,9 @@ function AgentsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
         <SettingsNavLink href="/settings/tools" icon="settings" title="Tools" status="What builds can use, per project" />
         <SettingsNavLink href="/settings/skills" icon="bolt" title="Plug-ins" status="Reusable instructions for agents" />
         <SettingsNavLink href="/settings/knowledge" icon="file" title="Knowledge" status="What agents know about each project" />
-        {advancedOn(facts) ? <SettingsNavLink href="/settings/learning" icon="list" title="Learning" status="Lessons kept from finished work" /> : null}
+        <SettingsNavLink href="/settings/learning" icon="list" title="Learning" status="Lessons from reviews of finished work" />
       </SettingsNavList>
-      <StandingDirectionsSection projects={facts.projects.map((p) => p.name)} />
+      <StandingDirectionsSection projects={facts.projects.map(p => p.repo)} />
     </KSettingsShell>
   );
 }

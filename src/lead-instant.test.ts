@@ -54,6 +54,8 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
       provider: "claude",
     }, T0);
     if (!turn.ok) throw new Error(turn.reason);
+    if (!store.startLeadTurn(turn.id, T0).ok) throw Error("fixture");
+    store.appendLeadMessage({ thread: thread.id, turn: turn.id, role: "operator", text: "Hold t-hero", activity: "" }, T0);
     return store.draftLeadProposal({
       thread: thread.id,
       turn: turn.id,
@@ -74,7 +76,7 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     expect(isSafeInstantLocalProposal("cancel", { task: "t-1", reason: "drop" })).toBe(false);
     expect(isSafeInstantLocalProposal("answer", { decision: 1, option: "a" })).toBe(false);
     const aboutAction = prepareSharedAction(store, who, "lead_about_you", { line: "keep copy terse" }, undefined, T0);
-    expect(isSafeInstantLocalProposal("action", { ...aboutAction })).toBe(true);
+    expect(isSafeInstantLocalProposal("action", { ...aboutAction })).toBe(false);
     for (const operation of ["flow_trigger_pause", "flow_browser_off", "flow_unattended_off"])
       expect(isSafeInstantLocalProposal("action", { ...aboutAction, operation, request: operation === "flow_trigger_pause" ? { trigger: 1 } : { flow: 1 } })).toBe(false);
     expect(isSafeInstantLocalProposal("action", { ...aboutAction, operation: "scope_approve", protected: true })).toBe(false);
@@ -87,17 +89,17 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     const ref = store.lookupRef("t-hero")!;
     const proposalId = draftInTurn("hold", { task: "t-hero", repoId: "r1", reason: "Wait for copy", sawHold: null });
 
-    const outcome = executeLocalInstantProposal(store, who, proposalId, T0, { authority: "full" });
+    const outcome = executeLocalInstantProposal(store, who, proposalId, T0, { authority: "full" }, { words: "Hold t-hero", read: false, local: true });
     expect(outcome.ok).toBe(true);
-    expect(store.getLeadProposal(proposalId)?.state).toBe("confirmed");
+    expect(store.getLeadProposal(proposalId)).toMatchObject({ state: "confirmed", resolvedBy: "lead for alex" });
     expect(store.activeHolds(ref.id, T0).some(h => h.reason === "Wait for copy")).toBe(true);
   });
 
-  test("guidance applied without a card is the Lead's, not the person's", () => {
+  test("guidance stays with the turn that asked for it", () => {
     if (!fileTaskProposal(store, { id: "t-1", title: "Polish hero", repo: REPO, filedVia: "cli" }, T0).ok) throw Error("fixture");
     const proposalId = draftInTurn("steer", { task: "t-1", note: "Start with the tests." });
-    expect(executeLocalInstantProposal(store, who, proposalId, T0, { authority: "full" })).toMatchObject({ ok: true });
-    expect(store.listSteerNotes(store.lookupRef("t-1")!.id).map(note => note.author)).toEqual(["lead for alex"]);
+    expect(executeLocalInstantProposal(store, who, proposalId, T0, { authority: "full" })).toMatchObject({ ok: false, reason: "needs-confirm" });
+    expect(store.listSteerNotes(store.lookupRef("t-1")!.id).map(note => note.author)).toEqual([]);
   });
 
   test("executeLocalInstantProposal refuses protected or non-instant proposals and keeps them drafting", () => {

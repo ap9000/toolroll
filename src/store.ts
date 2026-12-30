@@ -1,4 +1,5 @@
 import { canSetCommandDefault, PRIVATE_COMMANDS, savedCommands, stopSharedCommands } from "./live-detail.js";
+import { takeFromCrew } from "./crew/copy.js";
 import { autoResolveHarnessProblemsOnSuccess } from "./harness-problems.js";
 import { savedLeadEffort, type LeadEffort } from "./lead-effort.js";
 import { approvalWords, callWords, hiddenText, HIDDEN_QUESTION, safeEvent, safeHelperResult, safeNotice, safeQuestion, safeWaiting } from "./helper-question.js";
@@ -6,7 +7,7 @@ import { APPROVE_AGAIN, promisedLimit, USE_TOOLROLL_GUARD } from "./launch-acces
 import { ALL_PROJECTS_HISTORY, historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 import { queueSlot } from "./lead-queue-order.js";
-import { hostedLeaseHeld, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
+import { endingLeases, hostedLeaseHeld, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { verifyResultImage } from "./chat-evidence.js";
 import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
@@ -51,7 +52,7 @@ import { adoptListPreference, listPreferenceShapeProblem, V228_STEPS } from "./l
 import { adoptPasskeyFlowVerb, passkeyFlowVerbShapeProblem, V227_STEPS } from "./flow-passkey-schema.js";
 import { adoptLibrary, libraryShapeProblem, V223_STEPS } from "./library-schema.js";
 import { adoptPlanCommittee, planCommitteeShapeProblem, V221_STEPS } from "./plan-committee-schema.js";
-import { runHostPointerPath, runHostsRoot } from "./run-host.js";
+import { askAboutRunOccupancy, runHostPointerPath, runHostsRoot } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
 import { BASELINE_SCHEMA, BASELINE_SCHEMA_VERSION, V230_COLUMNS } from "./store-baseline.js";
@@ -103,7 +104,7 @@ import { flowDefinitionForStore, flowDefinitionFromStore } from "./flows.js";
 import type { FlowCardChange, FlowCardFields } from "./contracts/flow-card.js";
 import { cardOutputsForStore, cardOutputsFromStore, shownOutputs, withWhoseWords } from "./contracts/stage-output.js";
 import { chatControlHref, chatResultHref } from "./chat-controls.js";
-import { actorLabel, currentActor, noteAuthor, type Actor } from "./actor.js";
+import { actorLabel, checkNewAccountName, currentActor, type Actor } from "./actor.js";
 import { scanForSecrets } from "./evidence.js";
 import { withoutKeys } from "./secret-shapes.js";
 import { LIVE_ACTIVITY_KINDS, type LiveActivityKind } from "./live.js";
@@ -151,6 +152,7 @@ import { hostname } from "node:os";
 import { ownedProcessCount, runOwnerTag } from "./exec.js";
 import { worktreeProcessOccupancy } from "./worktree.js";
 import { processMayBeAlive } from "./process-liveness.js";
+import { answerTo, askingFirst } from "./asked-first.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
 import { currentMachineId, isThisMachine, liveHostAliases, rememberHostAliases, thisMachine, type ThisMachine } from "./machine-identity.js";
 import { containerEmptiness } from "./container-state.js";
@@ -185,9 +187,9 @@ import type { ProgressSnapshot } from "./plan.js";
 import { parseCheckProgressSnapshot, type CheckProgressSnapshot } from "./check-progress.js";
 
 import { authorityStandsSql } from "./approval-authority.js";
-import { clearRetryEpisode, settleVanished } from "./vanished-retry.js";
+import { clearRetryEpisode, retryProcessRuns, settleVanished } from "./vanished-retry.js";
 import { issueImported, keepAgentWords, quarantinesOf } from "./task-source.js";
-import { noteFromOutside, remoteWords } from "./remote-run.js";
+import { detachedWork, noteFromOutside, programSender, remoteWords, requestAuthor, steeringAuthor } from "./remote-run.js";
 import { releasePolicyDigest, serializeReleaseCheckPurpose, storedReleaseCheckPurpose, storedReleaseTerms, readReleaseTerms, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
 import { accountReachesSql, normalizeProjectAccess, projectAccessAllows, readProjectAccess, type ProjectAccess } from "./project-access.js";
 import { recordActionWhole, type LedgerEntry } from "./action-ledger.js";
@@ -277,6 +279,9 @@ export function leadTurnKeepsProposals(turn: { state: string; failureReason: str
 const SECURITY_KINDS = new Set(["secret-detected", "security-release"]);
 /** A failure that leaves nothing for the lead to try: the attempts are spent. */
 const SPENT_KINDS = new Set(["attempts-exhausted", "plan-attempts-exhausted"]);
+/** Whose processes a save will ask about: all of `runs` and what they own, folders too; only the processes of `ending`. */
+type SettlingAbout = { retries?: () => number[]; allStops?: boolean; processes?: number; runs?: readonly number[]; ending?: number | undefined };
+
 /** What stops a finished run reading stopped (Store.stopQuiescenceFact). */
 export type StopFactKind = "open" | "alive" | "elsewhere" | "unprovable" | "unknown" | "settling";
 /** Why a finished run's stop is unproven where Toolroll's own process check (stop-proof.ts) can prove it: a run that
@@ -641,6 +646,8 @@ export type LeadThreadSummary = LeadThread & { lastMessageAt: string | null; las
 
 export type LeadMessage = {
   pageRefs?: import("./contracts/engine-api.js").LeadPageRef[];
+  /** The crew it also went to (crew/everyone.ts), once a reader asked. */
+  crew?: { board: number; job: string };
   id: number; thread: number; turn: number | null; role: "operator" | "assistant"; text: string; activity: string | null; createdAt: string;
   /** v128: still waiting for its turn (a queued message); absent when admitted or never queued. */
   pending?: true;
@@ -683,6 +690,10 @@ export type LeadProposal = {
   taskCurrent?: string;
   taskNeed?: { sentence: string; action: string; destination?: string; run?: number; decision?: number; finding?: number };
   taskNeedTitle?: string;
+  /** The Lead's own crew change (crew/change.ts). `on`: the person can switch it back. `task`: the agent it redirected or stopped. */
+  crew?: { board: number; on?: boolean; task?: string; stopped?: true };
+  /** What it told, asked or stopped (lead-sent.ts), once a reader asked. */
+  sent?: import("./lead-sent.js").LeadSent;
   id: number; thread: number; turn: number; kind: LeadProposalKind; payload: Record<string, unknown>; ceilingDigest: string; state: LeadProposalState; createdAt: string;
   resolvedAt: string | null; resolvedBy: string | null; outcome: Record<string, unknown> | null;
 };
@@ -2453,10 +2464,10 @@ export class Store {
   private readonly pendingTelemetry = new Map<NodeJS.Immediate, () => void>();
   deferTelemetry(write: () => void): void {
     if (this.closed) return;
-    const pending = setImmediate(() => {
+    const pending = detachedWork(() => setImmediate(() => {
       this.pendingTelemetry.delete(pending);
       write();
-    });
+    }));
     this.pendingTelemetry.set(pending, write);
   }
 
@@ -2468,7 +2479,7 @@ export class Store {
     this.pendingTelemetry.clear();
     for (const [pending, write] of reports) {
       clearImmediate(pending);
-      try { write(); } catch (error) { console.error("Could not save a usage report", error); }
+      try { detachedWork(write); } catch (error) { console.error("Could not save a usage report", error); }
     }
     try { this.requestWriter?.stop(); }
     catch (error) { console.error("Could not save pending requests", error); }
@@ -2549,7 +2560,8 @@ export class Store {
       // v102: who filed it, set once with the filing (separation of duties reads it; nothing changes it).
       if (spec.filedBy !== undefined) {
         const filingActor = currentActor();
-        const ledgerActor = filingActor?.grok === true ? actorLabel(filingActor) : (spec.filedBy.name ?? "system");
+        const ledgerActor = filingActor?.grok === true || (filingActor?.lead && filingActor.account === spec.filedBy.name)
+          ? actorLabel(filingActor) : (spec.filedBy.name ?? "system");
         this.runSql("UPDATE task_ref SET filed_by = ?, filed_by_kind = ? WHERE id = ?", spec.filedBy.name, spec.filedBy.kind, ref.id);
         this.recordAction({ at: stamp, actor: ledgerActor, repo: null, taskId: spec.id, runId: null, action: "task filed", outcome: "recorded", source: "work", detail: spec.filedBy.kind === "person" ? localFilingProvenance(spec.filedBy.name) : spec.filedBy.kind });
       }
@@ -4288,6 +4300,7 @@ export class Store {
       // an outstanding pairing code — is stranded by the comparison, then
       // swept by revokeDerivedAuthority in the same transaction.
       this.transact(() => {
+        if (this.accountOf(name) === null) checkNewAccountName(name);
         this.db
           .prepare(
             `INSERT INTO approver (name, credential_hash, added_at, generation) VALUES (?, ?, ?, 1)
@@ -5155,6 +5168,7 @@ export class Store {
         .prepare("SELECT 1 AS hit FROM invite WHERE token_hash = ? AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at > ?")
         .get(hash, now.toISOString());
       if (live === undefined) return { ok: false as const, reason: "gone" as const };
+      checkNewAccountName(args.name);
       const taken = this.db.prepare("SELECT 1 AS hit FROM approver WHERE name = ?").get(args.name);
       if (taken !== undefined) return { ok: false as const, reason: "name-taken" as const };
       const consumed = this.db
@@ -5431,6 +5445,7 @@ export class Store {
         return { ok: true as const, account: linked, role: access.role, created: false };
       }
       const chosen = name();
+      checkNewAccountName(chosen);
       this.db.prepare("INSERT INTO approver (name, credential_hash, added_at, role, generation, projects_json) VALUES (?, ?, ?, ?, 1, ?)")
         .run(chosen, `sso-only$${randomBytes(16).toString("hex")}`, stamp, access.role, projects === null ? null : JSON.stringify(projects));
       this.db.prepare("INSERT INTO sso_identity (issuer, subject, account, email, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)").run(identity.issuer, identity.subject, chosen, identity.email, stamp, stamp);
@@ -5726,8 +5741,8 @@ export class Store {
    * fence worth having.
    */
   releaseClaimsOf(runner: string, now: Date, requeued?: string[]): string[] {
-    const preserved = adoptableRunsOfRunner(this, runner);
-    return this.transact(() => {
+    return endingLeases(this, () => this.leasesHeld(runner), now, () => this.settling(now, () => {
+      const preserved = adoptableRunsOfRunner(this, runner);
       const held = this.getAll("SELECT lease_id, task_ref FROM claim WHERE runner = ? AND released_at IS NULL", runner)
         .filter(row => {
           const leaseId = String(row["lease_id"]);
@@ -5764,14 +5779,14 @@ export class Store {
       }
 
       return held.map(row => String(row["lease_id"]));
-    });
+    }, { retries: () => this.recoveryTasks(runner, "claims") }));
   }
 
   // ---- worktrees ----------------------------------------------------------
 
   saveWorktree(worktree: WorktreeRow, mutation: Mutation = {}): void {
-    this.transact(() => this.once(mutation, "saveWorktree", () => {
-      this.requireWorkspaceReleased(worktree.path);
+    this.overWorkspace(worktree.path, released => this.once(mutation, "saveWorktree", () => {
+      released();
       this.runSql(`INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, leased_at, released_at, verified, lease_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET repo
                     = excluded.repo, branch = excluded.branch, runner = excluded.runner, task_ref = excluded.task_ref, leased_at = excluded.leased_at, released_at = excluded.released_at, verified =
                     excluded.verified, lease_epoch = excluded.lease_epoch`, worktree.path, worktree.repo, worktree.branch, worktree.runner, worktree.taskRef, worktree.createdAt, worktree.leasedAt, worktree.releasedAt, worktree.verified ? 1 : 0, worktree.leaseEpoch ?? null);
@@ -5799,19 +5814,26 @@ export class Store {
 
   getWorktree(path: string): WorktreeRow | null { return this.mapOne("SELECT * FROM worktree WHERE path = ?", readWorktree, path); }
 
-  private requireWorkspaceReleased(path: string): void {
-    const owners = this.db.prepare(`SELECT DISTINCT r.lease_id FROM run r
+  /** The leases whose runs may still be using a checkout. */
+  private workspaceLeases(path: string): string[] {
+    return this.mapAll(`SELECT DISTINCT r.lease_id FROM run r
       LEFT JOIN service_cursor h ON h.key='host-reserved:'||r.id
-      WHERE r.worktree=? AND (r.outcome IS NULL OR h.value=1)`).all(path);
-    for (const owner of owners) {
-      if (hostedLeaseHeld(this, String(owner.lease_id), new Date())) throw Error("The run still holds this workspace");
-    }
+      WHERE r.worktree=? AND (r.outcome IS NULL OR h.value=1)`, row => String(row["lease_id"]), path); // every owner has to have let go
+  }
+
+  /** A save that gives a checkout to someone else or forgets it, once `released` finds every run that had it done with it. */
+  private overWorkspace(path: string, save: (released: () => void) => void): void {
+    const now = new Date();
+    const released = (): void => {
+      if (this.workspaceLeases(path).some(lease => hostedLeaseHeld(this, lease, now))) throw Error("The run still holds this workspace");
+    };
+    endingLeases(this, () => this.workspaceLeases(path), now, () => this.transact(() => save(released)));
   }
 
   /** Drop the row only when its previous owner has relinquished custody. */
   forgetWorktree(path: string): void {
-    this.transact(() => {
-      this.requireWorkspaceReleased(path);
+    this.overWorkspace(path, released => {
+      released();
       this.runSql("DELETE FROM worktree WHERE path = ?", path);
     });
   }
@@ -6244,7 +6266,7 @@ export class Store {
   addRunNote(runId: number, author: string, note: string, now: Date): number {
     const run = this.getRun(runId);
     if (run === null) throw new Error(`run ${runId} does not exist — a note needs a record to sit next to`);
-    return this.insertId("INSERT INTO run_note (run, author, note, created_at) VALUES (?, ?, ?, ?)", runId, author, author === "Toolroll" ? withoutKeys(note) : note, now.toISOString());
+    return this.insertId("INSERT INTO run_note (run, author, note, created_at) VALUES (?, ?, ?, ?)", runId, requestAuthor(author), author === "Toolroll" ? withoutKeys(note) : note, now.toISOString());
   }
 
   // ---- intake grants (M8.16) ---------------------------------------------
@@ -6301,7 +6323,7 @@ export class Store {
     }
     // The unique index is the real concurrent guard (audit C-9): a race on
     // the same source key lands in DO NOTHING, not in a thrown constraint.
-    const inserted = this.runSql(`INSERT INTO diff_comment (artifact, artifact_sha, run, path, line, note, author, created_at, source_key, image_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source_key) WHERE source_key IS NOT NULL DO NOTHING`, args.artifactId, artifact.sha256, args.runId, args.path, args.line, args.note, args.author, now.toISOString(), args.sourceKey ?? null, image === null ? null : JSON.stringify(image));
+    const inserted = this.runSql(`INSERT INTO diff_comment (artifact, artifact_sha, run, path, line, note, author, created_at, source_key, image_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source_key) WHERE source_key IS NOT NULL DO NOTHING`, args.artifactId, artifact.sha256, args.runId, args.path, args.line, args.note, requestAuthor(args.author), now.toISOString(), args.sourceKey ?? null, image === null ? null : JSON.stringify(image));
     if (Number(inserted.changes) === 0) return null;
     const id = Number(inserted.lastInsertRowid);
     if (args.words === "own" && !machineActing() && !remoteWords()) this.setServiceCursor(`own-comment:${id}`, 1, now);
@@ -10195,7 +10217,7 @@ export class Store {
       stopSettlement?: StopSettlement;
     },
   ): void {
-    this.transact(() => {
+    this.settling(result.now, () => {
     // Read before the write (Telegram task updates): only the OPEN → closed
     // transition is an ending. A later call that only restates the reason
     // (a report's "task external-closed" suffix, a re-dispose) is the same
@@ -10231,7 +10253,7 @@ export class Store {
                     AND run.outcome IN ('built', 'parked', 'no-change') ), 0) WHERE id = (SELECT task_ref FROM run WHERE run.id = ? AND run.role = 'builder')`, id);
     }
     if (prior !== undefined && prior["outcome"] === null) this.noteRunEnding(id, prior, result, result.now);
-    });
+    }, { ending: id });
   }
 
   /** Every run still open UNDER A LIVE LEASE, oldest first, with its task's
@@ -11285,7 +11307,7 @@ export class Store {
       const ref = this.getOne("SELECT id FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId);
       if (task === undefined || ref === undefined) return { ok: false as const, reason: "unknown-task" as const };
       const taskRef = Number(ref["id"]);
-      const key = expect.key === null ? null : `steer-note:${author as unknown as string}:${expect.key}`;
+      const key = expect.key === null ? null : `steer-note:${author}:${expect.key}`;
       const digest = createHash("sha256").update(JSON.stringify([taskId, expect.run, valid.note])).digest("hex");
       if (key !== null) {
         const seen = this.getOne("SELECT operation, result FROM mutation WHERE idempotency_key = ?", key);
@@ -11310,7 +11332,7 @@ export class Store {
       }
       const id = this.insertSteerNote(taskRef, author, valid.note, now);
       if (key !== null) {
-        this.runSql("INSERT INTO mutation (idempotency_key, operation, result, actor, created_at) VALUES (?, ?, ?, ?, ?)", key, "fileSteerNoteForRun", JSON.stringify({ id, digest }), author as unknown as string, now.toISOString());
+        this.runSql("INSERT INTO mutation (idempotency_key, operation, result, actor, created_at) VALUES (?, ?, ?, ?, ?)", key, "fileSteerNoteForRun", JSON.stringify({ id, digest }), author, now.toISOString());
       }
       this.bumpWake();
       return { ok: true as const, id, replayed: false };
@@ -11321,7 +11343,7 @@ export class Store {
    * its live delivery, in the same transaction (the builder's dispatcher sends whatever is filed and unsent). */
   private insertSteerNote(taskRef: number, author: VerifiedAuthor, note: string, now: Date): number {
     if (noteFromOutside()) keepAgentWords(this, this.externalIdFor(taskRef)!, now);
-    return this.insertId("INSERT INTO task_steer (task_ref, author, note, created_at, authorship_state, live_uuid) VALUES (?, ?, ?, ?, 'verified', ?)", taskRef, noteAuthor(author as unknown as string, currentActor(), remoteWords()), note, now.toISOString(), randomUUID());
+    return this.insertId("INSERT INTO task_steer (task_ref, author, note, created_at, authorship_state, live_uuid) VALUES (?, ?, ?, ?, 'verified', ?)", taskRef, steeringAuthor(author), note, now.toISOString(), randomUUID());
   }
 
   /** Every steering note of a task, filing order, delivery state included. */
@@ -11680,13 +11702,21 @@ export class Store {
     // agent's brief. One shared validator, and this is its final gate.
     if (answer.note !== undefined && !validateNote(answer.note).ok) return { ok: false as const, reason: "bad-note" as const };
 
+    const note = answer.note?.trim() ?? null;
+    const matches = (decision: Decision) => {
+      if (decision.choice !== answer.choice) return false;
+      const steer = this.serviceCursor(`decision-steer:${answer.id}`);
+      if (!steer) return decision.note === note;
+      const saved = this.getOne("SELECT author, note FROM task_steer WHERE id = ?", steer);
+      return saved?.["author"] === steeringAuthor(answer.by) && saved?.["note"] === note;
+    };
     if (existing.state !== "open" && existing.state !== "expired") {
       // Duplicate success requires the whole TUPLE — choice AND note. The
       // same option with a different note is not the same answer: reporting
       // success while the racing note was silently dropped would tell the
       // operator their constraint traveled when it never did (Codex
       // free-text review, finding 4).
-      return existing.choice === answer.choice && (existing.note ?? null) === (answer.note?.trim() ?? null)
+      return matches(existing)
         ? { ok: true as const, decision: existing, duplicate: true }
         : { ok: false as const, reason: "already-answered" as const };
     }
@@ -11708,17 +11738,23 @@ export class Store {
       }
     }
 
-    const { changes } = this.runSql(`UPDATE decision SET state = 'answered', answered_at = ?, answered_by = ?, answered_via = ?, choice = ?, note = ? WHERE id = ? AND state IN ('open','expired')`, now.toISOString(), answer.by, answer.via, answer.choice, answer.note?.trim() ?? null, answer.id);
+    // The builder renders decision.note as the operator's own words. Deliver program text through the attributed mailbox.
+    const programNote = note !== null && remoteWords();
+    const { changes } = this.runSql(`UPDATE decision SET state = 'answered', answered_at = ?, answered_by = ?, answered_via = ?, choice = ?, note = ? WHERE id = ? AND state IN ('open','expired')`, now.toISOString(), answer.by, answer.via, answer.choice, programNote ? null : note, answer.id);
     if (Number(changes) === 0) {
       const settled = this.getDecision(answer.id) as Decision;
-      return settled.choice === answer.choice && (settled.note ?? null) === (answer.note?.trim() ?? null)
+      return matches(settled)
         ? { ok: true as const, decision: settled, duplicate: true }
         : { ok: false as const, reason: "already-answered" as const };
     }
 
     // A note with the answer goes to the agent, as a steering note does.
     const asked = answer.note === undefined || answer.note.trim() === "" || !noteFromOutside() ? null : this.getRun(existing.run);
-    if (asked !== null) keepAgentWords(this, this.externalIdFor(asked.taskRef)!, now);
+    if (programNote) {
+      if (asked === null) throw new Error("Cannot attach the decision note without its run.");
+      const steer = this.insertSteerNote(asked.taskRef, verifiedAuthor(answer.by), note, now);
+      this.setServiceCursor(`decision-steer:${answer.id}`, steer, now);
+    } else if (asked !== null) keepAgentWords(this, this.externalIdFor(asked.taskRef)!, now);
     this.releaseOwnedHold("decision", String(answer.id));
     this.resolveEpisode(`decision:${answer.id}`, now);
     if (waitTaskId !== null && waitFor !== null) {
@@ -13136,7 +13172,7 @@ export class Store {
 
   addFlowComment(comment: { card: number; author: string; body: string; mentions: readonly string[] }, now: Date): number {
     const stamp = now.toISOString();
-    const id = this.insertId("INSERT INTO flow_comment (card, kind, author, body, mentions_json, at) VALUES (?, 'comment', ?, ?, ?, ?)", comment.card, comment.author, comment.body, JSON.stringify(comment.mentions), stamp);
+    const id = this.insertId("INSERT INTO flow_comment (card, kind, author, body, mentions_json, at) VALUES (?, 'comment', ?, ?, ?, ?)", comment.card, requestAuthor(comment.author), comment.body, JSON.stringify(comment.mentions), stamp);
     this.runSql("UPDATE flow_card SET updated_at = ? WHERE id = ?", stamp, comment.card);
     return id;
   }
@@ -13488,6 +13524,7 @@ export class Store {
     // Freeze the unread relationship when the answer arrives. Reading the
     // combined update later must not expand all its predecessors again.
     let activity = message.activity;
+    if (message.role === "operator" && activity !== "Automatic update") activity = programSender() ?? activity;
     if (message.role === "assistant" && activity?.startsWith("Automatic update · ")) {
       const previous = this.getOne(UNREAD_LEAD_UPDATE_SQL, message.thread);
       if (previous && (previous["turn"] === null || this.leadAskOpen(Number(previous["turn"]), now) === null)) {
@@ -13658,9 +13695,9 @@ export class Store {
   /** A failed turn's selection is DELETED with its drafts: nothing a failed turn selected is ever sent. */
   discardLeadTurnEvidence(turn: number): number { return Number(this.runSql("DELETE FROM lead_turn_evidence WHERE turn = ?", turn).changes); }
 
-  /** Drafts become confirmable only under a turn that ANSWERED (review finding 12). */
+  /** Drafts become confirmable only under a turn that ANSWERED (review finding 12). One a look settles waits for it (lead-look.ts). */
   promoteLeadProposals(turn: number): number {
-    const changed = this.runSql("UPDATE lead_proposal SET state = 'pending' WHERE turn = ? AND state = 'drafting' AND EXISTS (SELECT 1 FROM mate_turn WHERE id = ? AND state = 'answered')", turn, turn);
+    const changed = this.runSql("UPDATE lead_proposal SET state = 'pending' WHERE turn = ? AND state = 'drafting' AND json_extract(payload_json,'$.look') IS NULL AND EXISTS (SELECT 1 FROM mate_turn WHERE id = ? AND state = 'answered')", turn, turn);
     return Number(changed.changes);
   }
 
@@ -13669,12 +13706,13 @@ export class Store {
 
   getLeadProposal(id: number): LeadProposal | null { return this.mapOne("SELECT * FROM lead_proposal WHERE id = ?", readLeadProposal, id); }
 
+  /** Without the drafts a look still settles (lead-look.ts). */
   listLeadProposals(thread: number, states?: readonly LeadProposalState[]): LeadProposal[] {
     const rows =
       states === undefined
         ? this.getAll("SELECT * FROM lead_proposal WHERE thread = ? ORDER BY id ASC", thread)
         : this.getAll(`SELECT * FROM lead_proposal WHERE thread = ? AND state IN (${states.map(() => "?").join(",")}) ORDER BY id ASC`, thread, ...states);
-    return rows.map(readLeadProposal);
+    return rows.map(readLeadProposal).filter(proposal => proposal.payload["look"] === undefined);
   }
 
   /** The state CAS confirmation rides on (ruling 7). */
@@ -13959,7 +13997,7 @@ export class Store {
 
   /** A turn stopped at its deadline: the proposals its completed tool calls drafted (each validated when drafted) go pending, as an
    * answered turn's do; anything the provider sent after them was never acted on. Every other failure still deletes its drafts. */
-  private keepTimedOutLeadProposals(turn: number): number { return Number(this.runSql("UPDATE lead_proposal SET state = 'pending' WHERE turn = ? AND state = 'drafting'", turn).changes); }
+  private keepTimedOutLeadProposals(turn: number): number { return Number(this.runSql("UPDATE lead_proposal SET state = 'pending', payload_json = json_remove(payload_json,'$.look') WHERE turn = ? AND state = 'drafting'", turn).changes); }
 
   /** Revocation's companion for a loop in flight (finding 5): every live
    * turn of the approver fails NOW, charged its whole reservation, its
@@ -14400,7 +14438,7 @@ export class Store {
    * rows, or a task some newer live lease owns. A second pass over the same runner settles nothing and says so.
    */
   recoverRunnerWork(runner: string, now: Date): RunnerWorkRecovery {
-    return this.transact(() => {
+    return this.settling(now, () => {
       const stamp = now.toISOString();
       const runs: number[] = [];
       const requeued: string[] = [];
@@ -14427,16 +14465,14 @@ export class Store {
       // Stranded `running` tasks whose newest claim was this runner's and
       // whose lease is gone: no open run to finish, still not in the ready
       // set — requeue them too (finding 31's crashed-recovery walk).
-      const stranded = this.getAll(`SELECT task_ref.id AS ref, task.id AS task_id FROM task JOIN task_ref ON task_ref.external_id = task.id AND task_ref.backend = ? WHERE task.state = 'running' AND (SELECT claim.runner FROM claim
-                                     WHERE claim.task_ref = task_ref.id ORDER BY claim.lease_generation DESC LIMIT 1) = ? AND NOT EXISTS (SELECT 1 FROM run WHERE run.task_ref = task_ref.id AND run.outcome IS NULL)`, BUILT_IN, runner);
-      for (const row of stranded) requeueUnowned(Number(row["ref"]));
+      for (const ref of this.strandedRunnerTasks(runner)) requeueUnowned(ref);
       // Closing the runner does not prove subprocess exit. Only exact stops
       // whose retained process witnesses are absent can settle; their own
       // holds keep every other recovered attempt paused.
       this.settleQuiescentStops(now);
       if (runs.length > 0 || requeued.length > 0) this.bumpWake();
       return { runs, requeued };
-    });
+    }, { allStops: true, retries: () => this.recoveryTasks(runner, "work") });
   }
 
   /**
@@ -14452,6 +14488,7 @@ export class Store {
     return this.transact(() => {
       const count = this.db.prepare("SELECT COUNT(*) AS n FROM approver").get();
       if (Number(count?.["n"] ?? 0) > 0) return { ok: false as const, reason: "approvers-exist" as const };
+      checkNewAccountName(name);
       this.db
         .prepare("INSERT INTO approver (name, credential_hash, added_at, generation) VALUES (?, ?, ?, 1)")
         .run(name, credentialHash, now.toISOString());
@@ -14471,7 +14508,7 @@ export class Store {
    * hide.
    */
   recoverIncarnation(runner: string, incarnation: string, now: Date): number {
-    return this.transact(() => {
+    return endingLeases(this, () => this.leasesHeld(runner), now, () => this.settling(now, () => {
       const stamp = now.toISOString();
       const preserved = adoptableRunsOfRunner(this, runner);
       const claims = this.getAll(`SELECT lease_id, task_ref FROM claim WHERE runner = ? AND incarnation = ? AND released_at IS NULL AND lease_generation = ( SELECT MAX(newest.lease_generation) FROM claim AS newest WHERE newest.task_ref = claim.task_ref )`, runner, incarnation)
@@ -14521,14 +14558,14 @@ export class Store {
       this.settleQuiescentStops(now);
       if (claims.length + extra > 0) this.bumpWake();
       return claims.length + extra;
-    });
+    }, { allStops: true, retries: () => this.recoveryTasks(runner, { incarnation }) }));
   }
 
   /** Recovery closing a run does not establish provider death. Reconcile
    * each exact pending stop against the retained process witnesses. */
   settleQuiescentStops(now: Date): number {
     if (!this.transacting && !this.exists("SELECT 1 FROM run_stop WHERE settled_at IS NULL")) return 0;
-    return this.transact(() => {
+    return this.settling(null, () => {
       let settled = 0;
       const pending = this.getAll("SELECT run FROM run_stop WHERE settled_at IS NULL ORDER BY run");
       for (const row of pending) {
@@ -14537,7 +14574,7 @@ export class Store {
       }
       if (settled > 0) this.bumpWake();
       return settled;
-    });
+    }, { allStops: true });
   }
 
   // ---- safe task stop and resume (v52) -------------------------------------
@@ -14637,13 +14674,13 @@ export class Store {
   settleRunStop(runId: number, settlement: StopSettlement, now: Date): boolean {
     const stop = this.stopOf(runId);
     if (stop === null || stop.settledAt !== null) return false;
-    return this.transact(() => {
+    return this.settling(null, () => {
       if (this.stopQuiescenceProblem(runId) !== null) return false;
       const recordExit = this.db.prepare("UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL");
       for (const owned of this.ownedRunsOf(runId)) { recordExit.run(now.toISOString(), owned); compactSettledRunProcesses(this.db, now, owned); }
       const { changes } = this.runSql("UPDATE run_stop SET settled_at = ?, settlement = ? WHERE run = ? AND settled_at IS NULL", now.toISOString(), settlement, runId);
       return Number(changes) > 0;
-    });
+    }, { runs: [runId] });
   }
 
   /** Every owned run must have ended, and every retained local process
@@ -14766,6 +14803,7 @@ export class Store {
     const rows = only === undefined
       ? this.getAll("SELECT * FROM run_process WHERE run = ? AND exited_at IS NULL", runId)
       : this.getAll("SELECT * FROM run_process WHERE run = ? AND pid = ? AND process_group = ? AND exited_at IS NULL", runId, only.pid, only.group ? 1 : 0);
+    if (!rows.length) return [];
     // A finished run's witness gets the same proof the deploy's quiescence
     // check uses: ESRCH, or a process now holding the pid that was born after
     // the run ended. An open run has no finish time, so only ESRCH counts.
@@ -14840,14 +14878,16 @@ export class Store {
    * entry. A sole pid-less witness has no group to prove gone and stays for
    * Toolroll's own look (stop-proof.ts). Native witnesses keep their OS-only road. */
   settleUnspawnedWitnesses(now: Date, onlyRun?: number): number {
+    // Finishing a run without a pending spawn needs neither a machine lookup nor a search through other runs.
+    if (onlyRun !== undefined && !this.exists("SELECT 1 FROM run_process WHERE run = ? AND exited_at IS NULL AND pid IS NULL AND containment IS NULL AND container IS NULL LIMIT 1", onlyRun)) return 0;
     const local = localWitnessSql(this.db, "p");
     const candidates = this.getAll(`SELECT DISTINCT p.run FROM run_process p JOIN run r ON r.id = p.run WHERE p.exited_at IS NULL AND p.pid IS NULL AND p.containment IS NULL AND p.container IS NULL AND ${local.sql} AND r.outcome
-                                     IS NOT NULL AND r.finished_at IS NOT NULL AND (? IS NULL OR p.run = ?) ORDER BY p.run`, ...local.params, onlyRun ?? null, onlyRun ?? null);
+                                     IS NOT NULL AND r.finished_at IS NOT NULL ${onlyRun === undefined ? "" : "AND p.run = ?"} ORDER BY p.run`, ...local.params, ...(onlyRun === undefined ? [] : [onlyRun]));
     let settled = 0;
     for (const candidate of candidates) {
       const runId = Number(candidate["run"]);
       this.recordRunProcessExits(runId, now);
-      settled += this.transact(() => {
+      settled += this.settling(null, () => {
         const run = this.getRun(runId);
         if (run === null || run.outcome === null) return 0;
         const rows = this.getAll("SELECT * FROM run_process WHERE run = ? ORDER BY id", runId);
@@ -14863,7 +14903,7 @@ export class Store {
             detail: `witness ${String(row["id"])}: no pid; the run finished, every other witness exited and none of its process groups is alive` });
         }
         return count;
-      });
+      }, { processes: runId });
     }
     return settled;
   }
@@ -14893,6 +14933,12 @@ export class Store {
     this.runSql("INSERT INTO run_process (run,pid,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?,?)", runId, pid, hostname(), group ? 1 : 0, now.toISOString(), currentBootId(), currentMachineId());
   }
 
+  private savingWitness<T>(replay: { launchKey: string; eventSeq: number } | undefined, save: () => T): T {
+    return askingFirst(this.db, () => {
+      if (!replay || replay.eventSeq > this.serviceCursor(replay.launchKey)) this.knowThisMachine();
+    }, () => this.transact(save));
+  }
+
   /** Reserve a pidless witness before a detached run-host invokes OS `spawn()` (Blocker 9). */
   reserveRunHostSpawnIfAbsent(
     runId: number,
@@ -14900,7 +14946,7 @@ export class Store {
     group = true,
     replay?: { launchKey: string; eventSeq: number },
   ): number {
-    return this.transact(() => {
+    return this.savingWitness(replay, () => {
       if (replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey)) {
         return this.serviceCursor(`host-spawn-res:${runId}`);
       }
@@ -14940,7 +14986,7 @@ export class Store {
     replay?: { launchKey: string; eventSeq: number },
   ): boolean {
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("a process witness needs a valid spawned PID");
-    return this.transact(() => {
+    return this.savingWitness(replay, () => {
       if (replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
       const reservedId = this.serviceCursor(`host-spawn-res:${runId}`);
       if (reservedId > 0) {
@@ -14969,7 +15015,7 @@ export class Store {
     replay?: { launchKey: string; eventSeq: number },
   ): boolean {
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("a process witness needs a valid spawned PID");
-    return this.transact(() => {
+    return this.savingWitness(replay, () => {
       if (replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
       const host = hostname();
       const bootId = currentBootId();
@@ -14997,16 +15043,15 @@ export class Store {
     group = true,
     replay?: { launchKey: string; eventSeq: number },
   ): boolean {
-    return this.transact(() => {
-      if (replay !== undefined) {
-        if (replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
-        this.recordRunProcessExits(runId, now, { pid, group });
-        this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
-        return true;
-      }
+    const applied = () => replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey);
+    return askingFirst(this.db, () => {
+      if (!applied()) this.goneRunProcesses(runId, now, { pid, group });
+    }, () => this.transact(() => {
+      if (applied()) return false;
       this.recordRunProcessExits(runId, now, { pid, group });
+      if (replay !== undefined) this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
       return true;
-    });
+    }));
   }
 
   /** The native OS object a witnessed spawn ran inside (v53) — recorded
@@ -15025,7 +15070,7 @@ export class Store {
     now: Date,
     replay?: { launchKey: string; eventSeq: number },
   ): number {
-    return this.transact(() => {
+    return this.savingWitness(replay, () => {
       if (replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey)) {
         const existing = this.getOne(
           "SELECT id FROM run_process WHERE run = ? AND containment = ? AND container = ? AND container_identity IS ? ORDER BY id DESC LIMIT 1",
@@ -15104,7 +15149,7 @@ export class Store {
     now: Date,
     replay?: { launchKey: string; eventSeq: number },
   ): boolean {
-    return this.transact(() => {
+    return this.savingWitness(replay, () => {
       if (replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
       const existing = this.getOne(
         "SELECT 1 AS hit FROM run_process WHERE run = ? AND pid IS NULL AND containment IS NULL AND container IS NULL AND exited_at IS NULL AND host = ? AND boot_id IS ? AND machine_id IS ? LIMIT 1",
@@ -15142,7 +15187,7 @@ export class Store {
   ):
     | { ok: true; stop: RunStop }
     | { ok: false; reason: "no-stop" | "wrong-task" | "stopping" | "already-resumed" | "superseded" | "busy" | "review" | "archived"; detail: string } {
-    return this.transact(() => {
+    return this.settling(null, () => {
       if (refArchived(this, args.taskRef)) return { ok: false as const, reason: "archived" as const, detail: "this task is put away — restore it first" };
       const stop = this.stopOf(args.runId);
       const run = this.getRun(args.runId);
@@ -15179,7 +15224,7 @@ export class Store {
       }
       this.bumpWake();
       return { ok: true as const, stop: this.stopOf(args.runId) as RunStop };
-    });
+    }, { runs: [args.runId] });
   }
 
   /** Every stop recorded on a task, newest request first. */
@@ -16125,9 +16170,11 @@ export class Store {
    * removed or expired — any of those means the composer's draft was accepted and must not be sent again). */
   leadRequestReceived(session: number, request: string): boolean { return this.leadRequestReceipt(session, request) !== null || this.exists("SELECT 1 FROM lead_queue WHERE session = ? AND request_id = ?", session, request); }
 
+  /** The words of a message that never ran, and the crew's copy of them. A copy somebody may have stays, and the message says so. */
   forgetQueuedLeadMessage(message: number): void {
     const blanked = this.runSql("UPDATE lead_message SET text = '' WHERE id = ? AND pending = 1", message);
     if (Number(blanked.changes) !== 1) return;
+    if (!takeFromCrew(this, message)) this.runSql("UPDATE lead_queue SET error = 'Not sent to the Lead. The crew already has it.' WHERE message = ?", message);
     this.runSql("UPDATE lead_queue SET context_json = NULL WHERE message = ?", message);
     this.runSql("DELETE FROM memory_search WHERE kind = 'conversation' AND ref = ?", `message:${message}`);
   }
@@ -16298,6 +16345,75 @@ export class Store {
   }
   private mapAll<T>(sql: string, map: (row: Record<string, unknown>) => T, ...params: unknown[]): T[] {
     return this.db.prepare(sql).all(...params).map(map);
+  }
+
+  /** A write that may settle a stop or a process record. What it will ask the engine about the runs being stopped, and
+   * about `about.runs` and the processes of the run `about.ending`, is asked first, with no transaction open
+   * (asked-first.ts). It still decides by the rows under the lock. `endsAt` is when it ends open runs, if it does. */
+  settling<T>(endsAt: Date | null, save: () => T, about: SettlingAbout = {}): T { return this.askedBefore(endsAt, () => this.transact(save), about); }
+
+  /** Who this machine is and which boot this is, read before a save that needs them: the first look starts programs, and
+   * both are kept for the life of this process. */
+  knowThisMachine(): void { currentBootId(); storeMachine(this.db); }
+
+  /** The leases not handed back yet: `runner`'s, or everyone's. */
+  leasesHeld(runner?: string): string[] {
+    return this.mapAll(`SELECT lease_id FROM claim WHERE released_at IS NULL${runner === undefined ? "" : " AND runner = ?"}`, row => String(row["lease_id"]), ...(runner === undefined ? [] : [runner])); // all of them, as releaseClaimsOf reads them
+  }
+
+  private strandedRunnerTasks(runner: string): number[] {
+    return this.getAll(`SELECT task_ref.id AS ref FROM task JOIN task_ref ON task_ref.external_id = task.id AND task_ref.backend = ? WHERE task.state = 'running' AND (SELECT claim.runner FROM claim
+                                     WHERE claim.task_ref = task_ref.id ORDER BY claim.lease_generation DESC LIMIT 1) = ? AND NOT EXISTS (SELECT 1 FROM run WHERE run.task_ref = task_ref.id AND run.outcome IS NULL)`, BUILT_IN, runner).map(row => Number(row["ref"]));
+  }
+
+  /** Scope retry probes to the same claims and open runs as the recovery that can close them. */
+  recoveryTasks(runner: string, part: "claims" | "work" | "both" | { incarnation: string }): number[] {
+    const refs = (sql: string, ...values: string[]) => this.mapAll(sql, row => Number(row["task_ref"]), ...values);
+    if (typeof part === "object") {
+      return refs(`SELECT task_ref FROM claim WHERE runner = ? AND incarnation = ? AND released_at IS NULL
+        UNION SELECT r.task_ref FROM run r JOIN claim c ON c.lease_id = r.lease_id WHERE c.runner = ? AND c.incarnation = ? AND r.outcome IS NULL`,
+        runner, part.incarnation, runner, part.incarnation);
+    }
+    return [
+      ...(part === "work" ? [] : refs("SELECT task_ref FROM claim WHERE runner = ? AND released_at IS NULL", runner)),
+      ...(part === "claims" ? [] : [...refs("SELECT task_ref FROM run WHERE runner = ? AND outcome IS NULL", runner), ...this.strandedRunnerTasks(runner)]),
+    ];
+  }
+
+  /** The same for a save that opens its own transaction. */
+  askedBefore<T>(endsAt: Date | null, save: () => T, about: SettlingAbout = {}): T {
+    return askingFirst(this.db, () => {
+      this.knowThisMachine();
+      const stopping = about.allStops ? this.mapAll("SELECT run FROM run_stop WHERE settled_at IS NULL ORDER BY run", row => Number(row["run"])) : [];
+      if (about.ending !== undefined) {
+        const stop = this.applicableStopFor(about.ending);
+        if (stop && stop.settledAt === null) stopping.push(stop.run);
+      }
+      if (endsAt !== null && about.retries) {
+        for (const ref of new Set(about.retries())) {
+          stopping.push(...retryProcessRuns(this, ref, endsAt));
+        }
+      }
+      const whole = new Set([...stopping, ...about.runs ?? []].flatMap(root => this.ownedRunsOf(root)));
+      for (const id of whole) this.askAboutProcesses(id, endsAt, true);
+      const single = about.processes ?? about.ending;
+      if (single !== undefined && !whole.has(single)) this.askAboutProcesses(single, endsAt, false);
+    }, save);
+  }
+
+  /** The questions stopQuiescenceFact, goneRunProcesses and settleableUnspawnedWitnesses put to the engine about a run. */
+  private askAboutProcesses(id: number, endsAt: Date | null, folder: boolean): void {
+    const run = this.getRun(id);
+    const finishedAt = run?.finishedAt ?? endsAt?.toISOString();
+    if (run === null || finishedAt === undefined) return; // a run that stays open is asked nothing
+    const here = storeMachine(this.db);
+    for (const row of this.getAll("SELECT * FROM run_process WHERE run = ? AND (exited_at IS NULL OR (process_group = 1 AND pid IS NOT NULL))", id)) {
+      if (!witnessIsLocal(row, here)) continue;
+      if (row["exited_at"] === null && row["containment"] != null && row["container"] != null) {
+        if (row["container_empty_at"] == null) containerEmptiness(String(row["containment"]), String(row["container"]), process.platform, optStr(row["container_identity"]));
+      } else if (row["pid"] != null) processMayBeAlive(Number(row["pid"]), row["process_group"] === 1, { observedAt: row["observed_at"], finishedAt, exitedAt: row["exited_at"] });
+    }
+    if (folder && run.worktree !== null) try { worktreeProcessOccupancy(run.worktree); } catch { /* unreadable: that is the answer */ }
   }
 }
 
@@ -17232,18 +17348,24 @@ export function sealAnchorArtifact(store: Store, id: number, digest: string, now
 /** Take (or keep) a release's lease. A takeover by another owner raises the epoch, which fences every operation the
  * old owner reserved. */
 export function takeReleaseLease(store: Store, id: number, owner: string, now: Date, ttlMs = 10 * 60_000): { ok: true; epoch: number } | { ok: false; why: string } {
-  return store.transact(() => {
+  const heldByAnother = (authority: NonNullable<ReturnType<typeof releaseAuthority>>) =>
+    authority.leaseOwner !== null && authority.leaseOwner !== owner && authority.leaseExpires !== null && authority.leaseExpires > now.toISOString();
+  const runningDeploy = () => outstandingReleaseOperations(store, id).find(op =>
+    op.direct && !answerTo(() => ["release issuer gone", id, op], () => releaseIssuerGone(op)));
+  return askingFirst(store.handle, () => {
+    const authority = releaseAuthority(store, id);
+    if (authority && !heldByAnother(authority)) runningDeploy();
+  }, () => store.transact(() => {
     const authority = releaseAuthority(store, id);
     if (authority === null) return { ok: false as const, why: `No release ${id}.` };
-    const held = authority.leaseOwner !== null && authority.leaseOwner !== owner && authority.leaseExpires !== null && authority.leaseExpires > now.toISOString();
-    if (held) return { ok: false as const, why: `Release ${id} is being run by ${authority.leaseOwner} until ${authority.leaseExpires}.` };
+    if (heldByAnother(authority)) return { ok: false as const, why: `Release ${id} is being run by ${authority.leaseOwner} until ${authority.leaseExpires}.` };
     // A person's own deploy still at work holds the release as a lease would: nothing takes it over (review round 2).
-    const direct = outstandingReleaseOperations(store, id).find(op => op.direct && !releaseIssuerGone(op));
+    const direct = runningDeploy();
     if (direct !== undefined) return { ok: false as const, why: `A deploy of this release (operation ${direct.id}, process ${direct.issuer?.pid ?? "unknown"}) is still running.` };
     const epoch = authority.leaseOwner === owner && authority.leaseExpires !== null && authority.leaseExpires > now.toISOString() ? authority.leaseEpoch : authority.leaseEpoch + 1;
     const changed = dbRun(store.handle, "UPDATE release_authority SET lease_owner = ?, lease_epoch = ?, lease_expires = ?, rev = rev + 1 WHERE id = ? AND rev = ?", owner, epoch, new Date(now.getTime() + ttlMs).toISOString(), id, authority.rev);
     return Number(changed.changes) === 1 ? { ok: true as const, epoch } : { ok: false as const, why: "The release changed while taking its lease; try again." };
-  });
+  }));
 }
 
 /** Renew a lease this owner still holds at this epoch. */
@@ -18335,6 +18457,7 @@ export function initLocalMode(store: Store, input: { owner: string; fenceAvailab
     // listening (operate.ts consolesProvenDown) — a paused console with no fresh heartbeat still blocks.
     if (consoleServingNow(store, input.now, input.consolesProvenDown) !== null) return { ok: false, reason: "console-running" };
     const stamp = input.now.toISOString();
+    checkNewAccountName(input.owner);
     const made = store.handle.prepare(`INSERT INTO approver (name, credential_hash, added_at, generation, password_set)
       SELECT ?, ?, ?, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM approver) AND NOT EXISTS (SELECT 1 FROM local_mode)`).run(input.owner, unusable, stamp);
     if (Number(made.changes) !== 1) return { ok: false, reason: "has-accounts" };
@@ -18512,7 +18635,7 @@ export function recordStopProofBlocked(store: Store, runId: number, words: strin
  * signals. True when this call settled it.
  */
 export function settleRunStopByObservation(store: Store, args: { runId: number; cause: StopProofCause; evidence: string }, now: Date): boolean {
-  return store.transact(() => {
+  return store.settling(null, () => {
     const fact = store.stopQuiescenceFact(args.runId);
     if (fact === null || fact.run !== args.runId || fact.cause !== args.cause || (fact.kind !== "unprovable" && fact.kind !== "unknown")) return false;
     const run = store.getRun(args.runId);
@@ -18538,7 +18661,7 @@ export function settleRunStopByObservation(store: Store, args: { runId: number; 
     compactSettledRunProcesses(db, now, args.runId);
     store.settleQuiescentStops(now);
     return true;
-  });
+  }, { allStops: true, runs: [args.runId] });
 }
 
 /**
@@ -19521,13 +19644,15 @@ export function settleProcesslessClaims(
   const db = store.handle;
   const nowIso = now.toISOString();
   const graceMs = Math.max(0, options.graceMs ?? PROCESSLESS_CLAIM_GRACE_MS);
+  // This sweep has no host exit proofs. Leave every unsettled launch, including a closed sibling, to host recovery.
+  const hasHost = (lease: string) => hostedLeaseHeld(store, lease, now, new Map());
   const runIsProcessless = (runId: number): boolean => {
     const ids = store.ownedRunsOf(runId);
     if (ids.length === 0) return false;
     for (const id of ids) {
       const r = store.getRun(id);
       if (r === null) return false;
-      if (r.providerStartedAt !== null || hostedLeaseHeld(store, r.leaseId, now)) return false;
+      if (r.providerStartedAt !== null || isEngineOwnedHost(store, id) || hasHost(r.leaseId)) return false;
       if (ownedProcessCount(runOwnerTag(store, id)) > 0) return false;
       const procCount = Number((db.prepare("SELECT COUNT(*) AS n FROM run_process WHERE run = ?").get(id) as { n: number }).n);
       if (procCount > 0) return false;
@@ -19539,7 +19664,6 @@ export function settleProcesslessClaims(
           return false;
         }
       }
-      if (isEngineOwnedHost(store, id)) return false;
       const dbFile = store.databaseFile();
       if (dbFile !== null) {
         try {
@@ -19551,6 +19675,16 @@ export function settleProcesslessClaims(
       }
     }
     return true;
+  };
+  const ifProcessless = (runs: number[], save: () => void): void => {
+    if (!runs.length) return store.transact(save);
+    const stops = runs.flatMap(id => {
+      const stop = store.applicableStopFor(id);
+      return stop?.settledAt === null ? [stop.run] : [];
+    });
+    store.askedBefore(now, () => {
+      if (runs.every(runIsProcessless)) store.transact(save);
+    }, { runs: stops });
   };
   const requeueIfRunning = (taskRef: number): string | null => {
     const ref = db.prepare("SELECT backend, external_id, repo FROM task_ref WHERE id = ?").get(taskRef) as Record<string, unknown> | undefined;
@@ -19572,8 +19706,8 @@ export function settleProcesslessClaims(
   ).all() as { run: number }[];
   for (const row of pendingStops) {
     const runId = Number(row.run);
-    if (!runIsProcessless(runId)) continue;
-    store.transact(() => {
+    // Looked at with the database free; the save looks again, and is given the answers that can't have changed.
+    ifProcessless([runId], () => {
       const run = store.getRun(runId);
       const stop = store.stopOf(runId);
       if (run === null || run.outcome !== null || stop === null || stop.settledAt !== null) return;
@@ -19614,13 +19748,15 @@ export function settleProcesslessClaims(
     const openRuns = db.prepare("SELECT id, started_at FROM run WHERE lease_id = ? AND outcome IS NULL ORDER BY id").all(leaseId) as { id: number; started_at: string }[];
     if (openRuns.some(r => {
       const startedMs = Date.parse(String(r.started_at));
-      return (Number.isFinite(startedMs) && now.getTime() - startedMs < graceMs) || !runIsProcessless(Number(r.id));
+      return Number.isFinite(startedMs) && now.getTime() - startedMs < graceMs;
     })) continue;
 
-    store.transact(() => {
+    ifProcessless(openRuns.map(r => Number(r.id)), () => {
       const liveClaim = db.prepare("SELECT task_ref, acquired_at FROM claim WHERE lease_id = ? AND released_at IS NULL").get(leaseId) as { task_ref: number; acquired_at: string } | undefined;
-      if (liveClaim === undefined) return;
+      if (liveClaim === undefined || Number(liveClaim.task_ref) !== taskRef || liveClaim.acquired_at !== claim.acquired_at) return;
       const runsNow = db.prepare("SELECT id, started_at FROM run WHERE lease_id = ? AND outcome IS NULL ORDER BY id").all(leaseId) as { id: number; started_at: string }[];
+      if (runsNow.length !== openRuns.length || runsNow.some((run, i) => run.id !== openRuns[i]?.id)) return;
+      if (!runsNow.length && hasHost(leaseId)) return;
       if (runsNow.some(r => {
         const startedMs = Date.parse(String(r.started_at));
         return (Number.isFinite(startedMs) && now.getTime() - startedMs < graceMs) || !runIsProcessless(Number(r.id));
@@ -19655,8 +19791,7 @@ export function settleProcesslessClaims(
     const runId = Number(row.id);
     const startedMs = Date.parse(String(row.started_at));
     if (Number.isFinite(startedMs) && now.getTime() - startedMs < graceMs) continue;
-    if (!runIsProcessless(runId)) continue;
-    store.transact(() => {
+    ifProcessless([runId], () => {
       const run = store.getRun(runId);
       if (run === null || run.outcome !== null || !runIsProcessless(runId)) return;
       const hasClaim = db.prepare("SELECT 1 FROM claim WHERE lease_id = ? AND released_at IS NULL").get(run.leaseId) !== undefined;
@@ -19731,7 +19866,7 @@ export function bindHandBackResume(
   sourceRunId: number,
   sessionId: string,
 ): { ok: true } | { ok: false; problem: string } {
-  return store.transact(() => {
+  return store.settling(null, () => {
     const attempt = store.getRun(runId);
     if (!attempt || attempt.outcome !== null || attempt.role !== "builder" || attempt.branch === null ||
         attempt.sessionId !== null || attempt.providerStartedAt !== null || store.applicableStopFor(runId) !== null ||
@@ -19755,7 +19890,7 @@ export function bindHandBackResume(
       return { ok: false as const, problem: `run #${runId} moved under the binding` };
     }
     return { ok: true as const };
-  });
+  }, { runs: [sourceRunId] });
 }
 
 /**
@@ -19887,7 +20022,12 @@ export function retireCrashedRunHost(
   now: Date,
   ended = false,
 ): { action: "requeued" | "failed" | "held" | "noop"; crashRecoveries: number; taskId: string | null; message: string } {
-  return store.transact(() => {
+  return endingLeases(store, () => {
+    const run = store.getRun(runId);
+    if (!run || run.outcome !== null) return [];
+    if (!ended) askAboutRunOccupancy(store, runId, now);
+    return [run.leaseId];
+  }, now, () => store.transact(() => {
     const run = store.getRun(runId);
     if (run === null || run.outcome !== null) {
       return { action: "noop" as const, crashRecoveries: 0, taskId: null, message: "run already closed" };
@@ -20001,7 +20141,7 @@ export function retireCrashedRunHost(
     });
     store.bumpWake();
     return { action: "requeued" as const, crashRecoveries: next, taskId, message: note };
-  });
+  }));
 }
 
 /**
@@ -20014,7 +20154,7 @@ export function handBackRunForSwitch(
   reason: string,
   now: Date,
 ): boolean {
-  return store.transact(() => {
+  return endingLeases(store, () => { const run = store.getRun(runId); return run === null || run.outcome !== null ? [] : [run.leaseId]; }, now, () => store.transact(() => {
     const run = store.getRun(runId);
     if (run === null || run.outcome !== null) return false;
     const db = store.handle;
@@ -20070,7 +20210,7 @@ export function handBackRunForSwitch(
     });
     store.bumpWake();
     return true;
-  });
+  }));
 }
 
 /** Recovery runs under the SQLite writer lock. An earlier run cannot change a successor's task or workspace. */

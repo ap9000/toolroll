@@ -47,7 +47,8 @@ export const REASON_WORDS: Readonly<Record<RecordReason, string>> = Object.freez
 const INELIGIBLE_REASONS = ["no-sealed-route", "not-built-in", "large", "risky", "unsized", "strict", "evidence-demands", "automerge", "release", "protected"] as const;
 export type IneligibleReason = (typeof INELIGIBLE_REASONS)[number];
 
-/** Who a revision came from (task_ref.revision_origin). Only `person` rejects a record. */
+/** Who a revision came from (task_ref.revision_origin). Only `person` rejects a record. `automatic-review` is
+ * also Toolroll's own send-back after its check of a result failed (lead-step.ts). */
 export const REVISION_ORIGINS = ["person", "automatic-review", "flow", "lead", "machine"] as const;
 export type RevisionOrigin = (typeof REVISION_ORIGINS)[number];
 

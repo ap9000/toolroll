@@ -9,9 +9,13 @@ const TEST_GIT_EMAIL = "t@t";
 /**
  * Git never guesses an identity from the host name (user.useConfigOnly): on macOS it would, on a Linux runner or
  * container it can't, so a test that forgot to set one passed on the Mac and failed in CI (0.9.76). Every test file's
- * fresh home starts with this alone (test/setup-state.ts); a test that commits asks for withGitIdentity.
+ * fresh home starts with this and QUIET_GIT alone (test/setup-state.ts); a test that commits asks for withGitIdentity.
  */
 export const NO_GUESSED_IDENTITY = "[user]\n\tuseConfigOnly = true\n";
+
+/** Git tidies a repository in the background after a commit. A test that copies or removes the repository just then finds
+ * a file of its folder gone, so no test's git does. */
+export const QUIET_GIT = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
 
 /**
  * Give a home (this test file's own, by default) a ~/.gitconfig with the test identity, where a real operator keeps
@@ -19,7 +23,7 @@ export const NO_GUESSED_IDENTITY = "[user]\n\tuseConfigOnly = true\n";
  */
 export function withGitIdentity(home: string = homedir()): string {
   const path = join(home, ".gitconfig");
-  writeFileSync(path, `[user]\n\tname = ${TEST_GIT_NAME}\n\temail = ${TEST_GIT_EMAIL}\n\tuseConfigOnly = true\n`);
+  writeFileSync(path, `[user]\n\tname = ${TEST_GIT_NAME}\n\temail = ${TEST_GIT_EMAIL}\n\tuseConfigOnly = true\n${QUIET_GIT}`);
   return path;
 }
 

@@ -171,6 +171,8 @@ const PATH_TYPE_NAMES = {
   "responses.taskConversation.items[]#files.files[]": { rust: "ConversationFile", swift: "ConversationFile" },
   "responses.taskConversation.items[]#revision.notes[]": { rust: "ConversationNote", swift: "ConversationNote" },
   "responses.stepCards": { rust: "StepCards", swift: "StepCards" },
+  "responses.stepCards.finish": { rust: "StepFinish", swift: "StepFinish" },
+  "responses.stepCards.finish.kept": { rust: "StepKept", swift: "StepFinish.Kept" },
   "responses.stepCards.recovery": { rust: "StepRecovery", swift: "StepRecovery" },
   "responses.stepCards.recovery.choices[]": { rust: "RecoveryChoice", swift: "RecoveryChoice" },
   "responses.stepCards.task": { rust: "StepTask", swift: "StepTask" },
@@ -261,6 +263,16 @@ const PATH_TYPE_NAMES = {
   // Central Lead chat & ChatCard
   "responses.leadChat": { rust: "LeadChat", swift: "LeadChatResponse" },
   "responses.leadChat.choices[]": { rust: "LeadMessageSetup", swift: "LeadMessageSetup" },
+  "responses.chatThread.items[]#message.cards[].crew": { rust: "LeadCrewChange", swift: "LeadCrewChange" },
+  "responses.leadChat.messages[].cards[].crew": { rust: "LeadCrewChange", swift: "LeadCrewChange" },
+  "responses.chatThread.items[]#message.cards[].sent": { rust: "LeadSent", swift: "LeadSent" },
+  "responses.leadChat.messages[].cards[].sent": { rust: "LeadSent", swift: "LeadSent" },
+  "responses.chatThread.items[]#message.cards[].sent.answer": { rust: "LeadSentAnswer", swift: "LeadSentAnswer" },
+  "responses.leadChat.messages[].cards[].sent.answer": { rust: "LeadSentAnswer", swift: "LeadSentAnswer" },
+  "responses.stepCards.leadAnswers[]": { rust: "LeadAnswered", swift: "LeadAnswered" },
+  "responses.stepCards.leadAnswers[].sent": { rust: "LeadSent", swift: "LeadSent" },
+  "responses.stepCards.leadAnswers[].sent.answer": { rust: "LeadSentAnswer", swift: "LeadSentAnswer" },
+  "responses.leadChat.messages[].crew": { rust: "LeadMessageCrew", swift: "LeadMessageCrew" },
   "responses.leadChat.crew": { rust: "LeadCrew", swift: "LeadCrew" },
   "responses.leadChat.crew.groups[]": { rust: "LeadCrewGroup", swift: "LeadCrewGroup" },
   "responses.leadChat.crew.groups[].posts[]": { rust: "LeadCrewPost", swift: "LeadCrewPost" },
@@ -600,6 +612,9 @@ for (const parent of ["resultDiff", "taskResult", "decideDeck.cards[]", "roadmap
   PATH_TYPE_NAMES[`${path}.screenshots[]`] = { rust: "EvidenceScreenshot", swift: "EvidenceScreenshot" };
   PATH_TYPE_NAMES[`${path}.files[]`] = PATH_TYPE_NAMES["responses.resultDiff.files[]"];
   PATH_TYPE_NAMES[`${path}.hunks[]`] = { rust: "EvidenceHunk", swift: "EvidenceHunk" };
+}
+for (const card of ["decideDeck.cards[]", "roadmapReorderProposal.card", "roadmapBatch.card", "chatTray.items[].card"]) {
+  PATH_TYPE_NAMES[`responses.${card}.request`] = { rust: "TurboRequest", swift: "TurboRequest" };
 }
 
 // Enum paths -> Rust closed enums (where Rust models use typed enums) and Swift OpenWireEnums. A Swift `open: true` enum
@@ -1233,7 +1248,6 @@ const SWIFT_IDENTIFIABLE_KEY = {
 const SWIFT_COMPANION_ENRICHMENTS = {
   StepCards: [
     { name: "passkey", swiftType: "StepPasskeyHints", optional: true },
-    { name: "finish", swiftType: "StepFinish", optional: true },
   ],
   ResultDiff: [
     { name: "source", swiftType: "String", optional: true },
@@ -1555,6 +1569,8 @@ function generateSwift(contract, schemas, ir) {
       })),
     ];
 
+    if (fullName === "StepCards") allFields.sort((a, b) => Number(a.name === "finish") - Number(b.name === "finish"));
+
     const idExpr = SWIFT_IDENTIFIABLE_KEY[fullName];
     const isDirectChatModelOption = fullName === "DirectChatModelOption";
     const conformances = ["Codable", "Equatable", "Sendable"];
@@ -1634,7 +1650,7 @@ function generateSwift(contract, schemas, ir) {
   }
 
   for (const [name, t] of ir.swiftTypes.entries()) {
-    if (name.includes(".") || name === "StepQuestion") continue;
+    if (name.includes(".") || name === "StepQuestion" || name === "StepFinish") continue;
 
     if (name === "DiffLine") {
       out.push("public struct DiffLine: Codable, Equatable, Sendable, Identifiable {");

@@ -4,14 +4,17 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { openStore, type Store } from "./store.js";
-import { addApprover } from "./scope.js";
+import { addApprover, propose } from "./scope.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { fileTaskProposal } from "./proposal.js";
-import { confirmLeadProposal } from "./lead-doors.js";
+import { withActor } from "./actor.js";
+import { stepData } from "./lead-step.js";
+import { sourcesOf } from "./lead-answer.js";
+import { confirmLeadProposal, executeLocalInstantProposal } from "./lead-doors.js";
 import { executeLeadTool, type LeadToolContext } from "./lead-tools.js";
 import { runLeadFollowPass } from "./lead-follow.js";
 import { leadContext } from "./lead-context.js";
-import { knowledgeView } from "./project-knowledge.js";
+import { changeKnowledge, knowledgeView } from "./project-knowledge.js";
 import { getCommitment, openCommitments, promiseChannelOf } from "./lead-commitments.js";
 import { bridgePass, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, type TelegramTransport } from "./telegram.js";
 import { prepareSharedAction } from "./chat-actions.js";
@@ -26,6 +29,7 @@ import type { TeamsApi } from "./teams-api.js";
 
 describe("the lead keeps its promises and remembers corrections", () => {
   let root: string, repo: string, store: Store, who: VerifiedApprover, session: number, thread: number;
+  let storeToken: string;
   const t0 = new Date("2026-10-02T12:00:00.000Z");
   const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
   beforeEach(() => {
@@ -37,7 +41,9 @@ describe("the lead keeps its promises and remembers corrections", () => {
     execFileSync("git", ["-C", repo, "add", "."]);
     execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "seed"]);
     store = openStore(join(root, "state.db"));
-    if (!addApprover(store, "operator", t0).ok) throw Error("account");
+    const added = addApprover(store, "operator", t0);
+    if (!added.ok) throw Error("account");
+    storeToken = added.token;
     const verified = verifyApproverStanding(store, "operator", store.accountOf("operator")!.generation, [repo]);
     if (!verified.ok) throw Error("identity");
     who = verified.who;
@@ -141,6 +147,49 @@ describe("the lead keeps its promises and remembers corrections", () => {
     turn(at(90), ctx => { expect(call(ctx, "release_commitment", { commitment: ids[1], reason: "You said not to ping after five." })).toMatchObject({ state: "cancelled" }); });
     await pass(at(400));
     expect(said()).toEqual([]);
+  });
+
+  test.each(["decision", "instruction"])("a local %s note belongs to this conversation", kind => {
+    const text = "Keep the list stable.";
+    turn(t0, ctx => {
+      const card = Number(call(ctx, "remember", { repo: "r1", kind, text, ...(kind === "decision" ? { why: "Avoid jumps." } : { revision: 0 }) })["proposal"]);
+      expect(executeLocalInstantProposal(store, who, card, at(1), { authority: "full", evidenceRoot: root })).toMatchObject({ ok: false, reason: "needs-confirm" });
+    });
+    expect(store.listLeadProposals(thread, ["pending"])[0]?.payload["terms"]).toContainEqual(expect.stringContaining(text));
+    expect(store.handle.prepare("SELECT id FROM project_decision").all()).toEqual([]);
+    expect(knowledgeView(store, repo, who.name).knowledge.instructions).toBe("");
+    expect(JSON.parse(leadContext(store, who.repos, at(2), { owner: who.name, thread })).corrections).toEqual([]);
+  });
+
+  test("project instructions follow the last text change", () => {
+    builtRun("login");
+    propose(store, { taskId: "login", goal: "Fix the list", now: t0 });
+    expect(addApprover(store, "sam", t0, { name: who.name, token: storeToken }).ok).toBe(true);
+    const save = (actor: string, text?: string) => {
+      const { identity, revision } = knowledgeView(store, repo, actor);
+      changeKnowledge(store, { repo, identity, revision, actor, action: text ? "instructions" : "save",
+        draft: text ? { instructions: text } : { title: "Readme", content: "List" } }, at(revision));
+    };
+    const read = () => {
+      const task = "login", ref = store.lookupRef(task)!.id;
+      const step = stepData(store, { id: 1, actor: who.name, session, thread, task, repos: [repo], generation: who.generation,
+        at: t0.toISOString(), from: "update", key: "one", fact: "Working" }, root, t0);
+      const words = sourcesOf(store, who.name, { ok: true, repo, ref, plan: "", questions: [] }, task);
+      return [step.data["projectInstructions"], words.filter(one => one.kind === "instructions").map(one => one.words)];
+    };
+    withActor({ account: who.name, lead: true }, () => save(who.name, "Use rows."));
+    expect(knowledgeView(store, repo, who.name).history[0]?.actor).toBe("lead for operator");
+    expect(read()).toEqual([null, []]);
+    save("sam", "Stable list.");
+    expect(read()).toEqual([null, []]);
+    save(who.name);
+    expect(read()).toEqual([null, []]);
+    save(who.name, "Shared list.");
+    save("sam");
+    expect(read()).toEqual(["Shared list.", ["Shared list."]]);
+    const list = "## Staging only\nNever use these:\n- Old parser";
+    save(who.name, list);
+    expect(read()).toEqual([list, [list]]);
   });
 
   test("c2: a correction becomes a confirmable decision card at once, and once confirmed it is in the next turn's bundle with the follow-through", () => {

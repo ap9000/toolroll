@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
 import { gitIncidentRecord } from "./teardown-git.js";
@@ -30,6 +30,18 @@ describe("a test worker's environment", () => {
   it("carries no credential, agent session or person's config folder", () => {
     for (const name of Object.keys(process.env)) expect(name, name).not.toMatch(/TOKEN|_KEY$|SECRET(?!_STORE)|PASSWORD|^AWS_|^ANTHROPIC_|^OPENAI_|^CLAUDE|^CODEX_|^SSH_AUTH_SOCK$|^GH_CONFIG_DIR$|^DOCKER_CONFIG$|^npm_/);
     expect(process.env["GIT_CONFIG_NOSYSTEM"]).toBe("1");
+  });
+
+  it("has a git that never tidies a repository in the background: its lock would come and go while a test copies it", () => {
+    const repo = mkdtempSync(join(tmpdir(), "quiet-git-"));
+    const env = { ...process.env, GIT_TRACE2_EVENT: join(repo, "..", "quiet-git.trace") };
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { env });
+    try {
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "first");
+      expect(existsSync(env.GIT_TRACE2_EVENT)).toBe(true);
+      expect(readFileSync(env.GIT_TRACE2_EVENT, "utf8")).not.toMatch(/"maintenance"|"gc"/);
+    } finally { rmSync(repo, { recursive: true, force: true }); rmSync(env.GIT_TRACE2_EVENT, { force: true }); }
   });
 
   it("has only its approved tools on PATH: no agent CLI, gh, security or browser opener", () => {

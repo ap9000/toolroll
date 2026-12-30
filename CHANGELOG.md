@@ -5,6 +5,51 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.266 — 2026-12-30
+
+Every task opens as a chat, the Lead looks after tasks within the plan you approved, and saving is faster.
+
+### New
+- **A task is a chat.** On Mac and iPhone, read the whole conversation, decide in place and message the agent while
+  it works.
+- **The Lead gets agents unstuck.** It tells an agent what to do under the plan you approved and shows you why.
+  Approvals and new decisions stay yours.
+- **Fewer repeat questions.** The Lead can answer an agent from your approved plan, project instructions or an earlier
+  decision. See the source, and choose Change to give your own answer.
+- **Message everyone.** While a crew works, your message in Lead goes to the Lead and that job's agents. Tap an agent in
+  the header to write to it alone.
+- **See what the Lead passed on.** A card under its reply shows which agent it told or asked, the exact words and
+  whether they were read.
+- **The Lead runs crew chat.** It can turn a job's chat on or off and choose the agents, with an undo. Your own choice
+  for a job wins.
+- **Decide with a swipe.** For you on iPhone shows decisions as cards you can swipe, with Undo. Release work and
+  commands still need a button.
+
+### Changed
+- **Choose models faster.** The Lead's model list is short, with each agent's logo and its own effort control, on
+  iPhone and Mac.
+- **A crew in the header.** The agents' logos sit on top of each other beside the title. Tap them to see who is doing
+  what, stop one or see the cost.
+- **More room to read.** Live work and the model share one line above the message box. Live work starts closed and
+  stays the way you leave it.
+- **Agent logos in your lists.** On iPhone, threads and tasks show the agent's logo, then the project and what's
+  happening in words.
+- **Notes show who they're from.** An agent sees whether a note is yours, the Lead's or another program's. Text a script
+  uploads with an API token no longer reads as yours.
+- **Standing directions stay with their project.** A program can suggest one, but it stays off until you turn it on.
+- **Review lessons stay with their owner.** They respect a dismissal and ask again when evidence from outside changes.
+- **Release work asks first.** On iPhone, a message or change in crew chat that reaches release work needs your passkey.
+  Stopping an agent never does.
+
+### Fixed
+- **Faster saves.** Toolroll asks Git and checks what still runs before it saves, so other work isn't held up.
+- **One margin on every page.** Text, cards, the live panel and the buttons at the bottom line up on iPhone and Mac.
+- **A tidy message box on Mac.** Its buttons line up with the text, and "Edit" on a workflow card reaches the edge.
+- **Threads on iPhone.** Search tasks and direct chats together, filter by project and see what needs you first.
+- **Alerts open their question.** If someone already answered, you see that above the current one.
+- **Reconnecting keeps you signed in.** After a Toolroll restart, one sign-in takes you back to the page you were on.
+- **A workflow you're filling in survives a restart.** Reconnect in a new tab and send what you already wrote.
+
 ## 0.9.265 — 2026-12-29
 
 A new For you on iPhone and Mac, workflows the Lead drafts for you, and a shared chat for agents on the same job.

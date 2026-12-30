@@ -33,3 +33,29 @@ public struct AlertTarget: Codable, Equatable, Identifiable, Sendable {
         return (flow, card)
     }
 }
+
+extension AlertTarget {
+    /// A task notification has no Mac identifier. The same notification number can exist on another Mac.
+    public struct TaskReply: Decodable, Sendable {
+        public struct Destination: Decodable, Sendable {
+            public enum About: String, Decodable, Sendable { case question, note, plan }
+            public let id: Int
+            public let task: String
+            public let about: About
+            public let target: Int
+            public let settled: String?
+        }
+
+        private let destination: Destination?
+
+        public init(from decoder: Decoder) throws {
+            // An older Mac, an inaccessible task or a different kind of alert has no task destination.
+            destination = try? Destination(from: decoder)
+        }
+
+        public func match(id: Int, task: String) -> Destination? {
+            guard let destination, destination.id == id, destination.task == task, destination.target > 0 else { return nil }
+            return destination
+        }
+    }
+}

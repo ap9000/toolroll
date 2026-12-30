@@ -13,7 +13,7 @@ import { fakePid } from "../test/fake-pid.js";
 import { createRequire } from "node:module";
 import { CLOSE_GRACE_MS, dropPendingInput, MIRROR_PAUSE_CHARS, VIEWER_PAUSE_BYTES, resolveLoginShell, takeOverAgentEnvironment, trustedPath, loadPtySpawn, MAX_PENDING_INPUT, membersOf, parseTerminalFrame, pendingInputOf, readProcessTable, ScreenMirror, TerminalHost, type PtySpawn, type TerminalControl, type TerminalLedger } from "./live-terminal.js";
 import { resolveEngineBinary } from "./engine-launch.js";
-import { folderOf, hiddenOrphan, hiddenOrphanUnderSubreaper, over, parentOf, waitUntil, type OrphanFacts } from "../test/hidden-orphan.js";
+import { folderOf, hiddenNeighbourInOutsideSession, hiddenOrphan, hiddenOrphanUnderSubreaper, lineOf, over, parentOf, waitUntil, type OrphanFacts } from "../test/hidden-orphan.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 
 const ALEX = { name: "alex", generation: 1 };
@@ -262,9 +262,9 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     // The shell works the number out, so the terminal's echo of this line is not its answer.
     host.input(started.id, "trap '' HUP; echo armed-$((6*7))\n");
     await until(() => seen.out.includes("armed-42"));
-    const at = Date.now();
+    const at = performance.now();
     await host.close(started.id);
-    expect(Date.now() - at).toBeGreaterThanOrEqual(250);
+    expect(performance.now() - at).toBeGreaterThanOrEqual(250);
     expect(host.get(started.id)).toMatchObject({ cleanup: "clean" });
     expect(host.get(started.id)!.exit).not.toBeNull();
   });
@@ -355,25 +355,32 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
 
   // The release check runs inside the plane's macOS fence, which can't nest a sandbox or observe other processes; CI (Linux, and the tag's macOS jobs) runs these unfenced.
   test.skipIf(INSIDE_FENCE)("a child started during the close is caught too (round 2, finding 3)", async () => {
-    // The product's own grace: the job's trap must get to run before the kill, on a loaded machine too.
-    const slow = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "slow"), closeGraceMs: CLOSE_GRACE_MS, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
+    // Once the terminal's programs were told to end, the list of processes is read only when the job has started its
+    // child, however long a loaded machine takes to run its trap.
+    let hungUp = false, late = "";
+    const slow = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "slow"), closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }),
+      processes: () => {
+        if (hungUp) execFileSync("/bin/sh", ["-c", 'until [ -s "$0" ]; do sleep 0.02; done', late], { timeout: 30_000 });
+        return readProcessTable();
+      } });
     try {
       const started = await slow.start(ALEX, repo, "shell");
-      const late = join(started.worktree, "late.txt");
+      late = join(started.worktree, "late.txt");
       const { seen, viewer } = watcher();
       slow.attach(started.id, viewer);
       // "armed-42" is printed by the job itself once its trap is set: the terminal's echo of the typed line says
       // "armed-$((6*7))", so a close can't start before the shell has run the line (it once did, and raced it).
       slow.input(started.id, `(trap 'sleep 61 & echo $! > ${late}' HUP; echo armed-$((6*7)); while :; do sleep 0.1; done) &\n`);
       await until(() => seen.out.includes("armed-42"));
-      await slow.close(started.id);
-      await until(() => { try { return readFileSync(late, "utf8").trim() !== ""; } catch { return false; } });
+      const kill = process.kill.bind(process);
+      vi.spyOn(process, "kill").mockImplementation((pid, name) => { if (name === "SIGHUP") hungUp = true; return kill(pid, name); });
+      await slow.close(started.id).finally(() => vi.restoreAllMocks());
       expect(gone(Number(readFileSync(late, "utf8")))).toBe(true);
       expect(slow.get(started.id)).toMatchObject({ cleanup: "clean" });
     } finally { await slow.stop(); }
   });
 
-  test.skipIf(INSIDE_FENCE)("a job that saves as its terminal closes gets the whole grace, though the shell is gone at once", async () => {
+  test.skipIf(INSIDE_FENCE).each([["", 0], [", though the computer's clock jumps meanwhile", 60_000]])("a job that saves as its terminal closes gets the whole grace, though the shell is gone at once%s", async (_, jump) => {
     const slow = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "saving"), closeGraceMs: CLOSE_GRACE_MS, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
     try {
       const started = await slow.start(ALEX, repo, "shell");
@@ -382,7 +389,9 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
       // Beside it, one that never leaves on its own: it is ended when the grace is over, and with it the terminal.
       slow.input(started.id, `(trap '' HUP; while :; do sleep 0.1; done) & (trap 'sleep 1; echo saved > saved.txt; exit' HUP; echo armed-$((6*7)); while :; do sleep 0.1; done) &\n`);
       await until(() => seen.out.includes("armed-42"));
-      await slow.close(started.id);
+      const now = Date.now, at = now();
+      if (jump > 0) vi.spyOn(Date, "now").mockImplementation(() => now() + (now() > at + 400 && now() < at + 900 ? jump : 0));
+      await slow.close(started.id).finally(() => vi.restoreAllMocks());
       expect(readFileSync(join(started.worktree, "saved.txt"), "utf8")).toBe("saved\n");
       expect(slow.get(started.id)).toMatchObject({ cleanup: "clean" });
     } finally { await slow.stop(); }
@@ -547,6 +556,21 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     expect(existsSync(started.worktree)).toBe(false);
   });
 
+  test("closing a terminal waits a moment for a program that is ending, and not for one that stays", async () => {
+    for (const [name, busy, cleanup] of [["leaving", 3, "clean"], ["staying", Infinity, "uncertain"]] as const) {
+      let looks = 0;
+      const host2 = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, name), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: ["-c", "read x"] } },
+        env: () => ({ PATH: process.env["PATH"] ?? "" }), residents: () => looks > 0 && looks-- > 0 ? new Set([4242]) : new Set() });
+      const started = await host2.start(ALEX, repo, "shell");
+      looks = busy;
+      await host2.close(started.id);
+      expect(host2.get(started.id), name).toMatchObject({ cleanup });
+      looks = 0;
+      await host2.remove(started.id);
+      expect(existsSync(started.worktree)).toBe(false);
+    }
+  });
+
   test.each([["the first two reads", 2, "clean"], ["every read until its program had to be ended", 6, "uncertain"]] as const)(
     "a program's own children are listed before it is ended, though %s fail", async (_, count, cleanup) => {
       // The child leaves the terminal and its session: only its parent, while it is there, shows whose it is.
@@ -708,6 +732,9 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
       engine = Number(await new Promise(resolve => worker.stdout!.once("data", resolve)));
       expect([folderOf(engine), parentOf(engine)]).toEqual(["EACCES", worker.pid]);
       await plain.close(started.id);
+      // What kept the worktree, if anything did: this test's own engine, or another program on this computer.
+      const kept = [...(plain as unknown as { sessions: Map<string, { residentsSeen: Map<number, string> }> }).sessions.get(started.id)!.residentsSeen.keys()];
+      expect(kept.map(pid => `${pid === engine ? "its engine" : "another program"}: ${lineOf(pid)}`)).toEqual([]);
       expect(plain.get(started.id)).toMatchObject({ cleanup: "clean" });
       await plain.remove(started.id);
       expect(existsSync(started.worktree)).toBe(false);
@@ -717,6 +744,10 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
       worker.kill("SIGKILL");
       await plain.stop();
     }
+  });
+
+  test.skipIf(process.platform !== "linux")("nor when this console's session is led from outside its container, as docker exec starts it", async () => {
+    expect(await hiddenNeighbourInOutsideSession(dir, repo)).toEqual({ session: 0, folder: "EACCES", kept: [], cleanup: "clean" });
   });
 
   test.skipIf(process.platform !== "linux")("a terminal's own daemon that hides its folder, its parents gone, keeps the worktree until it ends, whoever adopted it", async () => {

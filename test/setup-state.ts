@@ -147,8 +147,8 @@ Object.assign(process.env, kept, {
 if (personHomes.includes(real(process.env["HOME"]!))) throw new Error(`test/setup-state.ts: a test's HOME must be its own throwaway folder, not ${process.env["HOME"]}`);
 if (tools !== null && process.env["PATH"]!.split(delimiter).some(one => one !== tools && one !== codexDir)) throw new Error("test/setup-state.ts: a test worker's PATH is its approved tools only");
 
-const { NO_GUESSED_IDENTITY } = await import("./git-identity.js");
-writeFileSync(join(home, ".gitconfig"), NO_GUESSED_IDENTITY);
+const { NO_GUESSED_IDENTITY, QUIET_GIT } = await import("./git-identity.js");
+writeFileSync(join(home, ".gitconfig"), NO_GUESSED_IDENTITY + QUIET_GIT);
 const { memoryAnchor, registerSecretFolder } = await import("../src/tool-secret-store.js");
 // Toolroll's folder for secrets, as a started Toolroll has one: this file's state folder, never the developer's.
 registerSecretFolder(state, memoryAnchor());

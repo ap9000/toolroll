@@ -272,6 +272,20 @@ export function objectsOf(repo, ids, env) {
 }
 
 /**
+ * Reads of `repo` that write nothing, for a program inside Toolroll's guard: any folder it could make for a view, another
+ * program in there could change under it. They use the repository's own Git folder, whose settings the guard keeps as they
+ * are and the push that started this has read already. Every object is hashed here against its id, as everywhere above.
+ */
+export function readsInPlace(repo, env) {
+  const git = gitExecutable(env), place = { dir: gitDirsOf(repo).common, format: "sha1" };
+  return {
+    git: args => viewRun(place, git, args, env).toString("utf8"),
+    treeOf: commit => walk(place, git, commit, env),
+    objectsOf: ids => readObjects(place, git, ids, env),
+  };
+}
+
+/**
  * Why a commit's file paths can't all be written as separate regular files, or null (the same rules as
  * src/commit-extract.ts writtenPathsProblem, kept equal by test): a `.git` part, a path twice, two paths that are one
  * on a case-insensitive or Unicode-normalizing file system (macOS), or a path that is both a file and a folder.

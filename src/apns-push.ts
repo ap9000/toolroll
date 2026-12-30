@@ -379,6 +379,7 @@ type ApnsInterruptionLevel = "passive" | "active" | "time-sensitive";
 
 export interface ApnsAlertInput {
   alertScope?: string;
+  taskScope?: string;
   notificationId: string;
   /** Generic privacy-safe title (defaults to "Toolroll"). */
   title?: string;
@@ -498,6 +499,7 @@ function buildAlertApnsPayload(input: ApnsAlertInput): Record<string, unknown> {
     notificationId: input.notificationId,
   };
   if (input.alertScope && /^[0-9a-f]{24}$/.test(input.alertScope)) payload["alertScope"] = input.alertScope;
+  if (input.taskScope && /^[0-9a-f]{24}$/.test(input.taskScope)) payload["taskScope"] = input.taskScope;
   if (input.url && !privateValue(input.url)) payload["url"] = input.url;
   if (input.taskId && /^[A-Za-z0-9_-]{1,128}$/.test(input.taskId)) payload["taskId"] = input.taskId;
   return payload;

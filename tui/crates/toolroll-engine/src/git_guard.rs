@@ -42,6 +42,7 @@ const WORKTREE_STATE: &[&str] = &[
     "MERGE_MSG",
     "MERGE_MODE",
     "MERGE_LABELS",
+    "MERGE_AUTOSTASH",
     "MERGE_RR",
     "AUTO_MERGE",
     "FETCH_HEAD",
@@ -59,6 +60,7 @@ const WORKTREE_STATE: &[&str] = &[
     "BISECT_NAMES",
     "BISECT_RUN",
     "BISECT_HEAD",
+    "BISECT_FIRST_PARENT",
 ];
 
 const WORKTREE_STATE_DIRS: &[&str] = &["sequencer", "rebase-merge", "rebase-apply"];

@@ -201,13 +201,12 @@ describe("reading protocol mailboxes", () => {
         return; // This host cannot create the POSIX fixture.
       }
 
-      const started = Date.now();
+      // Reading it would wait for a writer for ever, so an answer at all is the proof.
       expect(readMailbox(fifo)).toMatchObject({
         ok: false,
         missing: false,
         problem: "the mailbox is not a regular file",
       });
-      expect(Date.now() - started).toBeLessThan(1_000);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

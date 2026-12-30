@@ -1,9 +1,9 @@
 /** Read-only context for the decision card. Nothing here grants authority or replaces complete approval terms. */
 import { approvalDecisionOf, summaryContextOf, type ApprovalDecision } from "./approval-summary.js";
 import { currentDocument, planApprovalFor } from "./plan-approval.js";
-import { routeFromJson } from "./phase-routing.js";
+import { routeFromJson, type PhaseRoute } from "./phase-routing.js";
 import { approvalOf, type Scope } from "./scope.js";
-import { planProblemsOf, type Store } from "./store.js";
+import { planProblemsOf, type Store, type TaskRef } from "./store.js";
 import { taskArchived } from "./task-archive.js";
 import { workStateRows } from "./work-index.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
@@ -19,6 +19,27 @@ export type DecisionReadContext = {
 /** How many recent finished tasks the estimate looks through, and how many similar ones are enough for its median. */
 const HISTORY_SCAN = 200;
 const HISTORY_ENOUGH = 25;
+
+/** The most recent finished tasks, each with the minutes its builds, fixes and reviews took together. One statement. */
+export function finishedWork(store: Store): { repo: string | null; deliverable: string; size: string | null; risk: string | null; minutes: number }[] {
+  return store.handle.prepare(`WITH recent AS (SELECT id, COALESCE(updated_at, created_at) AS at FROM task WHERE state = 'done' ORDER BY at DESC LIMIT ?)
+    SELECT f.repo, f.deliverable, MAX(json_extract(s.proposed_route_json, '$.size.size')) AS size, MAX(json_extract(s.proposed_route_json, '$.risk')) AS risk,
+      SUM(ROUND((julianday(r.finished_at) - julianday(r.started_at)) * 1440, 3)) AS minutes
+    FROM recent JOIN task_ref f ON f.backend = 'built-in' AND f.external_id = recent.id
+      JOIN task_scope s ON s.task_id = recent.id AND json_valid(s.proposed_route_json)
+      JOIN run r ON r.task_ref = f.id AND r.role IN ('builder', 'repair', 'reviewer')
+    GROUP BY recent.id HAVING SUM(r.role = 'builder') > 0 AND SUM(r.finished_at IS NULL OR julianday(r.finished_at) <= julianday(r.started_at)) = 0
+    ORDER BY recent.at DESC`).all(HISTORY_SCAN).map(row => ({
+      repo: row["repo"] == null ? null : String(row["repo"]), deliverable: String(row["deliverable"]),
+      size: row["size"] == null ? null : String(row["size"]), risk: row["risk"] == null ? null : String(row["risk"]), minutes: Number(row["minutes"]),
+    }));
+}
+
+/** Similar means the same project, deliverable, sealed size and risk. Unknown size or risk cannot establish similarity. */
+export function similarMinutes(finished: ReturnType<typeof finishedWork>, ref: Pick<TaskRef, "repo" | "deliverable">, route: PhaseRoute): number[] {
+  return finished.filter(one => one.repo === ref.repo && one.deliverable === ref.deliverable && one.size === route.size?.size && one.risk === route.risk)
+    .slice(0, HISTORY_ENOUGH).map(one => one.minutes);
+}
 
 export function approvalDecisionFor(store: Store, taskId: string, scope: Scope, now: Date, read: DecisionReadContext): ApprovalDecision {
   const { decision } = decisionAndDeck(store, taskId, scope, now, read);
@@ -49,26 +70,7 @@ function decisionAndDeck(store: Store, taskId: string, scope: Scope, now: Date, 
     (artifact === null || one.id === artifact.run)) ?? null;
   const planDocument = saved?.document ?? null;
   const route = routeFromJson(scope.proposedRouteJson ?? null);
-  const finishedSimilarMinutes: number[] = [];
-  // Similar means the same project, deliverable, sealed size and risk. Unknown size/risk cannot establish similarity.
-  if (ref?.repo != null && route?.size != null) {
-    // Bounded: the most recent finished tasks only, and done once there is enough history for a median.
-    const recentDone = store.listTasks("done").sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)).slice(0, HISTORY_SCAN);
-    for (const task of recentDone) {
-      if (finishedSimilarMinutes.length >= HISTORY_ENOUGH) break;
-      if (task.id === taskId) continue;
-      const other = store.lookupRef(task.id);
-      if (other?.repo !== ref.repo || other.deliverable !== ref.deliverable) continue;
-      const otherScope = store.getScope(task.id);
-      const otherRoute = routeFromJson(otherScope?.proposedRouteJson ?? null);
-      if (otherRoute?.size?.size !== route.size.size || otherRoute.risk !== route.risk) continue;
-      const work = store.runsFor(other.id).filter(one => one.role === "builder" || one.role === "repair" || one.role === "reviewer");
-      if (!work.some(one => one.role === "builder")) continue;
-      const durations = work.map(one => one.finishedAt === null ? Number.NaN : (Date.parse(one.finishedAt) - Date.parse(one.startedAt)) / 60_000);
-      if (durations.some(one => !Number.isFinite(one) || one <= 0)) continue;
-      finishedSimilarMinutes.push(durations.reduce((a, b) => a + b, 0));
-    }
-  }
+  const finishedSimilarMinutes = ref?.repo != null && route?.size != null ? similarMinutes(finishedWork(store), ref, route) : [];
   // The deck is oldest first, with only the current, visible version of each task that needs this person's attention.
   // The shared Work projection names the families that need someone in one read; only those take the exact checks below.
   const asking = workStateRows(store, now, read.access).flatMap(row => {

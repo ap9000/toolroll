@@ -2,12 +2,14 @@
  * where linked tasks are one item (for-you.ts). Apart from push.ts, which store.ts loads before the Work reads exist. */
 import { unreadNeeds } from "../thread-alerts.js";
 import { forYouDelta, forYouView } from "../for-you.js";
+import { readyMerges, unreadMerges } from "../ready-merges.js";
 import { otherAsks } from "../server/work-read.js";
 import type { Store } from "../store.js";
 import { workStateRows, workForYou, type WorkIndexPage } from "../work-index.js";
 
-/** What needs this person: only what their account may open counts. */
-export function phoneNeedsCount(store: Store, accountName: string, now: Date, ceiling?: { repos: string[] | null; includeUnplaced: boolean }): number {
+/** What needs this person and they haven't opened: only what their account may open counts. `phone` false is a browser's
+ * badge, which has no card for a ready merge and lists every waiting step. */
+export function phoneNeedsCount(store: Store, accountName: string, now: Date, ceiling?: { repos: string[] | null; includeUnplaced: boolean }, phone = true): number {
   const account = store.accountOf(accountName);
   if (!account || account.revokedAt !== null) return 0;
   const limited = ceiling?.repos?.filter(repo => store.accountCanAccess(accountName, repo)) ?? account.projects;
@@ -17,10 +19,11 @@ export function phoneNeedsCount(store: Store, accountName: string, now: Date, ce
   const tasks = families.filter(row => row.needs).length + forYouDelta(grouped, null);
   if (account.role !== "approver") return unreadNeeds(store, accountName, tasks, grouped, null, () => families);
   const flows = access.repos ?? store.listProjects().map(one => one.path).filter(repo => store.accountCanAccess(accountName, repo));
-  const asks = otherAsks(store, now, { access, project: null, asks: { name: accountName, phone: true, managed: [], flows, steps: null, blocked: [] } });
+  const asks = otherAsks(store, now, { access, project: null, asks: { name: accountName, phone, managed: [], flows, steps: null, blocked: [] } });
   const problems = (asks.harnessProblems ?? []).filter(one => one.repo === null ? access.includeUnplaced : flows.includes(one.repo));
   const total = tasks + asks.held.length + asks.flows.length + (asks.turbo?.length ?? 0) + problems.length;
-  return unreadNeeds(store, accountName, total, grouped, null, () => families, asks.turbo);
+  const merges = phone ? unreadMerges(store, accountName, readyMerges(store, now, access, accountName, null)) : 0;
+  return merges + unreadNeeds(store, accountName, total, grouped, null, () => families, asks.turbo);
 }
 
 type Asking = { count: number; top: string | null };

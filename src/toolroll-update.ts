@@ -35,8 +35,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { adoptionCoversRepos, durableJson, isSqliteBusy, loadNodeSqlite as sqlite, readWorkerAdoptionMarker, retrySqliteBusy, retrySqliteBusyAsync, settleLeftoverRecords, settleProcesslessUpdateClaims, sqliteLock, lockHeld, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
 import { activeUpdateWork } from "./update-gate.js";
-import { distSupportsAdopt, distSupportsCustodyReceipts, distSupportsEngineSupervision, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, removeVerifiedRunHostRecord, scanRunHosts, superviseRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
-import { hostIdentityKey as custodyIdentityKey, hostedLeaseHeld, runOccupancyProblem } from "./host-custody.js";
+import { askAboutRunOccupancy, distSupportsAdopt, distSupportsCustodyReceipts, distSupportsEngineSupervision, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, removeVerifiedRunHostRecord, scanRunHosts, superviseRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
+import { endingLeases, hostIdentityKey as custodyIdentityKey, hostedLeaseHeld, runOccupancyProblem } from "./host-custody.js";
 import { runHostCustodyCallbacks } from "./process-custody.js";
 import { handBackRunForSwitch, readSchemaVersion, Store, updateSafeSchema } from "./store.js";
 import { processMayBeAlive } from "./process-liveness.js";
@@ -2547,7 +2547,8 @@ async function stopLiveRunHostsForSwitch(
         if (result.kind !== "exited") throw new Refusal(`Run #${record.runId} has no verified terminal record.`);
       }
     }
-    store.transact(() => {
+    const asking = system.now(), open = [...allRunIds].map(id => store.getRun(id)).filter(run => run !== null && run.outcome === null);
+    endingLeases(store, () => { for (const run of open) askAboutRunOccupancy(store, run!.id, asking); return open.map(run => run!.leaseId); }, asking, () => store.transact(() => {
       for (const runId of allRunIds) {
         const run = store.getRun(runId);
         if (run === null || run.outcome !== null) continue;
@@ -2558,7 +2559,7 @@ async function stopLiveRunHostsForSwitch(
         if (problem) throw new Refusal(`Run #${runId} remains held: ${problem}`);
         handBackRunForSwitch(store, runId, reason, system.now());
       }
-    });
+    }));
     for (const [runId, record] of verifiedRecordsByRun) {
       if (store.getRun(runId)?.outcome !== null && hostProcessProvenGone(record)) {
         removeVerifiedRunHostRecord(j.stateDir, record);

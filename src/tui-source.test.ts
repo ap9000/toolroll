@@ -202,7 +202,7 @@ describe("Settings → Advanced off (the owner's own switch)", () => {
     } finally { store.close(); }
     const source = createTuiSource({ databaseFile: file, operate: { now }, check });
     try {
-      expect((await source.snapshot()).learning).toBe("1 project memory suggestion: open Settings → Knowledge");
+      expect((await source.snapshot()).learning).toBe("1 project memory suggestion: ask the Lead about project memory");
     } finally { source.close(); }
   }, 30_000);
 });

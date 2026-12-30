@@ -9,7 +9,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { briefly, watchLeaseRow, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, lifecycleOf, MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
+import { BRIEF_WRITER_WAIT_MS, briefly, watchLeaseRow, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, lifecycleOf, MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
+import { lockWaits } from "../test/lock-waits.js";
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import {
   acquireWatchLeaseAuthed,
@@ -521,11 +522,11 @@ describe("the late renewal: late is not taken", () => {
       const reg = register(disk, { name: "w-1", host: "here", repos: [REPO], now: new Date() });
       expect(acquireWatchLeaseAuthed(disk, { ...LEASE, token: reg.token }, new Date())).toMatchObject({ ok: true });
       other.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
-      const started = performance.now();
+      const waits = lockWaits(disk.raw());
       let thrown: unknown = null;
       try { briefly(disk, () => renewWatchLeaseAuthed(disk, { ...LEASE, token: reg.token }, new Date())); } catch (error) { thrown = error; }
-      // guard: bound the short budget is BRIEF_WRITER_WAIT_MS; the long wait would be CONCURRENT_WRITER_WAIT_MS
-      expect(performance.now() - started).toBeLessThan(CONCURRENT_WRITER_WAIT_MS / 3);
+      expect(waits.asked()).toBe(BRIEF_WRITER_WAIT_MS);
+      expect(BRIEF_WRITER_WAIT_MS).toBeLessThan(CONCURRENT_WRITER_WAIT_MS / 3);
       expect(isDatabaseBusy(thrown)).toBe(true);
       other.exec("ROLLBACK");
       // The connection's ordinary wait is back afterwards.

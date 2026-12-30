@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { AGENT_CLIS, APPROVED_TOOLS, assertIsolated, claudeSlug, isolatedEnvironment, onPath, openedLines, passes, residueCheck, validOverrides } from "../scripts/isolated-env.mjs";
+import { AGENT_CLIS, APPROVED_TOOLS, assertIsolated, claudeSlug, isolatedEnvironment, onPath, openedLines, passes, residueCheck, tailscaleStandIn, validOverrides } from "../scripts/isolated-env.mjs";
+import { tailnetNamesOf } from "./tailnet.js";
 
 // The journeys' throwaway computer (scripts/isolated-env.mjs). 2026-11-14: a journey spread `{ ...process.env }` after
 // its throwaway HOME and PATH; the console it started ran the person's own Claude Code under their own home. PATH is an
@@ -65,6 +66,18 @@ describe("isolatedEnvironment", () => {
     expect(assertIsolated(env, { root: world.root })).toBe(true);
     // Docker only where a journey asks for it.
     expect(onPath("docker", isolatedEnvironment({ root: join(dir, "mail"), outer, tools: ["docker"] }).env["PATH"])).not.toBeNull();
+  });
+
+  it("answers for Tailscale itself, so this computer's own tailnet name never reaches the world's console", () => {
+    const world = isolatedEnvironment({ root: join(dir, "world"), outer });
+    const read = (name: string | null) => {
+      if (name !== null) writeFileSync(join(world.bin, "tailscale"), tailscaleStandIn(name), { mode: 0o755 });
+      const file = onPath("tailscale", world.env["PATH"])!;
+      expect(inside(file, world.root)).toBe(true);
+      return tailnetNamesOf(execFileSync(file, ["status", "--json"], { encoding: "utf8", env: world.env }));
+    };
+    expect(read(null)).toEqual([]);
+    expect(read("box.tail9.ts.net")).toEqual(["box.tail9.ts.net", "box"]);
   });
 
   it("never lets a login shell rebuild PATH: zsh -lc, bash -lc and sh -lc find only the stand-in, or nothing", () => {

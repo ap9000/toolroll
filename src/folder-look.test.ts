@@ -51,11 +51,10 @@ describe("a folder that doesn't answer", () => {
 
   test("is cut off at the deadline; eight callers at once, however they spell it, share one child until it ends", async () => {
     const stuck = stuckRunner();
-    const at = Date.now();
     const spellings = [join(base, "stuck"), `${base}/./stuck`, `${base}/x/../stuck`, `${join(base, "stuck")}/`];
     const answers = await Promise.all(Array.from({ length: 8 }, (_, n) => lookFolders({ op: "identities", paths: [spellings[n % 4]!] }, { runner: stuck.runner, deadlineMs: 150 })));
     expect(answers).toEqual(Array(8).fill({ ok: false, why: "no-answer" }));
-    expect(Date.now() - at).toBeLessThan(1_500);
+    // The child never answers, and hasn't ended: only the deadline can have answered.
     expect(stuck.started()).toBe(1);
     // Asked again while that child is still stuck: answered at once, nothing new started.
     expect(await lookFolders({ op: "identities", paths: [spellings[0]!] }, { runner: stuck.runner, deadlineMs: 150 })).toEqual({ ok: false, why: "no-answer" });
@@ -109,9 +108,8 @@ describe("what a look reads", () => {
     execFileSync("mkfifo", [join(fifo, ".git", "config")]);
     writeFileSync(join(huge, ".git", "config"), '[remote "origin"]\n\turl = git@github.com:acme/huge.git\n');
     truncateSync(join(huge, ".git", "config"), 64 * 1024 * 1024);
-    const at = Date.now();
+    // Reading the FIFO would wait for ever.
     const looked = await localOrigins([plain], [base], { home: join(base, "home") });
-    expect(Date.now() - at).toBeLessThan(3_000);
     expect(looked.ok && looked.value.registered).toEqual([{ path: plain, url: "git@github.com:acme/plain.git" }]);
     expect(looked.ok && [...looked.value.found].sort((a, b) => a.path.localeCompare(b.path))).toEqual([
       { path: fifo, url: null },

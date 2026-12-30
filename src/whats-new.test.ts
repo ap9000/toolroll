@@ -120,3 +120,9 @@ test("every packaged page keeps bold markers and split title fragments out of th
     cursor = page.earlier;
   } while (cursor);
 });
+
+test("the change log has one section for each version", () => {
+  // Two sections with one version, as a merge can leave them, and "You've seen the updates below" has no place to go.
+  const all = parseChangelog(file).versions.map(one => one.version);
+  expect(all.filter((version, at) => all.indexOf(version) !== at)).toEqual([]);
+});

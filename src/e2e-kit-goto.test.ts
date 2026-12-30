@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { gotoSettled } from "../scripts/e2e-kit.mjs";
+import { clickForId, gotoSettled, sendBackRevision } from "../scripts/e2e-kit.mjs";
 
 // A live task page loads itself again once its plan is ready. When that meets a journey's own visit, Chromium calls the
 // visit off, and the page being left still answers "loaded".
@@ -26,4 +26,39 @@ it("a second interruption, or any other failure, still fails", async () => {
   const refused = livePage(1, "net::ERR_CONNECTION_REFUSED");
   await expect(gotoSettled(refused, "/t/new")).rejects.toThrow(/CONNECTION_REFUSED/);
   expect(refused.shown).toBe("/t/old?version=new");
+});
+
+// A refusal can commit the form's own address. Query text, a different site or a nested
+// route with the right-looking number must never supply the next journey's identity.
+function navigatingPage(from: string, destinations: string[]) {
+  const base = "http://127.0.0.1:49270";
+  let shown = new URL(from, base);
+  let match: (url: URL) => boolean = () => false;
+  const click = async () => {
+    for (const next of destinations) {
+      shown = new URL(next, base);
+      if (match(shown)) return;
+    }
+    throw Error("No matching destination");
+  };
+  return {
+    url: () => shown.href,
+    waitForURL: async (matches: (url: URL) => boolean) => { match = matches; },
+    locator: () => ({ click }),
+  };
+}
+
+it.each([
+  ["flow", "/flows/new/blank", "/flows/41", "41"],
+  ["task", "/tasks/new", "/t/t-42", "t-42"],
+  ["subagent", "/settings/lead/subagents", "/settings/lead/subagents/43", "43"],
+] as const)("a %s id comes from its own detail page", async (kind, form, target, expected) => {
+  const page = navigatingPage(form, [form, form + "?return=" + target, "https://elsewhere.test" + target, target + "/edit", target + "?said=saved#details"]);
+  expect(await clickForId(page, kind, page.locator())).toBe(expected);
+  expect(page.url()).toBe("http://127.0.0.1:49270" + target + "?said=saved#details");
+});
+
+it("Send back waits for a different version of this task", async () => {
+  const page = navigatingPage("/t/root?version=first", ["/t/root?version=first#changes", "/t/other?version=wrong", "/t/root", "/t/root?version=second"]);
+  expect(await sendBackRevision(page, "first", {})).toBe("second");
 });

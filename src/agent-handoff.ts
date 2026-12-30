@@ -7,6 +7,7 @@
  * Replaces both the legacy free-form `HandoffPacket` and `src/handover-note.ts` with one path.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
+import { validateNote } from "./decision.js";
 import { viewedGitSync } from "./teardown-git.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -37,8 +38,8 @@ import {
 } from "./handoff-relay.js";
 import { verifiedAuthor, type Run, type Store, type TaskRef } from "./store.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
-import { currentActor, noteAuthor } from "./actor.js";
-import { remoteWords } from "./remote-run.js";
+import { draftedFor } from "./actor.js";
+import { activeRemote, remoteWords, steeringAuthor } from "./remote-run.js";
 import { keepAgentWords } from "./task-source.js";
 
 export { HandoffBriefStorageError };
@@ -87,6 +88,7 @@ export type HandoffBrief = {
   rejected: HandoffRejected[];
   relevantFiles: HandoffRelevantFile[];
   currentState: string;
+  stateProgram?: string;
   boundaries: HandoffBoundaries;
   outputFormat: "HandoffResult";
   budget: HandoffBudget;
@@ -111,6 +113,7 @@ export type HandoffIntentInput = {
 };
 
 export type HandoffBriefInput = HandoffIntentInput & {
+  stateProgram?: string | undefined;
   base?: { branch?: string | null | undefined; sha?: string | null | undefined } | undefined;
 };
 
@@ -125,6 +128,7 @@ export type ConfirmedHandoffIntent = {
   rejected: HandoffRejected[];
   relevantFiles: HandoffRelevantFile[];
   currentState: string;
+  stateProgram?: string;
   boundaries: HandoffBoundaries;
   budget: HandoffBudget;
   refs: string[];
@@ -209,6 +213,7 @@ export type TaskHandoffPreview = {
 export type HandoffReadyAgent = { id: string; name: string; model: string; models: string[] };
 
 export type ExecuteTaskHandoffInput = {
+  revalidate?: () => boolean;
   taskId: string;
   toAgent: string;
   toModel?: string | null;
@@ -701,6 +706,7 @@ export function extractHandoffIntent(brief: HandoffBrief): ConfirmedHandoffInten
     rejected: brief.rejected.map(r => ({ approach: r.approach, why: r.why })),
     relevantFiles: brief.relevantFiles.map(f => ({ path: f.path, why: f.why })),
     currentState: brief.currentState,
+    ...(brief.stateProgram ? { stateProgram: brief.stateProgram } : {}),
     boundaries: {
       ownsPaths: [...brief.boundaries.ownsPaths],
       doNotTouch: [...brief.boundaries.doNotTouch],
@@ -725,6 +731,7 @@ export function handoffIntentDigest(intent: ConfirmedHandoffIntent): string {
     rejected: intent.rejected.map(r => ({ approach: r.approach, why: r.why })),
     relevantFiles: intent.relevantFiles.map(f => ({ path: f.path, why: f.why })),
     currentState: intent.currentState,
+    ...(intent.stateProgram ? { stateProgram: intent.stateProgram } : {}),
     boundaries: {
       ownsPaths: intent.boundaries.ownsPaths,
       doNotTouch: intent.boundaries.doNotTouch,
@@ -751,6 +758,8 @@ export function parseConfirmedHandoffIntent(raw: unknown): ConfirmedHandoffInten
   const r = raw as Record<string, unknown>;
   const userWords = r["userWords"];
   if (userWords !== null && typeof userWords !== "string") return null;
+  const sender = r["stateProgram"];
+  if (sender !== undefined && (typeof sender !== "string" || !sender.startsWith("program for "))) return null;
   if (typeof r["objective"] !== "string") return null;
   const mode = r["mode"];
   if (mode !== "investigate" && mode !== "fix" && mode !== "build" && mode !== "refactor" && mode !== "review") return null;
@@ -798,6 +807,7 @@ export function parseConfirmedHandoffIntent(raw: unknown): ConfirmedHandoffInten
     rejected,
     relevantFiles,
     currentState: r["currentState"],
+    ...(sender ? { stateProgram: sender } : {}),
     boundaries: {
       ownsPaths: [...bRec["ownsPaths"]],
       doNotTouch: [...bRec["doNotTouch"]],
@@ -902,6 +912,7 @@ export function buildHandoffBrief(input: HandoffBriefInput): HandoffBrief {
     rejected,
     relevantFiles,
     currentState,
+    ...(input.stateProgram ? { stateProgram: input.stateProgram } : {}),
     boundaries,
     outputFormat: "HandoffResult",
     budget,
@@ -961,6 +972,7 @@ function coerceSavedBrief(raw: Record<string, unknown> | null): HandoffBrief | n
     decisions: Array.isArray(raw["decisions"]) ? (raw["decisions"] as HandoffDecision[]) : [],
     rejected: Array.isArray(raw["rejected"]) ? (raw["rejected"] as HandoffRejected[]) : [],
     relevantFiles: Array.isArray(raw["relevantFiles"]) ? (raw["relevantFiles"] as HandoffRelevantFile[]) : [],
+    stateProgram: typeof raw["stateProgram"] === "string" && raw["stateProgram"].startsWith("program for ") ? raw["stateProgram"] : undefined,
     currentState: typeof raw["currentState"] === "string" ? raw["currentState"] : "",
     boundaries: {
       ownsPaths: Array.isArray(boundariesRaw?.["ownsPaths"]) ? (boundariesRaw["ownsPaths"] as string[]) : [],
@@ -1032,7 +1044,8 @@ function optionalBriefSectionsSplit(brief: HandoffBrief, meta: HandoffRenderMeta
     post.push(["Before and after:", ...meta.beforeAfter.map(one => `  ${one}`)]);
   }
   if (brief.currentState !== "") {
-    post.push([`Current state: ${brief.currentState}`]);
+    const source = brief.stateProgram ? ` from ${fence(brief.stateProgram).slice(2)}` : "";
+    post.push([`Current state${source}: ${brief.currentState}`]);
   }
   if (brief.refs.length > 0) {
     post.push(["Refs:", ...brief.refs.map(ref => `  - ${ref}`)]);
@@ -1268,6 +1281,7 @@ export function persistTaskHandoffIntent(
     decisions: [...(existing?.decisions ?? []), ...(intent.decisions ?? [])],
     rejected: [...(existing?.rejected ?? []), ...(intent.rejected ?? [])],
     relevantFiles: [...(existing?.relevantFiles ?? []), ...(intent.relevantFiles ?? [])],
+    stateProgram: intent.stateProgram ?? (intent.currentState == null ? existing?.stateProgram : undefined),
     currentState: intent.currentState ?? existing?.currentState ?? "",
     boundaries: {
       ownsPaths: [...(existing?.boundaries.ownsPaths ?? []), ...(intent.boundaries?.ownsPaths ?? [])],
@@ -1340,7 +1354,7 @@ export function handoffBriefForTask(
       const option = one.options.find(candidate => candidate.id === one.choice);
       return {
         what: `${one.question} Chosen: ${option?.label ?? one.choice}`,
-        why: one.note ?? "person decision",
+        why: one.note ?? (one.answeredBy && store.serviceCursor(`decision-steer:${one.id}`) ? draftedFor(one.answeredBy, "program", false) : "person decision"),
       };
     }),
     ...findings.filter(one => one.state === "accepted").map(one => ({
@@ -1425,6 +1439,7 @@ export function handoffBriefForTask(
     decisions: capList(liveDecisions),
     rejected: capList(liveRejected),
     relevantFiles: [...(saved?.relevantFiles ?? []), ...(intent?.relevantFiles ?? []), ...scopeFiles],
+    stateProgram: intent?.currentState == null ? saved?.stateProgram : undefined,
     currentState: intent?.currentState ?? saved?.currentState ?? "",
     boundaries: {
       ownsPaths: [...(saved?.boundaries.ownsPaths ?? []), ...(intent?.boundaries?.ownsPaths ?? [])],
@@ -1826,13 +1841,14 @@ function buildResolvedTaskHandoffBrief(
   rawNote: string,
   evidenceRoot: string | undefined,
   now: Date,
+  program?: string,
 ): HandoffBrief {
   const existingView = handoffBriefForTask(store, evidenceRoot ?? "", taskId, now, intent ?? undefined);
 
   const stateParts: string[] = [];
   if (intent?.currentState) stateParts.push(intent.currentState);
   else if (existingView?.brief.currentState) stateParts.push(existingView.brief.currentState);
-  if (rawNote !== "") stateParts.push(`Handoff note: ${rawNote}`);
+  if (rawNote !== "" && (program || !existingView?.brief.stateProgram)) stateParts.push(`Handoff note: ${rawNote}`);
   if (ctx.checkSummary.status !== "none" || ctx.checkSummary.summary) {
     const cmd = ctx.checkSummary.command ? ` (${ctx.checkSummary.command})` : "";
     const detail = ctx.checkSummary.summary ? ` — ${ctx.checkSummary.summary}` : "";
@@ -1856,6 +1872,7 @@ function buildResolvedTaskHandoffBrief(
       ...(existingView?.brief.relevantFiles ?? []),
       ...ctx.changedFiles.map(path => ({ path, why: "changed in worktree" })),
     ],
+    stateProgram: program ?? existingView?.brief.stateProgram,
     currentState: stateParts.join(" · "),
     boundaries: {
       ownsPaths: [...(existingView?.brief.boundaries.ownsPaths ?? []), ...(intent?.boundaries?.ownsPaths ?? [])],
@@ -1929,21 +1946,16 @@ const refuse = (status: number, reason: HandoffRefusal["reason"], error: string)
  */
 export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput): ExecuteTaskHandoffResult {
   const now = input.now ?? new Date();
-  if (!remoteWords()) return handTaskOver(store, input, now);
-  return store.transact(() => {
-    const handed = handTaskOver(store, input, now);
-    if (handed.ok && ((input.note ?? "").trim() !== "" || input.confirmedIntent !== undefined || input.intent !== undefined)) keepAgentWords(store, input.taskId, now);
-    return handed;
-  });
-}
-
-function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): ExecuteTaskHandoffResult {
   const toAgent = input.toAgent.trim().toLowerCase();
   if (!isProviderId(toAgent)) return refuse(400, "invalid-agent", `"${input.toAgent}" isn't an agent Toolroll can hand a task to.`);
   const askedModel = input.toModel === undefined || input.toModel === null || input.toModel.trim() === "" ? null : input.toModel.trim();
   if (askedModel !== null && !validModelId(askedModel)) return refuse(400, "invalid-model", "That model name isn't valid.");
   const rawNote = (input.note ?? "").trim();
   if (rawNote !== "" && scanForSecrets(rawNote).length > 0) return refuse(400, "invalid-note", "Take the password or key out of the note, then hand off again.");
+
+  const sender = steeringAuthor(input.noteBy ?? input.by);
+  const program = rawNote && sender.startsWith("program for ") ? sender : undefined;
+  const attributed = program ? `from ${fence(program).slice(2)}: ${fence(rawNote)}` : rawNote;
 
   const hasConfirmed = input.confirmedIntent !== undefined || input.confirmedIntentDigest !== undefined;
   let verifiedConfirmed: ConfirmedHandoffIntent | null = null;
@@ -1955,31 +1967,47 @@ function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): 
     verifiedConfirmed = parsedConfirmed;
   }
 
-  const task = store.getTask(input.taskId);
-  const ref = store.lookupRef(input.taskId);
-  if (task === null || ref === null) return refuse(404, "unknown-task", `Task "${input.taskId}" not found.`);
-  if (task.state === "done" || task.state === "cancelled") return refuse(409, "task-finished", `This task is ${task.state === "done" ? "finished" : "cancelled"}, so there's nothing to hand off.`);
+  const check = () => {
+    const task = store.getTask(input.taskId);
+    const ref = store.lookupRef(input.taskId);
+    if (task === null || ref === null) return refuse(404, "unknown-task", `Task "${input.taskId}" not found.`);
+    if (task.state === "done" || task.state === "cancelled") return refuse(409, "task-finished", `This task is ${task.state === "done" ? "finished" : "cancelled"}, so there's nothing to hand off.`);
 
-  // A flow's firing pins its task's builder, and nothing overrides a pin (phase-routing.ts selectBuildLeg).
-  if (ref.agentProvider !== null) {
-    return refuse(409, "pinned", `A flow started this task on ${agentLabel(ref.agentProvider)}${ref.agentModel ? ` (${ref.agentModel})` : ""}, so it stays on it. Change the flow's agent to use another one.`);
-  }
-  const targets = handoffTargetsOf(store, input.taskId, ref, now);
-  const target = targets.find(one => one.id === toAgent);
-  const routed = routeOfTask(store, input.taskId, ref, now);
-  const builder = routed !== null && routed.kind === "route" ? routed.route.legs.find(leg => leg.phase === "build") ?? null : null;
-  if (builder !== null && builder.provider === toAgent && (askedModel === null ? target === undefined : builder.model === askedModel || (builder.model ?? "").includes(askedModel))) {
-    return refuse(409, "refused", `${agentLabel(toAgent)} (${builder.model}) is already this task's builder.`);
-  }
-  if (target === undefined) {
-    const others = targets.map(one => one.name).join(", ");
-    return refuse(409, "not-configured", `${agentLabel(toAgent)} isn't set up to build in this project${others === "" ? "" : ` (you can hand off to ${others})`}. Add it in Settings → Models.`);
-  }
-  const namedModel = askedModel === null ? target.model : configuredModelNamed(target, askedModel);
-  if (namedModel === null) {
-    return refuse(400, "invalid-model", `${target.name} builds with ${target.models.join(" or ")} here, not ${askedModel}.`);
-  }
-  const toModel = namedModel;
+    const remote = activeRemote();
+    const reader = remote?.reader?.();
+    if (input.revalidate?.() === false || reader === null || reader?.allows(ref.repo) === false ||
+        remote?.allows(ref.repo) === false || (remoteWords() && !store.accountCanAccess(input.by, ref.repo))) {
+      return refuse(403, "refused", "Your access changed. Sign in again.");
+    }
+
+    // A flow's firing pins its task's builder, and nothing overrides a pin (phase-routing.ts selectBuildLeg).
+    if (ref.agentProvider !== null) {
+      return refuse(409, "pinned", `A flow started this task on ${agentLabel(ref.agentProvider)}${ref.agentModel ? ` (${ref.agentModel})` : ""}, so it stays on it. Change the flow's agent to use another one.`);
+    }
+    const routed = routeOfTask(store, input.taskId, ref, now);
+    const route = routed?.kind === "route" ? routed.route : null;
+    const targets = buildTargetsOf(store, ref.repo, route);
+    const target = targets.find(one => one.id === toAgent);
+    const builder = route?.legs.find(leg => leg.phase === "build");
+    if (builder?.provider === toAgent && (askedModel === null ? target === undefined : builder.model === askedModel || (builder.model ?? "").includes(askedModel))) {
+      return refuse(409, "refused", `${agentLabel(toAgent)} (${builder.model}) is already this task's builder.`);
+    }
+    if (target === undefined) {
+      const others = targets.map(one => one.name).join(", ");
+      return refuse(409, "not-configured", `${agentLabel(toAgent)} isn't set up to build in this project${others === "" ? "" : ` (you can hand off to ${others})`}. Add it in Settings → Models.`);
+    }
+    const namedModel = askedModel === null ? target.model : configuredModelNamed(target, askedModel);
+    if (namedModel === null) {
+      return refuse(400, "invalid-model", `${target.name} builds with ${target.models.join(" or ")} here, not ${askedModel}.`);
+    }
+    return { ok: true as const, ref, target, toModel: namedModel, state: task.state, builder: builder?.provider, model: builder?.model };
+  };
+  const before = check();
+  if (!before.ok) return before;
+  const { ref, target, toModel } = before;
+  const scope = store.getScope(input.taskId);
+  const local = remoteWords() ? null : localActNow(store, "change-task-agents");
+  const liveSwitch = local !== null && scope !== null;
   const label = `${target.name} (${toModel})`;
 
   const ctx = readTaskContextForHandoff(store, input.taskId, ref, input.evidenceRoot, now);
@@ -1989,7 +2017,7 @@ function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): 
   let renderedBrief: string;
   try {
     // Read previous brief ONLY for rollback if route update fails; never merged when verifiedConfirmed is present.
-    prevBrief = readTaskHandoffBrief(store, input.taskId);
+    if (liveSwitch) prevBrief = readTaskHandoffBrief(store, input.taskId);
     if (verifiedConfirmed !== null) {
       brief = buildHandoffBrief({
         userWords: verifiedConfirmed.userWords,
@@ -2000,6 +2028,7 @@ function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): 
         decisions: verifiedConfirmed.decisions,
         rejected: verifiedConfirmed.rejected,
         relevantFiles: verifiedConfirmed.relevantFiles,
+        stateProgram: verifiedConfirmed.stateProgram,
         currentState: verifiedConfirmed.currentState,
         boundaries: {
           ownsPaths: verifiedConfirmed.boundaries.ownsPaths,
@@ -2019,7 +2048,7 @@ function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): 
         return refuse(409, "intent-mismatch", "Handoff brief changed while finalizing and no longer matches what was confirmed. Ask for a fresh handoff card.");
       }
     } else {
-      brief = buildResolvedTaskHandoffBrief(store, input.taskId, ref, ctx, input.intent ?? null, rawNote, input.evidenceRoot, now);
+      brief = buildResolvedTaskHandoffBrief(store, input.taskId, ref, ctx, input.intent ?? null, attributed, input.evidenceRoot, now, program);
     }
 
     renderedBrief = renderHandoffBrief(brief, {
@@ -2042,40 +2071,49 @@ function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): 
   } else {
     try {
       const compact = renderBriefLinesBounded(brief, { fromAgent: ctx.currentAgent, toAgent, toModel, relayChain }, 3_900, false).join("\n");
-      noteBody = compact.length <= 3_900 ? compact : `[Handoff Brief v2 · mode: ${brief.mode}]\nRelay: ${relayChain.join(" -> ")}\nFull handoff brief with the person's exact words is saved on this task.${rawNote ? `\nHandoff note: ${rawNote.slice(0, 1_000)}` : ""}`;
+      noteBody = compact.length <= 3_900 ? compact : `[Handoff Brief v2 · mode: ${brief.mode}]\nRelay: ${relayChain.join(" -> ")}\nFull handoff brief with the person's exact words is saved on this task.${rawNote ? `\nHandoff note: ${attributed.slice(0, 1_000)}` : ""}`;
     } catch {
-      noteBody = `[Handoff Brief v2 · mode: ${brief.mode}]\nRelay: ${relayChain.join(" -> ")}\nFull handoff brief with the person's exact words is saved on this task.${rawNote ? `\nHandoff note: ${rawNote.slice(0, 1_000)}` : ""}`;
+      noteBody = `[Handoff Brief v2 · mode: ${brief.mode}]\nRelay: ${relayChain.join(" -> ")}\nFull handoff brief with the person's exact words is saved on this task.${rawNote ? `\nHandoff note: ${attributed.slice(0, 1_000)}` : ""}`;
     }
   }
-  const running = store.hasLiveClaim(ref.id, now);
-
-  let state: "switched" | "restarting" | "approve-again";
-  let words: string;
-  const local = localActNow(store, "change-task-agents");
-  const scope = store.getScope(input.taskId);
-  // Persist the new brief BEFORE triggering a live restart so the worker can never launch the next builder
-  // before the new brief (e.g. mode: "investigate") is durably on disk; roll back on refusal.
-  saveTaskHandoffBrief(store, input.taskId, brief as unknown as Record<string, unknown>);
-  // Held before the change is asked for, bound to it (its `at` is this `now`): the worker can apply the change the moment
-  // it is written, and must find the brief already there.
-  // Whose words these are is settled now: the worker that files a held note knows nothing of who asked.
-  const noteBy = noteAuthor(input.noteBy ?? input.by, currentActor(), remoteWords());
-  const waiting = { body: noteBody, by: noteBy, at: now.toISOString(), toAgent, toModel };
-  if (local !== null && scope !== null) {
-    if (running) holdHandoffNote(store, input.taskId, waiting);
-    const done = localOwnerChangeAgents(store, input.taskId, { phase: "build", provider: toAgent, model: toModel, sawDigest: scope.digest }, running ? "restart" : "now", now);
-    if (running && (!done.ok || done.outcome !== "pending")) clearWaitingHandoffNote(store, input.taskId, waiting);
-    if (!done.ok) {
-      restoreTaskHandoffBrief(store, input.taskId, prevBrief);
-      return refuse(done.status, "refused", done.message);
+  // A new personal note must not inherit the source of the state carried for the next builder.
+  const separate = brief.stateProgram && !program && rawNote !== "";
+  if (separate) {
+    const valid = validateNote(rawNote);
+    if (!valid.ok) return refuse(400, "invalid-note", valid.problem);
+    noteBody = valid.note;
+  }
+  const noteBy = separate ? sender : brief.stateProgram ?? sender;
+  const saveBrief = () => saveTaskHandoffBrief(store, input.taskId, { ...brief });
+  type State = "switched" | "restarting" | "approve-again";
+  const record = (state: State, words: string) => {
+    let steerNoteId: number | null = null;
+    if (state !== "restarting") {
+      const filed = store.fileSteerNote(input.taskId, verifiedAuthor(noteBy), noteBody, now);
+      if (filed.ok) steerNoteId = filed.id;
     }
-    state = done.outcome === "pending" ? "restarting" : done.outcome === "approve-again" || done.outcome === "drifted" ? "approve-again" : "switched";
-    words = state === "restarting" ? `Stopping ${agentLabel(ctx.currentAgent)}; ${label} picks up the same worktree.`
-      : state === "approve-again" ? `${label} is the builder now. Approve the task again to start it.`
-      : `${label} is the builder now${done.outcome === "resealed" ? " — still approved" : ""}.`;
-  } else {
-    if (running) {
-      restoreTaskHandoffBrief(store, input.taskId, prevBrief);
+    store.recordAction({
+      at: now.toISOString(),
+      actor: input.by,
+      repo: ref.repo,
+      taskId: input.taskId,
+      runId: null,
+      source: activeRemote()?.source ?? (remoteWords() ? "api" : "work"),
+      action: "task handoff",
+      outcome: state,
+      detail: `${ctx.currentAgent} -> ${toAgent} (${toModel})${rawNote ? ` · ${rawNote.slice(0, 120)}` : ""}`,
+    });
+    if (remoteWords() && (rawNote !== "" || input.confirmedIntent !== undefined || input.intent !== undefined)) keepAgentWords(store, input.taskId, now);
+    return { ok: true as const, state, words, steerNoteId };
+  };
+  const saveRows = () => {
+    const current = check();
+    if (!current.ok) return current;
+    if (current.ref.id !== ref.id || current.ref.repo !== ref.repo || current.state !== before.state ||
+        current.builder !== before.builder || current.model !== before.model || current.toModel !== toModel) {
+      return refuse(409, "refused", "The task changed. Check it and try again.");
+    }
+    if (store.hasLiveClaim(ref.id, now)) {
       return refuse(409, "running", `This task is running. Stop it first, then hand it to ${target.name} — or hand it off from this computer to switch it live.`);
     }
     const edited = store.editTaskRoute(ref.id, {
@@ -2086,31 +2124,41 @@ function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): 
       },
       override: { phase: "build", provider: toAgent, model: toModel },
       configured: true,
+      expectDigest: scope?.digest ?? null,
     }, now);
     if (!edited.ok) {
-      restoreTaskHandoffBrief(store, input.taskId, prevBrief);
       return refuse(edited.reason === "unauthenticated" ? 403 : edited.reason === "live-claim" ? 409 : 400, edited.reason === "live-claim" ? "running" : "refused", edited.detail);
     }
-    state = edited.staled ? "approve-again" : "switched";
-    words = state === "approve-again" ? `${label} is the builder now. Approve the task again to start it.` : `${label} is the builder now.`;
-  }
-  let steerNoteId: number | null = null;
-  if (state !== "restarting") {
-    const filed = store.fileSteerNote(input.taskId, verifiedAuthor(noteBy), noteBody, now);
-    if (filed.ok) steerNoteId = filed.id;
-  }
-  store.recordAction({
-    at: now.toISOString(),
-    actor: input.by,
-    repo: ref.repo,
-    taskId: input.taskId,
-    runId: null,
-    source: "work",
-    action: "task handoff",
-    outcome: state,
-    detail: `${ctx.currentAgent} -> ${toAgent} (${toModel})${rawNote ? ` · ${rawNote.slice(0, 120)}` : ""}`,
-  });
-  recordTaskRelayHop(store, input.taskId, { fromAgent: ctx.currentAgent, toAgent, toModel, note: rawNote, by: input.by, at: now.toISOString() }, relayChain, taskCoordinatorOf(store, input.taskId));
+    const state = edited.staled ? "approve-again" : "switched";
+    const words = state === "approve-again" ? `${label} is the builder now. Approve the task again to start it.` : `${label} is the builder now.`;
+    return record(state, words);
+  };
+  const switchBuilder = () => {
+    if (local !== null && scope !== null) {
+      // A local restart can be picked up immediately, so its files must already exist.
+      const running = store.hasLiveClaim(ref.id, now);
+      saveBrief();
+      const waiting = { body: noteBody, by: noteBy, at: now.toISOString(), toAgent, toModel };
+      if (running) holdHandoffNote(store, input.taskId, waiting);
+      const done = localOwnerChangeAgents(store, input.taskId, { phase: "build", provider: toAgent, model: toModel, sawDigest: scope.digest }, running ? "restart" : "now", now);
+      if (running && (!done.ok || done.outcome !== "pending")) clearWaitingHandoffNote(store, input.taskId, waiting);
+      if (!done.ok) {
+        restoreTaskHandoffBrief(store, input.taskId, prevBrief);
+        return refuse(done.status, "refused", done.message);
+      }
+      const state = done.outcome === "pending" ? "restarting" : done.outcome === "approve-again" || done.outcome === "drifted" ? "approve-again" : "switched";
+      const words = state === "restarting" ? `Stopping ${agentLabel(ctx.currentAgent)}; ${label} picks up the same worktree.`
+        : state === "approve-again" ? `${label} is the builder now. Approve the task again to start it.`
+        : `${label} is the builder now${done.outcome === "resealed" ? " — still approved" : ""}.`;
+      return record(state, words);
+    }
+    return store.transact(saveRows);
+  };
+  const saved = switchBuilder();
+  if (!saved.ok) return saved;
+  const { state, words, steerNoteId } = saved;
+  if (!liveSwitch) saveBrief();
+  recordTaskRelayHop(store, input.taskId, { fromAgent: ctx.currentAgent, toAgent, toModel, note: rawNote, by: sender, at: now.toISOString() }, relayChain, taskCoordinatorOf(store, input.taskId));
 
   return {
     ok: true,

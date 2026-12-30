@@ -28,7 +28,7 @@
  * rather than probable.
  */
 
-import { hostedLeaseHeld } from "./host-custody.js";
+import { endingLeases, hostedLeaseHeld } from "./host-custody.js";
 import { STRUCTURED_REPAIR_ATTEMPTS } from "./structured-output.js";
 import { randomUUID } from "node:crypto";
 import { INFRASTRUCTURE_TERMINALS } from "./route-store.js";
@@ -203,8 +203,17 @@ export function acquire(
   const replayed = store.hasMutationRecord(options.mutation ?? {});
   // A landed branch of this task is being deleted on this process's control loop right now (landing-holds.ts).
   if (landingHeld(taskRef)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
-  const result = inTransaction(store, () => acquireLocked(store, taskRef, runner, options, "refuse"));
+  const result = taking(store, taskRef, options.now, () => acquireLocked(store, taskRef, runner, options, "refuse"));
   return replayed && result.ok ? { ...result, replayed: true } : result;
+}
+
+/** The save that takes a task. Whether the last attempt's host is done with is asked before it. */
+export function taking<T>(store: Store, taskRef: number | null, now: Date, save: () => T): T {
+  const last = (): string[] => {
+    const row = taskRef === null ? undefined : latest(store.handle, taskRef);
+    return row === undefined || isLive(row, now.toISOString()) ? [] : [String(row["lease_id"])];
+  };
+  return endingLeases(store, last, now, () => inTransaction(store, save));
 }
 
 /**
@@ -425,7 +434,7 @@ export { missingCapability } from "./dispatch.js";
  */
 export function acquireForCheck(store: Store, taskRef: number, runner: string, options: AcquireOptions): AcquireResult | NotReady {
   if (landingHeld(taskRef)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
-  return inTransaction(store, () => {
+  return taking(store, taskRef, options.now, () => {
     const registered = store.getRunner(runner);
     if (registered !== null && store.liveClaimCount(runner, options.now) >= registered.runner.capacity) {
       return { ok: false as const, reason: "capacity" as const, message: `${runner} has no free slot for a check` };
@@ -455,7 +464,7 @@ export function acquireIfReady(
   // A landed branch of this task is being deleted on this thread right now (landing-holds.ts): the deletion holds the
   // task from before its last looks until git has removed the branch, awaits included, so no dispatch claim lands between.
   if (landingHeld(taskRef)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
-  return inTransaction(store, () => {
+  return taking(store, taskRef, options.now, () => {
     const why = taskReadinessBlocker(store, taskRef, options.now);
     if (why !== null) return { ok: false as const, reason: "not-ready" as const, message: why.message };
 
@@ -672,7 +681,7 @@ function releaseOrRefuse(store: Store, leaseId: string, as: ReleasedAs, runId: n
 export function release(store: Store, leaseId: string, now: Date): FenceResult {
   const db = store.handle;
 
-  return inTransaction(store, () => {
+  return endingLeases(store, () => [leaseId], now, () => inTransaction(store, () => {
     if (!releaseAs(store, leaseId, "released", now)) {
       // A repeat of a hand-back this same lease already made is not a fence —
       // nobody took the task away, the runner simply said so twice because its
@@ -697,7 +706,7 @@ export function release(store: Store, leaseId: string, now: Date): FenceResult {
     const row = db.prepare("SELECT * FROM claim WHERE lease_id = ?").get(leaseId);
     store.bumpWake();
     return { ok: true as const, claim: readClaim(row as Record<string, unknown>) };
-  });
+  }));
 }
 
 /**
@@ -766,7 +775,7 @@ export type Finalized = {
  * the same transaction, so nothing of it exists without the release, and a crash rolls all of it back together.
  */
 export function finalize<O extends Outcome>(store: Store, leaseId: string, outcome: O): Finalized[O["kind"]] {
-  return inTransaction(store, () => {
+  return endingLeases(store, () => [leaseId], outcome.now, () => store.settling(outcome.now, () => {
     switch (outcome.kind) {
       case "complete": return sealComplete(store, leaseId, outcome);
       case "park": return sealPark(store, leaseId, outcome);
@@ -780,7 +789,7 @@ export function finalize<O extends Outcome>(store: Store, leaseId: string, outco
       case "scout": return sealScout(store, leaseId, outcome);
       case "scout-failure": return sealScoutFailure(store, leaseId, outcome);
     }
-  }) as Finalized[O["kind"]];
+  }, { ending: "runId" in outcome ? outcome.runId : undefined })) as Finalized[O["kind"]];
 }
 
 /**
@@ -1214,11 +1223,11 @@ export function interruptIfStopped(
   const run = store.getRun(args.runId);
   const where = run?.worktree ?? null;
   const { leaseId, ...rest } = args;
-  return inTransaction(store, () => sealInterrupted(store, leaseId, {
+  return endingLeases(store, () => [leaseId], args.now, () => store.settling(args.now, () => sealInterrupted(store, leaseId, {
     ...rest,
     stopRun: stop.run,
     message: args.message ?? `stopped by ${stop.requestedBy} (run #${stop.run}) — ${where === null ? "the attempt's evidence is on record" : `the work is preserved in ${where}`}`,
-  }));
+  }), { runs: [stop.run] }));
 }
 
 /**
@@ -2200,14 +2209,13 @@ export function reap(store: Store, now: Date): Claim[] {
 
   // One transaction, so the list returned is exactly the list released — a
   // lease expiring between the read and the write belongs to the next reap.
-  return inTransaction(store, () => {
-    const expired = db
-      .prepare("SELECT * FROM claim WHERE released_at IS NULL AND expires_at <= ?")
-      .all(stamp).filter(row => !hostedLeaseHeld(store, String(row["lease_id"]), now));
+  const expiredRows = () => db.prepare("SELECT * FROM claim WHERE released_at IS NULL AND expires_at <= ?").all(stamp);
+  return endingLeases(store, () => expiredRows().map(row => String(row["lease_id"])), now, () => inTransaction(store, () => {
+    const expired = expiredRows().filter(row => !hostedLeaseHeld(store, String(row["lease_id"]), now));
     const releaseExpired = db.prepare("UPDATE claim SET released_at = ?, released_by = 'reaped' WHERE lease_id = ?");
     for (const row of expired) releaseExpired.run(stamp, row["lease_id"]!);
     return expired.map(readClaim);
-  });
+  }));
 }
 
 function isLive(row: Record<string, unknown>, stamp: string): boolean {
@@ -2277,7 +2285,7 @@ function exhaustUnlessClosed(store: Store, run: Run, taskId: string, now: Date):
  * answers exactly as an ordinary one would: never wider.
  */
 export function acquireForCheckCleanup(store: Store, checkId: number, attempt: string, runner: string, options: AcquireOptions): AcquireResult {
-  return inTransaction(store, () => {
+  return taking(store, store.acpCheck(checkId)?.taskRef ?? null, options.now, () => {
     const proved = checkCleanupTaskOf(store, checkId, runner, attempt, options.now);
     if (proved !== null) return acquireLocked(store, proved, runner, options, "check-cleanup");
     const bound = store.acpCheck(checkId)?.taskRef ?? null;

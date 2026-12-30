@@ -32,6 +32,7 @@ import { ACCEPT, answerSuggestion, considerSuggestion, memoriesFor, remember } f
 import { replyToAsker } from "./subagent-desk.js";
 import { subagentAttemptWithBackup } from "./subagent-backup.js";
 import { claudeMachineBilling } from "./spend.js";
+import { writeOrWait } from "./busy-retry.js";
 
 /** A question waits for its answer this long before the step is due again on its own: never, in practice. */
 export const ASKED = "9999-12-31T00:00:00.000Z";
@@ -111,6 +112,8 @@ function contextOf(store: Store, flow: FlowRow, definition: FlowDefinition, stag
  * (v94) a turn is a short loop: each tool call it asks for is made (or put to
  * its person, and the turn waits), and it decides again with the answer —
  * until it decides, or it has used its tools as much as a visit allows.
+ * What a turn cost and what it decided wait for a busy database, for less than the step is held: a paid turn is never
+ * asked again because another process was writing.
  */
 export async function subagentTurn(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, mate: SubagentRow, now: Date,
   io: { turn?: TurnRunner; evidenceRoot?: string } & ToolIo): Promise<SubagentOutcome> {
@@ -134,7 +137,7 @@ export async function subagentTurn(store: Store, flow: FlowRow, definition: Flow
       ? await subagentAttemptWithBackup(store, mate, card, { model, prompt: turnPrompt(context), timeoutMs: TURN_TIMEOUT_MS, flowRevision: flow.revision }) : null;
     const reply = attempt?.reply ?? await (io.turn ?? claudeTurnRunner())({ model, prompt: turnPrompt(context), timeoutMs: TURN_TIMEOUT_MS });
     // Reserved provider attempts were already recorded separately, including the failed primary.
-    if (attempt === null) store.addSubagentTurn({ subagent: mate.id, card: card.id, model, ok: reply.ok, ms: reply.ok ? reply.ms : Date.now() - asked, costUsd: reply.costUsd ?? null, tokensIn: reply.tokensIn ?? null, tokensOut: reply.tokensOut ?? null }, now);
+    if (attempt === null) await writeOrWait(store, () => store.addSubagentTurn({ subagent: mate.id, card: card.id, model, ok: reply.ok, ms: reply.ok ? reply.ms : Date.now() - asked, costUsd: reply.costUsd ?? null, tokensIn: reply.tokensIn ?? null, tokensOut: reply.tokensOut ?? null }, now));
     if (!reply.ok) return { state: "retry", said: hiddenText(reply.said) ? HIDDEN_QUESTION : reply.said, ...(log.length === 0 ? {} : { log: log.join("\n\n") }) };
     const sensitive = hiddenText(reply.value, JSON.stringify(reply.value));
     const read = readTurn(reply.value, context);
@@ -156,12 +159,12 @@ export async function subagentTurn(store: Store, flow: FlowRow, definition: Flow
       continue;
     }
     shorten = undefined;
-    const accepted = store.transact(() => {
+    const accepted = await writeOrWait(store, () => store.transact(() => {
       const problem = attempt?.authorize();
       if (problem != null) return { refused: { state: "retry" as const, said: problem } };
       if (answer.remember !== "") remember(store, mate, answer.remember, { source: "subagent", card: card.id, by: subagentActor({ name: context.name }) }, now);
       return answer.action === "use_tool" ? {} : { outcome: carryOut(store, flow, definition, stage, card, mate, context, answer, now, io, header) };
-    });
+    }));
     if (accepted.refused !== undefined) return accepted.refused;
     if (accepted.outcome !== undefined) {
       const outcome = accepted.outcome;
@@ -190,7 +193,7 @@ function toolRequest(answer: TurnAnswer) {
  * it), or put to its person — the turn waits for the answer.
  */
 async function useTool(store: Store, flow: FlowRow, stage: FlowStage, card: FlowCardRow, mate: SubagentRow, context: TurnContext, answer: TurnAnswer, request: ReturnType<typeof toolRequest>, io: ToolIo, now: Date, authorize?: () => string | null): Promise<SubagentOutcome | null> {
-  const prepared = store.transact((): { outcome: SubagentOutcome | null } | { call: number } => {
+  const prepared = await writeOrWait(store, () => store.transact((): { outcome: SubagentOutcome | null } | { call: number } => {
     const authorityProblem = authorize?.();
     if (authorityProblem != null) return { outcome: { state: "retry", said: authorityProblem } };
     const { tool, action, input, words } = request;
@@ -221,7 +224,7 @@ async function useTool(store: Store, flow: FlowRow, stage: FlowStage, card: Flow
     }, now);
     if (stage.kind !== "approval") store.updateFlowCard(card.id, { waiting: `${context.name} asked ${context.person} to approve: ${words}`.slice(0, 300) }, now);
     return { outcome: { state: "waiting", said: `Asked ${context.person} to approve ${action}`, nextAt: ASKED } };
-  });
+  }));
   if ("call" in prepared) { await makeCall(store, store.subagentCall(prepared.call)!, flow.repo, io, now); return null; }
   return prepared.outcome;
 }

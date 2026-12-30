@@ -1,5 +1,6 @@
 import { visibleProposal } from "./chat-task-actions.js";
 import { projectReplyPages } from "./lead-pages.js";
+import { crewLines } from "./crew/change.js";
 import { CHAT_PAGE_MESSAGES, replyTaskStatus, replyTurns, taskHeadlines } from "./lead-reply-status.js";
 import { secretFolder } from "./tool-secret-store.js";
 import { pendingNetworkRequests } from "./agent-network-request.js";
@@ -196,6 +197,7 @@ import { StatusExecutor } from "./status-executor.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
 import { fastTransportOf as classifyFastTransport, hstsFor, LOOPBACK_PEERS, plainHttpRefusal, requestFromThisComputer, tailnetInterfaceAddresses, transportOf, type FastOwnerTransport } from "./public-access.js";
 import { attachReadExecutor,defaultReadWorkers,ReadExecutor } from "./read-executor.js";
+import { readyMerges } from "./ready-merges.js";
 import { cachedRelease,isNewer,runnerVersions,updateChecksOff,type Release } from "./releases.js";
 import { limitWords,FLUSH_MS as REQUEST_BUDGET_FLUSH_MS,RequestBudget,SOURCE_BUDGET_DEFAULTS,SourceAdmission,type Admission } from "./request-budget.js";
 import {
@@ -302,7 +304,7 @@ reviewFactsOf,
 type ReviewFacts
 } from "./workspace-projection.js";
 import { WorktreePool } from "./worktree.js";
-import { asTokenRequest } from "./remote-run.js";
+import { detachedWork, withRequestAuthor } from "./remote-run.js";
 export function createDecisionServer(options: ServeOptions): DecisionServer {
   // A rehearsal (release-from-main.md, part C) is entered before anything is made: the handlers below read it, and no
   // signal leaves this process until the server closes (rehearsal.ts). A construction that throws leaves it at once.
@@ -890,7 +892,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     instrumentRequest(store.telemetry, request, response);
     // Every password checked while answering counts against where this request came from (sign-in-guard.ts).
     // A GET or HEAD only reads (docs/plans/get-side-effects.md): store reads that would tidy up as they go don't.
-    const answer = () => consoleFolders(options, identities, () => routeRequest(request, response));
+    const answer = () => consoleFolders(options, identities, () => withRequestAuthor(() => routeRequest(request, response)));
     void withPasswordSource(joinSourceOf(request), () => request.method === "GET" || request.method === "HEAD" ? asReadOnlyRequest(answer) : answer()).catch(error => {
       // The rest of this request is never read, so its connection can't be used again: left open, it was held for the
       // whole keep-alive time, signed in or not.
@@ -1145,9 +1147,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const refusedToken: { principal?: Principal; elsewhere?: boolean } = {};
     const remoteLook = matchedRoute?.id === "settings.appearance-send"
       || (matchedRoute?.id === "settings.group-general" && url.search === "?appearance=1");
-    const remoteTerminal = isRemoteTerminalRequest(request) && (remoteLook || edgeRoute?.domain === "live"
+    const directions = matchedRoute?.stage === "console" && /^(api|engine)\.directions\.(list|add|update|remove)$/.test(matchedRoute.id);
+    const remoteTerminal = isRemoteTerminalRequest(request) && (directions || remoteLook || edgeRoute?.domain === "live"
       || (matchedRoute?.stage === "console" && REMOTE_TUI_READ_ROUTES.has(matchedRoute.id)));
-    const who = identify(request, touch, edgeRoute?.domain === 'live' || remoteTerminal, refusedToken);
+    const who = identify(request, touch, edgeRoute?.domain === 'live' || remoteTerminal || directions, refusedToken);
     timeline.mark("signed in");
     // Local-owner slice 0: a local owner's session presented from anywhere but this computer (another address, a
     // proxy, a tailnet or LAN name) signs in no one and changes nothing. Sign-in pages still answer (a password signs
@@ -1266,7 +1269,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     };
     // A read ahead writes nothing, not even a slow request's record.
     if (purpose !== 'prefetch') response.once("finish", () => keepSlowRequest(store, timeline, matchedRoute?.id ?? "unmatched", response.statusCode, clock()));
-    if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => (who.via === "bearer" ? asTokenRequest : (answer: () => Promise<void>) => answer())(() => requestContext.run(requestFacts, async () => {
+    if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
       const consoleRoute = matchedRoute?.stage === "console" ? matchedRoute : null;
       const pages = consoleRoute?.id.includes(".pages.") === true;
@@ -1447,7 +1450,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         try { writer.enqueue({ kind: "refusal", rows: [requested, result] }); }
         catch (error) { console.error("Could not save request refusal", error); }
       }
-    }))));
+    })));
     return respond(response, 405, "text/plain; charset=utf-8", "no such method here");
   }
 
@@ -1777,7 +1780,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       await localSignInChecking;
       if (checkedBoth) return;
     }
-    return checkLocalAgents(again);
+    return detachedWork(() => checkLocalAgents(again));
   }
   /** Joining detection and sharing its one follow-up use the same filing deadline. */
   async function localAgentsSettled(maxMs: number): Promise<void> {
@@ -1788,7 +1791,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     try {
       if (localSignInChecking) await Promise.race([localSignInChecking, limit]);
       if (clock().getTime() < deadline && firstTaskRouted(store) === null) {
-        const next = localSignInChecking ?? (filingRetry && checkLocalAgents(false, "filing"));
+        const next = localSignInChecking ?? (filingRetry && detachedWork(() => checkLocalAgents(false, "filing")));
         if (next) await Promise.race([next, limit]);
       }
     } finally { stopTimer(); }
@@ -1889,7 +1892,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (past !== null) {
       const messages = store.listLeadMessages(past.id, PAST_PAGE_MESSAGES), proposals = store.listLeadProposals(past.id);
       const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
-      projectReplyPages(store, who.name, principal.repos, messages);
+      projectReplyPages(store, who.name, principal.repos.filter(repo => visible(repo)), messages);
+      crewLines(store, proposals, principal.repos.filter(repo => visible(repo)));
       taskHeadlines(proposals, replyTaskStatus(store, principal.repos, now, evidenceRoot));
       return { messages, proposals, decisions: decisionsFor(store, proposals), coordinatorProposals: [], pending: null, recent: [], ask: null, staleAsk: null, asks,
         queue: new Map(), previous: null, failure: null, thread: null, threadKey: null, readMark: null, older: null, extras: [] };
@@ -1906,8 +1910,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const live = store.liveLeadTurnFor(who.name);
     const messages = thread === null ? [] : store.listVisibleLeadMessages(thread.id, CHAT_PAGE_MESSAGES);
     // The lead's question with buttons, while its reply is the last word in the thread.
-    projectReplyPages(store, who.name, principal.repos, messages, live?.id);
+    projectReplyPages(store, who.name, principal.repos.filter(repo => visible(repo)), messages, live?.id);
     const { turns, pending } = replyTurns(messages);
+    crewLines(store, proposals, principal.repos.filter(repo => visible(repo)));
     taskHeadlines(proposals.filter(p => (p.state === "pending" ? pending : turns).has(p.turn)), replyTaskStatus(store, principal.repos, now, evidenceRoot));
     const last = messages.at(-1);
     const asking = last?.role === "assistant" && last.turn !== null && store.getLeadTurn(last.turn)?.approver === who.name ? store.leadAskOpen(last.turn, now) : null;
@@ -2758,7 +2763,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // restores the context it was started in, never a request's) read folders as the console's work does.
   // A rehearsal (the deploy check, release-from-main.md) answers pages only: no queue, no team, no lead upkeep.
   if (options.rehearsal !== true) server.once('listening', () => consoleFolders(options, identities, () => {
-    if (!options.backgroundChecks) void syncLibrary();
+    if (!options.backgroundChecks) void detachedWork(syncLibrary);
     team.start();
     personalQueue.start();
     const runFollow = async (trigger: "receipt" | "sweep") => {
@@ -3158,7 +3163,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           const asks = otherAsks(store, clock(), { access, project: null, asks: store.accountOf(name)?.role !== "approver" ? null :
             { name, phone: true, managed: [], flows: managedRepos().filter(visible), steps: null, blocked: [] } });
           const problems = (asks.harnessProblems ?? []).filter(one => one.repo === null || visible(one.repo));
-          return { page, other: asks.flows.length + asks.held.length + (asks.turbo?.length ?? 0) + problems.length };
+          const merges = store.accountOf(name)?.role === "approver" ? readyMerges(store, clock(), access, name, null).length : 0;
+          return { page, other: asks.flows.length + asks.held.length + (asks.turbo?.length ?? 0) + problems.length + merges };
         });
       }));
     } catch { /* Best effort. The next upkeep retries without logging phone data. */ }

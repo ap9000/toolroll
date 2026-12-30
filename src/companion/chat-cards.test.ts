@@ -8,6 +8,8 @@ import { approvePlan, planApprovalFor } from "../plan-approval.js";
  * `chat.proposal.confirm` through the shared door as this iPhone's own tap, approval cards only settled by an exact
  * passkey proof, `chat.proposal.dismiss`, and every adversarial road refused with nothing written.
  */
+import { anchorRelease } from "../../test/crew.js";
+import { Crew } from "../crew/board.js";
 import { setupKey } from "../task-setup.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
@@ -370,6 +372,19 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
 });
 
 describe("chat.proposal.confirm and dismiss", () => {
+  test("a card that turns crew chat on asks for the passkey when one of the agents works on a release, and stays open without it", () => {
+    const chat = harness(), phone = pairPhone("dev-crew"), crew = new Crew(store);
+    if (!fileTaskProposal(store, { id: "t-2", title: "Check the footer", repo: REPO, filedVia: "cli" }, T0).ok) throw Error("task");
+    const board = crew.register({ thread, owner: who.name, repo: REPO, card: 44, tasks: ["t-1", "t-2"], title: "Footer" }, T0);
+    const id = action("crew_enable", { board, reason: "Both agents edit the footer.", signals: ["shared-files"] });
+    anchorRelease(store, REPO, "t-2", T0);
+    expect(() => chat.chatCardConfirm(phone, { card: id, idempotencyKey: KEY(61) })).toThrow(expect.objectContaining({ code: "passkey_step_up_required" }));
+    expect([store.getLeadProposal(id)?.state, crew.boardOf({ card: 44 })]).toEqual(["pending", null]);
+    store.handle.prepare("DELETE FROM release_authority").run();
+    expect(chat.chatCardConfirm(phone, { card: id, idempotencyKey: KEY(62) })).toMatchObject({ ok: true });
+    expect(crew.boardOf({ card: 44 })).toBe(board);
+  });
+
   test("a workflow draft links to a full review and cannot use chat’s one-tap confirmation", () => {
     const chat = harness(), phone = pairPhone("dev-workflow");
     const id = action("flow_create", { repo: REPO, name: "Returns", definition: flowFromSteps([{ kind: "inbox", title: "Check the receipt" }]) });
@@ -460,6 +475,59 @@ describe("chat.proposal.confirm and dismiss", () => {
     };
     expect(await say(230)).toEqual({ project: REPO });
     expect(await say(231, { planning: "dynamic" })).toMatchObject({ project: REPO, setup: { planning: "dynamic" } });
+  });
+
+  test("turning a running job's crew chat on or off from an iPhone asks for a fresh passkey for release work, on its page and in a draft, and off asks nothing otherwise", async () => {
+    const runtime = { store, clock: () => T0, managedRepos: () => [REPO], visible: () => true, evidenceRoot: REPO } as unknown as CompanionReadRuntime;
+    const api = createCompanionActions({ runtime, workspaceLabel: () => "Shop" }), phone = await unlockedPhone("dev-switch");
+    const caps = { steps: 5, parallel: 1, items: 1, rounds: 1, runs: 3, spendMicrousd: 1000000, minutes: 30 };
+    const steps = ["Repair", "Check"].map(title => ({ id: title.toLowerCase(), title, kind: "task", agent: "claude", model: "sonnet", prompt: title + " the rounding.", crew: { read: 5, post: true } }));
+    const definition = { draft: { preset: "bug-fix", caps, steps }, goal: "Correct totals." };
+    const switching = (enabled: boolean, revision: number) => ({ chat: { card: 1, enabled, revision } });
+    const confirm = async (workflow: unknown, n: number, free = false) => {
+      const { digest, nonce } = api.workflowPreview(phone, { workflow }) as WorkflowReview, review = { workflow, digest, nonce };
+      if (free) return { act: async () => api.workflowConfirm(phone, { ...review, idempotencyKey: KEY(n) }) };
+      const { challenge, sessionEligible } = await api.approvalChallenge(phone, { ...review, verb: "flow", action: "workflow" }) as { challenge: string; sessionEligible?: boolean };
+      return { sessionEligible, act: async () => api.workflowConfirm(phone, { ...review, challenge, useFreshSession: true, idempotencyKey: KEY(n) }) };
+    };
+    const crew = new Crew(store), state = () => [crew.boardOf({ card: 1 }), store.getFlowCard(1)!.outputs["__chatRevision"]];
+    const codeFrom = async (act: () => Promise<unknown>) => act().then(() => "ok", (error: { code?: string; message: string }) => error.code ?? error.message);
+    await (await confirm({ proposal: action("flow_create", { repo: REPO, name: "Returns", definition }) }, 240)).act();
+    expect(state()).toEqual([1, undefined]);
+    // Without a passkey only this one change goes through, and only as the switch it is.
+    await (await confirm(switching(false, 0), 241, true)).act();
+    expect(state()).toEqual([null, "1"]);
+    expect(await codeFrom((await confirm(switching(true, 1), 242, true)).act)).toBe("passkey_step_up_required");
+    const [task] = advanceFlows(store, REPO, T0).filed;
+    anchorRelease(store, REPO, task!, T0);
+    const draft = action("flow_create", { repo: REPO, name: "Returns", definition: { ...definition, reason: "Both edit the totals.", chatUpdate: { ...switching(true, 1).chat, estimateMicrousd: null } } });
+    for (const [n, workflow] of [switching(true, 1), { proposal: draft }].entries()) {
+      const asked = await confirm(workflow, 243 + n);
+      expect(asked.sessionEligible).not.toBe(true);
+      expect(await codeFrom(asked.act)).toBe("passkey_step_up_required");
+      expect(state()).toEqual([null, "1"]);
+    }
+    store.handle.prepare("DELETE FROM release_authority").run();
+    const ordinary = await confirm({ proposal: draft }, 245);
+    expect(ordinary.sessionEligible).toBe(true);
+    await ordinary.act();
+    expect(state()).toEqual([1, "2"]);
+    expect(crew.boardOf({ lane: task! })).toBe(1);
+    // Off is just as strict once release work or a protected project is involved.
+    const off = switching(false, 2), stays = async (n: number) => {
+      const asked = await confirm(off, n);
+      expect(asked.sessionEligible).not.toBe(true);
+      expect([await codeFrom(asked.act), await codeFrom((await confirm(off, n + 1, true)).act)]).toEqual(["passkey_step_up_required", "passkey_step_up_required"]);
+      expect(state()).toEqual([1, "2"]);
+    };
+    anchorRelease(store, REPO, task!, T0);
+    await stays(246);
+    store.handle.prepare("DELETE FROM release_authority").run();
+    store.setApprovalRules(REPO, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", T0);
+    await stays(248);
+    store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: [] }, "alex", T0);
+    await (await confirm(off, 250, true)).act();
+    expect(state()).toEqual([null, "3"]);
   });
 
   test("two phones deciding one gate and retrying one failed build can advance each only once", async () => {

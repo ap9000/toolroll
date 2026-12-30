@@ -1,10 +1,25 @@
-import { describe, expect, test } from "vitest";
+import { spawnSync } from "node:child_process";
+import { askingFirst } from "./asked-first.js";
+import { describe, expect, test, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureCgroupIdentity, containerEmptiness, parseCgroupEvents } from "./container-state.js";
 
+vi.mock("node:child_process", { spy: true });
+
 describe("kernel custody evidence", () => {
+  test("Windows asks once per job and never applies an empty result to a different job", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const query = vi.mocked(spawnSync).mockClear().mockImplementationOnce(() => ({ status: 0, stdout: "empty" } as ReturnType<typeof spawnSync>))
+      .mockImplementation(() => ({ status: 1, stdout: "" } as ReturnType<typeof spawnSync>));
+    const state = (id: string) => containerEmptiness("job-object", `Global\\so-test-${id.repeat(64)}`, "win32", "job-object-v1");
+    try {
+      expect(askingFirst({}, () => state("a"), () => [state("a"), state("b")])).toEqual(["empty", "unknown"]);
+      expect(query).toHaveBeenCalledTimes(2);
+    } finally { query.mockRestore(); Object.defineProperty(process, "platform", platform); }
+  });
   test("only one exact kernel populated flag establishes emptiness", () => {
     expect(parseCgroupEvents("populated 0\nfrozen 0\n")).toBe("empty");
     expect(parseCgroupEvents("populated 1\n")).toBe("populated");

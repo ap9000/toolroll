@@ -17,11 +17,11 @@ import { reproveApprover } from "./principal.js";
 import { projectRowKnown } from "./store.js";
 import { canonicalProject } from "./project.js";
 import { QUICK_READ_TOOLS } from "./lead-route.js";
-import { executeLocalInstantProposal } from "./lead-doors.js";
-import { teamRoomOf } from "./lead-people.js";
 import { LEAD_FOLDER_UNAVAILABLE, leadToolFailureReason, leadToolLabel, type LeadLiveTool, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
+import { leadDirects } from "./lead-direct.js";
+import { LeadHeard } from "./lead-heard.js";
 import { leadCrewCall } from "./crew/lead.js";
-import { executeLeadTool, redactForLead, isLeadTool, codeReadInputOf, isLeadCodeTool, loadLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
+import { executeLeadTool, leadTaskIdentifier, redactForLead, isLeadTool, codeReadInputOf, isLeadCodeTool, loadLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
 // Code
 import { hasCodeReadAccess } from "./lead-code.js";
 import { runLeadCodeOffLoop, type LeadCodeOffLoopOptions } from "./lead-code-off-loop.js";
@@ -54,8 +54,8 @@ type LeadDispatchTurn<Ended> = {
   clock: () => Date;
   deadlineLeft?: () => number;
   progress: (event: LeadProgress) => void;
-  /** A person's message started this turn, not an update. */
-  asked?: boolean;
+  /** The tasks of the update that started this turn. Without it, a person's message did. */
+  update?: readonly string[];
   /** Someone is watching: the labels of finished calls are kept for the saved activity. */
   watched: boolean;
   recheck: () => Promise<Ended | null>;
@@ -64,6 +64,14 @@ type LeadDispatchTurn<Ended> = {
   /** Everything a tool may use that holds for the whole turn. */
   context: Omit<LeadToolContext, "now" | "step" | "readDecisions" | "readResults" | "startPrepared" | "sharedBrowserResult" | "codeReadResult" | "webResult" | "pluginInstallAction" | "pluginInstallError">;
   instantLocal?: { authority: Authority; evidenceRoot?: string; chatProvider?: TeamChatProviderResolver };
+  /** This turn answers a signed-in person's own browser, Mac or iPhone, or it's an update that runs for them. */
+  own?: boolean;
+  /** The reply has a fixed list of tools. */
+  only?: boolean;
+  /** Runs the calls of one task's own step (lead-step.ts) instead of the Lead's tools. */
+  alone?: (turn: number, call: { name: string; args: Record<string, unknown> }) => LeadToolResult;
+  /** What the reply was given before its first call. Without it, nothing is known about what it read. */
+  heard?: LeadHeard;
   /** Optional timeout overrides for off-loop code reads (tests). */
   codeReadOptions?: Omit<LeadCodeOffLoopOptions, "signal">;
 };
@@ -78,7 +86,7 @@ type LeadDispatcher<Ended> = {
   finished: readonly LeadLiveTool[];
 };
 
-export function prepareLeadCalls(calls: readonly LeadToolCall[], history: readonly LeadHistoryMessage[], steps: number, crew = false): LeadToolCall[] {
+export function prepareLeadCalls(calls: readonly LeadToolCall[], history: readonly LeadHistoryMessage[], steps: number, crew = false, only?: readonly string[]): LeadToolCall[] {
   const usedIds = new Set(history.flatMap(entry => entry.role === "assistant" ? entry.calls.map(call => call.id) : []));
   return calls.map((one, index) => {
     let id = one.id;
@@ -88,7 +96,7 @@ export function prepareLeadCalls(calls: readonly LeadToolCall[], history: readon
     }
     usedIds.add(id);
     const meant = unwrapLeadCall(one);
-    if (!one.refusal && (isLeadTool(meant.name) || (crew && meant.name === "crew_chat"))) return { ...meant, id };
+    if (!one.refusal && (isLeadTool(meant.name) || only?.includes(meant.name) || (crew && meant.name === "crew_chat"))) return { ...meant, id };
     const refusal = one.refusal ?? (one.name === LEAD_USE_TOOL.name
       ? "Nothing ran: `name` must be a tool's exact name." : "That tool isn't available. Use find_tools to check the name.");
     return { id, name: REFUSED_LEAD_TOOL, args: {}, refusal };
@@ -140,6 +148,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
   }
   let reads = 0;
   let changedWork = false;
+  const heard = turn.heard ?? new LeadHeard(true);
   let shownControl = false;
   const call: LeadDispatcher<Ended>["call"] = async (call, { step, index, advertised }) => {
     // Position within this turn is unique even if a provider reuses call ids.
@@ -167,7 +176,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
     }
     // A registered tool this request did not advertise is refused before it is read or run (the only production
     // caller of executeLeadTool). It loads for the next step, as if find_tools had been asked for it, and the reply goes on.
-    const toolContext = (): LeadToolContext => ({ ...turn.context, now: clock(), step, readDecisions, readResults, readPages });
+    const toolContext = (): LeadToolContext => ({ ...turn.context, ...(turn.update === undefined && { retriesStuck: true }), now: clock(), step, readDecisions, readResults, readPages });
     // propose_start (docs/plans/one-step-chat.md C3), after the advertisement gate: its input is validated first (so
     // invalid input never reaches the classifier), then Toolroll prepares this call's own preview in this turn (up to
     // the classifier's budget), then the person's standing and the thread are re-proved after that wait, and only then
@@ -304,44 +313,40 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
       ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }),
       ...(codeReadResult === undefined ? {} : { codeReadResult }),
       ...(webResult === undefined ? {} : { webResult }),
-    }, call.name, call.args, view, error => { held = error; });
+    }, call.name, call.name === "propose_review" ? { ...call.args, build_now: false } : call.args, view, error => { held = error; });
     let outcome = call.name === LEAD_USE_TOOL.name
       ? { ok: false as const, message: "Nothing ran: `name` must be a tool's exact name. Call find_tools with what you want to do, then use a name it lists from your next step." }
+      : !advertised.has(call.name) && turn.only
+      ? { ok: false as const, message: `This reply can't use ${call.name}, so nothing ran. ${advertised.size === 0 ? "It has no tools." : `It has ${[...advertised].join(" and ")}.`}` }
       : !advertised.has(call.name)
       ? { ok: false as const, message: turn.context.findTools !== undefined && loadLeadTool(turn.context.findTools.found, call.name)
           ? `${call.name} isn't available in this step, so nothing ran. It is loaded now: check its inputs and call it from your next step.`
           : `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
-      : call.name === "crew_chat" ? leadCrewCall(store, who, turn.thread, turnId, progressId, call.args, clock(), text => redactForLead(text, view), turn.asked)
+      : turn.alone ? turn.alone(turnId, call)
+      : call.name === "crew_chat" ? leadCrewCall(store, who, turn.thread, turnId, progressId, call.args, clock(), text => redactForLead(text, view),
+          { message: turn.context.operatorMessage, setup: turn.context.setup, heard: heard.read, asked: turn.update === undefined, own: turn.own === true && turn.update === undefined, ownWords: heard.ownWords })
       : run();
     if (held && REPLAYABLE.has(call.name)) {
       const retried = await retryRead(held.path, step, run);
       if ("ended" in retried) return retried;
       outcome = retried;
     }
-    if (outcome.ok && (["try_stuck_again", "commit_to", "release_commitment", "manage_direct_chat",
+    if (outcome.ok && (turn.alone !== undefined || ["commit_to", "release_commitment", "manage_direct_chat",
       "toolroll_view_set", "roadmap_add", "roadmap_update"].includes(call.name)
       || (call.name === "manage_standing_directions" && call.args["action"] === "add")
-      || (call.name === "offer_approval" && (outcome.body as { offered: boolean }).offered))) changedWork = true;
+      || (call.name === "offer_approval" && (outcome.body as { offered: boolean }).offered)
+      || (call.name === "crew_chat" && call.args["change"] !== undefined))) changedWork = true;
     let toolPayload: unknown = outcome.ok ? outcome.body : { ok: false, message: outcome.message };
-    if (
-      outcome.ok
-      && turn.instantLocal !== undefined
-      && teamRoomOf(store, turn.thread) === null
-      && typeof outcome.body === "object"
-      && outcome.body !== null
-      && typeof (outcome.body as Record<string, unknown>)["proposal"] === "number"
-    ) {
-      const proposalId = (outcome.body as Record<string, unknown>)["proposal"] as number;
-      const applied = executeLocalInstantProposal(store, who, proposalId, clock(), turn.instantLocal);
-      if (applied.ok) {
-        toolPayload = {
-          ...(outcome.body as Record<string, unknown>),
-          appliedImmediately: true,
-          appliedSaid: applied.said,
-          awaiting: "none — applied immediately",
-          executed: true,
-        };
-      }
+    const drafted = outcome.ok && typeof outcome.body === "object" && outcome.body !== null ? (outcome.body as Record<string, unknown>)["proposal"] : undefined;
+    // Route before adding this call’s result to what the model has read.
+    const direction = typeof drafted === "number" ? leadDirects(store, who, { thread: turn.thread, id: turnId,
+      update: turn.update ?? null, own: turn.own === true, build: call.name === "propose_review" && call.args["build_now"] === true, ...(turn.instantLocal && { instant: turn.instantLocal }), heard, words: turn.context.operatorMessage ?? null }, drafted, clock()) : undefined;
+    if (!outcome.ok || direction && typeof direction === "object" && "said" in direction) heard.read = true;
+    else heard.result(call);
+    if (outcome.ok && typeof direction === "object") {
+      if ("later" in direction) toolPayload = { ...direction.later, task: leadTaskIdentifier(store, view, direction.later.task), executed: false };
+      else toolPayload = { ...(outcome.body as Record<string, unknown>), appliedImmediately: true,
+        appliedSaid: redactForLead(direction.said, view), awaiting: "none — applied immediately", executed: true };
     }
     let displayOutcome: LeadToolOutcome = { state: "succeeded" };
     if (!outcome.ok) {

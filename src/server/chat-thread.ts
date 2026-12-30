@@ -19,6 +19,7 @@ import { checkEngineResponse, type ChatThread, type ChatThreadItem } from "../co
 import { cardInReach } from "../chat-card.js";
 import { projectLeadCard } from "../engine-chat.js";
 import { projectReplyPages } from "../lead-pages.js";
+import { crewLines } from "../crew/change.js";
 import { replyTaskStatus, taskHeadlines } from "../lead-reply-status.js";
 import { leadNameOf } from "../lead-identity.js";
 import { projectAccessAllows, type ProjectAccess } from "../project-access.js";
@@ -87,6 +88,7 @@ function enrichItems(runtime: ServerRuntime, person: string, items: readonly Tim
       .filter(one => turns.has(one.turn) && cardInReach(one, repos))
       .filter(one => { const repo = proposalProjectOf(store, one); return repo === null ? access === null : visible(repo) && projectAccessAllows(access, repo); });
     if (proposals.length > 0) {
+      crewLines(store, proposals, repos);
       taskHeadlines(proposals, replyTaskStatus(store, repos, runtime.clock(), runtime.evidenceRoot));
       const decisions = decisionsFor(store, proposals);
       const byTurn = new Map<number, LeadProposal[]>();

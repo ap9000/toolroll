@@ -56,6 +56,7 @@ const LINK_LANDINGS = Object.freeze({
   project: "/settings/project",
   projects: "/projects",
   "lead-providers": "/settings/lead#lead-config",
+  "standing-directions": "/settings/agents#standing-directions",
 } as const satisfies Record<import("../tui-contract.js").TuiPage, string>);
 
 export function sameVisitCheck(authTime: number | null, startedAt: number, now: number): number | null {
@@ -861,11 +862,11 @@ export function createPeopleHandlers(runtime: ServerRuntime, passkeyAddress: (re
       return page(response, 403, reconnectPage("That password isn't right.", returnTo, how));
     }
     // The same person under the same credential generation and standing this session signed in with; anything else
-    // signs in again instead.
+    // signs in again instead. A second press, or another tab, proved the password too: its key replaces the first one's.
     if (proved.generation !== who.session.generation || proved.role !== who.session.role) return redirect(response, loginHref(returnTo));
-    const key = browserKeys.issue(who.session, request);
+    const { fields, key } = keyFor(request);
     if (key === null) return page(response, 421, reconnectPage(`Open Toolroll at http://${browserKeys.canonicalHost()} to reconnect.`, returnTo, how));
-    sessions.persist(who.session);
+    if (!sessions.replaceBrowserKey(who.session, fields, clock().getTime())) return redirect(response, loginHref(returnTo));
     recordSignIn(who.name, "reconnected", "browser");
     return browserKeys.deliver(response, key, returnTo);
   }

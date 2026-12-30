@@ -65,6 +65,7 @@ import type {
   SettingsProjectChoice,
   SkillLibraryViewData,
   UpdateJournalData,
+  LearningViewData,
 } from "./settings-types.js";
 
 export { SettingsAreaPageView } from "./settings-area-view.js";
@@ -2637,6 +2638,38 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
   );
 }
 
+type LearnedLessonView = LearningViewData["learned"][number];
+const CASE_WORDS = { counts: undefined, outside: "Includes words from outside", wrong: "Its finding was wrong, so it doesn’t count", dropped: "Doesn’t count" } as const;
+
+/** One lesson from reviews: its rule, the tasks that needed it, and what a person can do with it. */
+function LearnedLesson({ lesson, fields, acts }: { lesson: LearnedLessonView; fields: Readonly<Record<string, string>>; acts: readonly { action: string; label: string; ghost?: true }[] }): React.ReactElement {
+  const bound = { ...fields, lesson: String(lesson.id), version: String(lesson.version), sha: lesson.sha };
+  const standing = lesson.cases.filter(one => one.state === "counts" || one.state === "outside").length;
+  return (
+    <KSettingsRecord
+      title={lesson.rule}
+      sub={`Seen in ${standing} ${standing === 1 ? "task" : "tasks"}${lesson.state === "waiting" ? " · Includes work from outside" : ""}`}
+      action={acts.length === 0 ? null : (
+        <>
+          {acts.map(one => <PostButton key={one.action} action="/settings/learning/change" fields={{ ...bound, action: one.action }} variant={one.ghost ? "ghost" : "tinted"} label={one.label} />)}
+        </>
+      )}
+    >
+      <div className="k-srecs" role="list" aria-label="Tasks it was seen in">
+        {lesson.cases.map(one => (
+          <KSettingsRecord
+            key={one.family}
+            role="listitem"
+            title={<a href={one.href}>{one.title}</a>}
+            sub={CASE_WORDS[one.state]}
+            action={(one.state === "counts" || one.state === "outside") && (lesson.state === "active" || lesson.state === "waiting") ? <PostButton action="/settings/learning/change" fields={{ ...bound, action: "drop-case", family: one.family }} variant="ghost" label="Doesn’t count" aria-label={`Doesn’t count: ${one.title}`} /> : null}
+          />
+        ))}
+      </div>
+    </KSettingsRecord>
+  );
+}
+
 export function LearningPageView({ state }: { state: Extract<SettingsBrowserView, { kind: "settings-learning" }> }): React.ReactElement {
   if (state.errorMessage || !state.view) {
     return (
@@ -2651,15 +2684,41 @@ export function LearningPageView({ state }: { state: Extract<SettingsBrowserView
     );
   }
   const v = state.view;
+  const fields = { repo: v.repo, identity: v.identity, revision: String(v.revision) };
+  const [inUse, waiting, seen, off] = (["active", "waiting", "seen", "off"] as const).map(state => v.learned.filter(one => one.state === state)) as [LearnedLessonView[], LearnedLessonView[], LearnedLessonView[], LearnedLessonView[]];
   return (
-    <KSettingsShell group="agents" title="Learning" lead={`Lessons kept from finished work in ${v.repoName}.`} sub back="/settings/agents">
+    <KSettingsShell group="agents" title="Learning" sub back="/settings/agents">
       <SettingsAnswer said={state.said} problem={state.problem} />
       <SettingsProjectPicker action="/settings/learning" projects={state.projects} chosen={v.repo} />
-      <KSettingsSection id="learning-lessons" title={`Lessons (${v.lessons.length})`}>
-        {v.lessons.length === 0 ? (
-          <KNote>No lessons recorded for this project yet.</KNote>
-        ) : (
-          <div className="k-srecs">
+      <KSettingsSection
+        id="learning-in-use"
+        title={v.paused ? "Saved lessons" : "In use"}
+        state={v.paused ? "Off" : "On"}
+        lead={v.paused ? "Lessons are off for this project."
+          : "Two of your tasks can make a lesson. It guides planning and building without changing checks or approvals."}
+        right={<PostButton action="/settings/learning/change" fields={{ ...fields, action: v.paused ? "enable" : "pause" }} variant="ghost" label={v.paused ? "Turn on lessons" : "Turn off lessons"} />}
+      >
+        {inUse.length === 0 ? <KNote>No lessons in use yet.</KNote>
+          : <div className="k-srecs">{inUse.map(one => <LearnedLesson key={one.id} lesson={one} fields={fields} acts={[{ action: "disable", label: "Turn off" }]} />)}</div>}
+      </KSettingsSection>
+      {waiting.length === 0 ? null : (
+        <KSettingsSection id="learning-waiting" title="Waiting for you" lead="Review the tasks before adopting a lesson that includes outside work.">
+          <div className="k-srecs">{waiting.map(one => <LearnedLesson key={one.id} lesson={one} fields={fields} acts={[{ action: "adopt", label: "Adopt" }, { action: "disable", label: "Dismiss", ghost: true }]} />)}</div>
+        </KSettingsSection>
+      )}
+      {seen.length === 0 ? null : (
+        <KDisclose summary={`Seen once (${seen.length})`}>
+          <KNote>These expire after 60 days unless another task needs them.</KNote>
+          <div className="k-srecs">{seen.map(one => <LearnedLesson key={one.id} lesson={one} fields={fields} acts={[{ action: "disable", label: "Dismiss", ghost: true }]} />)}</div>
+        </KDisclose>
+      )}
+      {off.length === 0 ? null : (
+        <KDisclose summary={`Turned off (${off.length})`}>
+          <div className="k-srecs">{off.map(one => <LearnedLesson key={one.id} lesson={one} fields={fields} acts={[{ action: "readopt", label: "Use again" }]} />)}</div>
+        </KDisclose>
+      )}
+      {v.lessons.length === 0 ? null : <KSettingsSection id="learning-lessons" title={`Lessons with evidence (${v.lessons.length})`}>
+        <div className="k-srecs">
             {v.lessons.map((lesson) => (
               <KSettingsRecord
                 key={`${lesson.id}-${lesson.version}`}
@@ -2677,7 +2736,7 @@ export function LearningPageView({ state }: { state: Extract<SettingsBrowserView
                   lesson.kind === "system" ? null : (
                     <PostButton action="/settings/learning/change" fields={{
                         repo: v.repo,
-                        action: lesson.state === "active" ? "disable" : "adopt",
+                        action: lesson.state === "active" ? "disable" : lesson.state === "disabled" ? "readopt" : "adopt",
                         identity: v.identity,
                         revision: String(v.revision),
                         lesson: String(lesson.id),
@@ -2688,9 +2747,8 @@ export function LearningPageView({ state }: { state: Extract<SettingsBrowserView
                 }
               />
             ))}
-          </div>
-        )}
-      </KSettingsSection>
+        </div>
+      </KSettingsSection>}
     </KSettingsShell>
   );
 }

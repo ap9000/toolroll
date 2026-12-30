@@ -33,6 +33,7 @@ import { releaseCiHoldOf } from "./release-ci-hold.js";
 import { COMPLETION_ACTION, COMPLETION_BY_PERSON } from "./result-completion.js";
 import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
 import { deployGateScope, machineActing, propose, releaseCheckScope, type ApproveResult, type Scope } from "./scope.js";
+import { answerTo, askingFirst } from "./asked-first.js";
 import { BUILT_IN, withdrawApproval, type Store } from "./store.js";
 import { classifyTask, filingSizer, filingSizing, heuristicSizing, SIZING_OFF_REASON, taskSizingOn } from "./task-sizing.js";
 
@@ -416,7 +417,16 @@ export function verifiedChange(store: Store, taskId: string, runId: number): Ver
     }
   }
   try {
-    const before = treeOf(ref.repo, base), after = treeOf(ref.repo, run.headRevision);
+    const { repo } = ref, head = run.headRevision;
+    // Named by commit id, so git's answer never changes: a save asks before it holds the database (keepGrownChange).
+    const measured = answerTo(() => ["whole change", taskId, runId, repo, base, head], () => {
+      try {
+        return { before: treeOf(repo, base), after: treeOf(repo, head),
+          counted: viewedGitSync(repo, ["diff-tree", "-r", "-z", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", base, head], { timeoutMs: 30_000, maxBuffer: 16 * 1024 * 1024 }) };
+      } catch { return null; }
+    });
+    if (measured === null) return no("The change couldn't be read.");
+    const { before, after, counted } = measured;
     const changed = new Set<string>();
     for (const [path, entry] of after) if (before.get(path) !== entry) changed.add(path);
     for (const path of before.keys()) if (!after.has(path)) changed.add(path);
@@ -424,7 +434,6 @@ export function verifiedChange(store: Store, taskId: string, runId: number): Ver
       const entry = after.get(path) ?? before.get(path) ?? "";
       if (!entry.startsWith("100")) return no(`${path} can't be counted.`);
     }
-    const counted = viewedGitSync(ref.repo, ["diff-tree", "-r", "-z", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", base, run.headRevision], { timeoutMs: 30_000, maxBuffer: 16 * 1024 * 1024 });
     if (counted.status !== 0) return no("The change couldn't be counted.");
     const files: { path: string; added: number; removed: number }[] = [];
     for (const entry of counted.stdout.split("\0")) {
@@ -495,7 +504,11 @@ export function fastPublishProblem(store: Store, taskId: string, runId: number):
  */
 export function keepGrownChange(store: Store, taskId: string, now: Date): { ok: true; digest: string } | { ok: false; message: string } {
   if (machineActing()) return { ok: false, message: FAST_WORDS.machine };
-  return store.transact(() => {
+  const ask = (): void => {
+    const ref = store.lookupRef(taskId), last = ref === null ? null : store.lastBuilderRun(ref.id);
+    if (last !== null && fastStarted(store, taskId)) verifiedChange(store, taskId, last.id);
+  };
+  return askingFirst(store.handle, ask, () => store.transact(() => {
     const ref = store.lookupRef(taskId);
     const scope = store.getScope(taskId);
     const last = ref === null ? null : store.lastBuilderRun(ref.id);
@@ -505,7 +518,7 @@ export function keepGrownChange(store: Store, taskId: string, now: Date): { ok: 
     const proposed = propose(store, { taskId, goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd,
       acceptance: scope.acceptance, qualityMode: scope.qualityMode ?? "default", candidate: last.headRevision, now });
     return { ok: true as const, digest: proposed.digest };
-  });
+  }));
 }
 
 // ---- a chat start: prepared in the lead's turn (docs/plans/one-step-chat.md C1) --------------------------------------

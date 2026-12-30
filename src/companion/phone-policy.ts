@@ -55,7 +55,7 @@ const routes = {
   "lead.pins.read": "none", "lead.pins.set": "none", "lead.pins.reorder": "none", "lead.crew.read": "none",
   "crew.board.list": "none", "crew.board.read": "none", "crew.board.thread": "none", "crew.board.spend": "none",
   "crew.board.configure": "none", "crew.board.post": "none", "crew.board.reply": "none", "crew.board.resolve": "none",
-  "crew.board.redirect": "none", "crew.board.stop": "none",
+  "crew.board.redirect": "none", "crew.board.stop": "none", "crew.note.again": "none", "crew.answer.change": "none",
   "task.plan": "retry", "task.replan": "send-back", "task.decline": "decline", "task.steer": "none",
   "task.stop": "none", "task.pause": "none", "harness_problem.dismiss": "none",
   "browser.profiles": "none", "browser.open": "none", "browser.frame": "none", "browser.input": "browser",
@@ -67,7 +67,7 @@ const routes = {
 export const cardActs = {
   stop: "none", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "policy",
   run_checks: "none", run_full_checks: "none", add_tests: "none",
-  finding_send: "none", finding_resend: "none", memory_decide: "control", lead_about_you: "control",
+  finding_send: "none", finding_resend: "none", memory_decide: "control", lesson_decide: "control", lead_about_you: "control",
   crew_enable: "none", lead_identity: "control", task_archive: "restore", task_restore: "restore", suggestion_not_now: "none",
   trial_stop: "none", mode_revoke: "none", flow_unattended_off: "none", flow_browser_off: "none",
   flow_trigger_pause: "workflow", flow_archive: "workflow", decision_record: "answer", worker_note: "none",
@@ -183,7 +183,7 @@ export function familyNeedsLive(store: Store, task: string, account: string, lin
 }
 
 export function authorizePhoneCard(store: Store, p: PairedDevicePrincipal, params: Params, now: Date,
-  kind: string, payload: Params, shared: SharedAction | null) {
+  kind: string, payload: Params, shared: SharedAction | null, sensitive = false) {
   const operation = shared?.operation ?? payload.operation ?? payload.mode;
   const verb = cardAct(kind, operation, payload.question);
   // Stopping never waits for a passkey, on protected work too.
@@ -194,7 +194,7 @@ export function authorizePhoneCard(store: Store, p: PairedDevicePrincipal, param
   const family = shared && ["task_archive", "task_restore", "finding_send", "finding_resend"].includes(shared.operation);
   const live = family ? typeof task !== "string" || familyNeedsLive(store, task, p.accountName)
     : typeof task === "string" ? taskNeedsLive(store, task, repo) : !!repo && protectedProject(store, repo);
-  return authorizePhoneChange(store, p, "chat.card.confirm", params, repo, now, live, verb);
+  return authorizePhoneChange(store, p, "chat.card.confirm", params, repo, now, live || sensitive, verb);
 }
 
 export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, method: string, params: Params, repo: string | null, now: Date, sensitive: boolean | TaskBinding = false, card?: Act, preview = false) {

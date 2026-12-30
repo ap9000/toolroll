@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { gitIn, repoWith } from "../test/release-check-fixture.js";
 import { changelogWith } from "./release-main.js";
 import { expect, test } from "vitest";
-import { plan, rustErrors, wireErrors } from "../scripts/pre-push.mjs";
+import { designFiles } from "../scripts/design-tokens.mjs";
+import { pullRequestJobs } from "../scripts/ready-checks.mjs";
+import { startsFor } from "../scripts/ready.mjs";
+import { designOutput, plan, rustErrors, sizeErrors, wireErrors } from "../scripts/pre-push.mjs";
 import { changelog, compare, inspect, production } from "../scripts/review-lint.mjs";
 
 const file = "src/example.ts";
@@ -111,12 +114,19 @@ test.each(["clock", "reads"] as const)("the %s allowance belongs to one file and
 });
 
 test("only relevant changes schedule expensive checks", () => {
-  expect(plan(["docs/a.md"])).toEqual({ rust: false, wire: false, review: false, changelog: false });
+  expect(plan(["docs/a.md"])).toEqual({ rust: false, wire: false, review: false, changelog: false, journeys: false });
   expect(plan(["tui/Cargo.toml", "CHANGELOG.md"])).toMatchObject({ rust: true, changelog: true, wire: false });
+  const jobs = pullRequestJobs(join(import.meta.dirname, ".."));
+  for (const path of ["tui/Cargo.lock", "test/fixtures/engine-api/model.json", "src/contracts/engine-api.ts", ".github/workflows/rust.yml", "other.rs", "Cargo.toml", "test/fixtures/other.json"]) {
+    expect(plan([path]).rust, path).toBe(startsFor(jobs, "rust.yml", [path]));
+  }
   expect(plan(["src/browser/ui/chat.tsx"])).toMatchObject({ wire: true, review: false });
   for (const path of ["src/store.ts", "src/server/a.ts", "src/work-index.ts", "src/workspace-projection.ts", "src/chat-v2/timeline.ts"]) {
     expect(plan([path])).toMatchObject({ wire: true, review: true });
   }
+  // A screen, its journeys, or the server's words can each take a word away from an iPhone journey.
+  for (const path of ["ios/ToolrollCompanion/ForYou.swift", "ios/ToolrollCompanionUITests/CompanionJourneyUITests.swift", "src/labels.ts"]) expect(plan([path])).toMatchObject({ journeys: true });
+  for (const path of ["mac/Sources/ToolrollApp/A.swift", "src/a.test.ts", "tui/Cargo.toml"]) expect(plan([path])).toMatchObject({ journeys: false });
   for (const path of ["x.test.ts", "fixtures/x.ts", "agent-thread/_test-kit.ts", "session-view.test-kit.ts", "browser/x.ts"]) {
     expect(production("src/" + path)).toBe(false);
   }
@@ -126,6 +136,10 @@ test("external failures name the source or the budget row", () => {
   expect(rustErrors("Diff in src/main.rs:17:\n")).toEqual([expect.stringContaining("tui/src/main.rs:17 ")]);
   expect(wireErrors('+   "owner · Chat · heaviest thread, newest page | bytes: 12248 over 1",'))
     .toEqual([expect.stringMatching(/^test\/perf\/chat-timeline-ceilings\.json:\d+ /)]);
+  expect(sizeErrors(`one\nOver budget:\n  Settings: models: 400000 bytes on the critical path, over its 389523\n  Flows (h1): 2 hydration mismatches (React drew part of the page again)\nRaising a ceiling is deliberate.`)).toEqual([
+    expect.stringMatching(/^test\/perf\/speed-ceilings\.json:\d\d Settings: models: 400000 bytes on the critical path, over its 389523\. Load less before the page is ready\.$/),
+    expect.stringMatching(/^test\/perf\/speed-ceilings\.json:\d\d Flows \(h1\): 2 hydration mismatches \(React drew part of the page again\)\.$/),
+  ]);
 });
 
 test("a missing formatter fails the local command when Rust changed", () => {
@@ -152,4 +166,8 @@ test("the full review command rejects a branch that pays for a new call in its o
     gitIn(repo, "commit", "--allow-empty", "-qm", "Disclose\n\nGate-change: scripts/review-baseline.json — disclose fixture");
     expect(run().status).toBe(0);
   } finally { rmSync(repo, { recursive: true }); }
+});
+
+test("every file the design generator writes is copied from the pushed commit", () => {
+  expect(Object.keys(designFiles()).filter(path => !path.startsWith("src/") && !designOutput(path))).toEqual([]);
 });

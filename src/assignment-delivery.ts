@@ -262,10 +262,12 @@ function acknowledge(store: Store, reader: Reader, query: { consumer: string; ba
     if (repos === null) return fail("unavailable", reader.gone);
     const key = reader.key(query.consumer), cursorKey = `assignment-inbox:${key}:acked`;
     const cursor = store.serviceCursor(cursorKey), action = `assignment delivery acknowledged:${key}`;
-    const acknowledged = store.handle.prepare(`SELECT 1 FROM action_ledger WHERE actor = ? AND action = ? AND source = 'work'
+    const pending = pendingBatch(store, reader, key);
+    // The waiting page has no acknowledgement yet: that one takes it away. Only any other page is looked up in the ledger.
+    const waiting = pending !== null && !("ok" in pending) && pending.id === query.batchId && pending.after === cursor;
+    const acknowledged = waiting ? undefined : store.handle.prepare(`SELECT 1 FROM action_ledger WHERE actor = ? AND action = ? AND source = 'work'
       AND json_extract(outcome, '$.batchId') = ? LIMIT 1`).get(reader.actor, action, query.batchId);
     if (acknowledged) return { ok: true as const, alreadyAcknowledged: true, cursor };
-    const pending = pendingBatch(store, reader, key);
     if (pending !== null && "ok" in pending) return pending;
     if (pending === null || pending.id !== query.batchId || (query.through !== undefined && query.through !== pending.nextCursor) || pending.consumer !== query.consumer || pending.after !== cursor)
       return fail("stale-batch", "This batch was not issued to this inbox; its cursor has not advanced.");

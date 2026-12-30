@@ -526,7 +526,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         const id = url.searchParams.get("task") ?? "";
         const ref = store.lookupRef(id), task = store.getTask(id), scope = store.getScope(id);
         if (ref?.repo !== project || task === null || scope === null) throw new RecipeError("No scoped task in this project.", 404);
-        recipe = { id: copySource(store, id), revision: 1, repo: project, digest: "", author: who.name, document: {
+        recipe = { id: `${copySource(store, id)}-${ref.id}`, revision: 1, repo: project, digest: "", author: who.name, document: {
           format: "standing-orders-recipe", version: 1, name: task.title, description: "Scope and success checks copied from a task. Dependencies, budgets, agents, and approvals use the new work's settings.", goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, acceptance: scope.acceptance,
           planning: "auto", deliverable: ref.deliverable === "report" ? "report" : "branch", schedule: null, costCeilingUsd: null,
         } };
@@ -1106,7 +1106,9 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       if (step === "preview") {
         const purpose = body.get("purpose") ?? "workflow";
         if (!["recipe", "workflow"].includes(purpose)) throw new RecipeError("Choose whether to save or start this workflow.");
-        const { source, agent } = editedSource(store, who.name, project, { preview: body.get("preview"), source: body.get("source") ?? "custom" }, now);
+        const posted = body.get("source") ?? "custom", previous = body.get("preview");
+        const copied = /^(own-copy|task-copy)-(\d+)$/.exec(posted);
+        const { source, agent } = editedSource(store, who.name, project, { preview: previous, source: copied?.[1] ?? posted }, now);
         const sourceVersion = body.get("sourceRevision") ?? "1";
         if (!/^[1-9][0-9]{0,8}$/.test(sourceVersion)) throw new RecipeError("Choose a valid workflow version.");
         const original = ["custom", "imported", "task-copy", "own-copy"].includes(source) ? null : findRecipe(store, who.name, project, source, Number(sourceVersion));
@@ -1115,10 +1117,15 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         try { document = recipeFromForm(body.sent); }
         catch (error) {
           if (!(error instanceof RecipeError)) throw error;
-          const fallback = original ?? { ...starterRecipes().find(one => one.id === "small-feature")!, id: source };
+          const fallback = original ?? { ...starterRecipes().find(one => one.id === "small-feature")!, id: posted };
           return sendScreen(response, error.status, { title: "Customize workflow", body: html``, chrome: chromeFor(project, "flows"), workspace: { view: recipeEditorViewData(fallback, project, revision, error.message, body.sent, purpose === "recipe", body.get("preview")) } });
         }
-        const preview = createWorkflowPreview(store, who.name, project, document, source, now, machine || agent);
+        const preview = store.transact(() => {
+          const made = createWorkflowPreview(store, who.name, project, document, source, now, machine || agent);
+          const ref = copied ? Number(copied[2]) : previous && /^[a-f0-9]{32}$/.test(previous) ? store.serviceCursor(`lesson-copy:${previous}`) : 0;
+          if (ref && store.refForId(ref)?.repo === project) store.setServiceCursor(`lesson-copy:${made.token}`, ref, now);
+          return made;
+        });
         return redirect(response, `/recipes/preview?preview=${preview.token}${purpose === "recipe" || document.version === 2 ? "&purpose=recipe" : ""}`);
       }
       const token = body.get("preview") ?? "";

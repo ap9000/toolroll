@@ -27,6 +27,7 @@ public struct PlanReview: Sendable {
     public let usualLabel: String?
     public let details: [ApprovalTerm]
     public let warnings: [ApprovalTerm]
+    public let planningNotes: [ApprovalTerm]
     public let visible: [ApprovalTerm]
     public let access: [ApprovalTerm]
     public let cost: [ApprovalTerm]
@@ -146,7 +147,10 @@ public struct PlanReview: Sendable {
             if let reviewer = reading?.reviewer { rows.append(.init(label: "Reviewer", words: reviewer)) }
             if let minutes = reading?.estimateMinutes, minutes > 0 { rows.append(.init(label: "Estimated time", words: "~\(minutes) min")) }
         }
-        warnings = urgent
+        let sizing = ApprovalTerm(label: "Note", words: "Planned first: task sizing is off (Settings → General)")
+        let quiet = reading?.risky?.contains(sizing.label) != true && !alerts.contains(sizing)
+        planningNotes = quiet ? urgent.filter { $0 == sizing } : []
+        warnings = quiet ? urgent.filter { $0 != sizing } : urgent
         visible = rows
         var info: [ApprovalTerm] = []
         if let planner = planner ?? reading?.planner { info.append(.init(label: "Planner", words: planner)) }
@@ -154,6 +158,20 @@ public struct PlanReview: Sendable {
         if let task { info.append(.init(label: "Task", words: task)) }
         if let run = latestRun ?? reading?.latestRun { info.append(.init(label: "Latest run", words: String(run))) }
         details = info
+    }
+
+    /// Keep the original terms in Full plan. Only shorten a limit repeated in the same disclosure.
+    public var costRows: [ApprovalTerm] {
+        let prefix = "No spend cap · stops at its time limit ("
+        let limits = cost.filter { $0.label == "Time limit" && $0.words.hasPrefix("stops after ") }
+        return cost.map { row in
+            guard row.label == "May cost", row.words.hasPrefix(prefix), row.words.hasSuffix(")") else { return row }
+            let time = String(row.words.dropFirst(prefix.count).dropLast())
+            guard !time.isEmpty, limits.contains(where: {
+                $0.words == "stops after " + time || $0.words.hasSuffix(" turns or " + time)
+            }) else { return row }
+            return ApprovalTerm(label: row.label, words: "No spend cap")
+        }
     }
 
     private static func short(_ raw: String, sentence: Bool = false, fallback: String) -> String {
@@ -166,5 +184,33 @@ public struct PlanReview: Sendable {
         let limit = sentence ? 60 : 40
         if first.isEmpty { return fallback }
         return first.count <= limit ? first : String(first.prefix(limit - 1)) + "…"
+    }
+}
+
+/// Disclosures on the phone keep the limits and non-routine access on their closed face.
+/// A changed term has its own warning, even when its new value is also in a disclosure.
+public struct TaskPlanOverview: Sendable {
+    public let request: String?
+    public var risks: [(term: ApprovalTerm, high: Bool)] = []
+    public var details: [ApprovalTerm] = []
+    public let notices: [ApprovalTerm]
+    public let visible: [ApprovalTerm]
+    public let access: [String]
+    public let cost: [String]
+
+    public init(_ plan: PlanReview, request: String? = nil) {
+        self.request = request
+        func line(_ term: ApprovalTerm) -> String {
+            switch term.label.lowercased() {
+            case "access", "may cost", "cost": term.words
+            default: term.label + " · " + term.words
+            }
+        }
+        let onFace = plan.access.filter { plan.warnings.contains($0) }
+        access = onFace.map(line)
+        cost = plan.costRows.map(line)
+        notices = plan.warnings.filter { !onFace.contains($0) && !plan.cost.contains($0) }
+        let grouped = Set((plan.access + plan.cost).map(\.label))
+        visible = plan.visible.filter { !grouped.contains($0.label) }
     }
 }
