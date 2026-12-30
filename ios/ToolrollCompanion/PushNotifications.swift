@@ -217,7 +217,7 @@ final class ToolrollAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         // Expected on Simulator or when Push capability is unavailable; never crash or log sensitive details.
     }
 
-    // Each of these answers iOS itself, on the main thread. The async forms answer from another thread, and iOS 27
+    // Each of these answers iOS itself, on the main thread. The async forms answer from another thread, and iOS
     // stops the app when a tapped notification is answered there.
 
     func application(

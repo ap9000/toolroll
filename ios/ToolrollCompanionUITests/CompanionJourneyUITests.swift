@@ -625,10 +625,14 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(app.buttons["home.receipt"].firstMatch.waitForExistence(timeout: 20))
         XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
         app.buttons["home.lead"].firstMatch.tap()
-        app.tabBars.buttons["Threads"].tap()
-        let made = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title))
-        XCTAssertTrue(made.firstMatch.waitForExistence(timeout: 20))
-        XCTAssertEqual(made.count, 1, "Two taps on Send started two tasks")
+        tap("All")
+        let made = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'work.task.' AND label CONTAINS %@", title))
+        for _ in 0..<8 where !made.firstMatch.exists { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(made.firstMatch.waitForExistence(timeout: 10), "The sent task isn't in the list")
+        var tasks = Set(made.allElementsBoundByIndex.map(\.identifier))
+        app.swipeUp(velocity: .slow)
+        tasks.formUnion(made.allElementsBoundByIndex.map(\.identifier))
+        XCTAssertEqual(tasks.count, 1, "Two taps on Send started \(tasks)")
         shot("home-sent-once")
     }
 
@@ -2138,6 +2142,7 @@ final class CompanionJourneyUITests: JourneyCase {
     /// Each picture that can't be read says so where it goes, and trying again brings it back.
     func test17cPicturesThatDoNotLoad() throws {
         launch(["--demo", "--demo-picture-failure"])
+        selectForYou()
         openTask("Cap message size and pace large replies")
         waitFor("Couldn't load the after screenshot")
         waitFor("Couldn't load the before screenshot. Try again")
@@ -2151,6 +2156,7 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("% changed")
 
         launch(["--demo", "--demo-preview-refused"])
+        selectForYou()
         openTask("Cap message size and pace large replies")
         waitFor("Couldn't load the after screenshot")
         tap("Inspect")
@@ -2206,10 +2212,13 @@ final class CompanionJourneyUITests: JourneyCase {
     func test18SwipeToDecideJourney() throws {
         // Off by default on this device.
         launchLocked(["-appearance.swipeToDecide.v1", "<false/>", "--soft-passkey-decline-first"])
-        XCTAssertFalse(app.buttons["work.openDeck"].exists, "Swipe to decide must be off by default")
 
         // Opt in via Settings -> General.
-        openSettings()
+        tap("More")
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(button("Review all").exists, "Swipe to decide must be off by default")
+        app.buttons["Settings"].firstMatch.tap()
+        waitFor("Approvals and safety")
         let search = app.textFields["Search Settings"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap()
@@ -2222,7 +2231,8 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("48-settings-swipe-opt-in")
         tap("settings.close")
 
-        let openDeck = app.buttons["work.openDeck"]
+        tap("More")
+        let openDeck = button("Review all")
         if !openDeck.waitForExistence(timeout: 15) { dump("no-open-deck") }
         XCTAssertTrue(openDeck.exists, "Review all opens the deck once swipe to decide is on")
         openDeck.tap()
@@ -2254,23 +2264,6 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Undid Next up. Nothing was sent.", timeout: 10)
         waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
 
-        // Send back a plan with a note.
-        countButton.tap()
-        let sendBackOption = button("Refine mobile filter chips") // the count menu lists its cards as menu items
-        XCTAssertTrue(sendBackOption.waitForExistence(timeout: 10))
-        sendBackOption.tap()
-        waitFor("Refine mobile filter chips", timeout: 10)
-        let leftAct = app.buttons["deck.act.left"]
-        XCTAssertTrue(leftAct.waitForExistence(timeout: 10))
-        leftAct.tap()
-        let noteInput = app.descendants(matching: .any)["deck.note.input"]
-        XCTAssertTrue(noteInput.waitForExistence(timeout: 10))
-        noteInput.tap()
-        noteInput.typeText("Keep the filter chips compact on narrow iPhones.")
-        shot("51-deck-send-back-note")
-        app.buttons["deck.note.submit"].tap()
-        waitFor("Sent back", timeout: 20)
-
         // Gated card (protected work -> requires live passkey): shows reason banner, declines first passkey, then approves on retry!
         countButton.tap()
         let gatedOption = button("Rotate auth signing keys") // the count menu lists its cards as menu items
@@ -2289,6 +2282,23 @@ final class CompanionJourneyUITests: JourneyCase {
         approvePasskey.tap()
         waitFor("Approved", timeout: 30)
         shot("53-deck-gated-approved")
+
+        // Send back a plan with a note.
+        countButton.tap()
+        let sendBackOption = button("Refine mobile filter chips") // the count menu lists its cards as menu items
+        XCTAssertTrue(sendBackOption.waitForExistence(timeout: 10))
+        sendBackOption.tap()
+        waitFor("Refine mobile filter chips", timeout: 10)
+        let leftAct = app.buttons["deck.act.left"]
+        XCTAssertTrue(leftAct.waitForExistence(timeout: 10))
+        leftAct.tap()
+        let noteInput = app.descendants(matching: .any)["deck.note.input"]
+        XCTAssertTrue(noteInput.waitForExistence(timeout: 10))
+        noteInput.tap()
+        noteInput.typeText("Keep the filter chips compact on narrow iPhones.")
+        shot("51-deck-send-back-note")
+        app.buttons["deck.note.submit"].tap()
+        waitFor("Sent back", timeout: 20)
     }
 
     /// Roadmap Slice 3: 3rd Roadmap tab (grouped list + board pager + quick-add + detail + promote -> TaskDetailView)
@@ -2401,20 +2411,24 @@ final class CompanionJourneyUITests: JourneyCase {
         app.tabBars.buttons["For you"].tap()
         let first = app.descendants(matching: .any)["for-you-listing-page"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 30), "the plan that holds up the most isn't first")
-        XCTAssertTrue(app.descendants(matching: .any)["for-you-row-service-listings"].exists, "what it holds up is under it")
+        // The plan's own card fills the screen, and the list makes the rows below it only when they come near.
+        let under = app.descendants(matching: .any)["for-you-row-service-listings"].firstMatch
+        for _ in 0..<4 where !under.exists { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(under.exists && under.frame.minY > first.frame.minY, "what it holds up is under it")
         XCTAssertFalse(app.buttons["work.task.listing-page"].exists, "the plan is listed once")
         dump("62-up-first")
         shot("62-up-first")
+        for _ in 0..<4 where !first.isHittable { app.swipeDown(velocity: .slow) }
         first.tap()
         // Approved on its own page, under the words being approved.
-        waitFor("Listing page and booking works in the shop.")
+        waitFor("Listing page and booking works in the shop")
         XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected)
         let approve = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Approve'")).firstMatch
         approve.scrollIntoViewIfNeeded(in: app)
         shot("63-first-item-page")
         approve.tap()
         // The page goes on to the plan that leads next.
-        waitFor("Build “Card payments”?", timeout: 30)
+        waitFor("Card payments works in the shop", timeout: 30)
 
         app.tabBars.buttons["For you"].tap()
         XCTAssertTrue(first.waitForNonExistence(timeout: 30), "an approved plan still asks")
@@ -2423,6 +2437,7 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("64-next-leads")
         // The task it holds up says so on its own page, and its link goes back to the plan.
         let held = app.buttons["for-you-row-shop-refunds"]
+        for _ in 0..<4 where !held.exists { app.swipeUp(velocity: .slow) }
         clearOfDock(held)
         held.tap()
         waitFor("Waits for Card payments")
