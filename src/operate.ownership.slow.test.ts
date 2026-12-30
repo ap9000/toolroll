@@ -1,9 +1,12 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { geminiLaunch, prepareGeminiHome } from "./gemini-home.js";
 import { noToolsArgs } from "./project-tools.js";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { openStore } from "./store.js";
+import { saveAttempt } from "./busy-retry.js";
+import { openStore, shortWriterWait } from "./store.js";
 import { acquire, currentClaim } from "./claim.js";
 import { register } from "./runner.js";
 import { afterEach, expect, test, vi } from "vitest";
@@ -101,6 +104,28 @@ test.each(["claimed", "unclaimed", "reviewer"])("the losing worker leaves a live
     expect(note).not.toHaveBeenCalled();
     expect(store.getRun(runId)?.outcome).toBeNull();
     expect(store.getWorktree(wt)?.releasedAt).toBeNull();
+  } finally { store.close(); }
+});
+
+test("a picked-up review that meets a short lock waits as any other write does, and is settled", async () => {
+  const { store, runId, evidence } = makeFixture("turn", { onDisk: true });
+  try {
+    store.handle.exec("DELETE FROM claim");
+    store.handle.exec("UPDATE run SET role='reviewer', lease_id='review:1', branch=NULL, worktree=NULL, watch_incarnation='old'");
+    shortWriterWait(store, 5_000);
+    const { args } = childHosts(store, runId, evidence, T0).install(runId, "exited");
+    let saved = 0;
+    vi.spyOn(reviews, "adoptReviewHost").mockImplementation(async () => {
+      const other = spawn(process.execPath, ["-e", `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
+        db.exec("BEGIN IMMEDIATE"); console.log("locked"); setTimeout(() => db.exec("COMMIT"), 100);`, store.databaseFile()!], { stdio: ["ignore", "pipe", "inherit"] }); // wall-clock: another process holds SQLite's real write lock for a moment
+      await once(other.stdout, "data");
+      await saveAttempt(store, runId, "what its agent's answer brought", () => T0, () => { saved++; });
+      store.finishRun(runId, { outcome: "no-change", reason: "done", now: T0 });
+      return null as never;
+    });
+    await Promise.all((await adoptStartupRunsForRepo(store, args)).tasks);
+    expect(saved).toBe(1);
+    expect(store.getRun(runId)?.outcome).toBe("no-change");
   } finally { store.close(); }
 });
 

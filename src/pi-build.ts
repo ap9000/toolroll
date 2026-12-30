@@ -137,8 +137,9 @@ export function piBuildModels(home: string = homedir()): string[] {
   return [...new Set(named.filter((one): one is string => typeof one === "string" && piModelProblem(one) === null && !one.includes("*")))].slice(0, 30);
 }
 
-/** A Pi build's own agent folder (`PI_CODING_AGENT_DIR`) and how its renewed sign-in goes back. */
-export type PiHome = { dir: string; keep: (provenGone: boolean) => void; cleanup: () => void };
+/** A Pi build's own agent folder (`PI_CODING_AGENT_DIR`) and how its renewed sign-in goes back; `withSessions` false
+ * leaves its task's sessions alone. */
+export type PiHome = { dir: string; keep: (provenGone: boolean, withSessions?: boolean) => void; cleanup: () => void };
 
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 /** An OAuth sign-in entry as Pi writes one: its kind, two tokens, an expiry, and only plain values beside them (never a
@@ -209,10 +210,10 @@ export function isolatedPiHome(snapshot: PiCredentialSnapshot, home: string = ho
   let done = false;
   return {
     dir,
-    keep: provenGone => {
+    keep: (provenGone, withSessions = true) => {
       if (!provenGone || done) return;
       carryBackPiRenewal(provider, copied, dir, home);
-      if (options.sessions != null) {
+      if (withSessions && options.sessions != null) {
         const kept = options.sessions;
         try { withCodexSessionsLock(dirname(kept), () => { if (!sameHome()) throw new Error("the launch's home changed"); keepSessions(sessions, realHome, kept, PI_SESSION_NAME); }); } catch { /* not kept */ }
       }

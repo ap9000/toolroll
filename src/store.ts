@@ -14747,6 +14747,11 @@ export class Store {
   /** The run's process witnesses not yet proved exited — after first saving whatever exit evidence is available. */
   openRunProcessCount(runId: number, now: Date): number { this.recordRunProcessExits(runId, now); return Number((this.getOne("SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND exited_at IS NULL", runId) as { n: number }).n); }
 
+  /** Whether every process of the run is proven gone, by reading alone: a launch's clean-up asks, and never waits for the database. */
+  runProcessesGone(runId: number, now: Date): boolean {
+    return this.goneRunProcesses(runId, now).length === this.getAll("SELECT id FROM run_process WHERE run = ? AND exited_at IS NULL", runId).length;
+  }
+
   /** Save positive OS exit evidence while it is available, before a numeric
    * PID can be reused. Completion, missing ancestry and age prove nothing.
    * Existing rows stay intact; only a previously unknown exit is recorded.

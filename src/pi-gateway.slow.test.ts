@@ -15,6 +15,7 @@ import { invokeAgent } from "./invoke.js";
 import { runPiStreamJsonl } from "./pi-build.js";
 import { register } from "./runner.js";
 import { openStore, type Store } from "./store.js";
+import { GIVES_UP, savesGiveUp } from "../test/save-gives-up.js";
 
 /** Runs while the gateway prepares the build's tools (after billing is read, before Pi's folder is made). */
 const hooks = vi.hoisted(() => ({ duringTools: null as null | (() => void) }));
@@ -112,6 +113,30 @@ describe("Pi through the gateway", () => {
     // Pi's own cost figure is never taken: the plan bills $0.
     store.settleRunSpend(runId, T0);
     expect(store.handle.prepare("SELECT microusd, billing FROM run_spend WHERE run = ?").get(runId)).toEqual({ microusd: 0, billing: "subscription" });
+  });
+
+  test.each(GIVES_UP)("its folder with the sign-in goes when %s, and a renewed sign-in still comes back", async (_, error, change) => {
+    signIn(OAUTH);
+    const renewed = { ...OAUTH, access: "a2", refresh: "r2", expires: 2 };
+    const saves = savesGiveUp(store, runId, RUNNER, change), network = vi.spyOn(store, "recordRunNetwork");
+    let own = "";
+    try {
+      await expect(invokeAgent(store, runId, { provider: "pi", model: MODEL }, ASK, { keyHome: home, idleTimeoutMs: 20_000,
+        runner: async (_file, _args, options = {}) => {
+          own = options.env!["PI_CODING_AGENT_DIR"]!;
+          const said = await runPiStreamJsonl(process.execPath, [script], options);
+          writeFileSync(join(own, "auth.json"), JSON.stringify({ anthropic: renewed }));
+          saves.agentEnded();
+          return said;
+        },
+      })).rejects.toThrow(error);
+    } finally { saves.free(); }
+    expect(own).toMatch(/so-pi-/);
+    expect(existsSync(own)).toBe(false);
+    expect(JSON.parse(readFileSync(join(home, ".pi", "agent", "auth.json"), "utf8"))).toEqual({ anthropic: renewed });
+    // Nothing about the attempt is written, or tried, after its save gave up.
+    expect(network).not.toHaveBeenCalled();
+    expect(store.handle.prepare("SELECT exited_at FROM run_process WHERE run = ?").all(runId).map(row => row["exited_at"])).toEqual([null]);
   });
 
   test("on an API key it builds metered and unpriced: never free, never Pi's own figure", async () => {

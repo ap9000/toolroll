@@ -60,6 +60,7 @@ import { startScoutProxy } from "./scout-net.js";
 import * as browserCheck from "./scout-browser.js";
 import { hostedLeaseHeld } from "./host-custody.js";
 import { AbortedHostLaunch } from "./process-custody.js";
+import { AttemptLost, saveAttempt } from "./busy-retry.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import { topLevelEvent } from "./stream-scope.js";
 import { stopRequestedFor, stopWords } from "./task-control.js";
@@ -546,7 +547,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
       },
     );
     // Record this after the gateway, whose tool record would replace it.
-    if (browserServer !== null) store.recordRunBrowser(request.runId, { containment: browserCheck.SCOUT_BROWSER_CONTAINMENT, tool: browserCheck.SCOUT_BROWSER_PACKAGE }, new Date());
+    if (browserServer !== null) {
+      await saveAttempt(store, request.runId, "which browser it had", clock,
+        () => store.recordRunBrowser(request.runId, { containment: browserCheck.SCOUT_BROWSER_CONTAINMENT, tool: browserCheck.SCOUT_BROWSER_PACKAGE }, new Date()));
+    }
   } finally {
     if (pulseTimer !== undefined) clearInterval(pulseTimer);
     await browserServer?.close();
@@ -584,7 +588,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
   if (fencedMidScout) {
     return { ok: false, kind: "failure", reason: "fenced", message: "the lease was superseded while the scout ran" };
   }
-  const final = heartbeat(store, request.leaseId, clock());
+  const final = await saveAttempt(store, request.runId, "that this worker still has the task", clock, () => heartbeat(store, request.leaseId, clock()));
   if (!final.ok) {
     return { ok: false, kind: "failure", reason: "fenced", message: "the lease did not survive the scouting run" };
   }
@@ -713,6 +717,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     const provider = request.provider ?? "claude";
     const session = store.getRun(request.runId)?.sessionId ?? null;
     if (session === null || auditOf(provider).resume !== "native" || fencedMidScout || stopRequestedFor(store, request.runId, request.shouldStop) || !heartbeat(store, request.leaseId, clock()).ok) return null;
+    let lost = false;
     try {
       const spoken = await invokeAgent(
         store,
@@ -740,10 +745,11 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
       if (again?.kind === "report") return again.said;
       return readReportFile(output, reportFile, said.held)?.said ?? null;
     } catch (error) {
-      if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
+      lost = error instanceof AttemptLost;
+      if (error instanceof RunHostHandedOff || error instanceof AttemptLost || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
       return null;
     } finally {
-      cleanup(output, [mailbox, reportFile]);
+      if (!lost) cleanup(output, [mailbox, reportFile]);
     }
   }
 

@@ -65,7 +65,7 @@ import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./rem
 import { startCommitFor, waitForStart, type StartCommit } from "./fresh-start.js";
 import { duringWorker, joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { cancelledGitRead, joinHousekeeper, setHousekeeperEngineActive, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
-import { retryWriteOnBusy, writeOrWait } from "./busy-retry.js";
+import { AttemptLost, attemptOpened, nameBusyWrite, retryWriteOnBusy, writeOrWait } from "./busy-retry.js";
 import { handBack, settleOwedHandBacks, takeTask, type Taken } from "./claim-handback.js";
 import { awaitWriter, loopSlicer, markWriterBusy, projectTurn, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
@@ -2917,6 +2917,7 @@ async function tickCommand(
   // ACP agent checks (acp-check.ts) run in a watch's own pass, under its lease, before anything is dispatched — one
   // at a time per runner. Only a watch's full pass runs them (never a build lane, never a bare tick).
   const watchOwner = text(flags, "incarnation");
+  const thisWorker = { runner, incarnation: watchOwner ?? null, ...(context.shouldStop && { shouldStop: context.shouldStop }) };
   // A watch whose housekeeping tick runs on its housekeeping thread runs this part on its control loop alone
   // (--acp-checks-only there, --no-acp-checks on the thread): a check claims and starts an agent, and only the control
   // loop's registry is what its hard stop and exit proof stop and count.
@@ -3631,6 +3632,7 @@ async function tickCommand(
         ...(planStamp === null ? {} : { route: planStamp }),
       });
       claim.run = planRunId;
+      attemptOpened(store, planRunId, thisWorker);
       noteBaseStanding(store, planRunId, planLeased.base, base, clock());
       // The source is RECORDED on the attempt before the brief is even
       // composed: the exact bytes the planner reads, sealed as evidence,
@@ -3911,6 +3913,7 @@ async function tickCommand(
         route: scoutStamp,
       });
       claim.run = scoutRunId;
+      attemptOpened(store, scoutRunId, thisWorker);
       store.stampRun(scoutRunId, { scopeDigest: scopeRow?.approvedDigest ?? "", profileDigest: profileDigestOf(proof.effective.profile) });
       const scoutAnswers = store
         .answeredDecisionsFor(id, 6)
@@ -4175,6 +4178,7 @@ async function tickCommand(
       continue;
     }
     claim.run = runId;
+    attemptOpened(store, runId, thisWorker);
     noteBaseStanding(store, runId, leased.base, base, clock());
     if (caughtUp !== null && leased.created) recordCatchUp(store, { repo, taskId: id, runId, branch, head: caughtUp.head, onto: caughtUp.onto }, caughtUp.result, clock());
     if (leased.resumedFromRun !== undefined) {
@@ -4435,7 +4439,9 @@ async function tickCommand(
   } catch (error) {
     const trial = untakenTrial;
     if (trial !== null) await retryWriteOnBusy(store, () => trial.giveBack()).catch(() => undefined);
-    if (taken !== null) await handBack(store, taken, error, clock);
+    if (taken !== null) nameBusyWrite(store, taken.run, error);
+    // Another worker has the attempt now: nothing of it is this one's to give back.
+    if (taken !== null && !(error instanceof AttemptLost)) await handBack(store, taken, error, clock);
     throw error;
   } finally {
     await remotes.close();
@@ -20197,7 +20203,11 @@ export async function adoptStartupRunsForRepo(
       const ok = released
         ? db.prepare("UPDATE run SET watch_incarnation=? WHERE id=? AND watch_incarnation IS ?").run(args.incarnation, runId, expectedOwner).changes === 1
         : rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock(), undefined, expectedOwner);
-      if (ok) expectedOwner = args.incarnation;
+      if (ok) {
+        expectedOwner = args.incarnation;
+        // Only a claim says whose an attempt is: a review has none, and a released one names whoever had it last.
+        if (!released && !claimless) for (const id of [runId, ...children]) attemptOpened(store, id, { runner: args.runner, incarnation: args.incarnation, shouldStop: args.shouldStop });
+      }
       return ok;
     };
     const reported = new Set<string>();
@@ -21970,6 +21980,8 @@ export async function recoverFailedTurn(
   runId: number, error: unknown,
   owner: Pick<Parameters<typeof adoptStartupRunsForRepo>[1], "runner" | "token" | "repo" | "pool" | "incarnation">) {
   if (error instanceof RunHostHandedOff) return;
+  // What still runs of it is its new worker's.
+  if (error instanceof AttemptLost) throw error;
   const { store, databaseFile, clock, evidenceRoot } = context;
   const ids = store.ownedRunsOf(runId);
   const aborted = error instanceof AbortedHostLaunch && ids.includes(error.runId);

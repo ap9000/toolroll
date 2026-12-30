@@ -3,7 +3,7 @@ import { ownCommand } from "./toolroll-guard.js";
 import { personPath } from "./program-folders.js";
 import { leadSuggestionFor } from "./lead-try-again.js";
 import { endedInterrupted } from "./run-ending.js";
-import { writeOrWait } from "./busy-retry.js";
+import { AttemptLost, attemptOpenedWithin, saveAttempt, writeOrWait } from "./busy-retry.js";
 import { confirmOwnCommit, recordNextCommit, recordOwnCommit, recordTakenHandoff, startedOnOwnCommit, type CommitFacts } from "./handoff-taken.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems, scrubSecrets } from "./harness-problems.js";
@@ -2106,8 +2106,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       };
       const outcome: AgentOutcome = { code: 0, stderr: "", timedOut: false, notFound: false, sessionId: null, initFailed: false, finalMessage: `prepared candidate ${prepared.slice(0, 7)}`, usage: { tokensIn: null, tokensOut: null, costUsd: null } };
       return await settleProviderOutcome(captured, outcome);
+    } catch (error) {
+      if (error instanceof AttemptLost) handedOff = true;
+      throw error;
     } finally {
-      try { unlinkSync(join(worktree, rubric)); } catch { /* already consumed */ }
+      if (!handedOff) try { unlinkSync(join(worktree, rubric)); } catch { /* already consumed */ }
       if (pulseTimer !== undefined) clearInterval(pulseTimer);
       liveLog?.close();
     }
@@ -2272,8 +2275,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
   } catch (error) {
     agentLive = false;
-    if (error instanceof RunHostHandedOff) {
-      if (agentPulse) pulseAgentBoard(store, { ...agentPulse, looking: true }, clock(), true);
+    // Another worker has the attempt now, and the files here with it.
+    if (error instanceof RunHostHandedOff || error instanceof AttemptLost) {
+      if (agentPulse && !(error instanceof AttemptLost)) pulseAgentBoard(store, { ...agentPulse, looking: true }, clock(), true);
       if (pulseTimer !== undefined) clearInterval(pulseTimer);
       if (liveTimer !== undefined) clearInterval(liveTimer);
       liveLog?.close();
@@ -2332,13 +2336,16 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     skills: projectSkills,
     selfCheckMain,
   };
-  const settled = await settleProviderOutcome(captured, result);
+  const settled = await settleProviderOutcome(captured, result).catch((error: unknown) => {
+    if (error instanceof AttemptLost) handedOff = true;
+    throw error;
+  });
   // Settlement can run verification, including for no-change handoffs. Recheck on every exit.
   const modified = await proveInvestigateWorkspace(captured);
   return modified ?? settled;
   } finally {
-    try { unlinkSync(join(rubricDir, rubric)); } catch { /* already consumed */ }
-    if (investigateDir !== null) {
+    if (!handedOff) try { unlinkSync(join(rubricDir, rubric)); } catch { /* already consumed */ }
+    if (!handedOff && investigateDir !== null) {
       try { rmSync(investigateDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
     // Custody covers commit, proof correction and verification as well as
@@ -2348,7 +2355,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   }
   } catch (error) {
     if (error instanceof CheckoutRefused) return { ok: false, reason: "git", message: error.message };
-    if (error instanceof RunHostHandedOff) handedOff = true;
+    if (error instanceof RunHostHandedOff || error instanceof AttemptLost) handedOff = true;
     throw error;
   } finally {
     if (!handedOff && projectSkills.attachments != null) rmSync(projectSkills.attachments.directory, { recursive: true, force: true });
@@ -2884,7 +2891,12 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
 
   // The claim is re-proved *after* the agent, synchronously, whatever the
   // pulse said (proveLeaseNow).
-  { const lapsed = proveLeaseNow(captured); if (lapsed !== null) return lapsed; }
+  { const lapsed = await saveAttempt(store, request.runId, "that this worker still has the task", clock, () => {
+    const refused = proveLeaseNow(captured);
+    if (refused === null) store.setRunPhase(request.runId, "validating-handoff");
+    if (refused === null && result.sessionId !== null) store.stampRun(request.runId, { sessionId: result.sessionId });
+    return refused;
+  }); if (lapsed !== null) return lapsed; }
 
   // Read-only investigate mode proof: verify zero workspace changes occurred (preserving any pre-existing
   // uncommitted edits intact) BEFORE ingesting any park, proposal, or handoff.
@@ -2895,10 +2907,6 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
   // progress stays in the worktree, preserved for the resume — and this
   // function only assembles the package. Sealing it against the lease is
   // `finalize` (a `park` ending), one transaction, in the caller's hands.
-  store.setRunPhase(request.runId, "validating-handoff");
-  if (result.sessionId !== null) {
-    store.stampRun(request.runId, { sessionId: result.sessionId });
-  }
 
   // The unfinished handoff (run 2085): the agent ended its turn with work in
   // the tree and no handoff, park or proposal. Its own session is resumed in
@@ -2941,7 +2949,7 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
   const spoken = investigateDonePath !== null && existsSync(investigateDonePath)
     ? readMailbox(investigateDonePath)
     : readMailbox(join(worktree, done));
-  recordTakenHandoff(store, request.runId, clock());
+  await saveAttempt(store, request.runId, "that its handoff was taken", clock, () => recordTakenHandoff(store, request.runId, clock()));
   try {
     if (investigateDonePath !== null) unlinkSync(investigateDonePath);
   } catch { /* ignore */ }
@@ -3121,6 +3129,7 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
         await collectObservations(store, root, request.runId, worktree, observation, cases, execute, clock);
         if (!eligible()) throw Error("The observation authority changed before settlement.");
       } catch (error) {
+        if (error instanceof AttemptLost) throw error;
         return { ok: false, reason: stopRequestedFor(store, request.runId, request.shouldStop) ? "stopped" : "revision-brief", message: `Evidence collection needs attention: ${String(error)}` };
       }
     }
@@ -3131,7 +3140,10 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
       try {
         store.setRunPhase(request.runId, "verifying-proof");
         await settleProof(captured, diffEvidence.statId, baseRevision);
-      } catch { /* Preserve the commit; absent proof remains visible. */ }
+      } catch (error) {
+        if (error instanceof AttemptLost) throw error;
+        // Preserve the commit; absent proof remains visible.
+      }
     }
     return { ok: true, committed: false, noChange: true, branch, summary: handoff.conclusion };
   }
@@ -3234,6 +3246,7 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
         store.setRunPhase(request.runId, "verifying-proof");
         await settleProof(captured, diffEvidence.statId, head);
       } catch (error) {
+        if (error instanceof AttemptLost) throw error;
         // Adjudication itself must never fail the attempt — if even the
         // catch-all inside settleProof somehow throws, the build still
         // stands; the run simply has no verdict, which every surface
@@ -5485,6 +5498,7 @@ function admitProtocolRepair(
         });
         if (!admitted.ok) return { ok: false, problems: [{ reason: "route-mismatch", message: `the repair cannot run: ${admitted.problem}` }] };
         repairRun = admitted.runId;
+        attemptOpenedWithin(store, runId, repairRun);
       }
     } catch (error) {
       return { ok: false, problems: [{ reason: "route-mismatch", message: `the repair cannot run: ${error instanceof Error ? error.message : String(error)}` }] };
