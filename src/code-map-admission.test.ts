@@ -55,6 +55,32 @@ describe("the snapshot", () => {
     expect(() => store.handle.prepare("UPDATE code_map_snapshot SET state = 'off'").run()).toThrow(/immutable/);
     expect(() => store.handle.prepare("DELETE FROM code_map_snapshot").run()).toThrow(/immutable/);
   });
+  test("only the exact base suggests tests, and a resume keeps the original predictions", () => {
+    seedMap(store, repo, {
+      "src/a/value.ts": { imports: ["src/api.ts"] },
+      "src/api.ts": { imports: ["src/a/value.ts"] },
+      "src/contract.test.ts": { imports: ["src/api.ts"] },
+      "src/unrelated.test.ts": {},
+    }, NOW, head);
+    const read = (id: number) => {
+      context(id);
+      const text = readSnapshot(store, id)!.excerpt;
+      return JSON.parse(text.slice(text.indexOf('{"codeMap"'))).codeMap.suggestedTests;
+    };
+    const run = start(taskId(), ["src/a/value.ts"]);
+    const expected = [{ path: "src/contract.test.ts", distance: 2, failedRuns: 0 }];
+    expect(read(run)).toEqual(expected);
+    seedMap(store, repo, {
+      "src/a/value.ts": {}, "src/a/value.test.ts": {}, "src/other.ts": {}, "src/other.test.ts": {},
+      ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`src/a${i}.test.ts`, { imports: ["src/a/value.ts"] }])),
+    }, NOW, head);
+    const ranked = read(start(taskId(), ["src/a/value.ts", "src/other.ts"]));
+    expect(ranked).toHaveLength(8);
+    expect(ranked.slice(0, 2).map((hint: { path: string }) => hint.path)).toEqual(["src/a/value.test.ts", "src/other.test.ts"]);
+    seedMap(store, repo, { "src/a/value.ts": {}, "src/a/value.test.ts": {} }, NOW, "b".repeat(40));
+    expect(read(start(taskId()))).toBeNull();
+    expect(read(run)).toEqual(expected);
+  });
   test("attack: a name that reads like an instruction appears only inside the labelled record", () => {
     seed();
     const brief = context(start(taskId()));
