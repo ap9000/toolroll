@@ -579,19 +579,24 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     func test11gStartWorkflowInThreeTaps() {
-        launch(["-approvals.unlockOnOpen.v1", "<false/>"])
+        launchLocked()
         var taps = CountedTaps(app: app)
-        taps.tap(app.buttons["New task"].firstMatch)
+        taps.tap(app.buttons["home.workflow"].firstMatch)
         let title = "Add a printable order summary"
-        let field = app.descendants(matching: .any)["What should change"].firstMatch
+        let field = app.descendants(matching: .any)["work.prompt"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         taps.typeTitle(title, in: field)
         taps.tap(app.buttons["workflow.pick.new-feature"].firstMatch)
-        taps.tap(app.buttons["Start workflow"].firstMatch)
-        XCTAssertTrue(field.waitForNonExistence(timeout: 10))
-        waitFor(title)
+        taps.tap(app.buttons["home.send"].firstMatch)
+        let started = app.buttons["home.receipt"].firstMatch
+        XCTAssertTrue(started.waitForExistence(timeout: 20), "Nothing says that the workflow started")
         taps.checkScreen()
         XCTAssertLessThanOrEqual(taps.count, 3)
+        XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
+        // The choice stays for the next time, and the journeys after this one write to the Lead.
+        app.buttons["home.lead"].firstMatch.tap()
+        started.tap()
+        waitFor(title)
     }
 
     func test11gWorkflowPicker() throws {

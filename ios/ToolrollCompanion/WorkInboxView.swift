@@ -1745,6 +1745,8 @@ private struct HomeWorkComposer: View {
         }
         .onAppear { app.shelfHosts += 1 }
         .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
+        // With nothing written yet, what comes next is writing it.
+        .onChange(of: mode) { if mode != "lead", chat.homeDraft.isEmpty { promptFocused = true } }
         .task(id: [mode, String(canStartWork)]) {
             problem = nil
             guard mode != "lead", canStartWork else { return }
