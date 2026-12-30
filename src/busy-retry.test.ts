@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { AttemptLost, attemptOpened, attemptOpenedWithin, nameBusyWrite, retryWriteOnBusy, saveAttempt, writeOrWait } from "./busy-retry.js";
 import { markWriterBusy, WRITER_WAIT_MS, writerRecentlyBusy } from "./loop-yield.js";
 import { CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, openStore, shortWriterWait, type Store } from "./store.js";
+import { onRetry } from "../test/sqlite-lock.js";
 import { insertRepair } from "../test/child-host.js";
 
 let dir: string;
@@ -87,11 +88,20 @@ function locked(change = ""): { other: DatabaseSync; free: () => void } {
 }
 const saving = (run: number, write: () => void, clock = () => NOW) => saveAttempt(store, run, "a test", clock, write);
 
+async function duringWait(run: number, write: () => void, change: () => void, refusals = 1): Promise<void> {
+  let changed = false;
+  const restore = onRetry(store.raw(), () => { change(); changed = true; }, refusals);
+  try { await saving(run, write); } finally {
+    restore();
+    expect(changed, "the save retried after SQLite refused it").toBe(true);
+  }
+}
+
 const TAKEN = {
   "another worker of this computer": "UPDATE claim SET incarnation = 'next'",
   "another computer": "UPDATE claim SET runner = 'other'",
 };
-const STOP = "INSERT INTO run_stop (run, task_ref, requested_by, requested_via, requested_at) SELECT id, task_ref, 'alex', 'cli', started_at FROM run";
+const STOP = "INSERT INTO run_stop (run, task_ref, requested_by, requested_via, requested_at) SELECT id, task_ref, 'alex', 'cli', started_at FROM run WHERE parent_run IS NULL";
 const OVER = {
   "a person presses Stop": STOP,
   "the attempt is ended": "UPDATE run SET outcome = 'failed'",
@@ -101,12 +111,14 @@ const OVER = {
   "its claim expires": "UPDATE claim SET expires_at = '2026-12-29T12:00:00.000Z'",
 };
 
-test("a save of an attempt waits for a locked database and is made once", async () => {
+test("a save of an attempt survives three lock refusals and is made once", async () => {
   shortWriterWait(store, 1);
   const run = attempt(), { other, free } = locked();
   let writes = 0;
-  setTimeout(free, 1_000); // wall-clock: another connection holds SQLite's write lock for longer than one try waits
-  try { await saving(run, () => { writes++; }); expect(writes).toBe(1); } finally { other.close(); }
+  try {
+    await duringWait(run, () => { writes++; }, free, 3);
+    expect(writes).toBe(1);
+  } finally { other.close(); }
 });
 
 test("an attempt nobody registered doesn't wait: its save meets the lock as any write does", async () => {
@@ -119,26 +131,28 @@ test("an attempt nobody registered doesn't wait: its save meets the lock as any 
   } finally { other.close(); }
 });
 
-let stopping = false;
-const STOPS: Record<string, (other: DatabaseSync) => void> = {
-  "the worker is stopping": () => { store.workerShutdown = { handoff: false }; },
-  "only its project is stopping": () => { stopping = true; },
-  ...Object.fromEntries(Object.entries(OVER).map(([why, change]) => [why, (other: DatabaseSync) => other.exec(change)])),
-};
-test.each(Object.keys(STOPS))("the wait for a lock ends at once when %s", async why => {
+const STOPS = [
+  ["the worker is stopping", "worker"],
+  ["only its project is stopping", "project"],
+  ...Object.entries(OVER),
+] as const;
+test.each(STOPS)("the wait for a lock ends at once when %s", async (_, change) => {
   shortWriterWait(store, 1);
-  const run = attempt(), { other, free } = locked();
-  let writes = 0;
-  stopping = false;
+  const run = attempt(), { other } = locked();
+  let writes = 0, stopping = false;
   attemptOpened(store, run, { ...MINE, shouldStop: () => stopping });
-  free();
-  STOPS[why]!(other);
-  other.exec("BEGIN IMMEDIATE");
   const began = performance.now();
   try {
-    const ended = await saving(run, () => { writes++; }).catch((error: unknown) => error);
+    const ended = await duringWait(run, () => { writes++; }, () => {
+      if (change === "worker") store.workerShutdown = { handoff: false };
+      else if (change === "project") stopping = true;
+      else other.exec(`${change}; COMMIT; BEGIN IMMEDIATE`);
+    }).catch((error: unknown) => error);
     // Only a stop of the worker's own leaves the database as the reason: the attempt itself goes on.
-    expect(isDatabaseBusy(ended)).toBe(why.endsWith("stopping"));
+    const local = change === "worker" || change === "project";
+    expect(ended).toMatchObject({ name: local ? "WriterBusy" : "AttemptOver" });
+    expect(isDatabaseBusy(ended)).toBe(local);
+    expect(other.isTransaction).toBe(true);
     expect(writes).toBe(0);
     expect(performance.now() - began).toBeLessThan(WRITER_WAIT_MS / 2);
   } finally { other.close(); }
@@ -148,9 +162,8 @@ test.each(Object.entries(OVER))("a save that waited isn't made when %s meanwhile
   shortWriterWait(store, 1);
   const run = attempt(), { other, free } = locked(change);
   let writes = 0;
-  setTimeout(free, 300); // wall-clock: another connection holds SQLite's write lock for longer than one try waits
   try {
-    const ended = await saving(run, () => { writes++; }).catch((error: unknown) => error);
+    const ended = await duringWait(run, () => { writes++; }, free).catch((error: unknown) => error);
     expect(ended).toMatchObject({ name: "AttemptOver" });
     expect([isDatabaseBusy(ended), writerRecentlyBusy(store)]).toEqual([false, false]);
     expect(writes).toBe(0);
@@ -161,10 +174,10 @@ test.each(Object.entries(TAKEN))("an attempt that %s takes over is lost, before 
   shortWriterWait(store, 1);
   const run = attempt(), { other, free } = locked(change);
   let writes = 0;
-  setTimeout(free, 300); // wall-clock: another connection holds SQLite's write lock for longer than one try waits
   try {
-    for (const _when of ["while it waits", "before"]) {
-      const lost = await saving(run, () => { writes++; }).catch((error: unknown) => error);
+    const write = () => { writes++; };
+    for (const save of [() => duringWait(run, write, free), () => saving(run, write)]) {
+      const lost = await save().catch((error: unknown) => error);
       expect(lost).toBeInstanceOf(AttemptLost);
       expect(isDatabaseBusy(lost)).toBe(false);
     }
@@ -172,16 +185,24 @@ test.each(Object.entries(TAKEN))("an attempt that %s takes over is lost, before 
   } finally { other.close(); }
 });
 
-test.each([["waits for the lock", ""], ["is lost with it", TAKEN["another worker of this computer"]]])("a run opened inside an attempt %s", async (_, change) => {
+test.each([
+  ["waits for the lock", ""],
+  ["is lost with it", TAKEN["another worker of this computer"]],
+  ["stops when only its parent was stopped", STOP],
+] as const)("a run opened inside an attempt %s", async (_, change) => {
   shortWriterWait(store, 1);
   const run = attempt(), child = insertRepair(store, run);
   attemptOpenedWithin(store, run, child);
   const { other, free } = locked(change);
   let writes = 0;
-  setTimeout(free, 1_000); // wall-clock: another connection holds SQLite's write lock for longer than one try waits
   try {
-    const ended = await saving(child, () => { writes++; }).catch((error: unknown) => error);
-    if (change === "") expect([ended, writes]).toEqual([undefined, 1]);
+    const ended = await duringWait(child, () => { writes++; }, free).catch((error: unknown) => error);
+    if (change === STOP) {
+      expect(store.applicableStopFor(child)?.run).toBe(run);
+      expect(store.handle.prepare("SELECT run FROM run_stop").all()).toEqual([{ run }]);
+      expect(ended).toMatchObject({ name: "AttemptOver", message: expect.stringContaining("stopped") });
+      expect(writes).toBe(0);
+    } else if (change === "") expect([ended, writes]).toEqual([undefined, 1]);
     else { expect(ended).toBeInstanceOf(AttemptLost); expect(writes).toBe(0); }
   } finally { other.close(); }
 });

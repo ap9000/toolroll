@@ -33,6 +33,7 @@ import { wholeChangeBaseOf } from "./task-base.js";
 import { OK, T0, attemptFile, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
 import { childHosts } from "../test/child-host.js";
 import { presented } from "../test/route-fixture.js";
+import { onRetry } from "../test/sqlite-lock.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -499,13 +500,14 @@ describe("a worker dies after taking the build's handoff", () => {
       const said = await answer(...call);
       if (locks++ === 0) {
         other.exec("BEGIN IMMEDIATE");
-        setTimeout(() => other.exec("COMMIT"), 1_000); // wall-clock: another connection holds SQLite's real write lock for longer than one try waits
+        onRetry(store.raw(), () => other.exec("COMMIT"), 3);
       }
       return said;
     });
     try {
       await recover(store, args);
       expect(locks).toBeGreaterThan(0);
+      expect(other.isTransaction).toBe(false);
       expect(store.runsFor(taskRef).filter(one => one.role === "builder")).toHaveLength(1);
       expect(store.getRun(runId)).toMatchObject({ outcome: "built", headRevision: sh("rev-parse", "HEAD") });
       expect(store.getTask("turn")?.state).toBe("done");

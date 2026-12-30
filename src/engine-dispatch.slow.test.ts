@@ -24,6 +24,7 @@ import { DispatchCoordinator, startDispatchWorker } from "./dispatch-worker.js";
 import { awaitWriter } from "./loop-yield.js";
 import { setProjectCheckLevel } from "./check-levels.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { observeDispatchRetry } from "../test/sqlite-lock.js";
 import { outsideTempDir } from "../test/short-temp.js";
 import type { Runner } from "./builder.js";
 import { clearProviderKey, saveProviderKey } from "./keys.js";
@@ -598,6 +599,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
     const dir = outsideTempDir(".so-build-lock-");
     dirs.push(dir);
     const dbFile = join(dir, "state", "orders.db"), repo = join(dir, "projects", "repo"), binDir = join(dir, "bin"), looking = join(dir, "looking"), locked = join(dir, "locked");
+    const retried = join(dir, "retried");
     initGitRepo(repo);
     mkdirSync(join(dir, "state"));
     mkdirSync(binDir);
@@ -632,7 +634,9 @@ exec "${execFileSync("which", ["git"], { encoding: "utf8" }).trim()}" "$@"
       propose(store, { taskId: "t-lock", goal: "Save behind a lock", acceptance: [{ id: "c1", statement: "Saved", how: null, evidence: ["manual-review"] }], now });
       expect(approve(store, "t-lock", "alice", now, store.getScope("t-lock")!.digest, approver.token).ok).toBe(true);
 
-      const lane = worker.dispatch({ taskRef: ref, repo, flags: [["runner", "r-lock"], ["token", token], ["repo", repo], ["pool", join(dir, "projects", "pool")], ["json", true]] });
+      const lane = observeDispatchRetry(retried, () => worker.dispatch({
+        taskRef: ref, repo, flags: [["runner", "r-lock"], ["token", token], ["repo", repo], ["pool", join(dir, "projects", "pool")], ["json", true]],
+      }));
       let result: { code: number; lines: string[] } | null = null;
       const done = lane.done.then(given => { result = given; });
       await waitForFact("the agent's end", () => {
@@ -640,13 +644,18 @@ exec "${execFileSync("which", ["git"], { encoding: "utf8" }).trim()}" "$@"
         return existsSync(looking) && store.runsFor(ref)[0]?.terminalClass != null;
       });
       other.handle.exec("BEGIN IMMEDIATE");
-      writeFileSync(locked, "");
-      // Longer than a save may wait, and shorter than the fifteen seconds this thread's connection does.
-      const free = setTimeout(() => other.handle.exec("ROLLBACK"), 9_000); // wall-clock: another connection holds SQLite's real write lock through one whole save
-      if (stops) setTimeout(() => lane.stop(), 2_000); // wall-clock: the save is waiting by then
-      try { await done; } finally { clearTimeout(free); if ((other.raw() as { isTransaction?: boolean }).isTransaction) other.handle.exec("ROLLBACK"); }
-      const seconds = Number(/another process held it for (\d+) s while Toolroll saved/.exec(result!.lines.join("\n"))?.[1] ?? NaN);
-      expect(stops ? [1, 2] : [5, 6], result!.lines.join("\n")).toContain(seconds);
+      try {
+        writeFileSync(locked, "");
+        await waitForFact("the save to retry the locked database", () => {
+          if (result !== null) throw new Error(result.lines.join("\n"));
+          return existsSync(retried);
+        });
+        if (stops) lane.stop();
+        await waitForFact("checkout release after the save", () => existsSync(`${retried}.handover`) || result !== null);
+      } finally { other.handle.exec("ROLLBACK"); }
+      await done;
+      const message = result!.lines.join("\n");
+      expect(message).toMatch(/another process held it for \d+ s while Toolroll saved/);
     } finally {
       await worker.close();
       other.close();
