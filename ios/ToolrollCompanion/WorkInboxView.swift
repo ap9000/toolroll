@@ -1655,7 +1655,7 @@ private struct HomeWorkComposer: View {
     @Bindable var chat: LeadChatModel
     let canStartWork: Bool
     @Binding var promptFocused: Bool
-    /// Kept in here: iOS 26's bottom bar doesn't tell a page outside it that this field has the keyboard.
+    /// The field's own focus, passed to the page as a plain value.
     @FocusState private var focused: Bool
     let openRun: (String) -> Void
     @AppStorage("home.destination") private var mode = "lead"

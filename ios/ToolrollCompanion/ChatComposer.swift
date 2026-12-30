@@ -344,7 +344,9 @@ private struct ComposerBar<Bar: View>: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 26, *), softEdge {
             content.scrollEdgeEffectStyle(.soft, for: .bottom)
-                .safeAreaBar(edge: .bottom, spacing: 0) { bar().frame(maxWidth: .infinity) }
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    bar().frame(maxWidth: .infinity).background(alignment: .bottom) { FocusCarrier() }
+                }
         } else {
             content.safeAreaInset(edge: .bottom, spacing: 0) {
                 bar()
@@ -489,3 +491,12 @@ struct ChatKeyboardProbe: UIViewRepresentable {
     }
 }
 #endif
+
+/// iOS 26's bottom bar only reports a text field's focus while the bar holds something that scrolls. Without this,
+/// a page with no running agents never learned that its message box had the keyboard.
+private struct FocusCarrier: View {
+    var body: some View {
+        ScrollView(.horizontal) { Color.clear.frame(width: 1, height: 1) }
+            .frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
