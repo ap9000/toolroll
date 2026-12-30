@@ -1145,6 +1145,24 @@ describe("scout tasks, against real git", () => {
     } finally { store.close(); }
   });
 
+  test("another worker that takes the attempt over while its report is shortened keeps the files in its checkout", async () => {
+    const { runnerToken } = await setup();
+    let calls = 0, file = "";
+    const agent: Runner = async (program, args, options) => {
+      if (++calls === 1) file = join(options!.cwd!, REPORT_FILE.exec(String(args[args.indexOf("-p") + 1]))![0]);
+      else {
+        await writeFile(file, JSON.stringify(FOUND));
+        const other = openStore(db);
+        other.handle.exec("UPDATE claim SET incarnation = 'another worker'");
+        other.close();
+      }
+      return planModeAgent({ kind: "report", report: { ...FOUND, summary: "s".repeat(REPORT_LIMITS.summary + 500) } })(program, args, options);
+    };
+    await tick(runnerToken, inSession(agent)).catch(() => undefined);
+    expect(calls).toBe(2);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(FOUND);
+  });
+
   test("a report still over its limits after the one shorten turn is kept whole, never cut, and reads back whole", async () => {
     const { runnerToken } = await setup();
     const long = { ...FOUND, summary: "s".repeat(REPORT_LIMITS.summary + 500), report: "x".repeat(REPORT_LIMITS.document + 1) };

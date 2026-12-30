@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openStore } from "./store.js";
 import { register } from "./runner.js";
+import { addApprover, approve, propose } from "./scope.js";
 import { runOperate, runUpRole, EXIT } from "./operate.js";
 import { EngineRoleClient, OwnEngine, spawnEngine, type EngineChannel } from "./engine-launch.js";
 import { DispatchCoordinator, startDispatchWorker } from "./dispatch-worker.js";
@@ -593,6 +594,67 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
     }
   }, 45_000);
 
+  test.each([["its thread's wait is over", false], ["only its project is stopped", true]] as const)("a build on the dispatch thread stops waiting for a locked database when %s", async (_, stops) => {
+    const dir = outsideTempDir(".so-build-lock-");
+    dirs.push(dir);
+    const dbFile = join(dir, "state", "orders.db"), repo = join(dir, "projects", "repo"), binDir = join(dir, "bin"), looking = join(dir, "looking"), locked = join(dir, "locked");
+    initGitRepo(repo);
+    mkdirSync(join(dir, "state"));
+    mkdirSync(binDir);
+    writeFileSync(join(binDir, "claude"), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.76 (Claude Code)"; exit 0; fi
+printf '%s\\n' '{"type":"system","subtype":"init","session_id":"build-lock","model":"claude-sonnet"}'
+echo built > built.txt
+echo '{"version":1,"status":"completed","conclusion":"Built."}' > "$(printf '%s' "$*" | grep -o 'STANDING-ORDERS-DONE-[0-9a-f]*[.]json' | head -1)"
+printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"Done.","session_id":"build-lock"}'
+`, { mode: 0o755 });
+    // The engine reports the agent's end through this database too, so the lock comes after that: once the build looks at what
+    // its agent left, git waits for it.
+    writeFileSync(join(binDir, "git"), `#!/bin/sh
+for left in STANDING-ORDERS-DONE-*.json; do
+  if [ -f "$left" ] && [ ! -f "${locked}" ]; then : > "${looking}"; while [ ! -f "${locked}" ]; do sleep 0.05; done; fi
+done
+exec "${execFileSync("which", ["git"], { encoding: "utf8" }).trim()}" "$@"
+`, { mode: 0o755 });
+    const savedPath = process.env["PATH"];
+    process.env["PATH"] = `${binDir}:${savedPath ?? ""}`;
+    const store = openStore(dbFile), other = openStore(dbFile), now = new Date();
+    const worker = startDispatchWorker({ databaseFile: dbFile, evidenceRoot: join(dir, "state", "evidence"), telegramTokenFile: join(dir, "tg"), engineActive: false });
+    try {
+      const { token } = register(store, { name: "r-lock", host: "h", capacity: 1, repos: [repo], agents: ["claude"], now });
+      setProjectCheckLevel(store, repo, "off", "alice", now);
+      for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "alice", now);
+      store.createTask({ id: "t-lock", title: "Saves behind a lock" }, now);
+      const ref = store.lookupRef("t-lock")!.id;
+      store.placeTask(ref, repo);
+      const approver = addApprover(store, "alice", now);
+      if (!approver.ok) throw new Error("expected approver");
+      propose(store, { taskId: "t-lock", goal: "Save behind a lock", acceptance: [{ id: "c1", statement: "Saved", how: null, evidence: ["manual-review"] }], now });
+      expect(approve(store, "t-lock", "alice", now, store.getScope("t-lock")!.digest, approver.token).ok).toBe(true);
+
+      const lane = worker.dispatch({ taskRef: ref, repo, flags: [["runner", "r-lock"], ["token", token], ["repo", repo], ["pool", join(dir, "projects", "pool")], ["json", true]] });
+      let result: { code: number; lines: string[] } | null = null;
+      const done = lane.done.then(given => { result = given; });
+      await waitForFact("the agent's end", () => {
+        if (result !== null) throw new Error(result.lines.join("\n"));
+        return existsSync(looking) && store.runsFor(ref)[0]?.terminalClass != null;
+      });
+      other.handle.exec("BEGIN IMMEDIATE");
+      writeFileSync(locked, "");
+      // Longer than a save may wait, and shorter than the fifteen seconds this thread's connection does.
+      const free = setTimeout(() => other.handle.exec("ROLLBACK"), 9_000); // wall-clock: another connection holds SQLite's real write lock through one whole save
+      if (stops) setTimeout(() => lane.stop(), 2_000); // wall-clock: the save is waiting by then
+      try { await done; } finally { clearTimeout(free); if ((other.raw() as { isTransaction?: boolean }).isTransaction) other.handle.exec("ROLLBACK"); }
+      const seconds = Number(/another process held it for (\d+) s while Toolroll saved/.exec(result!.lines.join("\n"))?.[1] ?? NaN);
+      expect(stops ? [1, 2] : [5, 6], result!.lines.join("\n")).toContain(seconds);
+    } finally {
+      await worker.close();
+      other.close();
+      store.close();
+      process.env["PATH"] = savedPath;
+    }
+  }, 45_000);
+
   test("HIGH (e): graceful shutdown drains admitted reviews on the review thread before terminating it", async () => {
     const dir = outsideTempDir(".so-review-drain-");
     dirs.push(dir);
@@ -674,7 +736,6 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
         const ref = store.lookupRef("t-rev-1")!;
         store.placeTask(ref.id, repo);
         const runCliScope = { taskId: "t-rev-1", goal: "Drain active review cleanly", acceptance: [{ id: "c1", statement: "Reviewed cleanly", how: null, evidence: ["check" as const] }], now };
-        const { addApprover, propose, approve } = await import("./scope.js");
         const added = addApprover(store, "alice", now);
         if (!added.ok) throw new Error("expected approver");
         for (const phase of ["build", "plan", "review"] as const) {

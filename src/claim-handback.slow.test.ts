@@ -40,6 +40,8 @@ describe("a claimed task whose start failed goes straight back", () => {
   /** Which store call meets a busy database, how many more times, and what to throw. */
   let broken = null as { write: BusyWrite; times: number; error: () => Error; minutes?: number } | null;
   let whenAgentRuns: () => void;
+  /** Its first plan leaves out its sections, so it's asked to correct it. */
+  let corrects = false;
   /** Busy until the save gives up: a minute passes at each try, longer than it goes on for, and past that it tries only
    * once more. The database is free again for the ending that says the work wasn't saved. */
   const wholeSave = { times: 2, minutes: 1 };
@@ -59,9 +61,9 @@ describe("a claimed task whose start failed goes straight back", () => {
     await answer("PLAN", {
       goal: "Guard the payout endpoint", outOfScope: null, touches: ["src/payouts.ts"],
       acceptance: [{ id: "c1", statement: "The payout endpoint is rate limited.", evidence: ["check"] }],
-      plan: "## Approach\nWrap the handler.\n## Milestones\n1. Add the limiter.\n## Dependencies\n- None.\n## Risks\n- Shared state.\n## Proof\n- c1 — run the checks.",
+      plan: corrects && agentRuns === 1 ? "no sections" : "## Approach\nWrap the handler.\n## Milestones\n1. Add the limiter.\n## Dependencies\n- None.\n## Risks\n- Shared state.\n## Proof\n- c1 — run the checks.",
     });
-    return { ...OK, stdout: JSON.stringify({ result: "done" }) };
+    return { ...OK, stdout: JSON.stringify({ result: "done", ...(corrects && { session_id: "planning" }) }) };
   };
 
   /** The pass's own database, with the armed write failing as SQLite does when another process holds it. */
@@ -94,7 +96,7 @@ describe("a claimed task whose start failed goes straight back", () => {
   beforeEach(async () => {
     base = realpathSync(await mkdtemp(join(tmpdir(), "toolroll-handback-")));
     repo = join(base, "repo"); db = join(base, "queue.db"); pool = join(base, "pool");
-    lines = []; agentRuns = 0; broken = null; whenAgentRuns = () => undefined; ahead = 0;
+    lines = []; agentRuns = 0; broken = null; whenAgentRuns = () => undefined; corrects = false; ahead = 0;
     const real = performance.now.bind(performance);
     vi.spyOn(performance, "now").mockImplementation(() => real() + ahead);
     await initRepo(args => exec("git", args, { cwd: repo }), repo);
@@ -231,6 +233,98 @@ describe("a claimed task whose start failed goes straight back", () => {
       expect(launchNotices()).toHaveLength(1);
     } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); }
   }, 120_000);
+
+  /** What the saves right after an agent write, in order; the ones in brackets are for display and may be lost. */
+  const AFTER = {
+    build: ["process", "answer", "[sign-in works]", "[steering]", "[live input]", "[questions]", "lease", "handoff"],
+    planner: ["process", "answer", "[sign-in works]", "lease"],
+    scout: ["process", "answer", "[sign-in works]", "browser", "lease"],
+  } as const;
+  /** Runs a pass on a worker's own connection. From the agent's end on, each write that starts while the database is free
+   * asks `lockAt` first, with how many turns have ended: what it answers is run by another process, which then holds the
+   * real lock for longer than one try waits. A save that gave up (`ahead`) leaves the database free for what comes next. */
+  const tickWithLocks = async (lockAt: (nth: number, ended: number) => string | null): Promise<number> => {
+    const other = new DatabaseSync(db), sql = DatabaseSync.prototype, statements = Object.getPrototypeOf(other.prepare("SELECT 1")) as { run: (...given: never[]) => unknown };
+    const execSql = Object.getOwnPropertyDescriptor(sql, "exec")!.value as (this: DatabaseSync, text: string) => void, runSql = statements.run;
+    let worker: { isOpen: boolean; isTransaction: boolean } | null = null, ended = 0, nth = 0;
+    const free = (): void => { if (other.isOpen && other.isTransaction) execSql.call(other, "COMMIT"); };
+    const starts = (): void => {
+      if (ahead > 0 && new Error().stack?.includes("busy-retry") === false) free();
+      if (ended === 0 || worker?.isOpen !== true || worker.isTransaction || other.isTransaction || new Error().stack?.includes("loop-yield") === true) return;
+      const change = lockAt(nth++, ended);
+      if (change === null) return;
+      execSql.call(other, `BEGIN IMMEDIATE; ${change}`);
+      setTimeout(free, 400); // wall-clock: another process holds SQLite's real write lock for longer than one try waits
+    };
+    vi.spyOn(sql, "exec").mockImplementation(function (this: DatabaseSync, text) { if (text === "BEGIN IMMEDIATE" && this.location() === realpathSync(db)) starts(); execSql.call(this, text); });
+    vi.spyOn(statements, "run").mockImplementation(function (this: { sourceSQL: string }, ...given) { if (/^\s*(INSERT|UPDATE|DELETE)/i.test(this.sourceSQL)) starts(); return runSql.apply(this as never, given); });
+    Error.stackTraceLimit = 30;
+    try {
+      lines = [];
+      await runOperate("tick", ["--runner", "builder-1", "--token", TOKEN, "--repo", repo, "--pool", pool, "--json"], line => lines.push(line), {
+        databaseFile: db, now: T0, agentRunner: async (...call) => { const said = await agent(...call); ended++; return said; },
+        openDatabase: file => { const store = openStore(file); shortWriterWait(store); worker = store.raw() as unknown as DatabaseSync; return store; },
+      }).catch(() => undefined);
+      return nth;
+    } finally { Error.stackTraceLimit = 10; await vi.waitUntil(() => !other.isTransaction); other.close(); }
+  };
+
+  test.each(KINDS)("%s: a database locked at every save right after the agent keeps the work, and the agent runs once", async kind => {
+    await ready(kind);
+    await tickWithLocks(nth => nth < AFTER[kind].length ? "" : null);
+    expect(agentRuns).toBe(1);
+    expect(payload().dispatched, lines.join("\n")).toContainEqual(expect.objectContaining({ id: "limiter", outcome: DONE[kind] }));
+    read((store, ref) => {
+      const [run] = store.runsFor(ref);
+      expect(run).toMatchObject({ terminalClass: "unknown" });
+      expect(store.openRunProcessCount(run!.id, T0)).toBe(0);
+      expect(launchStreakOf(store, ref)).toBeNull();
+    });
+  }, 60_000);
+
+  const SAVES = KINDS.flatMap(kind => AFTER[kind].flatMap((save, nth) => save.startsWith("[") ? [] : [[kind, save, nth] as const]));
+  test.each(SAVES)("%s: another worker that takes the attempt over while its %s waits to be saved keeps all of it", async (kind, _, at) => {
+    await ready(kind);
+    // After that one save it doesn't write another thing.
+    expect(await tickWithLocks(nth => nth === at ? "UPDATE claim SET incarnation = 'another worker'" : null)).toBe(at + 1);
+    expect(agentRuns).toBe(1);
+    read((store, ref) => {
+      const [run, ...more] = store.runsFor(ref);
+      expect([run?.outcome, more]).toEqual([null, []]);
+      expect(store.currentLiveLease(ref, T0)).toBe(run?.leaseId);
+      expect(store.getWorktree(run!.worktree!)?.releasedAt).toBeNull();
+      expect(launchStreakOf(store, ref)).toBeNull();
+    });
+    expect(starts()).toBe(1);
+  }, 60_000);
+
+  // The plan's own save is the one that proves the task is still held; the others are the first after their turn.
+  const GIVEN_UP = [["plan", 1, 3, 1], ["correction", 2, null, 2], ["committee member's part", 1, null, 2]] as const;
+  for (const [what, turn, at, runs] of GIVEN_UP) for (const stopped of [false, true]) test(`a planner whose ${what} can't be saved ${stopped ? "after a person stopped it waits under their stop" : "goes back to the queue"}, and it isn't held against the plan`, async () => {
+    await ready("planner");
+    corrects = turn === 2;
+    if (what.startsWith("committee")) read((store, ref) => store.setTaskPlanMode(ref, "committee", T0));
+    whenAgentRuns = () => {
+      if (stopped && agentRuns === turn) read((store, ref) => expect(store.requestRunStop({ runId: store.runsFor(ref).find(one => one.parentRun === null)!.id, taskRef: ref, by: "alex", via: "cli" }, T0).ok).toBe(true));
+    };
+    let locked = false;
+    await tickWithLocks((nth, ended) => {
+      if (locked || ended !== turn || (at !== null && nth !== at)) return null;
+      locked = true;
+      ahead += 60_000; // longer than a save goes on for
+      return "";
+    });
+    expect([locked, agentRuns]).toEqual([true, turn]);
+    read((store, ref) => {
+      expect(store.runsFor(ref).map(one => [one.outcome, one.reason])).toEqual(store.runsFor(ref).map(() => ["failed", "interrupted"]));
+      expect(store.runsFor(ref)).toHaveLength(runs);
+      expect(store.lookupRef("limiter")).toMatchObject({ planStrikes: 0, strikes: 0 });
+      expect(store.currentLiveLease(ref, T0)).toBeNull();
+      expect(store.activeHolds(ref, T0).some(one => one.ownerKind === "stop")).toBe(stopped);
+      expect(launchStreakOf(store, ref)?.persistent ?? 0).toBe(stopped ? 0 : 1);
+    });
+    expect(starts()).toBe(1);
+  }, 60_000);
 
   for (const [kind, write] of [["planner", "artifactsFor"], ["scout", "finishRun"], ["build", "finishRun"]] as const) test(`${kind}: work saved after three failures starts the count again`, async () => {
     await ready(kind, 50);

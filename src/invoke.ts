@@ -31,7 +31,7 @@ import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, typ
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
 import { launchFromJson, verifyLaunch } from "./acp-attest.js";
-import { retryWriteOnBusy } from "./busy-retry.js";
+import { AttemptLost, retryWriteOnBusy, saveAttempt, saveGaveUp } from "./busy-retry.js";
 import { classifyTerminal, terminalMatchesLimit } from "./exhaustion.js";
 import { captureProviderFailure } from "./provider-capture.js";
 import { adoptedWorkflowCap, workflowLaunch } from "./workflow-budget.js";
@@ -311,6 +311,21 @@ export type ReviewLaunchOptions = {
   brokerTools?: ToolLaunchArgs | null;
 };
 
+/** What an agent's answer brings (billing, usage, its session, its model, how it ended), gathered and saved together. */
+function answerOf(store: Store, runId: number, clock: () => Date) {
+  const writes: (() => void)[] = [];
+  const add = (write: () => void): void => { writes.push(write); };
+  return {
+    add,
+    report: ({ acp, agentReportedUsage }: { acp?: { loadSession?: boolean | null }; agentReportedUsage?: string | null }): void => {
+      const loadSession = acp?.loadSession;
+      if (loadSession != null) add(() => { try { recordRunAcpCapabilities(store, runId, { loadSession }, clock()); } catch { /* observational */ } });
+      add(() => store.stampAgentReportedUsage(runId, agentReportedUsage ?? null));
+    },
+    save: () => saveAttempt(store, runId, "what its agent's answer brought", clock, () => { for (const write of writes) write(); }),
+  };
+}
+
 export async function invokeAgent(
   store: Store,
   runId: number,
@@ -522,35 +537,35 @@ export async function invokeAgent(
     // Behind an update's activation gate the record stays until the update commits: if it rolls back, the restored
     // database still has this run open and the old worker closes it out from the same exit record.
     const adoptExit = tailed.exit;
+    const answer = answerOf(store, runId, clock);
     if (invocation.phase !== "review" && adoptInv?.networkMode !== null && adoptInv?.networkMode !== undefined) {
-      store.recordRunNetwork(runId, {
-        mode: adoptInv.networkMode === "open" ? "open" : "allowlist",
+      const mode = adoptInv.networkMode === "open" ? "open" : "allowlist";
+      answer.add(() => store.recordRunNetwork(runId, {
+        mode,
         phase: "agent",
         ...(adoptInv.networkVia ? { via: true } : {
           ...(adoptInv.networkHostsCount === null ? {} : { hosts: adoptInv.networkHostsCount }),
           ...(adoptInv.networkLoopback === null ? {} : { loopback: adoptInv.networkLoopback as LoopbackMode }),
         }),
         ...(adoptExit.egressCounts === null ? {} : { counts: adoptExit.egressCounts }),
-      }, clock());
+      }, clock()));
     }
     const adoptResult = hostExitToExecResult(adoptExit);
     const adoptEvidence = spec.provider === "claude" ? claudeBillingFrom(adoptBillingSeen)
       : adoptCodexLogin === "subscription" ? seenBilling(store.handle, "codex") ?? "subscription" : adoptCodexLogin;
     if (spec.provider === "claude" && !adoptManagedKeyPresent && adoptAuthMode === "subscription" && adoptBillingSeen.answered && adoptEvidence !== null) {
-      store.recordProviderBilling("claude", adoptEvidence, new Date());
+      answer.add(() => store.recordProviderBilling("claude", adoptEvidence, new Date()));
     }
     const adoptAcpBilling = isAcpProvider(spec.provider)
       ? (store.acpBillingOfRun(runId)?.kind === "plan" ? "subscription" as const : "api-key" as const)
       : adoptPiBilling;
-    store.fixRunBilling(runId, adoptAcpBilling ?? (adoptAuthMode === "api-key" ? "api-key" : adoptEvidence ?? billingOf(spec.provider, store.handle)), new Date());
-    recordRunBillingBasis(store, runId, adoptAcpBilling !== null || adoptAuthMode === "api-key" || adoptEvidence !== null ? "evidence" : "default");
+    answer.add(() => store.fixRunBilling(runId, adoptAcpBilling ?? (adoptAuthMode === "api-key" ? "api-key" : adoptEvidence ?? billingOf(spec.provider, store.handle)), new Date()));
+    answer.add(() => recordRunBillingBasis(store, runId, adoptAcpBilling !== null || adoptAuthMode === "api-key" || adoptEvidence !== null ? "evidence" : "default"));
     const adoptEnvelope = adapter.parse(adoptResult.stdout);
-    if (adoptEnvelope.acp?.loadSession != null) {
-      try { recordRunAcpCapabilities(store, runId, { loadSession: adoptEnvelope.acp.loadSession }, clock()); } catch { /* observational */ }
-    }
-    store.stampAgentReportedUsage(runId, adoptEnvelope.agentReportedUsage ?? null);
-    if (!adoptFreshReviewPart && adoptEnvelope.sessionId !== null) store.stampRun(runId, { sessionId: adoptEnvelope.sessionId });
-    const adoptDurableSession = store.getRun(runId)?.sessionId ?? null;
+    answer.report(adoptEnvelope);
+    const { sessionId: adoptSessionId } = adoptEnvelope;
+    if (!adoptFreshReviewPart && adoptSessionId !== null) answer.add(() => store.stampRun(runId, { sessionId: adoptSessionId }));
+    const adoptDurableSession = store.getRun(runId)?.sessionId ?? (adoptFreshReviewPart ? null : adoptSessionId);
     const adoptStartId = adoptInv?.startSessionId ?? startSessionId;
     const adoptSessionProblem = adoptTransportConflict
       ? "the provider transport announced conflicting session ids"
@@ -569,15 +584,15 @@ export async function invokeAgent(
     const adoptUsageJson = adoptUnknownCost
       ? JSON.stringify({ cost_note: adoptCap === null ? "cost unknown, no dollar cap applied: unmeasured" : "cost unknown, charged at the cap", ...usageOf(adoptEnvelope.usageRaw) })
       : adoptEnvelope.usageRaw;
-    store.recordUsage(runId, {
+    answer.add(() => store.recordUsage(runId, {
       ...(adoptEnvelope.tokensIn === null ? {} : { tokensIn: adoptEnvelope.tokensIn + (options.accumulateUsage ? run.tokensIn ?? 0 : 0) }),
       ...(adoptEnvelope.tokensOut === null ? {} : { tokensOut: adoptEnvelope.tokensOut + (options.accumulateUsage ? run.tokensOut ?? 0 : 0) }),
       ...(adoptCostUsd === null ? {} : { costUsd: adoptCostUsd + (options.accumulateUsage ? run.costUsd ?? 0 : 0) }),
       ...(adoptUsageJson === null ? {} : { usageJson: adoptUsageJson }),
       ...(adoptEnvelope.ending?.turns == null ? {} : { agentTurns: adoptEnvelope.ending.turns + (options.accumulateUsage ? run.agentTurns ?? 0 : 0) }),
-    });
-    recordRunCostUnknown(store, runId, adoptEnvelope.costUnknown === true);
-    recordRunModelReported(store, runId, adoptEnvelope.modelReported ?? null, options.accumulateUsage === true);
+    }));
+    answer.add(() => recordRunCostUnknown(store, runId, adoptEnvelope.costUnknown === true));
+    answer.add(() => recordRunModelReported(store, runId, adoptEnvelope.modelReported ?? null, options.accumulateUsage === true));
     const adoptSpawnedAt = adoptInv?.spawnedAt ?? Date.parse(run.providerStartedAt ?? run.startedAt);
     const adoptQuietEarly = adoptResult.code !== 0 && !adoptResult.timedOut && !adoptResult.notFound
       && clock().getTime() - adoptSpawnedAt <= AUTH_EARLY_EXIT_MS && adoptEnvelope.promptConsumed !== true && (adoptEnvelope.tokensOut ?? 0) === 0;
@@ -592,7 +607,8 @@ export async function invokeAgent(
       && !(adoptStartId != null && adoptEnvelope.initObserved === true && adoptEnvelope.sessionId !== adoptStartId)
       && adoptSessionProblem === null
       && !(adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true);
-    store.stampTerminalClass(runId, adoptAuthMode, adoptTerminalClass === "usage-exhausted" && !adoptProtocolClean ? "not-exhausted" : adoptTerminalClass);
+    answer.add(() => store.stampTerminalClass(runId, adoptAuthMode, adoptTerminalClass === "usage-exhausted" && !adoptProtocolClean ? "not-exhausted" : adoptTerminalClass));
+    await answer.save();
     if (adoptTerminalClass === "transient-throttle" && adoptAuthMode === "subscription") await askLimits(spec.provider, runId);
     // A stop may have taken effect after the previous worker gave up waiting for exit proof.
     if (adoptExit.stopped) return { kind: "refused", reason: "stopped", diagnostic: stopWords(store, runId, run.worktree, "Toolroll stopped the agent."), providerVersion: adoptInv?.providerVersion ?? null };
@@ -1195,6 +1211,10 @@ export async function invokeAgent(
   // A detached run host was given this launch's Codex and Pi folders and keeps their sessions itself.
   let hostOwnsFolders = false;
   let geminiHome: GeminiHome | null = null;
+  const answer = answerOf(store, runId, clock);
+  let answered = false;
+  let failed: unknown;
+  let unclean: { error: unknown } | null = null as { error: unknown } | null;
   let hostEgressCounts: NonNullable<import("./egress.js").RunNetworkRecord["counts"]> | null = null;
   try {
     if (fence.length > 0 && workspace !== null && (codexProfile || launchOptions.fence !== undefined)) {
@@ -1653,36 +1673,50 @@ export async function invokeAgent(
         ? spawn(acpLaunch.file, [...acpLaunch.prefix, ...launchArgv], launchOptions)
         : spawn(attested !== null ? attested.executable : adapter.binary, launchArgv, launchOptions));
     }
+    answered = true;
+  } catch (error) {
+    failed = error;
+    throw error;
   } finally {
     if (!handedOff && !hostMayRun) {
-      removeAgentDatabase(isolatedDb.dir);
-      // A run host handed over owns the launch folder (ownedPaths) and removes the settings file with it.
-      removeLaunchSettings(settingsFile);
-      if (geminiHome?.keepTo && !hostOwnsFolders) {
-        try { if (store.openRunProcessCount(runId, clock()) === 0) keepGeminiChat(geminiHome); }
-        catch { /* No proof of exit. Discard the chat and still remove the private sign-in. */ }
-      }
-      tools?.cleanup();
-      if (geminiHome?.marker) rmSync(geminiHome.marker, { force: true });
-      // The task keeps this launch's sessions (a repair resumes them), copied out by Toolroll before the home goes.
-      // Only once every process of the run is proven gone (the run's process witnesses, process-custody.ts): nothing of
-      // it can then rewrite the home while Toolroll copies its sessions out.
+      // What the launch leaves for its task is kept only once every process of the run is proven gone: nothing of it can
+      // then rewrite a home while Toolroll copies it out. The proof only reads, so it neither waits for the database nor
+      // writes to an attempt that has ended. No proof: nothing is kept.
       // A run host did this itself, once its agent's group was gone (run-host.ts): never twice.
-      if (!tools?.computerUse && codexHome !== null && !hostOwnsFolders) codexHome.keep(store.openRunProcessCount(runId, clock()) === 0);
-      codexHome?.cleanup();
-      // A renewed Pi sign-in goes back to the operator's file only once every process of the run is proven gone.
-      if (piHome !== null && !hostOwnsFolders) piHome.keep(store.openRunProcessCount(runId, clock()) === 0);
-      piHome?.cleanup();
+      const gone = (): boolean => { try { return !hostOwnsFolders && store.runProcessesGone(runId, clock()); } catch { return false; } };
+      // The task's sessions are another worker's to write once it has the attempt.
+      const ours = !(failed instanceof AttemptLost);
+      // Each on its own: whatever one meets, the homes with a copy of a sign-in still go.
+      for (const step of [
+        () => removeAgentDatabase(isolatedDb.dir),
+        // A run host handed over owns the launch folder (ownedPaths) and removes the settings file with it.
+        () => removeLaunchSettings(settingsFile),
+        () => { if (geminiHome?.keepTo && ours && gone()) keepGeminiChat(geminiHome); },
+        () => tools?.cleanup(),
+        () => { if (geminiHome?.marker) rmSync(geminiHome.marker, { force: true }); },
+        // The task keeps this launch's sessions (a repair resumes them), copied out by Toolroll before the home goes.
+        () => { if (!tools?.computerUse && ours) codexHome?.keep(gone()); },
+        () => codexHome?.cleanup(),
+        // A renewed Pi sign-in goes back to the operator's file, whoever has the attempt: the old one may no longer work.
+        () => piHome?.keep(gone(), ours),
+        () => piHome?.cleanup(),
+      ]) try { step(); } catch (error) { unclean ??= { error }; }
       if (invocation.phase !== "review" && grants.network !== undefined) {
-        const counts = hostEgressCounts ?? undefined;
-        store.recordRunNetwork(runId, {
-          mode: grants.network.mode, phase: "agent",
+        const counts = hostEgressCounts ?? undefined, { mode } = grants.network;
+        const record = () => store.recordRunNetwork(runId, {
+          mode, phase: "agent",
           ...("via" in network ? { via: true } : { hosts: network.policy.hosts.length, loopback: network.policy.loopback }),
           ...(counts === undefined ? {} : { counts }),
         }, clock());
+        // After a save that gave up, nothing: the attempt ended or is another worker's, or the database is still locked.
+        // After any other failure, that failure is what's told.
+        if (answered) answer.add(record);
+        else if (failed === undefined) record();
+        else if (!saveGaveUp(failed)) try { record(); } catch { /* a display fact */ }
       }
     }
   }
+  if (unclean !== null) throw unclean.error;
 
   // v105: the run's billing, fixed from evidence before its usage is priced: a key it was given is a key; otherwise
   // what the CLI said (Claude's stream) or was last seen doing (Codex's account), and the setting only when neither.
@@ -1692,14 +1726,14 @@ export async function invokeAgent(
   // What this computer's Claude does with no key from us (subagents and drafts bill the same way): learnt only from a
   // run we gave no key that got as far as an answer.
   if (spec.provider === "claude" && managedKey === null && authMode === "subscription" && billingSeen.answered && evidence !== null) {
-    store.recordProviderBilling("claude", evidence, new Date());
+    answer.add(() => store.recordProviderBilling("claude", evidence, new Date()));
   }
   // An ACP run bills as its admission stamp says (store.acpBillingOfRun): its agent's own plan, or metered.
   // A Pi run bills as the sign-in read at its admission above said: its plan, or metered.
   const acpBilling = isAcpProvider(spec.provider) ? (store.acpBillingOfRun(runId)?.kind === "plan" ? "subscription" as const : "api-key" as const) : piBilling;
-  store.fixRunBilling(runId, acpBilling ?? (authMode === "api-key" ? "api-key" : evidence ?? billingOf(spec.provider, store.handle)), new Date());
+  answer.add(() => store.fixRunBilling(runId, acpBilling ?? (authMode === "api-key" ? "api-key" : evidence ?? billingOf(spec.provider, store.handle)), new Date()));
   // v141: whether that billing is this run's own evidence or this computer's default (a guess: unknown money).
-  recordRunBillingBasis(store, runId, acpBilling !== null || authMode === "api-key" || evidence !== null ? "evidence" : "default");
+  answer.add(() => recordRunBillingBasis(store, runId, acpBilling !== null || authMode === "api-key" || evidence !== null ? "evidence" : "default"));
 
   const envelope = adapter.parse(result.stdout);
   if (tools?.computerUse) {
@@ -1713,10 +1747,7 @@ export async function invokeAgent(
     if (envelope.protocolError !== null) envelope.protocolError = "The agent returned an invalid response.";
     if (envelope.diagnostic) envelope.diagnostic = "The agent did not finish its response.";
   }
-  if (envelope.acp?.loadSession != null) {
-    try { recordRunAcpCapabilities(store, runId, { loadSession: envelope.acp.loadSession }, clock()); } catch { /* observational */ }
-  }
-  store.stampAgentReportedUsage(runId, envelope.agentReportedUsage ?? null);
+  answer.report(envelope);
   // An ACP agent that refused resume BEFORE any `session/prompt` ran (`resume-unsupported` at `initialize`, or
   // `session-load-failed` at `session/load` before `session/prompt`): withdraw the start stamp and return the typed
   // refusal so the caller can fall back cleanly to a fresh session on the same run. Once `session/prompt` ran (or
@@ -1729,7 +1760,8 @@ export async function invokeAgent(
     && acpEnvelope.promptSent !== true
     && acpEnvelope.sessionLoaded !== true
   ) {
-    store.withdrawProviderStart(runId);
+    answer.add(() => store.withdrawProviderStart(runId));
+    await answer.save();
     return {
       kind: "refused",
       reason: "provider-protocol",
@@ -1744,7 +1776,8 @@ export async function invokeAgent(
   const unsupported = result.code !== 0 && envelope.initObserved !== true && invocation.phase !== "review" ? isolationUnsupported(spec.provider, result.stderr) : null;
   if (unsupported !== null) {
     // The CLI refused its flags before any model turn: the run never started, whatever the stamp said.
-    store.withdrawProviderStart(runId);
+    answer.add(() => store.withdrawProviderStart(runId));
+    await answer.save();
     return { kind: "refused", reason: "provider-unattested", providerVersion: attested === null ? null : attested.version, diagnostic: unsupported };
   }
   // The callback is the crash-safe early stamp; the parsed envelope is the
@@ -1752,10 +1785,9 @@ export async function invokeAgent(
   // alternate transport. On fresh runs COALESCE makes callback/parser
   // disagreement visible in the durable row; resumed runs need the separate
   // callback latch because their row deliberately carries the input session.
-  if (!freshReviewPart && envelope.sessionId !== null) {
-    store.stampRun(runId, { sessionId: envelope.sessionId });
-  }
-  const durableSessionId = store.getRun(runId)?.sessionId ?? null;
+  const { sessionId } = envelope;
+  if (!freshReviewPart && sessionId !== null) answer.add(() => store.stampRun(runId, { sessionId }));
+  const durableSessionId = store.getRun(runId)?.sessionId ?? (freshReviewPart ? null : sessionId);
   // The durable id, callback id, and retained envelope must all resolve to
   // ONE identity. This deliberately includes resumed turns: a provider that
   // returns a fork has not proved the same-session repair/warm-resume
@@ -1782,18 +1814,18 @@ export async function invokeAgent(
   const usageJson = unknownCost
     ? JSON.stringify({ cost_note: cap === null ? "cost unknown, no dollar cap applied: unmeasured" : "cost unknown, charged at the cap", ...usageOf(envelope.usageRaw) })
     : envelope.usageRaw;
-  store.recordUsage(runId, {
+  answer.add(() => store.recordUsage(runId, {
     ...(envelope.tokensIn === null ? {} : { tokensIn: envelope.tokensIn + (options.accumulateUsage ? run.tokensIn ?? 0 : 0) }),
     ...(envelope.tokensOut === null ? {} : { tokensOut: envelope.tokensOut + (options.accumulateUsage ? run.tokensOut ?? 0 : 0) }),
     ...(costUsd === null ? {} : { costUsd: costUsd + (options.accumulateUsage ? run.costUsd ?? 0 : 0) }),
     ...(usageJson === null ? {} : { usageJson }),
     // How many agent turns it took, where the provider reports it (docs/plans/run-efficiency.md); unknown stays NULL.
     ...(envelope.ending?.turns == null ? {} : { agentTurns: envelope.ending.turns + (options.accumulateUsage ? run.agentTurns ?? 0 : 0) }),
-  });
+  }));
   // v141: a turn whose cost wasn't reported leaves the run's money unknown for good (a sticky column, never the note).
-  recordRunCostUnknown(store, runId, envelope.costUnknown === true);
+  answer.add(() => recordRunCostUnknown(store, runId, envelope.costUnknown === true));
   // v140: the exact model the provider's own events named (null: not reported); a resumed turn adds its own to the run's.
-  recordRunModelReported(store, runId, envelope.modelReported ?? null, options.accumulateUsage === true);
+  answer.add(() => recordRunModelReported(store, runId, envelope.modelReported ?? null, options.accumulateUsage === true));
 
   // How the attempt ended, classified HERE where the structural terminal
   // still exists; a sign-in that no longer works pauses its provider.
@@ -1820,14 +1852,15 @@ export async function invokeAgent(
     && !(startSessionId !== undefined && envelope.initObserved === true && envelope.sessionId !== startSessionId)
     && sessionIdentityProblem === null
     && !(result.code === 0 && envelope.structuralTerminal?.failed === true);
-  store.stampTerminalClass(runId, authMode, terminalClass === "usage-exhausted" && !protocolClean ? "not-exhausted" : terminalClass);
-  // It named a limit: its own usage reading, not those words, says whether the work waits for the reset (claim.ts).
-  if (terminalClass === "transient-throttle" && authMode === "subscription") await askLimits(spec.provider, runId);
+  answer.add(() => store.stampTerminalClass(runId, authMode, terminalClass === "usage-exhausted" && !protocolClean ? "not-exhausted" : terminalClass));
   // What the provider said on its way out, saved for a person (provider-capture.ts). Nothing routes on it.
   if (!tools?.computerUse && terminalClass !== "auth-expired" && !result.timedOut && !result.notFound && (result.code !== 0 || envelope.structuralTerminal?.failed === true)) {
-    captureProviderFailure(store, { run: runId, provider: spec.provider, model: spec.model ?? null, authMode, exitCode: result.code, code: envelope.structuralTerminal?.code ?? null,
-      texts: [envelope.structuralTerminal?.text, envelope.finalMessage?.slice(-1_000), result.stderr.slice(-2_000), plainLines(result.stdout).slice(-1_000)] }, new Date());
+    answer.add(() => captureProviderFailure(store, { run: runId, provider: spec.provider, model: spec.model ?? null, authMode, exitCode: result.code, code: envelope.structuralTerminal?.code ?? null,
+      texts: [envelope.structuralTerminal?.text, envelope.finalMessage?.slice(-1_000), result.stderr.slice(-2_000), plainLines(result.stdout).slice(-1_000)] }, new Date()));
   }
+  await answer.save();
+  // It named a limit: its own usage reading, not those words, says whether the work waits for the reset (claim.ts).
+  if (terminalClass === "transient-throttle" && authMode === "subscription") await askLimits(spec.provider, runId);
 
   // Contradictory structural identity is a provider protocol failure, not
   // a session selection problem. Usage above remains recorded because the

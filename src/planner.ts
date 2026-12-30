@@ -45,6 +45,7 @@ import { PLAN_MODEL_SCHEMA, PLAN_OWNER_QUESTIONS, PLAN_WAITS_ON, readPlanOwnerQu
 import { TEXT_LIMITS } from "./text-limits.js";
 import { hostedLeaseHeld } from "./host-custody.js";
 import { AbortedHostLaunch } from "./process-custody.js";
+import { AttemptLost, attemptOpenedWithin, saveAttempt, saveGaveUp } from "./busy-retry.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
@@ -1026,22 +1027,13 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     if (fencedMidPlan) {
       return { ok: false, kind: "failure", reason: "fenced", message: "the lease was superseded while the planner ran" };
     }
-    try {
-      if (request.runnerToken !== undefined) {
-        const alive = runnerHeartbeat(store, runner, request.runnerToken, clock());
-        if (!alive.ok) {
-          return { ok: false, kind: "failure", reason: "fenced", message: "the runner lost custody while the planner ran" };
-        }
-      } else {
-        store.touchRunner(runner, clock());
-      }
-      const alive = heartbeat(store, request.leaseId, clock());
-      if (!alive.ok) {
-        return { ok: false, kind: "failure", reason: "fenced", message: "the lease did not survive the planning run" };
-      }
-    } catch {
-      return { ok: false, kind: "failure", reason: "fenced", message: "the lease could not be re-proven after the planning run" };
-    }
+    // A save that failed proves nothing about the lease: its error goes on, and is never the plan's fault.
+    const lapsed = await saveAttempt(store, request.runId, "that this worker still has the task", clock, () => {
+      if (request.runnerToken === undefined) store.touchRunner(runner, clock());
+      else if (!runnerHeartbeat(store, runner, request.runnerToken, clock()).ok) return "the runner lost custody while the planner ran";
+      return heartbeat(store, request.leaseId, clock()).ok ? null : "the lease did not survive the planning run";
+    });
+    if (lapsed !== null) return { ok: false, kind: "failure", reason: "fenced", message: lapsed };
     const workspaceLease = store.getWorktree(worktree);
     if (
       workspaceLease === null ||
@@ -1244,6 +1236,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
               now: clock(),
               ...(memberStamp === null ? {} : { route: memberStamp }),
             });
+            attemptOpenedWithin(store, request.runId, memberRun);
             store.stampRun(memberRun, { baseRevision });
           } catch (error) {
             return { ok: false, problem: `committee ${role} run refused: ${error instanceof Error ? error.message : String(error)}` };
@@ -1285,7 +1278,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
               },
             );
           } catch (error) {
-            if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
+            if (error instanceof RunHostHandedOff || saveGaveUp(error) || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
             store.finishRun(memberRun, { outcome: "failed", reason: "agent", now: clock() });
             return { ok: false, problem: error instanceof Error ? error.message : String(error) };
           }
@@ -1604,6 +1597,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           // the same plan leg, proved again inside this admission.
           ...(parentStamp === null ? {} : { route: parentStamp }),
         });
+        attemptOpenedWithin(store, request.runId, repairRun);
         store.stampRun(repairRun, { baseRevision });
       } catch (error) {
         if (repairRun !== null) {
@@ -1659,7 +1653,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           },
         );
       } catch (error) {
-        if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
+        if (error instanceof RunHostHandedOff || saveGaveUp(error) || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
         store.finishRun(correctionRun, { outcome: "failed", reason: "agent", now: clock() });
         return { ok: false, kind: "failure", reason: "agent", message: error instanceof Error ? error.message : String(error) };
       }
@@ -1828,7 +1822,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     return malformedOutcome(lastMalformed, lastSaid);
   } catch (error) {
     // A detached planner can still be writing. Its next owner takes over cleanup.
-    if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) output = worktree;
+    if (error instanceof RunHostHandedOff || error instanceof AttemptLost || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) output = worktree;
     throw error;
   } finally {
     if (pulseTimer !== undefined) clearInterval(pulseTimer);

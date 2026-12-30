@@ -8,7 +8,9 @@ import { build } from "./builder.js";
 import { attemptFile, OK, T0, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
 import { disposeBuildOutcome } from "./dispose.js";
 import { childHosts } from "../test/child-host.js";
+import { AttemptLost } from "./busy-retry.js";
 import { RunHostHandedOff } from "./invoke.js";
+import { recoverFailedTurn } from "./operate.js";
 import { plan as planTask } from "./planner.js";
 import { plannerSourceOf } from "./planner-source.js";
 import { presented } from "../test/route-fixture.js";
@@ -56,6 +58,20 @@ describe("child turn custody", () => {
       expect(store.getRun(runId)?.outcome).toBeNull();
       expect(store.getRun(child)?.outcome).toBeNull();
       expect(store.getWorktree(wt)?.releasedAt).toBeNull();
+    } finally { store.close(); }
+  });
+
+  test.each(["another worker", null])("a worker that lost its attempt leaves the turn its successor has running alone (%s)", async incarnation => {
+    const { store, taskRef, runId, repo, wt, evidence } = makeFixture("turn", { planner: true, onDisk: true });
+    try {
+      const child = store.startRun({ ...request(taskRef, runId, wt, evidence), role: "planner", parentRun: runId, ...presented(store, taskRef, "planner") });
+      store.setServiceCursor(`host-reserved:${child}`, 1, T0);
+      store.handle.prepare("UPDATE claim SET incarnation = ?").run(incarnation);
+      const state = () => [store.runsFor(taskRef), store.handle.prepare("SELECT * FROM claim").all(), store.getWorktree(wt)];
+      const before = state();
+      await expect(recoverFailedTurn({ store, databaseFile: store.databaseFile()!, clock: () => T0, evidenceRoot: evidence, json: true, write: () => {} },
+        runId, new AttemptLost(), { repo, runner: "builder-1", token: "tok-b1", pool: join(evidence, "pool"), incarnation: "this worker" })).rejects.toBeInstanceOf(AttemptLost);
+      expect(state()).toEqual(before);
     } finally { store.close(); }
   });
 

@@ -6,16 +6,18 @@
  * sessions kept for the task, fresh and resumed alike.
  */
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { claudeDefaults, codexCertificates, codexDefaults, isolatedCodexHome } from "./provider-home.js";
 import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { invokeAgent } from "./invoke.js";
 import { boundCheckout } from "../test/bound-checkout.js";
+import { fakePid } from "../test/fake-pid.js";
+import { GIVES_UP, savesGiveUp } from "../test/save-gives-up.js";
 
 const T0 = new Date("2026-10-12T12:00:00.000Z");
 
@@ -147,6 +149,69 @@ describe("what a build keeps of the provider's own home", () => {
       expect(result).toMatchObject({ kind: "refused", reason: "containment", diagnostic: expect.stringContaining("private Codex home") });
       expect(spawned).toBe(false);
       expect(store.getRun(id)?.providerStartedAt).toBeNull();
+    });
+
+    /** A Codex build's attempt, and its launch: `asItEnds` runs as its agent does, with what the agent was given. */
+    const attempt = (): number => {
+      store.createTask({ id: "t-home", title: "t-home" }, T0);
+      const ref = store.refFor("built-in", "t-home").id;
+      store.placeTask(ref, dir);
+      const took = acquire(store, ref, "builder-1", { now: T0, token: "tok", newLeaseId: () => "lease-home", ttlMs: 10 * 365 * 24 * 3600 * 1000 });
+      if (!took.ok) throw new Error("claim");
+      return store.startRun({ taskRef: ref, leaseId: "lease-home", runner: "builder-1", branch: "b", worktree, route: { routeDigest: "legacy", phase: "build", provider: "codex", model: null, chosen: "legacy" }, now: T0 });
+    };
+    const launch = (id: number, asItEnds: (env: Record<string, string | undefined>) => void) =>
+      invokeAgent(store, id, { provider: "codex", model: null }, { phase: "build", brief: "go", maxTurns: 5, permissionMode: "auto", skipPermissions: false, resumeSession: null }, {
+        keyHome: home, clock: () => T0, cwd: worktree,
+        runner: async (_file, _args, options = {}) => {
+          options.beforeSpawn?.();
+          options.onSpawn?.(fakePid(1));
+          expect(existsSync(join(options.env!["CODEX_HOME"]!, "auth.json"))).toBe(true);
+          asItEnds(options.env!);
+          return { code: 0, stderr: "", timedOut: false, notFound: false, stdout: "" };
+        },
+      });
+
+    test("the private home goes even when the agent left a folder that can't be removed", async () => {
+      // In this test's own folder, which goes after it.
+      mkdirSync(join(dir, "temp"));
+      vi.stubEnv("TMPDIR", join(dir, "temp"));
+      const id = attempt();
+      let own = "";
+      const locked: string[] = [];
+      try {
+        await launch(id, env => {
+          own = env["CODEX_HOME"]!;
+          const left = join(dirname(env["TOOLROLL_DB"]!), "left");
+          mkdirSync(left);
+          writeFileSync(join(left, "file"), "");
+          chmodSync(left, 0o500);
+          locked.push(left);
+        }).catch(() => undefined);
+      } finally {
+        vi.unstubAllEnvs();
+        for (const left of locked) if (existsSync(left)) chmodSync(left, 0o700);
+      }
+      expect(own).toMatch(/so-codex-/);
+      expect(existsSync(own)).toBe(false);
+    });
+
+    test.each(GIVES_UP)("the private home goes when %s", async (_, error, change) => {
+      const id = attempt(), saves = savesGiveUp(store, id, "builder-1", change);
+      let own = "";
+      try {
+        await expect(launch(id, env => {
+          own = env["CODEX_HOME"]!;
+          writeFileSync(join(own, "sessions", "rollout-kept.jsonl"), "{}");
+          saves.agentEnded();
+        })).rejects.toThrow(error);
+      } finally { saves.free(); }
+      expect(own).toMatch(/so-codex-/);
+      expect(existsSync(own)).toBe(false);
+      // Its session is kept for the task's next launch, but never beside another worker's.
+      const kept = readdirSync(join(dir, "standing-orders"), { recursive: true }).filter(name => String(name).endsWith("rollout-kept.jsonl"));
+      expect(kept).toHaveLength(change?.startsWith("UPDATE claim") ? 0 : 1);
+      expect(store.handle.prepare("SELECT exited_at FROM run_process").all().map(row => row["exited_at"])).toEqual([null]);
     });
 
     test("each Codex launch, fresh or resumed, gets its own fenced CODEX_HOME and the operator's model and effort, removed when it ends", async () => {

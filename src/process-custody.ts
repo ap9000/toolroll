@@ -1,6 +1,6 @@
 import { watchCheck } from "./check-display.js";
 import { createHash } from "node:crypto";
-import { retryWriteOnBusy } from "./busy-retry.js";
+import { retryWriteOnBusy, saveAttempt } from "./busy-retry.js";
 import { canonicalJson } from "./canonical-json.js";
 import { hostIdentityKey, isEngineOwnedHost, reserveHostedLaunch } from "./host-custody.js";
 import type { RunHostEvent, RunHostRecord } from "./run-host.js";
@@ -99,8 +99,10 @@ export function witnessedRunner(store: Store, runId: number, clock: () => Date, 
         options.onContainerEmpty?.();
       },
     });
-    for (const witness of witnesses) store.finishUnspawnedProcess(witness, clock());
-    store.recordRunProcessExits(runId, clock());
+    await saveAttempt(store, runId, "how a process of it ended", clock, () => {
+      for (const witness of witnesses) store.finishUnspawnedProcess(witness, clock());
+      store.recordRunProcessExits(runId, clock());
+    });
     return result;
   };
 }

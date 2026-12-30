@@ -34,7 +34,7 @@ export function gitIn(dir: string) {
     }).trim();
 }
 
-export function makeFixture(taskId: string, opts: { leaseLater?: boolean; planner?: boolean; quickCommand?: string; checkLevel?: "quick" | "full" | "off" } = {}) {
+export function makeFixture(taskId: string, opts: { leaseLater?: boolean; planner?: boolean; quickCommand?: string; checkLevel?: "quick" | "full" | "off"; onDisk?: boolean; prepared?: boolean } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-self-check-")));
   dirs.push(dir);
   const repo = join(dir, "repo");
@@ -51,8 +51,16 @@ export function makeFixture(taskId: string, opts: { leaseLater?: boolean; planne
   repoSh("commit", "-q", "-m", "init");
   if (!opts.leaseLater) repoSh("worktree", "add", "-q", "-b", "feat/a", wt, "main");
   const sh = gitIn(wt);
+  let candidate: string | undefined;
+  if (opts.prepared) {
+    repoSh("checkout", "-q", "-b", "prepared");
+    writeFileSync(join(repo, "names.ts"), "export const name = \"new\";\n");
+    repoSh("commit", "-q", "-a", "-m", "prepared");
+    candidate = repoSh("rev-parse", "HEAD");
+    repoSh("checkout", "-q", "main");
+  }
 
-  const store = allowWhereUnfenced(openStore(":memory:"));
+  const store = allowWhereUnfenced(openStore(opts.onDisk ? join(dir, "orders.db") : ":memory:"));
   for (const phase of ["build", "plan", "review"] as const) {
     store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
   }
@@ -77,6 +85,7 @@ export function makeFixture(taskId: string, opts: { leaseLater?: boolean; planne
     taskId,
     goal: "Update names module cleanly",
     acceptance: [{ id: "c1", statement: "names.ts exports the new name", how: null, evidence: ["check"] }],
+    ...(candidate === undefined ? {} : { candidate }),
     now: T0,
   });
   approve(store, taskId, "alex", T0, store.getScope(taskId)!.digest, added.token);

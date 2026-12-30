@@ -119,8 +119,8 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
       const run = taken.run === null ? null : store.getRun(taken.run);
       const busy = isDatabaseBusy(error);
       const why = error instanceof Error ? error.message : String(error);
-      // What an agent used stays spent.
-      const agentRan = run !== null && run.providerStartedAt !== null;
+      // What an agent used stays spent. A committee's plan has none of its own: its members' runs do.
+      const agentRan = run !== null && store.ownedRunsOf(run.id).some(id => store.getRun(id)?.providerStartedAt != null);
 
       const back = () => {
         if (run !== null && run.outcome === null) finalize(store, taken.lease, { kind: "hand-back", runId: run.id, taskId: taken.taskId, message: "", now });

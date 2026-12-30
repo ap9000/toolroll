@@ -8,10 +8,13 @@
  */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { build, type Runner } from "./builder.js";
+import { AttemptLost, attemptOpened } from "./busy-retry.js";
+import { setProjectCheckLevel } from "./check-levels.js";
 import { acquireIfReady, currentClaim, finalize, reap } from "./claim.js";
 import { disposeBuildOutcome, type Disposition } from "./dispose.js";
 import { readVerifiedArtifact } from "./evidence.js";
@@ -19,9 +22,12 @@ import * as engine from "./engine-launch.js";
 import { run } from "./exec.js";
 import { forgetClosedHandoffs, recordOwnCommit } from "./handoff-taken.js";
 import { hostIdentityKey } from "./host-custody.js";
+import * as gateway from "./invoke.js";
+import * as observations from "./observations.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
 import * as hosts from "./run-host.js";
 import * as stores from "./store.js";
+import * as evidenceFacts from "./verification-evidence.js";
 import * as checkouts from "./worktree.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { OK, T0, attemptFile, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
@@ -38,8 +44,8 @@ const ENDINGS = ["a timeout", "unfinished work saved on top", "a used-up plan", 
 type Ending = typeof ENDINGS[number];
 
 /** A build whose worker dies at `point`. `during` acts as the build's own code there. */
-async function died(point: Point, during: (wt: string) => (sh: (...args: string[]) => string) => void = () => () => {}) {
-  const made = makeFixture("turn", { quickCommand: "quick-check", checkLevel: "full" });
+async function died(point: Point, during: (wt: string) => (sh: (...args: string[]) => string) => void = () => () => {}, onDisk = false) {
+  const made = makeFixture("turn", { quickCommand: "quick-check", checkLevel: "full", onDisk });
   const { store, taskRef, runId, repo, wt, evidence, sh, moveMain } = made;
   store.setVerifyCommand({ repo, command: "full-check", timeoutMs: 30_000, approvedBy: "alex" }, T0);
   let now = T0;
@@ -480,6 +486,57 @@ describe("a worker dies after taking the build's handoff", () => {
         expect(store.publicationForRun(next.id)).toBeNull();
       } finally { await close(); }
     }
+  });
+
+  test("a picked-up build whose database is locked as it settles waits, and is finished", async () => {
+    const { store, taskRef, runId, repo, args, sh, close } = await died("before settling", undefined, true);
+    setProjectCheckLevel(store, repo, "off", "alex", T0);
+    stores.shortWriterWait(store);
+    const agent = vi.mocked(gateway.invokeAgent), answer = agent.getMockImplementation()!;
+    const other = new DatabaseSync(store.databaseFile()!);
+    let locks = 0;
+    agent.mockImplementation(async (...call) => {
+      const said = await answer(...call);
+      if (locks++ === 0) {
+        other.exec("BEGIN IMMEDIATE");
+        setTimeout(() => other.exec("COMMIT"), 1_000); // wall-clock: another connection holds SQLite's real write lock for longer than one try waits
+      }
+      return said;
+    });
+    try {
+      await recover(store, args);
+      expect(locks).toBeGreaterThan(0);
+      expect(store.runsFor(taskRef).filter(one => one.role === "builder")).toHaveLength(1);
+      expect(store.getRun(runId)).toMatchObject({ outcome: "built", headRevision: sh("rev-parse", "HEAD") });
+      expect(store.getTask("turn")?.state).toBe("done");
+    } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); await close(); }
+  });
+
+  test.each(["project check", "project check after no change", "evidence collection", "project check of a prepared commit"] as const)("another worker that takes a build over during its %s keeps it: this one finishes, notes and deletes nothing of it", async during => {
+    const { store, taskRef, runId, repo, wt, evidence, sh } = makeFixture("turn", { checkLevel: "full", prepared: during.includes("prepared") });
+    try {
+      store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 30_000, approvedBy: "alex" }, T0);
+      attemptOpened(store, runId, { runner: "builder-1", incarnation: null });
+      if (during === "evidence collection") {
+        const digest = "a".repeat(64), head = sh("rev-parse", "HEAD");
+        vi.spyOn(observations, "observationBrief").mockReturnValue({ kind: "evidence-observation", sourceRun: runId, gateDigest: digest, head, originalBase: head, unresolved: [{ id: "c1" }] } as unknown as ReturnType<typeof observations.observationBrief>);
+        vi.spyOn(evidenceFacts, "verificationEvidence").mockReturnValue({ ok: true, digest } as unknown as ReturnType<typeof evidenceFacts.verificationEvidence>);
+      }
+      const state = () => [readdirSync(wt).filter(name => name !== "names.ts").sort(), store.handle.prepare("SELECT note FROM run_note").all(), store.getRun(runId)];
+      let left: unknown;
+      const result = build(store, { taskId: "turn", taskRef, worktree: wt, evidenceRoot: evidence, runner: "builder-1", branch: "feat/a", now: T0, clock: () => T0, model: "sonnet", runId, leaseId: "lease-sc",
+        verify: async () => { store.handle.exec("UPDATE claim SET incarnation = 'another worker'"); left = state(); return OK; },
+        agent: async (_, args) => {
+          const status = during === "project check" ? "completed" : "no-change";
+          if (status === "completed") writeFileSync(join(wt, "names.ts"), "export const name = 'new';\n");
+          if (during === "evidence collection") writeFileSync(join(wt, observations.OBSERVATION_MAILBOX), JSON.stringify({ version: 1, observations: [{ criterion: "c1", at: "head", testPath: "names.test.ts", testName: "names" }] }));
+          writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status, conclusion: "Names." }));
+          return { ...OK, stdout: JSON.stringify({ result: "Done" }) };
+        } });
+      await expect(result).rejects.toBeInstanceOf(AttemptLost);
+      expect(left).toBeDefined();
+      expect(state()).toEqual(left);
+    } finally { store.close(); }
   });
 
   test("a commit the agent made is still refused when the worker died before reading its handoff", async () => {

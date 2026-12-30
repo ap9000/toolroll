@@ -4,7 +4,7 @@
  * a persistent lock past `budgetMs` returns `{ ok: false, error }` instead of silently swallowing SQLITE_BUSY.
  */
 import { markWriterBusy, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
-import { briefly, isDatabaseBusy, type Store } from "./store.js";
+import { briefly, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, type Store } from "./store.js";
 
 const asError = (error: unknown): Error => (error instanceof Error ? error : new WriterBusy());
 
@@ -99,4 +99,102 @@ export async function writeOrWait<T>(store: Store, write: () => T | Promise<T>, 
       markWriterBusy(store);
     }
   }
+}
+
+/** Another worker took this very attempt over: its rows, its checkout and its claim are that worker's now. Not a busy
+ * database: nobody hands anything back or cleans up for it. */
+export class AttemptLost extends Error {
+  constructor() { super("another worker took this attempt over; it goes on there"); this.name = "AttemptLost"; }
+}
+
+/** The attempt was stopped, or stopped being this worker's to finish, while a save of it waited. Not a busy database either:
+ * by then it's free again. */
+class AttemptOver extends Error {
+  constructor(what: string, why: string) { super(`${why} while Toolroll waited to save ${what}`); this.name = "AttemptOver"; }
+}
+
+class SaveBusy extends WriterBusy {
+  constructor(what: string, waitedMs: number) {
+    super();
+    this.message = `database is locked: another process held it for ${Math.max(1, Math.round(waitedMs / 1000))} s while Toolroll saved ${what}`;
+  }
+}
+
+/** A save that gave up, for any of its reasons, or another write that met the lock. Its caller writes nothing more about
+ * the attempt and makes no result of its own out of it: the error goes on to the one that hands the attempt back. */
+export function saveGaveUp(error: unknown): boolean {
+  return error instanceof AttemptLost || error instanceof AttemptOver || isDatabaseBusy(error);
+}
+
+/** `shouldStop`: whether this worker is ending this attempt's project, which is less than its own shutdown. */
+type Owner = { runner: string; incarnation: string | null; shouldStop?: () => boolean };
+/** Whose each attempt is, as its worker opened it or took it over, by that worker's connection. */
+const owners = new WeakMap<Store, Map<number, Owner>>();
+
+/** This worker opened the attempt, or just took it over, under its own claim. Said where that happens and never worked
+ * out later: by then the database may already name someone else. */
+export function attemptOpened(store: Store, runId: number, owner: Owner): void {
+  const known = owners.get(store) ?? new Map<number, Owner>();
+  owners.set(store, known.set(runId, owner));
+}
+
+/** An attempt opened inside another one (a repair, a committee's member) has the same owner. */
+export function attemptOpenedWithin(store: Store, parent: number, runId: number): void {
+  const owner = owners.get(store)?.get(parent);
+  if (owner !== undefined) attemptOpened(store, runId, owner);
+}
+
+/** `held`: open, under its newest claim, unexpired, and still its owner's. `taken`: its claim names another worker. */
+function standing(store: Store, runId: number, owner: Owner, now: Date): "held" | "taken" | "over" {
+  const row = store.handle.prepare(`SELECT claim.runner, claim.incarnation, run.outcome IS NULL AND claim.released_at IS NULL AND claim.expires_at > ?
+      AND NOT EXISTS (SELECT 1 FROM claim newer WHERE newer.task_ref = claim.task_ref AND newer.lease_generation > claim.lease_generation) AS held
+    FROM run JOIN claim ON claim.lease_id = run.lease_id WHERE run.id = ?`).get(now.toISOString(), runId);
+  if (row === undefined) return "over";
+  if (row["runner"] !== owner.runner || (row["incarnation"] ?? null) !== owner.incarnation) return "taken";
+  return Number(row["held"]) === 1 ? "held" : "over";
+}
+
+/**
+ * One of the few saves right after an agent ends, whose loss would throw away finished, paid work: how its process
+ * ended, what its answer brought, the lease proved again, and that its handoff was taken. One transaction, never around
+ * the start of a process, so made again it does nothing twice.
+ *
+ * Only an attempt this worker registered (attemptOpened) waits for a locked database, off the event loop and for about five
+ * and a half seconds. The wait ends at once when the worker or its work on this project stops, a person presses Stop, or the attempt is no longer held. After a wait, the write happens only while it's held and not stopped, both
+ * read under the lock. Without a wait it happens as any other write of the attempt would, except that another worker's
+ * attempt is never written to: AttemptLost.
+ */
+export async function saveAttempt<T>(store: Store, runId: number, what: string, clock: () => Date, write: () => T): Promise<T> {
+  const owner = owners.get(store)?.get(runId);
+  if (owner === undefined) return store.transact(write);
+  const began = performance.now();
+  const now = () => standing(store, runId, owner, clock());
+  const over = (): AttemptOver | null => store.applicableStopFor(runId) !== null ? new AttemptOver(what, "the attempt was stopped")
+    : now() === "held" ? null : new AttemptOver(what, "the attempt ended");
+  let waited = false;
+  const saved = await retryWriteOnBusy(store, () => store.transact(() => {
+    if (now() === "taken") throw new AttemptLost();
+    const ended = waited ? over() : null;
+    if (ended !== null) throw ended;
+    return write();
+  }), {
+    // The control loop's round, whatever this connection's own wait: a build's thread has fifteen seconds, which would make it 35.
+    budgetMs: 2 * CONTROL_WRITER_WAIT_MS + WRITER_WAIT_MS,
+    onBusy: () => { waited = true; },
+    shouldStop: () => waited && (store.workerShutdown !== undefined || owner.shouldStop?.() === true || over() !== null),
+  });
+  if (saved.ok) return saved.value;
+  if (!store.isClosed) {
+    if (now() === "taken") throw new AttemptLost();
+    const ended = over();
+    if (ended !== null) throw ended;
+  }
+  throw new SaveBusy(what, performance.now() - began);
+}
+
+/** Any other write of an attempt that met a locked database: its error says how far the attempt was, for the log. */
+export function nameBusyWrite(store: Store, runId: number | null, error: unknown): void {
+  if (runId === null || !isDatabaseBusy(error) || !(error instanceof Error) || error instanceof SaveBusy || store.isClosed) return;
+  const phase = store.getRun(runId)?.phase;
+  if (phase != null) error.message += ` (the attempt was at: ${phase.replaceAll("-", " ")})`;
 }
