@@ -2,10 +2,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, linkSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { gitIn, NOW, ownerOf, planOf, setupCompletedTask } from "../test/landing-world.js";
 import { land, reconcileUnfinishedLandings, releaseLeftoverHeadLock, withHeadLock } from "./local-landing.js";
 import { run as execRun } from "./exec.js";
+import { resolveEngineBinary, setEngineBinaryForTests } from "./engine-launch.js";
 
 // What Windows does here: no Perl to run, and a folder can't be opened as a file.
 const windows = vi.hoisted(() => ({ on: false }));
@@ -29,6 +30,9 @@ const onWindows = async <T>(act: () => Promise<T>): Promise<T> => {
   Object.defineProperty(process, "platform", { configurable: true, enumerable: true, get: () => asHere.getStore() ? platform.value : "win32" });
   try { return await act(); } finally { windows.on = false; Object.defineProperty(process, "platform", platform); }
 };
+// Toolroll's own Git checks run this computer's engine; there is no Windows one here to find.
+beforeAll(() => setEngineBinaryForTests(resolveEngineBinary()));
+afterAll(() => setEngineBinaryForTests(null));
 afterEach(() => { windows.on = false; Object.defineProperty(process, "platform", platform); });
 
 test("without flock a landing works, one at a time, and an interrupted one is recovered", async () => {
