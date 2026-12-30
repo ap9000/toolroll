@@ -390,6 +390,9 @@ func homeTaskPrompt() {
     #expect(multi.title == "Fix shipping")
     #expect(multi.details == "Keep the saved address.\nCheck the total.")
     #expect(HomeTaskPrompt("Fix shipping").details.isEmpty)
+    #expect(HomeTaskPrompt.left(in: "Fix shipping", sent: "Fix shipping") == "")
+    #expect(HomeTaskPrompt.left(in: "Fix shipping and check the total", sent: "Fix shipping") == "and check the total")
+    #expect(HomeTaskPrompt.left(in: "Fix late shipping", sent: "Fix shipping") == "Fix late shipping")
 }
 
 @Test("Home never borrows another result's file count for a passed check")

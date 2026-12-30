@@ -190,6 +190,11 @@ struct CanvasProjectView: View {
         captureAccess && capture?.capabilities.canStart == true
     }
 
+    /// What the Mac last said, also while it can't be reached.
+    private var needsSetup: Bool {
+        store.appState.canWriteCanvas && capture?.capabilities.canStart == false
+    }
+
     private var capture: CanvasCaptureStatus? {
         store.captureStatus(project.id)
     }
@@ -209,7 +214,7 @@ struct CanvasProjectView: View {
                 if let capture {
                     if capture.state == .running {
                         captureRunningBanner(capture)
-                    } else if captureAccess && !capture.capabilities.canStart {
+                    } else if needsSetup {
                         CanvasNotice(symbol: "camera.viewfinder", title: "Set up capture on your Mac",
                                      message: capture.error ?? "In Canvas, choose Set up capture and approve a server or HTML files.")
                     } else if canCapture, capture.state == .failed, let message = capture.error ?? store.captureError(project.id) {
@@ -226,7 +231,10 @@ struct CanvasProjectView: View {
                                          message: "Use the target approved on your Mac.", actionLabel: "Capture screens") {
                                 Task { await store.startCapture(project: project.id) }
                             }
-                        } else if !captureAccess || capture == nil {
+                        } else if store.appState.canWriteCanvas, capture?.capabilities.canStart == true {
+                            CanvasNotice(symbol: "camera.viewfinder", title: "No captures yet",
+                                         message: "You can capture screens from here once your Mac is connected.")
+                        } else if !needsSetup {
                             CanvasNotice(symbol: "camera.viewfinder", title: "No captures yet",
                                          message: "Open Canvas on your Mac to capture screens.")
                         }

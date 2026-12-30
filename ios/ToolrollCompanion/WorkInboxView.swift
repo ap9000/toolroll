@@ -89,6 +89,9 @@ struct WorkInboxView: View {
     @State private var confirmRemove = false
     @State private var pairedFromHere = false
     @State private var showAllMacs = false
+    /// Projects or Macs, from More; what the Macs sheet leads to opens once it's gone.
+    @State private var choosing: InboxChoice?
+    @State private var afterChoosing: MacsSheet.Next?
     @State private var watchTarget: LiveWatchTarget?
     /// Which "Up first" lists are open.
     @State private var folds = ForYouFolds()
@@ -304,13 +307,15 @@ struct WorkInboxView: View {
             }
             .onChange(of: SystemRouter.shared.generation) { _, _ in
                 showAllMacs = false
+                choosing = nil
+                afterChoosing = nil
                 showActivity = false
             }
             .systemInboxRoutes(filter: $filter, path: $path)
             .onChange(of: path) { SystemRouter.shared.cancelAlert() }
             .onChange(of: filter) { SystemRouter.shared.cancelAlert() }
             .cancelAlertOnPresentation(watchTarget != nil || showSettings || showDeck || showCanvas || showBrowser || showWorkflows ||
-                      showNewTask || showActivity || showScanner || showAllMacs)
+                      showNewTask || showActivity || showScanner || showAllMacs || choosing != nil)
             .onChange(of: appState.needsOrder) { _, _ in
                 // Changing the order reloads Needs you in AppState. All also uses that order.
                 if filter == .all { Task { await appState.loadInbox(.all) } }
@@ -402,6 +407,19 @@ struct WorkInboxView: View {
                 PairingScannerSheet(deviceName: $appState.deviceName) { payload in
                     showScanner = false
                     appState.startPairing(payload: payload)
+                }
+            }
+            .sheet(item: $choosing, onDismiss: {
+                switch afterChoosing {
+                case .allMacs: showAllMacs = true
+                case .pair: showScanner = true
+                case nil: break
+                }
+                afterChoosing = nil
+            }) { choice in
+                switch choice {
+                case .projects: ProjectsSheet(appState: appState)
+                case .macs: MacsSheet(appState: appState, next: $afterChoosing)
                 }
             }
             .navigationDestination(isPresented: $showAllMacs) {
@@ -664,41 +682,19 @@ struct WorkInboxView: View {
         return nil
     }
 
+    // Rows that open a sheet, not menus in this menu: a refresh redraws an open menu, and that closes a menu inside it.
     @ViewBuilder private var titleMenuItems: some View {
         if canFilterProjects {
-            Section("Projects") {
-                Picker("Project", selection: $appState.workProject) {
-                    Text("All projects").tag(WorkProject?.none)
-                    ForEach(appState.workProjectChoices) { one in Text(one.name).tag(WorkProject?.some(one)) }
-                }
-                .pickerStyle(.inline)
+            Button { promptFocused = false; choosing = .projects } label: {
+                Label("Projects", systemImage: "folder")
+                Text(appState.workProject?.name ?? "All projects")
             }
         }
         if appState.hasSeveralMacs {
-            macMenuItems
-        }
-    }
-
-    @ViewBuilder private var macMenuItems: some View {
-        Section("Macs") {
-            ForEach(appState.macSummaries) { summary in
-                Button {
-                    promptFocused = false
-                    appState.switchMac(to: summary.id)
-                } label: {
-                    if summary.id == appState.activeMacID {
-                        Label(summary.label, systemImage: "checkmark")
-                    } else {
-                        Text(summary.label)
-                    }
-                    Text(MacWords.line(summary))
-                }
-                .accessibilityLabel("\(summary.label), \(MacWords.line(summary))")
+            Button { promptFocused = false; choosing = .macs } label: {
+                Label("Macs", systemImage: "desktopcomputer")
+                Text(appState.workspaceLabel)
             }
-        }
-        Section {
-            Button { promptFocused = false; showAllMacs = true } label: { Label("All Macs", systemImage: "square.stack") }
-            Button { promptFocused = false; showScanner = true } label: { Label("Pair another Mac", systemImage: "plus") }
         }
     }
 
@@ -734,6 +730,8 @@ struct WorkInboxView: View {
                         Button("Select", systemImage: "checkmark.circle") { selection.enter() }
                             .disabled(!appState.canSelectThreads)
                     }
+                    Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
+                    if canFilterProjects || appState.hasSeveralMacs { Section { titleMenuItems } }
                     if !appState.isOffline {
                         Section("Status") {
                             // Needs you and All live on the segmented control; this narrows All.
@@ -755,7 +753,6 @@ struct WorkInboxView: View {
                             }
                         }
                     }
-                    titleMenuItems
                     Section("Tools") {
                         PhoneWorkflowToolbarButton(app: appState, presented: $showWorkflows)
                         if appState.supportsPhoneTerminals {
@@ -766,9 +763,6 @@ struct WorkInboxView: View {
                         }
                         Button("Browser", systemImage: "globe") { promptFocused = false; showBrowser = true }
                         Button("Canvas", systemImage: "square.grid.2x2") { promptFocused = false; showCanvas = true }
-                    }
-                    Section {
-                        Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
                     }
                 }
                 .accessibilityLabel("More")
@@ -1706,13 +1700,15 @@ private struct HomeWorkComposer: View {
             VStack(spacing: 0) {
                 // The largest text keeps the choices on Send's own line, so the cards keep the screen.
                 let slim = typeSize.isAccessibilitySize
-                if !slim { projectPicker }
+                if !slim { projectPicker.disabled(sending) }
                 if mode == "workflow", let form, let project = form.project {
                     TaskWorkflowField(form.workflows, project: project, source: app.taskSource(form.projects), customize: nil)
                         .task(id: project) { await form.loadPresets(app: app) }
+                        .disabled(sending)
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
                     TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
+                        // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
                         .focused($promptFocused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
                         .lineLimit(1...(slim ? 2 : 4)).frame(minWidth: slim ? nil : promptWidth, minHeight: DesignTokens.targetTouch)
                     if promptFocused {
@@ -1720,7 +1716,7 @@ private struct HomeWorkComposer: View {
                             Image(systemName: "keyboard.chevron.compact.down").frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
                         }.accessibilityLabel("Dismiss keyboard")
                     }
-                    if !slim { modelChip(scope).layoutPriority(1) }
+                    if !slim { modelChip(scope).layoutPriority(1).disabled(sending) }
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
                     if canStartWork { HomeModes(chosen).layoutPriority(slim ? 1 : 0) }
@@ -1738,10 +1734,10 @@ private struct HomeWorkComposer: View {
                     .disabled(!app.canRunActions || chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               (mode != "lead" && (!canStartWork || form?.verified != true)) ||
                               (mode == "workflow" && form?.preset == nil))
-                }
+                }.disabled(sending)
             }
             .padding(.horizontal, DesignTokens.spaceMd).padding(.vertical, DesignTokens.spaceXs)
-            .composerFill().disabled(sending)
+            .composerFill()
         }
         .onAppear { app.shelfHosts += 1 }
         .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
@@ -1793,7 +1789,7 @@ private struct HomeWorkComposer: View {
             defer { sending = false }
             guard scope == app.chatScope else { return }
             if mode == "lead" {
-                problem = await chat.askFromHome()
+                problem = await chat.askFromHome(text)
                 guard problem == nil else { return }
                 receipt = ""
             } else if let form {
@@ -1809,7 +1805,7 @@ private struct HomeWorkComposer: View {
                 receipt = made.task.map { "/t/" + $0 } ?? made.flowHref ?? (made.queued == true ? "" : nil)
                 await app.loadInbox(app.activeWorkView, quiet: true)
             }
-            if scope == app.chatScope, receipt != nil, chat.homeDraft == text { chat.homeDraft = "" }
+            if scope == app.chatScope, receipt != nil { chat.homeDraft = HomeTaskPrompt.left(in: chat.homeDraft, sent: text) }
         }
     }
 }

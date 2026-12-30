@@ -80,7 +80,8 @@ final class CompanionJourneyUITests: JourneyCase {
         launchLocked()
         let inbox = app.tabBars.buttons["For you"]
         let threads = app.tabBars.buttons["Threads"]
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        // The strip of running agents names the task too.
+        let row = app.buttons["work.task." + id].firstMatch
 
         func badge() -> Int? {
             guard let value = inbox.value as? String, value.hasSuffix(" unread") else { return nil }
@@ -277,14 +278,16 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("The project's checks run on the result")
         tap("Hide stages")
         waitGone("The project's checks run on the result")
-        tap("Watch live output")
-        tap("Output")
-        waitFor("Worker offline")
+        // The task's own card opens its output.
+        let live = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Building, '")).firstMatch
+        XCTAssertTrue(live.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        live.tap()
+        // This run's worker is offline and wrote nothing, so there's no Output to choose.
+        XCTAssertTrue(app.navigationBars["Live output"].waitForExistence(timeout: 20))
+        waitFor("Started at")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Streaming run'")).firstMatch.exists)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        XCTAssertFalse(app.textFields["Guide this agent…"].exists)
         shot("09-paired-output")
-        app.segmentedControls.buttons["Activity"].firstMatch.tap()
         let field = app.textFields["Guide this agent…"].exists ? app.textFields["Guide this agent…"] : app.textViews.firstMatch
         if !field.waitForExistence(timeout: 20) { dump("07-no-steer-field") }
         field.tap()
@@ -381,7 +384,8 @@ final class CompanionJourneyUITests: JourneyCase {
     func test09bWorkflowDecisionWithPasskey() throws {
         launchLocked()
         let row = element(containing: "Refund for order 42?")
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "the workflow decision isn't in Needs you")
+        waitFor("Needs you")
+        XCTAssertTrue(scrollToExist(row), "the workflow decision isn't in Needs you")
         clearOfDock(row)
         shot("24b-workflow-row")
         row.tap()
@@ -551,7 +555,8 @@ final class CompanionJourneyUITests: JourneyCase {
         let before = try XCTUnwrap(menu.value as? String)
         XCTAssertFalse(before.contains("Opus") && before.contains("High"))
         taps.tap(menu)
-        taps.tap(app.buttons["lead.pick.claude-subscription.claude-opus-5-6.high"].firstMatch)
+        // iOS 27 keeps no identifier on a menu's entries, so this one is found by its words.
+        taps.tap(app.buttons["Claude Opus 5.6, High"].firstMatch)
         XCTAssertEqual(taps.count - start, 2)
         let cancel = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"]
         taps.tap(cancel)
@@ -594,6 +599,7 @@ final class CompanionJourneyUITests: JourneyCase {
         taps.checkScreen()
         XCTAssertLessThanOrEqual(taps.count, 3)
         XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Sending left the keyboard open")
         // Workflow is still chosen and nothing is written. Only a tap on it opens the keyboard, not coming back.
         XCUIDevice.shared.press(.home)
         app.activate()
@@ -604,6 +610,30 @@ final class CompanionJourneyUITests: JourneyCase {
         app.buttons["home.lead"].firstMatch.tap()
         started.tap()
         waitFor(title)
+    }
+
+    func test11gSendingTwiceStartsOneTask() {
+        launchLocked()
+        let title = "Sort the packing slips by aisle"
+        app.buttons["home.task"].firstMatch.tap()
+        let field = app.descendants(matching: .any)["work.prompt"].firstMatch
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        field.typeText(title)
+        let send = app.buttons["home.send"].firstMatch
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        send.tap(withNumberOfTaps: 2, numberOfTouches: 1)
+        XCTAssertTrue(app.buttons["home.receipt"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
+        app.buttons["home.lead"].firstMatch.tap()
+        tap("All")
+        let made = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'work.task.' AND label CONTAINS %@", title))
+        for _ in 0..<8 where !made.firstMatch.exists { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(made.firstMatch.waitForExistence(timeout: 10), "The sent task isn't in the list")
+        var tasks = Set(made.allElementsBoundByIndex.map(\.identifier))
+        app.swipeUp(velocity: .slow)
+        tasks.formUnion(made.allElementsBoundByIndex.map(\.identifier))
+        XCTAssertEqual(tasks.count, 1, "Two taps on Send started \(tasks)")
+        shot("home-sent-once")
     }
 
     func test11gWorkflowPicker() throws {
@@ -1326,7 +1356,9 @@ final class CompanionJourneyUITests: JourneyCase {
         let name = app.textFields["Name the secret"]
         XCTAssertTrue(name.waitForExistence(timeout: 30))
         XCTAssertFalse(message.value as? String == "/secret", "The command leaves the box once its card is there")
-        XCTAssertFalse(button("Continue").isEnabled)
+        // The keyboard's own tip has a Continue too, so this is the one beside the name.
+        let next = app.buttons.matching(NSPredicate(format: "label == 'Continue'")).allElementsBoundByIndex.first { abs($0.frame.midY - button("Not now").frame.midY) < 4 }
+        XCTAssertEqual(next?.isEnabled, false)
         workflowShots((largest ? "largest-" : "") + "secret-entry-name")
         name.tap()
         name.typeText("NODE_OPTIONS")
@@ -1547,7 +1579,9 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func openSettings() {
         tap("More")
-        tap("Settings")
+        let settings = app.buttons["Settings"].firstMatch
+        scrollMenu(to: settings)
+        settings.tap()
         waitFor("Approvals and safety")
     }
 
@@ -1789,11 +1823,16 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     func switchToMac(_ name: String) {
-        app.navigationBars.buttons["Back"].firstMatch.exists ? app.navigationBars.buttons["Back"].firstMatch.tap() : ()
-        openTitleMenu(expect: name)
-        let begins = NSPredicate(format: "label BEGINSWITH %@", name)
-        let menuItem = app.menuItems.matching(begins).firstMatch
-        let item = menuItem.waitForExistence(timeout: 5) ? menuItem : app.buttons.matching(begins).firstMatch
+        // A pushed page's back button says where it leads, so it goes by its identifier.
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        if back.exists { back.tap() }
+        if !app.navigationBars["For you"].waitForExistence(timeout: 5) { selectForYou() }
+        tap("More")
+        let macs = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Macs'")).firstMatch
+        XCTAssertTrue(macs.waitForExistence(timeout: 10) && macs.isHittable, "Macs isn't in sight in More")
+        macs.tap()
+        XCTAssertTrue(app.navigationBars["Macs"].waitForExistence(timeout: 10))
+        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 10))
         item.tap()
         waitForMac(name)
@@ -1851,7 +1890,17 @@ final class CompanionJourneyUITests: JourneyCase {
     /// fills only that Mac's composer (Codex e2e review #5).
     func test15bSiriOverflowKeepsItsMac() throws {
         let unsent = String(repeating: "Keep this unsent note. ", count: 86) // ~1,980 characters
-        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--lead-draft", unsent, "--siri-draft", "Also check the payout retries."])
+        // Typed by hand and left unsent, then the app closes.
+        launch(["-approvals.unlockOnOpen.v1", "<false/>"])
+        openLeadTab()
+        let typing = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(typing.waitForExistence(timeout: 20))
+        typing.tap()
+        typing.typeText(unsent)
+        shot("37a-siri-overflow-typed")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--siri-draft", "Also check the payout retries."])
         waitFor("Which Mac is this message for?", timeout: 30)
         let onScreen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(on screen)")).firstMatch
         XCTAssertTrue(onScreen.exists)
@@ -2093,6 +2142,7 @@ final class CompanionJourneyUITests: JourneyCase {
     /// Each picture that can't be read says so where it goes, and trying again brings it back.
     func test17cPicturesThatDoNotLoad() throws {
         launch(["--demo", "--demo-picture-failure"])
+        selectForYou()
         openTask("Cap message size and pace large replies")
         waitFor("Couldn't load the after screenshot")
         waitFor("Couldn't load the before screenshot. Try again")
@@ -2106,6 +2156,7 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("% changed")
 
         launch(["--demo", "--demo-preview-refused"])
+        selectForYou()
         openTask("Cap message size and pace large replies")
         waitFor("Couldn't load the after screenshot")
         tap("Inspect")
@@ -2161,10 +2212,13 @@ final class CompanionJourneyUITests: JourneyCase {
     func test18SwipeToDecideJourney() throws {
         // Off by default on this device.
         launchLocked(["-appearance.swipeToDecide.v1", "<false/>", "--soft-passkey-decline-first"])
-        XCTAssertFalse(app.buttons["work.openDeck"].exists, "Swipe to decide must be off by default")
 
         // Opt in via Settings -> General.
-        openSettings()
+        tap("More")
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(button("Review all").exists, "Swipe to decide must be off by default")
+        app.buttons["Settings"].firstMatch.tap()
+        waitFor("Approvals and safety")
         let search = app.textFields["Search Settings"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap()
@@ -2177,7 +2231,8 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("48-settings-swipe-opt-in")
         tap("settings.close")
 
-        let openDeck = app.buttons["work.openDeck"]
+        tap("More")
+        let openDeck = button("Review all")
         if !openDeck.waitForExistence(timeout: 15) { dump("no-open-deck") }
         XCTAssertTrue(openDeck.exists, "Review all opens the deck once swipe to decide is on")
         openDeck.tap()
@@ -2209,23 +2264,6 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Undid Next up. Nothing was sent.", timeout: 10)
         waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
 
-        // Send back a plan with a note.
-        countButton.tap()
-        let sendBackOption = button("Refine mobile filter chips") // the count menu lists its cards as menu items
-        XCTAssertTrue(sendBackOption.waitForExistence(timeout: 10))
-        sendBackOption.tap()
-        waitFor("Refine mobile filter chips", timeout: 10)
-        let leftAct = app.buttons["deck.act.left"]
-        XCTAssertTrue(leftAct.waitForExistence(timeout: 10))
-        leftAct.tap()
-        let noteInput = app.descendants(matching: .any)["deck.note.input"]
-        XCTAssertTrue(noteInput.waitForExistence(timeout: 10))
-        noteInput.tap()
-        noteInput.typeText("Keep the filter chips compact on narrow iPhones.")
-        shot("51-deck-send-back-note")
-        app.buttons["deck.note.submit"].tap()
-        waitFor("Sent back", timeout: 20)
-
         // Gated card (protected work -> requires live passkey): shows reason banner, declines first passkey, then approves on retry!
         countButton.tap()
         let gatedOption = button("Rotate auth signing keys") // the count menu lists its cards as menu items
@@ -2244,6 +2282,23 @@ final class CompanionJourneyUITests: JourneyCase {
         approvePasskey.tap()
         waitFor("Approved", timeout: 30)
         shot("53-deck-gated-approved")
+
+        // Send back a plan with a note.
+        countButton.tap()
+        let sendBackOption = button("Refine mobile filter chips") // the count menu lists its cards as menu items
+        XCTAssertTrue(sendBackOption.waitForExistence(timeout: 10))
+        sendBackOption.tap()
+        waitFor("Refine mobile filter chips", timeout: 10)
+        let leftAct = app.buttons["deck.act.left"]
+        XCTAssertTrue(leftAct.waitForExistence(timeout: 10))
+        leftAct.tap()
+        let noteInput = app.descendants(matching: .any)["deck.note.input"]
+        XCTAssertTrue(noteInput.waitForExistence(timeout: 10))
+        noteInput.tap()
+        noteInput.typeText("Keep the filter chips compact on narrow iPhones.")
+        shot("51-deck-send-back-note")
+        app.buttons["deck.note.submit"].tap()
+        waitFor("Sent back", timeout: 20)
     }
 
     /// Roadmap Slice 3: 3rd Roadmap tab (grouped list + board pager + quick-add + detail + promote -> TaskDetailView)
@@ -2356,20 +2411,24 @@ final class CompanionJourneyUITests: JourneyCase {
         app.tabBars.buttons["For you"].tap()
         let first = app.descendants(matching: .any)["for-you-listing-page"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 30), "the plan that holds up the most isn't first")
-        XCTAssertTrue(app.descendants(matching: .any)["for-you-row-service-listings"].exists, "what it holds up is under it")
+        // The plan's own card fills the screen, and the list makes the rows below it only when they come near.
+        let under = app.descendants(matching: .any)["for-you-row-service-listings"].firstMatch
+        for _ in 0..<4 where !under.exists { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(under.exists && under.frame.minY > first.frame.minY, "what it holds up is under it")
         XCTAssertFalse(app.buttons["work.task.listing-page"].exists, "the plan is listed once")
         dump("62-up-first")
         shot("62-up-first")
+        for _ in 0..<4 where !first.isHittable { app.swipeDown(velocity: .slow) }
         first.tap()
         // Approved on its own page, under the words being approved.
-        waitFor("Listing page and booking works in the shop.")
+        waitFor("Listing page and booking works in the shop")
         XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected)
         let approve = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Approve'")).firstMatch
         approve.scrollIntoViewIfNeeded(in: app)
         shot("63-first-item-page")
         approve.tap()
         // The page goes on to the plan that leads next.
-        waitFor("Build “Card payments”?", timeout: 30)
+        waitFor("Card payments works in the shop", timeout: 30)
 
         app.tabBars.buttons["For you"].tap()
         XCTAssertTrue(first.waitForNonExistence(timeout: 30), "an approved plan still asks")
@@ -2378,6 +2437,7 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("64-next-leads")
         // The task it holds up says so on its own page, and its link goes back to the plan.
         let held = app.buttons["for-you-row-shop-refunds"]
+        for _ in 0..<4 where !held.exists { app.swipeUp(velocity: .slow) }
         clearOfDock(held)
         held.tap()
         waitFor("Waits for Card payments")
@@ -2402,6 +2462,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(first.waitForExistence(timeout: 30))
         // The plan and the task under it each show their own swipe actions, and neither opens.
         for card in [first, elements["for-you-row-service-listings"].firstMatch] {
+            for _ in 0..<4 where !card.exists { app.swipeUp(velocity: .slow) } // made only when it comes near
             clearOfDock(card)
             card.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
                 .press(forDuration: 0.05, thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5)))
@@ -2412,6 +2473,7 @@ final class CompanionJourneyUITests: JourneyCase {
             XCTAssertTrue(app.buttons["Archive"].firstMatch.waitForNonExistence(timeout: 5))
             XCTAssertTrue(app.tabBars.buttons["For you"].isSelected)
         }
+        for _ in 0..<4 where !first.isHittable { app.swipeDown(velocity: .slow) }
         first.press(forDuration: 0.8)
         XCTAssertTrue(app.navigationBars["1 selected"].waitForExistence(timeout: 5))
         let held = app.cells.containing(.any, identifier: "work.task.listing-page").firstMatch

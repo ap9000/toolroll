@@ -67,6 +67,99 @@ enum MacWords {
     }
 }
 
+/// What More in For you leads to.
+enum InboxChoice: String, Identifiable {
+    case projects, macs
+    var id: String { rawValue }
+}
+
+/// One choice in a list: its name, a line under it, and a check mark on the one that's on.
+private struct ChoiceRow: View {
+    let title: String
+    var detail: String?
+    let isOn: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: title).foregroundStyle(ToolrollTheme.ink)
+                    if let detail { Text(verbatim: detail).font(.footnote).foregroundStyle(ToolrollTheme.muted) }
+                }
+                Spacer(minLength: 8)
+                if isOn {
+                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint).accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// The projects For you can show, one at a time or all.
+struct ProjectsSheet: View {
+    let appState: CompanionAppState
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ChoiceRow(title: "All projects", isOn: appState.workProject == nil) { choose(nil) }
+                ForEach(appState.workProjectChoices) { one in
+                    ChoiceRow(title: one.name, isOn: appState.workProject?.id == one.id) { choose(one) }
+                }
+            }
+            .navigationTitle("Projects")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(ToolrollTheme.paper)
+    }
+
+    private func choose(_ project: WorkProject?) {
+        appState.workProject = project
+        dismiss()
+    }
+}
+
+/// The paired Macs: tap one to switch to it.
+struct MacsSheet: View {
+    enum Next { case allMacs, pair }
+
+    let appState: CompanionAppState
+    /// Opened by the caller once this sheet is gone.
+    @Binding var next: Next?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(appState.macSummaries) { summary in
+                        ChoiceRow(title: summary.label, detail: MacWords.line(summary), isOn: summary.id == appState.activeMacID) {
+                            appState.switchMac(to: summary.id)
+                            dismiss()
+                        }
+                    }
+                }
+                Section {
+                    Button("All Macs", systemImage: "square.stack") { next = .allMacs; dismiss() }
+                    Button("Pair another Mac", systemImage: "plus") { next = .pair; dismiss() }
+                }
+            }
+            .navigationTitle("Macs")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(ToolrollTheme.paper)
+    }
+}
+
 /// Every paired Mac's counts and what needs you there, from what this iPhone last read (read-only). Tapping a task
 /// switches to its Mac and opens it there.
 struct AllMacsView: View {

@@ -10,8 +10,13 @@ struct CountedTaps {
     }
 
     mutating func typeTitle(_ title: String, in field: XCUIElement) {
-        if !field.wait(for: \.hasFocus, toEqual: true, timeout: 5) { tap(field) }
-        XCTAssertTrue(field.hasFocus)
+        // `hasFocus` stays false for a text field on iOS 27, with the keyboard open in it.
+        func typing() -> Bool {
+            let focus = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+            return XCTWaiter.wait(for: [focus], timeout: 5) == .completed
+        }
+        if !typing() { tap(field) }
+        XCTAssertTrue(typing())
         app.typeText(title)
         XCTAssertEqual(field.value as? String, title)
     }
@@ -194,9 +199,10 @@ class JourneyCase: XCTestCase {
     func openTitleMenu(expect: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
         if app.navigationBars["For you"].exists {
             tap("More", file: file, line: line)
+            if let expect { scrollMenu(to: app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", expect)).firstMatch) }
             return
         }
-        let toolbar = ["Activity", "Conversations", "More", "Settings", "Back", "Done", "Cancel"]
+        let toolbar = ["Activity", "Conversations", "Workflows", "Pages", "More", "Settings", "Back", "Done", "Cancel"]
         let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "NOT (label IN %@) AND label != ''", toolbar)).firstMatch
         if !title.waitForExistence(timeout: 10) { dump("no-title-menu"); XCTFail("no title menu", file: file, line: line); return }
         // A title menu opened through accessibility sometimes needs a press rather than a tap.
@@ -207,6 +213,16 @@ class JourneyCase: XCTestCase {
         }
             ?? app.menuItems.firstMatch.waitForExistence(timeout: 2)
         if !opened { title.press(forDuration: 0.8) }
+    }
+
+    /// More holds projects and Macs too, so what a journey wants can start below the menu's edge.
+    func scrollMenu(to item: XCUIElement) {
+        guard !item.waitForExistence(timeout: 3) || !item.isHittable else { return }
+        shot("more-menu")
+        for _ in 0..<5 where !(item.exists && item.isHittable) {
+            let menu = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.6))
+            menu.press(forDuration: 0.05, thenDragTo: menu.withOffset(CGVector(dx: 0, dy: -250)))
+        }
     }
 
     func tap(_ label: String, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {

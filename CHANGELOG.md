@@ -40,6 +40,8 @@ A new For you on iPhone and Mac, workflows the Lead drafts for you, and a shared
 ### Fixed
 
 - **A crash on iPhone.** Fixed the app closing by itself on iOS 27 while it laid out its main frame.
+- **Opening a notification on iPhone.** Tapping one opens its task. The app could close by itself right after.
+- **Asking for a workflow change on iPhone.** The box is back for workflows whose steps the phone can’t show.
 - **Project pages on iPhone.** The app no longer closes when a project's pages can't be refreshed, such as while your
   Mac is out of reach.
 - **Saves no longer wait for Git.** Applying a Lead card and saving a review free the database at once, so other work
