@@ -595,6 +595,7 @@ final class CompanionJourneyUITests: JourneyCase {
         taps.checkScreen()
         XCTAssertLessThanOrEqual(taps.count, 3)
         XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Sending left the keyboard open")
         // Workflow is still chosen and nothing is written. Only a tap on it opens the keyboard, not coming back.
         XCUIDevice.shared.press(.home)
         app.activate()
