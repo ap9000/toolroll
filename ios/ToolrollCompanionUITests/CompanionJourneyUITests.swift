@@ -2262,23 +2262,6 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Undid Next up. Nothing was sent.", timeout: 10)
         waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
 
-        // Send back a plan with a note.
-        countButton.tap()
-        let sendBackOption = button("Refine mobile filter chips") // the count menu lists its cards as menu items
-        XCTAssertTrue(sendBackOption.waitForExistence(timeout: 10))
-        sendBackOption.tap()
-        waitFor("Refine mobile filter chips", timeout: 10)
-        let leftAct = app.buttons["deck.act.left"]
-        XCTAssertTrue(leftAct.waitForExistence(timeout: 10))
-        leftAct.tap()
-        let noteInput = app.descendants(matching: .any)["deck.note.input"]
-        XCTAssertTrue(noteInput.waitForExistence(timeout: 10))
-        noteInput.tap()
-        noteInput.typeText("Keep the filter chips compact on narrow iPhones.")
-        shot("51-deck-send-back-note")
-        app.buttons["deck.note.submit"].tap()
-        waitFor("Sent back", timeout: 20)
-
         // Gated card (protected work -> requires live passkey): shows reason banner, declines first passkey, then approves on retry!
         countButton.tap()
         let gatedOption = button("Rotate auth signing keys") // the count menu lists its cards as menu items
@@ -2297,6 +2280,23 @@ final class CompanionJourneyUITests: JourneyCase {
         approvePasskey.tap()
         waitFor("Approved", timeout: 30)
         shot("53-deck-gated-approved")
+
+        // Send back a plan with a note.
+        countButton.tap()
+        let sendBackOption = button("Refine mobile filter chips") // the count menu lists its cards as menu items
+        XCTAssertTrue(sendBackOption.waitForExistence(timeout: 10))
+        sendBackOption.tap()
+        waitFor("Refine mobile filter chips", timeout: 10)
+        let leftAct = app.buttons["deck.act.left"]
+        XCTAssertTrue(leftAct.waitForExistence(timeout: 10))
+        leftAct.tap()
+        let noteInput = app.descendants(matching: .any)["deck.note.input"]
+        XCTAssertTrue(noteInput.waitForExistence(timeout: 10))
+        noteInput.tap()
+        noteInput.typeText("Keep the filter chips compact on narrow iPhones.")
+        shot("51-deck-send-back-note")
+        app.buttons["deck.note.submit"].tap()
+        waitFor("Sent back", timeout: 20)
     }
 
     /// Roadmap Slice 3: 3rd Roadmap tab (grouped list + board pager + quick-add + detail + promote -> TaskDetailView)
@@ -2419,6 +2419,10 @@ final class CompanionJourneyUITests: JourneyCase {
         for _ in 0..<4 where !first.isHittable { app.swipeDown(velocity: .slow) }
         first.tap()
         // Approved on its own page, under the words being approved.
+        let done = app.descendants(matching: .any)["plan.Done when"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 20))
+        clearOfDock(done)
+        done.tap()
         waitFor("Listing page and booking works in the shop.")
         XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected)
         let approve = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Approve'")).firstMatch
