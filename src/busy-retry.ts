@@ -163,21 +163,43 @@ function standing(store: Store, runId: number, owner: Owner, now: Date): "held" 
  * and a half seconds. The wait ends at once when the worker or its work on this project stops, a person presses Stop, or the attempt is no longer held. After a wait, the write happens only while it's held and not stopped, both
  * read under the lock. Without a wait it happens as any other write of the attempt would, except that another worker's
  * attempt is never written to: AttemptLost.
+ *
+ * What the write needs to know from outside the database (is that process gone?) can take a program, and everyone waits
+ * for the database while one runs under the lock. So `ask` gets it before each try, with no transaction open.
  */
-export async function saveAttempt<T>(store: Store, runId: number, what: string, clock: () => Date, write: () => T): Promise<T> {
+export async function saveAttempt<T>(store: Store, runId: number, what: string, clock: () => Date, write: () => T): Promise<T>;
+export async function saveAttempt<T, A>(store: Store, runId: number, what: string, clock: () => Date, write: (asked: A) => T, ask: () => A): Promise<T>;
+export async function saveAttempt<T>(store: Store, runId: number, what: string, clock: () => Date, write: (asked: unknown) => T, ask?: () => unknown): Promise<T> {
   const owner = owners.get(store)?.get(runId);
-  if (owner === undefined) return store.transact(write);
+  if (owner === undefined) {
+    const asked = ask?.();
+    return store.transact(() => write(asked));
+  }
   const began = performance.now();
   const now = () => standing(store, runId, owner, clock());
   const over = (): AttemptOver | null => store.applicableStopFor(runId) !== null ? new AttemptOver(what, "the attempt was stopped")
     : now() === "held" ? null : new AttemptOver(what, "the attempt ended");
   let waited = false;
-  const saved = await retryWriteOnBusy(store, () => store.transact(() => {
+  /** Whose attempt it is comes before anything else that can go wrong: read before the look, after one that failed, and under the lock. */
+  const stillOurs = () => {
     if (now() === "taken") throw new AttemptLost();
     const ended = waited ? over() : null;
     if (ended !== null) throw ended;
-    return write();
-  }), {
+  };
+  const saved = await retryWriteOnBusy(store, () => {
+    let asked: unknown;
+    if (ask !== undefined) {
+      stillOurs();
+      try { asked = ask(); } catch (error) {
+        if (!isDatabaseBusy(error)) stillOurs();
+        throw error;
+      }
+    }
+    return store.transact(() => {
+      stillOurs();
+      return write(asked);
+    });
+  }, {
     // The control loop's round, whatever this connection's own wait: a build's thread has fifteen seconds, which would make it 35.
     budgetMs: 2 * CONTROL_WRITER_WAIT_MS + WRITER_WAIT_MS,
     onBusy: () => { waited = true; },
