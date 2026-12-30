@@ -89,7 +89,12 @@ final class AccountChats {
     var taskApprovalNotes: [String: String] = [:]
     var taskQuestionNotes: [String: String] = [:]
     var queuedTerminalMessagesByThread: [String: String] = [:]
-    var leadChat = LeadChatResponse()
+    let menuBarTranscript = LeadMenuBarTranscript()
+    var leadChat = LeadChatResponse() {
+        didSet {
+            if oldValue.messages != leadChat.messages { menuBarTranscript.update(leadChat.messages) }
+        }
+    }
     var pastLeadChat: LeadChatResponse?
     var sendingLeadMessage: LeadMessage?
     var pendingWaitingLeadMessages: [LeadPendingMessage] = []

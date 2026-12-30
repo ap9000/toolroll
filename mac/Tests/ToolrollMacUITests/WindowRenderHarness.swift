@@ -164,14 +164,8 @@ struct CrewRowPicture {
 @Test("Main and Settings windows draw offscreen with demo data")
 func renderWindowsForReview() async throws {
     guard let out = ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_OUT"] else { return }
-    let application = NSApplication.shared
-    let priorAppearance = application.appearance
-    defer { application.appearance = priorAppearance }
     let env = ProcessInfo.processInfo.environment
     let theme = try #require(Theme(rawValue: env["TOOLROLL_WINDOW_THEME"] ?? "system"))
-    let model = WorkspaceThemeEngine.shared.appearance
-    let original = model.value
-    defer { model.preview(original) }
     if let engine = env["TOOLROLL_WINDOW_ENGINE"] {
         UserDefaults.standard.register(defaults: [TerminalEngine.preferenceKey: try #require(TerminalEngine(rawValue: engine)).rawValue])
     }
@@ -187,7 +181,7 @@ func renderWindowsForReview() async throws {
         LeadMessage(id: 55, role: "operator", text: "What are you working on?"),
         LeadMessage(id: 56, role: "assistant", text: "", cards: [builders]),
     ]
-    var shots: [(String, CGSize, (WorkbenchStore) -> AnyView, (WorkbenchStore) -> Void)] = [
+    var shots: [ReviewShot] = [
         ("activity", CGSize(width: 340, height: 400), { AnyView(ActivityPopover(store: $0)) }, { _ in }),
         ("chat", CGSize(width: 1000, height: 820), { store in
             AnyView(AgentChatView(store: store, thread: demoChat))
@@ -628,6 +622,21 @@ func renderWindowsForReview() async throws {
             store.demoReview = state == "ready"
         }))
     }
+    shots += leadMenuBarShots()
+    try await renderReviewShots(shots, theme: theme, only: only, out: out)
+}
+
+typealias ReviewShot = (String, CGSize, @MainActor (WorkbenchStore) -> AnyView, @MainActor (WorkbenchStore) -> Void)
+
+@MainActor
+func renderReviewShots(_ shots: [ReviewShot], theme: Theme, only: String?, out: String?) async throws {
+    let application = NSApplication.shared
+    let priorAppearance = application.appearance
+    defer { application.appearance = priorAppearance }
+    let env = ProcessInfo.processInfo.environment
+    let model = WorkspaceThemeEngine.shared.appearance
+    let original = model.value
+    defer { model.preview(original) }
     let selected = shots.filter { only == nil || only!.split(separator: ",").contains(Substring($0.0)) }
     let helperPages = selected.filter { $0.0.hasPrefix("task-page") }.map { name, size, view, prepare in
         (name + "-helpers", size, view, prepare)
@@ -793,7 +802,8 @@ func renderWindowsForReview() async throws {
             } else { rep = try capture() }
             if checksHeader { try CrewRowPicture.checkModel(in: host, bitmap: rep) }
             let png = try #require(rep.representation(using: .png, properties: [:]))
-            try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(name)-\(mode).png"))
+            if name.hasPrefix("menubar-") { #expect(png.count > 8_000) }
+            if let out { try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(name)-\(mode).png")) }
             if name == "taskchat-ready" {
                 try checkReviewActions(in: host, picture: rep)
             }

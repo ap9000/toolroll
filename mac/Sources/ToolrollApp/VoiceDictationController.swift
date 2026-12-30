@@ -25,6 +25,7 @@ public final class VoiceDictationController {
     public private(set) var mode: ListeningMode = .idle
     public private(set) var audioLevel: Float = 0
     public private(set) var liveTranscript: String = ""
+    private(set) var errorOwner: UUID?
     public private(set) var errorMessage: String? = nil
     public private(set) var isUsingOnDevice: Bool = false
 
@@ -33,7 +34,7 @@ public final class VoiceDictationController {
             UserDefaults.standard.set(rightOptionEnabled, forKey: Self.rightOptionEnabledKey)
             if !rightOptionEnabled {
                 cancelPendingRightOption()
-                if isListening && mode != .idle {
+                if mode != .idle {
                     stopListening()
                 }
             }
@@ -41,7 +42,13 @@ public final class VoiceDictationController {
     }
 
     private weak var store: WorkbenchStore?
-    private var box: (id: UUID, text: Binding<String>)?
+    private typealias Field = (id: UUID, text: Binding<String>)
+    private var mainField: Field?
+    private var panelField: Field?
+    private var box: Field?
+    private let speech: @MainActor () async -> Bool
+    private let microphone: @MainActor () async -> Bool
+    private let capture: (@MainActor () -> Void)?
     private var localFlagsMonitor: Any?
     private var globalFlagsMonitor: Any?
     private var localKeyDownMonitor: Any?
@@ -61,7 +68,12 @@ public final class VoiceDictationController {
     private var chats: AccountChats?
     private var activeSessionToken: UUID = UUID()
 
-    private init() {
+    init(speech: @escaping @MainActor () async -> Bool = VoiceDictationController.allowSpeech,
+         microphone: @escaping @MainActor () async -> Bool = VoiceDictationController.allowMicrophone,
+         capture: (@MainActor () -> Void)? = nil) {
+        self.speech = speech
+        self.microphone = microphone
+        self.capture = capture
         if UserDefaults.standard.object(forKey: Self.rightOptionEnabledKey) == nil {
             self.rightOptionEnabled = true
         } else {
@@ -79,51 +91,91 @@ public final class VoiceDictationController {
     }
 
     func write(into text: Binding<String>, as id: UUID) {
+        if panelField == nil || (mode != .idle && box?.id != panelField?.id) { stopListening() }
+        mainField = (id, text)
+    }
+
+    func showPanel(_ id: UUID, text: Binding<String>) {
+        if mode == .idle { cancelPendingRightOption() }
+        panelField = (id, text)
+    }
+
+    func ownsStart(_ id: UUID) -> Bool {
+        mode != .idle && box?.id == id
+    }
+
+    func cancelPanelDictation(_ id: UUID) {
+        guard ownsStart(id), isListening, panelField?.id == id else { return }
+        box?.text.wrappedValue = draftPrefix
         stopListening()
-        box = (id, text)
     }
 
     func leave(_ id: UUID) {
-        guard box?.id == id else { return }
-        stopListening()
-        box = nil
+        if box?.id == id || (panelField?.id == id && mode == .idle) { stopListening() }
+        if errorOwner == id { errorMessage = nil; errorOwner = nil }
+        if mainField?.id == id { mainField = nil }
+        if panelField?.id == id { panelField = nil }
     }
 
     public func teardown() {
         stopListening()
+        mainField = nil
+        panelField = nil
         removeMonitors()
     }
 
     public func toggleHandsFree() {
-        if isListening {
+        if mode != .idle && box?.id == mainField?.id {
             stopListening()
         } else {
-            startListening(mode: .handsFree)
+            startListening(mode: .handsFree, fromMainWindow: true)
         }
     }
 
-    public func startListening(mode targetMode: ListeningMode) {
-        guard !isListening else { return }
+    @discardableResult
+    public func startListening(mode targetMode: ListeningMode, fromMainWindow: Bool = false) -> Task<Void, Never>? {
+        let target = fromMainWindow ? mainField : panelField ?? mainField
+        if mode != .idle {
+            guard box?.id != target?.id else { return nil }
+            stopListening()
+        }
+        box = target
+        errorOwner = target?.id
         errorMessage = nil
         let token = UUID()
         activeSessionToken = token
         mode = targetMode
 
-        Task { @MainActor [weak self] in
+        return Task { @MainActor [weak self] in
             guard let self, self.activeSessionToken == token else { return }
-            let authorized = await self.requestPermissionsIfNeeded()
+            let speechGranted = await self.speech()
             guard self.activeSessionToken == token else { return }
-            guard authorized else {
+            guard speechGranted else {
+                self.errorMessage = "Allow Speech Recognition in System Settings to dictate."
                 self.mode = .idle
                 return
             }
-            self.beginRecognitionSession(token: token)
+            let micGranted = await self.microphone()
+            guard self.activeSessionToken == token else { return }
+            guard micGranted else {
+                self.errorMessage = "Allow Microphone access in System Settings to dictate."
+                self.mode = .idle
+                return
+            }
+            if let capture = self.capture {
+                self.beginDraft()
+                capture()
+                self.isListening = true
+            } else {
+                self.beginRecognitionSession(token: token)
+            }
         }
     }
 
     public func stopListening() {
         cancelPendingRightOption()
         activeSessionToken = UUID()
+        box = nil
         if let engine = audioEngine {
             engine.inputNode.removeTap(onBus: 0)
             if engine.isRunning {
@@ -154,7 +206,7 @@ public final class VoiceDictationController {
         globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             let keyCode = event.keyCode
             let flags = event.modifierFlags
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.handleFlagsChangedValues(keyCode: keyCode, modifierFlags: flags)
             }
         }
@@ -167,7 +219,7 @@ public final class VoiceDictationController {
                     self.holdActivationTask?.cancel()
                     self.holdActivationTask = nil
                 }
-                if self.isListening && self.mode == .handsFree && event.keyCode == Self.escapeKeyCode {
+                if self.panelField == nil && self.mode == .handsFree && event.keyCode == Self.escapeKeyCode {
                     self.stopListening()
                     return true
                 }
@@ -218,7 +270,7 @@ public final class VoiceDictationController {
             rightOptionDownAt = Date()
             rightOptionInterfered = false
 
-            if isListening && mode == .handsFree {
+            if mode == .handsFree {
                 stopListening()
                 rightOptionInterfered = true
                 return
@@ -240,7 +292,7 @@ public final class VoiceDictationController {
             rightOptionDownAt = nil
             rightOptionInterfered = false
 
-            if isListening && mode == .holdToTalk {
+            if mode == .holdToTalk {
                 stopListening()
                 return
             }
@@ -254,43 +306,23 @@ public final class VoiceDictationController {
         }
     }
 
-    private func requestPermissionsIfNeeded() async -> Bool {
-        let speechStatus = SFSpeechRecognizer.authorizationStatus()
-        let speechGranted: Bool
-        switch speechStatus {
-        case .authorized:
-            speechGranted = true
+    private static func allowSpeech() async -> Bool {
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized: return true
         case .notDetermined:
-            speechGranted = await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization(Self.authorizationHandler(continuation))
+            return await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization(authorizationHandler(continuation))
             }
-        default:
-            speechGranted = false
+        default: return false
         }
-        guard speechGranted else {
-            errorMessage = "Allow Speech Recognition in System Settings to dictate."
-            return false
-        }
+    }
 
-        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        let micGranted: Bool
-        switch micStatus {
-        case .authorized:
-            micGranted = true
-        case .notDetermined:
-            micGranted = await withCheckedContinuation { continuation in
-                AVCaptureDevice.requestAccess(for: .audio) { granted in
-                    continuation.resume(returning: granted)
-                }
-            }
-        default:
-            micGranted = false
+    private static func allowMicrophone() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return true
+        case .notDetermined: return await AVCaptureDevice.requestAccess(for: .audio)
+        default: return false
         }
-        guard micGranted else {
-            errorMessage = "Allow Microphone access in System Settings to dictate."
-            return false
-        }
-        return true
     }
 
     private func beginRecognitionSession(token: UUID) {
@@ -346,6 +378,7 @@ public final class VoiceDictationController {
     }
 
     func beginDraft() {
+        if mode == .idle { box = panelField ?? mainField }
         chats = store?.chats
         draftPrefix = box?.text.wrappedValue ?? chats?.home.text ?? ""
         prefixHeldKey = box == nil && chats?.home.heldKey == true

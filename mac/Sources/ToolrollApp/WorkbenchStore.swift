@@ -499,10 +499,15 @@ public final class WorkbenchStore {
     }
     public var pendingDroppedFolderURL: URL? = nil
     public private(set) var isTakingBackLeadMessage: Bool = false
-    public var liveLeadTurn: LiveLeadTurn? = nil
+    public var liveLeadTurn: LiveLeadTurn? = nil {
+        didSet { menuBarTranscript.updateLive(liveLeadTurn, messages: leadChat.messages) }
+    }
+    var menuBarTranscript: LeadMenuBarTranscript { chats.menuBarTranscript }
     public var leadTurnStartedAt: Date? = nil
     public var lastNotifiedTaskId: String? = nil
-    private(set) var chats = AccountChats()
+    private(set) var chats = AccountChats() {
+        didSet { menuBarTranscript.updateLive(liveLeadTurn, messages: leadChat.messages) }
+    }
     private var awaited: AccountChats?
     @ObservationIgnored private var neverClaimed = true
     var homeDraft: Binding<ComposerDraft> { draft(\.home) }
@@ -4840,6 +4845,16 @@ public final class WorkbenchStore {
         await notifier.deliver()
     }
 
+    @ObservationIgnored private var launch: Task<Void, Never>?
+
+    @discardableResult
+    func startAtLaunch() -> Task<Void, Never> {
+        if let launch { return launch }
+        let task = Task { await self.start() }
+        launch = task
+        return task
+    }
+
     public func start() async {
         #if DEBUG
         if activeProfile.isDemo, let screen = demoScreen {
@@ -8084,6 +8099,7 @@ public final class WorkbenchStore {
             _ = try await client.startNewLeadConversation(project: resolvedProjectPath(for: selectedProject))
             guard still(sender) != nil else { return }
             await refreshLeadChat()
+            guard !Task.isCancelled, still(sender) != nil else { return }
             composerFocusTick &+= 1
         } catch {
             guard still(sender) != nil else { return }

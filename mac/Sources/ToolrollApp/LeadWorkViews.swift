@@ -14,8 +14,13 @@ import struct ToolrollShared.LeadPage
 @MainActor
 @Observable
 final class LeadThreadMemory {
-    private var open: Set<String> = []
-    var seen: Set<Int> = []
+    @ObservationIgnored var onVisibilityChange: (() -> Void)?
+    private var open: Set<String> = [] {
+        didSet { if open != oldValue { onVisibilityChange?() } }
+    }
+    var seen: Set<Int> = [] {
+        didSet { if seen != oldValue { onVisibilityChange?() } }
+    }
 
     func newestTasks(_ messages: [LeadMessage]) -> Set<Int> {
         LeadTaskMention.newest(messages.filter {

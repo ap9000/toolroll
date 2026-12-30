@@ -10,6 +10,7 @@ the older format.
 Every task opens as a chat, the Lead looks after tasks within the plan you approved, and saving is faster.
 
 ### New
+- **Lead in the menu bar.** On Mac, press Option–Period to talk to the Lead. Change the shortcut in Keyboard settings.
 - **A task is a chat.** On Mac and iPhone, read the whole conversation, decide in place and message the agent while
   it works.
 - **The Lead gets agents unstuck.** It tells an agent what to do under the plan you approved and shows you why.

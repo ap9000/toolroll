@@ -13,6 +13,8 @@ test.each([
   ['/* color: #fff */ .x { color: var(--tr-text-primary); }', "css", []],
   ['const x = <p style={{color: "#aaa"}} />', "tsx", ["raw-color"]],
   ['Color(red: 0, green: 1, blue: 0); Color(hex: 0xabc123)', "swift", ["raw-color", "raw-color"]],
+  ['let key = EventHotKeyID(signature: 0x54524D42, id: 2)', "swift", []],
+  ['let ink = "#abc123"; Color(hex: 0x54524D42)', "swift", ["raw-color", "raw-color"]],
   ['let c = Color.accentColor // 0xff0000', "swift", []],
   ['fn color() { Color::Rgb(1, 2, 3); }', "rs", ["raw-color"]],
   ['import { KButton as B } from "../ui/kit/k-button.js"', "tsx", ["kit-import"]],
