@@ -136,7 +136,7 @@ const STOPS = [
   ["only its project is stopping", "project"],
   ...Object.entries(OVER),
 ] as const;
-test.each(STOPS)("the wait for a lock ends at once when %s", async (_, change) => {
+test.each(STOPS)("the wait for a lock ends soon when %s", async (_, change) => {
   shortWriterWait(store, 1);
   const run = attempt(), { other } = locked();
   let writes = 0, stopping = false;
@@ -155,6 +155,16 @@ test.each(STOPS)("the wait for a lock ends at once when %s", async (_, change) =
     expect(other.isTransaction).toBe(true);
     expect(writes).toBe(0);
     expect(performance.now() - began).toBeLessThan(WRITER_WAIT_MS / 2);
+  } finally { other.close(); }
+});
+
+test("a lock that clears just after the worker began to stop doesn't cost the save", async () => {
+  shortWriterWait(store, 1);
+  const run = attempt(), { other, free } = locked();
+  let writes = 0;
+  try {
+    await duringWait(run, () => { writes++; }, () => { store.workerShutdown = { handoff: false }; free(); });
+    expect(writes).toBe(1);
   } finally { other.close(); }
 });
 

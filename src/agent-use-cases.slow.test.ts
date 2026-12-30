@@ -748,8 +748,14 @@ test.each(["provider", "model", "tool", "effort", "launch", "late policy"])("exi
     reason === "model" ? ':' : 'case " $* " in *" --effort low "*) ;; *) exit 72 ;; esac',
     w.program("chat"),
   ].join("\n"));
-  const host = new DirectChatHost(store, {
+  let ended = () => {};
+  const turnEnded = new Promise<void>(resolve => { ended = resolve; });
+  const host: DirectChatHost = new DirectChatHost(store, {
     stateRoot, acpFence, now, testOnlyInProcessLaunch: true, locateBinary: () => agy,
+    onNotify: note => {
+      const status = host.getThread(geminiOwner, note.threadId)?.turns.find(one => one.id === note.turnId)?.status;
+      if (status !== undefined && status !== "running") ended();
+    },
     // Invalid OS launch, after the turn has its spec and charge. No spawn stub.
     acpTurnCommand: () => ({ file: "invalid\0launch", args: [] }),
   });
@@ -776,10 +782,10 @@ test.each(["provider", "model", "tool", "effort", "launch", "late policy"])("exi
       if (reason === "launch") expect(sent).toMatchObject({ ok: false, status: 500 });
       else {
         if (!sent.ok) throw Error("The original conversation did not continue");
-        await expect.poll(() => {
-          host.reconcileRunningTurns();
-          return host.getThread("alex", id)?.turns.at(-1)?.status;
-        }).toBe("completed");
+        // The turn is a real process: a busy computer can take seconds to start it.
+        host.startPolling();
+        await turnEnded;
+        expect(host.getThread("alex", id)?.turns.at(-1)?.status).toBe("completed");
         expect(g.fenced).toHaveLength(0);
       }
     }
