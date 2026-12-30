@@ -68,7 +68,7 @@ struct WorkInboxView: View {
     @State private var showNewTask = false
     /// A workflow just started, opened once the New task sheet is gone.
     @State private var startedRun: String?
-    @FocusState private var promptFocused: Bool
+    @State private var promptFocused = false
     @State private var filingPrompt = ""
     @State private var filingScope: String?
     @State private var homeReceipt: (scope: String, task: String, title: String, version: String?, id: UUID)?
@@ -209,7 +209,6 @@ struct WorkInboxView: View {
             #endif
         }()
         let chats = activeChats
-        let writing = promptFocused
         return NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 ThreadList(picker: selection) {
@@ -280,7 +279,7 @@ struct WorkInboxView: View {
             .composerBar(softEdge: true) {
                 if !appState.isTerminal && !selection.active {
                     HomeWorkComposer(app: appState, chat: appState.leadChat, canStartWork: canStartWork,
-                                     promptFocused: $promptFocused, writing: writing, openRun: openWorkflowRun)
+                                     promptFocused: $promptFocused, openRun: openWorkflowRun)
                         .id([appState.chatScope, appState.workProject?.id])
                 }
             }
@@ -1655,9 +1654,9 @@ private struct HomeWorkComposer: View {
     let app: CompanionAppState
     @Bindable var chat: LeadChatModel
     let canStartWork: Bool
-    @FocusState.Binding var promptFocused: Bool
-    /// The page's own reading of the focus: the binding alone doesn't redraw this box when the keyboard comes up.
-    let writing: Bool
+    @Binding var promptFocused: Bool
+    /// Kept in here: iOS 26's bottom bar doesn't tell a page outside it that this field has the keyboard.
+    @FocusState private var focused: Bool
     let openRun: (String) -> Void
     @AppStorage("home.destination") private var mode = "lead"
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1712,10 +1711,12 @@ private struct HomeWorkComposer: View {
                 HStack(spacing: DesignTokens.spaceXs) {
                     TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
                         // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
-                        .focused($promptFocused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
+                        .focused($focused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
+                        .onChange(of: focused) { promptFocused = focused }
+                        .onChange(of: promptFocused) { focused = promptFocused }
                         .lineLimit(1...(slim ? 2 : 4)).padding(.vertical, slim ? 0 : DesignTokens.spaceXs)
                         .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
-                    if writing {
+                    if promptFocused {
                         Button { promptFocused = false } label: {
                             Image(systemName: "keyboard.chevron.compact.down").frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
                         }.accessibilityLabel("Dismiss keyboard")

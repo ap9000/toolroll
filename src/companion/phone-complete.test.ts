@@ -92,7 +92,7 @@ const remaining = [
   "SystemRoutes.swift 288@d-NP7v6GscYs 319@FbFFB9an7lcT 336@hYeBriuz2g3g",
   "TerminalsListView.swift 69@uPKeQCeytT64 233@occFTn7I17_j 567@8_WButw8X3QL 570@MjTZAGG-htlu",
   "UpdateSheet.swift 103@A6NUI78vGixW",
-  "WorkInboxView.swift 1991@SUQdnUaoOE3O 2238@e8B4rh3oCXQb 2435@3l2aRtHfhMu7",
+  "WorkInboxView.swift 1992@SUQdnUaoOE3O 2239@e8B4rh3oCXQb 2436@3l2aRtHfhMu7",
   "claim.ts 1339@vpBq8V59yFxy 1353@OIJQSezED4Q4",
   "actions.ts 130@5V19291vr58b 244@XFJ-ARJenBQ6 429@wZnLOi-_eKQ- 463@tCGovZ9geS5E 573@MpNPB5E8Jw4M 768@Qy5TkhnDWWTe 816@Ue55AN1bZeqg 1074@Dx30zJDMQjx0 1582@ol4EFJ--R6eh 1586@NrnYt2By4AQo",
   "agents.ts 131@PReH1gfqvYn7",
