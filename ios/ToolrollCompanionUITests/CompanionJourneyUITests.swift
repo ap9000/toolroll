@@ -2476,8 +2476,8 @@ final class CompanionJourneyUITests: JourneyCase {
         for _ in 0..<4 where !first.isHittable { app.swipeDown(velocity: .slow) }
         first.press(forDuration: 0.8)
         XCTAssertTrue(app.navigationBars["1 selected"].waitForExistence(timeout: 5))
-        let held = app.cells.containing(.any, identifier: "work.task.listing-page").firstMatch
-        let other = app.cells.containing(.any, identifier: "work.task.card-payments").firstMatch
+        let held = app.cells.containing(.any, identifier: "for-you-listing-page").firstMatch
+        let other = app.cells.containing(.any, identifier: "for-you-card-payments").firstMatch
         XCTAssertTrue(held.isSelected, "the held task isn't checked")
         for _ in 0 ..< 4 where !other.exists || !other.isHittable { app.swipeUp(velocity: .slow) }
         XCTAssertFalse(other.isSelected, "one hold checked two groups")
