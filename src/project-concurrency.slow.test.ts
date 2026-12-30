@@ -420,6 +420,8 @@ describe("parallel builds from the service's builder", () => {
     let saveError: unknown;
     const handbackWaits: unknown[] = [];
     let elapsed = 0;
+    const realNow = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => realNow() + elapsed);
     vi.spyOn(gateway, "invokeAgent").mockImplementation(async (store, runId, spec, invocation, options) => {
       const run = store.getRun(runId)!;
       resumes.push(invocation.resumeSession);
@@ -521,18 +523,19 @@ describe("parallel builds from the service's builder", () => {
       } else await vi.advanceTimersByTimeAsync(finish ? 500 : mode === "second signal" ? 7_999 : 3_000);
       const result = await Promise.race([pending, Promise.resolve(null)]);
       if (!result || result instanceof Error) throw Error("host supervision did not finish");
-      // The saves after this can wait for the database, which nobody advances a faked clock for.
+      // The saves after this can wait for the database, which nobody advances a faked clock for. The real clock goes on
+      // from the faked one: a lock met meanwhile would otherwise be noted in the future, and count as just met until then.
+      const faked = performance.now();
       vi.useRealTimers();
+      elapsed += Math.max(0, faked - performance.now());
       if (mode === "interrupted") throw Error(`Timed out supervising run host #${runId}\nprivate agent output`);
       if (result.kind === "exited") store.setServiceCursor(`host-sealed:${runId}:${custody.hostIdentityKey(record)}`, 1, new Date(record.createdAt));
       if (locked && !finish) {
-        const realNow = performance.now.bind(performance);
-        if (prolonged) vi.spyOn(performance, "now").mockImplementation(() => realNow() + elapsed);
         const restore = watchBegins(store.raw(), () => {
           refused++;
           if (prolonged && refused === 1) return;
           restore();
-          if (prolonged) elapsed = 1_001;
+          if (prolonged) elapsed += 1_001;
           else {
             if (mode === "during") pressStop(other, runId);
             other.exec("COMMIT");
