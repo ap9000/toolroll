@@ -113,5 +113,8 @@ async function compareAttempt(run, revision, api) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(JSON.stringify(predict(process.argv.slice(2).map(filename => ({ filename, status: "modified" }))), null, 2));
+  // The CLI prints paths for local inspection. Actions records paths only in the metrics artifact.
+  if (process.env.GITHUB_ACTIONS === "true") throw new Error("Use ci-run-metrics.mjs in GitHub Actions");
+  const files = process.argv.slice(2).map(filename => ({ filename, status: "modified" }));
+  process.stdout.write(JSON.stringify(predict(files), null, 2) + "\n");
 }
