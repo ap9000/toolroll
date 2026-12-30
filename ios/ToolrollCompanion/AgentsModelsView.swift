@@ -17,11 +17,14 @@ struct AgentsModelsView: View {
     @State private var problem: String?
     @State private var checking = false
     @State private var showSetup = false
+    /// Told before a pick here changes the conversation behind this page.
+    private let onPick: ((ChatThread) -> Void)?
     @State private var didJump = false
     @State private var modelQuery: String
     @State private var signingIn: AgentSettings.Agent?
 
-    init(appState: CompanionAppState, chat: LeadChatModel? = nil, project: String = "all", leadOnly: Bool = false, focus: String? = nil, modelQuery: String = "") {
+    init(appState: CompanionAppState, chat: LeadChatModel? = nil, project: String = "all", leadOnly: Bool = false, focus: String? = nil, modelQuery: String = "", onPick: ((ChatThread) -> Void)? = nil) {
+        self.onPick = onPick
         self.appState = appState
         self.chat = chat
         self.leadOnly = leadOnly || chat != nil
@@ -166,6 +169,7 @@ struct AgentsModelsView: View {
             Picker("Project", selection: Binding(get: { chat?.thread.taskId == nil ? project : "task" }, set: { id in
                 guard id != "task" else { return }
                 project = id
+                onPick?(id == "all" ? .lead : .project(id))
                 if id == "all" { chat?.open(.lead) }
                 else if let item = data.projects.first(where: { $0.id == id }) {
                     chat?.open(.project(id), title: item.name)

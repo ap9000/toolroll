@@ -1383,8 +1383,13 @@ final class CompanionJourneyUITests: JourneyCase {
                 waitGone("matches to the cent")
                 // Finished chats are under Settled, which starts closed.
                 let settled = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settled, ")).firstMatch
-                for _ in 0..<12 where !(settled.exists && settled.isHittable) && !(rows.firstMatch.exists) { app.swipeUp(velocity: .slow) }
-                if settled.exists, settled.value as? String == "Collapsed" { settled.tap() }
+                // Clear of the tab bar: under it, the tap would land on the bar.
+                let bar = app.tabBars.firstMatch.frame.minY
+                for _ in 0..<12 where !(settled.exists && settled.frame.maxY < bar) && !(rows.firstMatch.exists) { app.swipeUp(velocity: .slow) }
+                if settled.exists, settled.value as? String == "Collapsed" {
+                    settled.tap()
+                    XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10), "Settled opens")
+                }
                 let row = rows.element(boundBy: index)
                 for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
                 row.tap()
@@ -1583,6 +1588,27 @@ final class CompanionJourneyUITests: JourneyCase {
         scrollMenu(to: settings)
         settings.tap()
         waitFor("Approvals and safety")
+    }
+
+    /// Picking a project on the Lead's settings keeps them open; a link opened there still leads where it says.
+    func test12eLinkLeavesTheLeadSettings() throws {
+        launchLocked()
+        for (link, place) in [("toolroll://lead", "Message"), ("toolroll://task/rotate-api-keys", "Rotate the payment API keys")] {
+            openLeadTab()
+            openTitleMenu(expect: "Lead Model and Projects…")
+            tap("Lead Model and Projects…")
+            tap("models.scope")
+            tap("app")
+            waitFor("Using defaults")
+            XCTAssertTrue(app.buttons["models.scope"].exists, "the page stays for the project's model")
+            XCUIDevice.shared.system.open(URL(string: link)!)
+            waitFor(place, timeout: 30)
+            XCTAssertTrue(app.buttons["models.scope"].waitForNonExistence(timeout: 10), "\(link) leaves the settings")
+            shot("29d-link-\(place)")
+            app.tabBars.buttons["Lead"].tap()
+            XCTAssertFalse(app.buttons["models.scope"].exists)
+            if link == "toolroll://lead" { XCTAssertTrue(app.navigationBars["Lead"].exists) }
+        }
     }
 
     func test12cWhatsNewFromSettings() throws {
