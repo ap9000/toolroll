@@ -21986,6 +21986,7 @@ export async function recoverFailedTurn(
   const ids = store.ownedRunsOf(runId);
   const aborted = error instanceof AbortedHostLaunch && ids.includes(error.runId);
   if (!aborted && !ids.some(id => isEngineOwnedHost(store, id) && !store.serviceCursor(`host-quiescent:${id}`))) throw error;
+  if (!context.json) context.write(`watch: run #${runId} was interrupted: ${describe(error)}`);
   const recovery = await adoptStartupRunsForRepo(store, {
     ...owner, ...(aborted && { abortedLaunch: error }), interruptedRun: runId, stateDir: dirname(databaseFile), clock, evidenceRoot,
     shouldStop: context.shouldStop ?? (() => false), shouldHandoff: context.shouldHandoff ?? (() => false),

@@ -8,6 +8,7 @@ import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import * as gateway from "./invoke.js";
 import * as hosts from "./run-host.js";
@@ -15,6 +16,7 @@ import * as custody from "./host-custody.js";
 import * as updates from "./update-primitives.js";
 import type { EngineChannel } from "./engine-launch.js";
 import { fakePid } from "../test/fake-pid.js";
+import { watchBegins } from "../test/sqlite-lock.js";
 import { bareLegacy } from "../test/route-fixture.js";
 import { acquire } from "./claim.js";
 import { adoptStartupRunsForRepo, runOperate, EXIT } from "./operate.js";
@@ -348,7 +350,8 @@ describe("parallel builds from the service's builder", () => {
 
   // Use the real watch signal handlers, invocation, engine control loop and settlement.
   // Stand in for an already launched host and its engine replies. No provider runs.
-  test.each(["grace", "second signal", "update", "person", "no proof"] as const)("host shutdown: %s", async mode => {
+  // "Locked": another process holds the database just as the stopped agent's answer is saved.
+  test.each([["grace"], ["grace", "locked"], ["second signal"], ["update"], ["person"], ["person", "locked"], ["no proof"]] as const)("host shutdown: %s %s", async (mode, locked?: "locked") => {
     const { runnerToken } = await setup(1, ["hosted"]);
     const session = "70000000-0000-4000-8000-000000000002";
     const stops: string[] = [];
@@ -432,9 +435,19 @@ describe("parallel builds from the service's builder", () => {
       } else await vi.advanceTimersByTimeAsync(finish ? 500 : mode === "second signal" ? 7_999 : 3_000);
       const result = await Promise.race([pending, Promise.resolve(null)]);
       if (!result || result instanceof Error) throw Error("host supervision did not finish");
+      // The saves after this can wait for the database, which nobody advances a faked clock for.
+      vi.useRealTimers();
+      if (locked && !finish) {
+        // Only a save that can try again asks without waiting. It's refused once: the lock clears right after.
+        const restore = watchBegins(store.raw(), () => { restore(); refused++; other.exec("ROLLBACK"); }, () => {
+          if (store.raw().prepare("PRAGMA busy_timeout").get()?.["timeout"] === 0) other.exec("BEGIN IMMEDIATE");
+        });
+      }
       return result;
     });
     const store = openStore(db);
+    const other = new DatabaseSync(db);
+    let refused = 0;
     vi.spyOn(store, "close").mockImplementation(() => {});
     const start = () => runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo,
       "--pool", pool, "--for", "10000", "--stop-grace", mode === "grace" && !finish ? "1000" : "30000"],
@@ -445,6 +458,7 @@ describe("parallel builds from the service's builder", () => {
       const [first] = store.runsFor(ref);
       expect(settled, lines.join("\n")).toEqual([mode === "update" || mode === "no proof" ? "handed-off" : "exited"]);
       expect(before).toEqual([mode === "person" ? "stopped by alex" : null]);
+      expect(refused).toBe(locked ? 1 : 0);
       if (mode === "update") {
         expect(stops).toEqual([]);
         expect(handoffs).toBe(1);
@@ -459,6 +473,7 @@ describe("parallel builds from the service's builder", () => {
         expect(first?.outcome).toBeNull();
         expect(store.handle.prepare("SELECT released_at FROM claim WHERE lease_id=?").get(first!.leaseId)?.released_at).toBeNull();
       } else if (mode === "person") {
+        expect(first?.outcome).not.toBeNull();
         expect(store.stopOf(first!.id)).toMatchObject({ requestedBy: "alex", settlement: "interrupted" });
       } else {
         expect(first).toMatchObject({ outcome: "failed", reason: "interrupted", sessionId: session });
@@ -479,7 +494,7 @@ describe("parallel builds from the service's builder", () => {
           expect(readFileSync(join(first!.worktree!, "half.ts"), "utf8")).toContain("half");
         }
       }
-    } finally { vi.restoreAllMocks(); store.close(); }
+    } finally { vi.restoreAllMocks(); store.close(); other.close(); }
   });
 
   test("host shutdown: an adopted scout waits for host exit and settles the person's Stop", async () => {
