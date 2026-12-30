@@ -80,7 +80,8 @@ final class CompanionJourneyUITests: JourneyCase {
         launchLocked()
         let inbox = app.tabBars.buttons["For you"]
         let threads = app.tabBars.buttons["Threads"]
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        // The strip of running agents names the task too.
+        let row = app.buttons["work.task." + id].firstMatch
 
         func badge() -> Int? {
             guard let value = inbox.value as? String, value.hasSuffix(" unread") else { return nil }
@@ -277,7 +278,10 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("The project's checks run on the result")
         tap("Hide stages")
         waitGone("The project's checks run on the result")
-        tap("Watch live output")
+        // The task's own card opens its output.
+        let live = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Building, '")).firstMatch
+        XCTAssertTrue(live.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        live.tap()
         tap("Output")
         waitFor("Worker offline")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Streaming run'")).firstMatch.exists)
@@ -381,7 +385,8 @@ final class CompanionJourneyUITests: JourneyCase {
     func test09bWorkflowDecisionWithPasskey() throws {
         launchLocked()
         let row = element(containing: "Refund for order 42?")
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "the workflow decision isn't in Needs you")
+        waitFor("Needs you")
+        XCTAssertTrue(scrollToExist(row), "the workflow decision isn't in Needs you")
         clearOfDock(row)
         shot("24b-workflow-row")
         row.tap()
@@ -1547,7 +1552,9 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func openSettings() {
         tap("More")
-        tap("Settings")
+        let settings = app.buttons["Settings"].firstMatch
+        scrollMenu(to: settings)
+        settings.tap()
         waitFor("Approvals and safety")
     }
 
