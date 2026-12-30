@@ -20816,8 +20816,9 @@ export async function adoptStartupRunsForRepo(
         try { if (!await job(runId, false, first)) return; } catch (error) {
           if (error instanceof AttemptLost || (error instanceof RunHostHandedOff && leaving())) return;
           if (saveGaveUp(error) && stopping() && !store.isClosed) {
+            // Whatever still holds the attempt keeps it for the next start. It never ends the worker.
             try { await endAttempt(true); } catch (problem) {
-              if (!isDatabaseBusy(problem)) throw problem;
+              if (!isDatabaseBusy(problem) && !store.isClosed) briefly(store, () => noteProblem(describe(problem)), 0);
             }
             return;
           }

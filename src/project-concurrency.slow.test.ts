@@ -358,7 +358,7 @@ describe("parallel builds from the service's builder", () => {
   const quietWriteProbe = (store: Store, runId: number) => store.serviceCursor(`host-quiescent:${runId}`) === 1 &&
     store.raw().prepare("PRAGMA busy_timeout").get()?.["timeout"] === 0;
 
-  async function adoptStoppedHost(store: Store, record: hosts.RunHostRecord, token: string, now: Date, onExit: () => void) {
+  async function adoptStoppedHost(store: Store, record: hosts.RunHostRecord, token: string, now: Date, onExit: () => void, held = false) {
     const { runId } = record;
     const runner = "builder-1";
     vi.spyOn(hosts, "inspectRunHostAsync").mockResolvedValue({ status: "alive", record,
@@ -378,14 +378,20 @@ describe("parallel builds from the service's builder", () => {
       hostProbe: { exists: () => ++probes === 1 ? "present" : "absent", start: () => record.started },
     });
     await Promise.all(adopted.tasks);
+    if (held) {
+      expect(store.getRun(runId)?.outcome).toBeNull();
+      expect(lines.filter(line => line.includes(`run #${runId} remains held`))).toHaveLength(1);
+      return;
+    }
     expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "interrupted" });
     expect(store.stopOf(runId)).toMatchObject({ requestedBy: "alex", settlement: "interrupted" });
   }
 
   test.each([
-    ["grace"], ["grace", "locked"], ["second signal"], ["update"], ["person"], ["person", "locked"], ["no proof"], ["interrupted"],
+    ["grace"], ["grace", "locked"], ["second signal"], ["update"], ["person"], ["person", "locked"], ["no proof"], ["no proof", "held"], ["interrupted"],
     ["during", "locked"], ["freed", "locked"], ["held", "locked"], ["takeover", "locked"],
-  ] as const)("host shutdown: %s %s", async (mode, locked?: "locked") => {
+  ] as const)("host shutdown: %s %s", async (mode, busy?: "locked" | "held") => {
+    const locked = busy === "locked";
     const { runnerToken } = await setup(1, ["hosted"]);
     const session = "70000000-0000-4000-8000-000000000002";
     const stops: string[] = [];
@@ -587,12 +593,20 @@ describe("parallel builds from the service's builder", () => {
               restore();
               refused++;
               pressStop(other, runId);
+              // Something else of this attempt still runs: this test.
+              if (busy === "held") other.prepare(`INSERT INTO run_process(run, pid, host, process_group, observed_at, boot_id, machine_id)
+                SELECT run, ?, host, 0, observed_at, boot_id, machine_id FROM run_process WHERE run=? LIMIT 1`).run(process.pid, runId);
               other.exec("COMMIT");
             }, () => {
               if (quietWriteProbe(store, runId)) other.exec("BEGIN IMMEDIATE");
             });
-          });
+          }, busy === "held");
           expect(refused).toBe(1);
+          if (busy === "held") {
+            expect(store.currentLiveLease(ref, now)).toBe(first!.leaseId);
+            expect(store.getWorktree(first!.worktree!)?.releasedAt).toBeNull();
+            return;
+          }
           expect(store.currentLiveLease(ref, now)).toBeNull();
           expect(store.getWorktree(first!.worktree!)?.releasedAt).toBe(now.toISOString());
         }
