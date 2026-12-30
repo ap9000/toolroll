@@ -1046,7 +1046,7 @@ describe("release check speed without weakening checks", () => {
 
     // 2. Jobs all conclude success, but test/typecheck/build/journey/upgrade steps are skipped -> every part runs locally.
     skipStepsFor = [
-      { job: "node 24 · shard 1/12", stepSubstr: "typecheck" },
+      { job: "Typecheck · tsconfig.json", stepSubstr: "tsc --noEmit" },
       { job: "node 24 · shard 5/12", stepSubstr: "test:all" },
       { job: "node 24 · macos shard 2/3", stepSubstr: "test:all" },
       { job: "build · dist", stepSubstr: "build:dist" },
@@ -1059,11 +1059,13 @@ describe("release check speed without weakening checks", () => {
     expect(allSkippedSteps.journeys.passed).toBe(false);
     expect(allSkippedSteps.upgrade.passed).toBe(false);
 
-    // 3. Skipping only typecheck step forces typecheck local while units/macos/build still have evidence.
-    skipStepsFor = [{ job: "node 24 · shard 1/12", stepSubstr: "typecheck" }];
-    const noTypecheck = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: false, upgrade: false }, platform: "darwin" });
-    expect(noTypecheck.ci.passed).toBe(true);
-    expect(noTypecheck.ci.covers).toEqual({ typecheck: false, build: true, units: true, macos: true });
+    // Either missing project forces the whole typecheck local.
+    for (const project of ["tsconfig.json", "tsconfig.browser.json"]) {
+      skipStepsFor = [{ job: `Typecheck · ${project}`, stepSubstr: "tsc --noEmit" }];
+      const noTypecheck = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: false, upgrade: false }, platform: "darwin" });
+      expect(noTypecheck.ci.passed).toBe(true);
+      expect(noTypecheck.ci.covers).toEqual({ typecheck: false, build: true, units: true, macos: true });
+    }
 
     // 4. Skipping only the Linux join verification step forces units local.
     skipStepsFor = [{ job: "node 24 · ubuntu-latest", stepSubstr: "Every shard ran the whole suite" }];

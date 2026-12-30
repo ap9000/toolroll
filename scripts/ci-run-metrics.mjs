@@ -14,6 +14,23 @@ const safe = value => String(value ?? "").replace(/[\r\n|<>`]/g, " ").slice(0, 1
 const sum = numbers => numbers.reduce((total, one) => total + (one ?? 0), 0);
 const p = (sorted, fraction) => sorted.length ? sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)] : null;
 
+// Measure the later finish, including runner wait and setup. An incomplete
+// pair is never a quick success. Only first-pass green runs enter the trend.
+export function typecheckSeconds(run, jobs) {
+  if (run.run_attempt !== 1 || run.conclusion !== "success") return null;
+  const finishes = [];
+  for (const project of ["tsconfig.json", "tsconfig.browser.json"]) {
+    const matches = jobs.filter(job => job.name === "Typecheck · " + project);
+    const job = matches[0];
+    if (matches.length !== 1 || job.run_id !== run.id || job.run_attempt !== 1 || job.head_sha !== run.head_sha
+        || job.conclusion !== "success" || job.status !== "completed") return null;
+    const seconds = diff(run.created_at, job.completed_at);
+    if (seconds === null) return null;
+    finishes.push(seconds);
+  }
+  return Math.max(...finishes);
+}
+
 /** Summarize only the requested CI run and exactly the requested attempt. */
 export function runMetrics(run, jobs, history, { repository, runId, attempt }) {
   if (run?.id !== runId || run.run_attempt !== attempt || run.repository?.full_name !== repository
@@ -35,6 +52,7 @@ export function runMetrics(run, jobs, history, { repository, runId, attempt }) {
   const greenWithoutRerun = sample.filter(one => one.conclusion === "success" && one.run_attempt === 1);
   const duration = greenWithoutRerun.map(one => diff(one.created_at, one.updated_at)).filter(one => one !== null).sort((a, b) => a - b);
   return {
+    typecheckSeconds: typecheckSeconds(run, jobs),
     runId, attempt, sha: run.head_sha, conclusion: run.conclusion,
     attemptExecutionSeconds: diff(run.run_started_at, run.updated_at),
     observedRunSeconds: diff(run.created_at, run.updated_at),
@@ -53,6 +71,9 @@ export function renderMetrics(m) {
     "## CI run measurement", "",
     "Commit: `" + safe(m.sha) + "`. Attempt " + m.attempt + ": " + safe(m.conclusion) + ".",
     "Elapsed from first creation: " + v(m.observedRunSeconds) + " s; current attempt execution: " + v(m.attemptExecutionSeconds) + " s.",
+    "Both typechecks from run creation (first-pass green): " + v(m.typecheckSeconds) + " s.",
+    ...(m.types ? ["Typechecks in recent first-pass green runs: " + m.types.count + "/" + m.types.eligible +
+      " complete pairs, p50 " + v(m.types.p50) + " s (target <30), p95 " + v(m.types.p95) + " s (target <60)."] : []),
     "Summed job execution: " + m.jobExecutionSeconds + " s; labeled Mac execution: " + m.macExecutionSeconds + " s (this attempt only).",
     "Recent completed PR CI runs (mixed change types): " + m.sample.greenWithoutRerun + "/" + m.sample.total + " green without rerun; first-pass p50 " + v(m.sample.p50FirstPassSeconds) + " s, p95 " + v(m.sample.p95FirstPassSeconds) + " s.",
     "Start delay includes prerequisites and runner wait; it is not exclusively runner queue time. Job wait is reported only when GitHub supplies job creation time. Skipped jobs can have no timing. Run samples include only CI, not all other release workflows.", "",
@@ -90,7 +111,20 @@ export async function measureAttempt({ repository, runId, attempt }, api) {
     if (result.jobs.length === 0 || page === 10) throw new Error("incomplete job inventory");
   }
   const recent = await api("/actions/workflows/" + run.workflow_id + "/runs?event=pull_request&status=completed&per_page=100");
-  return runMetrics(run, jobs, recent.workflow_runs, { repository, runId, attempt });
+  const metrics = runMetrics(run, jobs, recent.workflow_runs, { repository, runId, attempt });
+  const sample = recent.workflow_runs.filter(one => one.path === run.path && one.repository?.full_name === repository
+    && one.event === "pull_request" && one.status === "completed" && one.conclusion === "success" && one.run_attempt === 1
+    && id(one.id) && one.id <= runId).sort((a, b) => b.id - a.id).slice(0, 30);
+  const durations = [];
+  for (const one of sample) {
+    const page = one.id === runId ? { jobs, total_count: jobs.length }
+      : await api("/actions/runs/" + one.id + "/attempts/1/jobs?per_page=100&page=1");
+    if (!Array.isArray(page.jobs) || page.jobs.length !== page.total_count) throw new Error("incomplete typecheck sample");
+    const seconds = typecheckSeconds(one, page.jobs);
+    if (seconds !== null) durations.push(seconds);
+  }
+  durations.sort((a, b) => a - b);
+  return { ...metrics, types: { count: durations.length, eligible: sample.length, p50: p(durations, 0.5), p95: p(durations, 0.95) } };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -99,6 +133,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!process.env.GITHUB_TOKEN) throw new Error("missing GitHub token");
     const metrics = await measureAttempt({ repository, runId: Number(run), attempt: Number(attempt) }, github(repository, process.env.GITHUB_TOKEN));
     const summary = renderMetrics(metrics);
+    if (metrics.types.p50 >= 30 || metrics.types.p95 >= 60) {
+      console.log("::warning::Typecheck feedback exceeded its 30s median or 60s p95 budget. See CI metrics.");
+    }
+    if (metrics.attempt === 1 && metrics.conclusion === "success" && metrics.typecheckSeconds === null) {
+      console.log("::warning::Missing or ambiguous typecheck timing for this green run.");
+    }
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
     else if (process.env.GITHUB_ACTIONS !== "true") process.stdout.write(summary + "\n");
     else throw new Error("missing GitHub step summary");
