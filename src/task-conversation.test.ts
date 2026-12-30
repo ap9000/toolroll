@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { draftedFor } from "./actor.js";
 import { answerAgentQuestion, attemptKeyOf, ingestStatus } from "./agent-board.js";
 import { acquire } from "./claim.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./companion/store.js";
@@ -455,6 +456,26 @@ describe("a task's conversation", () => {
     const older = (await read(ana, "shared")).page.older!;
     await expect(read(bea, "shared", older)).rejects.toMatchObject({ code: "invalid_cursor" });
     expect((await read(ana, "shared", older)).page.items).toHaveLength(40);
+  });
+
+  test("a Lead's note its person confirmed is on their phone as the Lead's; one they never saw, a program's and another person's are not", async () => {
+    file("noted", 0);
+    const note = (author: string, words: string, second: number) => expect(store.fileSteerNote("noted", verifiedAuthor(author), words, at(second))).toMatchObject({ ok: true });
+    note(draftedFor("ana", "lead", true), "Make the header smaller.", 1);
+    note(draftedFor("ana", "lead", false), "Applied without a card.", 2);
+    note(draftedFor("ana", "program", false), "Uploaded by a script.", 3);
+    note(draftedFor("bea", "lead", true), "For bea.", 4);
+    note("ana", "My own.", 5);
+    const messages = (items: ConversationItem[]) => items.filter(one => one.kind === "message");
+    const confirmed = { text: "Make the header smaller.", by: "ana", mine: true, from: "lead" }, own = { text: "My own.", by: "ana", mine: true, from: "sent" };
+    expect(messages((await whole(ana, "noted")).items)).toMatchObject([confirmed, own]);
+    expect(messages((await whole(bea, "noted")).items)).toMatchObject([{ text: "For bea.", by: "bea", mine: true, from: "lead" }]);
+    // The Mac and the web read everyone's, each as whose words they are.
+    const got = await taskConversationOf(conversationReader(Buffer.alloc(32, 7)), { store, evidenceRoot, family: store.taskFamilyOf("noted", null, true)!, now: new Date(clockAt), viewer: "ana", ownNotesOnly: false, before: null,
+      localRunner: "desk", runVisible: () => true, commands: () => false });
+    if (!got.ok) throw new Error(got.reason);
+    expect(messages(got.page.items)).toMatchObject([confirmed, { text: "Applied without a card.", by: "ana", from: "lead" }, { text: "Uploaded by a script.", by: "ana", from: "agent" },
+      { text: "For bea.", by: "bea", mine: false, from: "lead" }, own]);
   });
 
   test("only words someone was seen typing are theirs: never the request, a planner's goal, or an answer from a command, a chat or a note", async () => {

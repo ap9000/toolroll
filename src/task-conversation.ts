@@ -33,6 +33,7 @@
  * caller can only take more away (`clean`). Admission is the caller's, before and after: this module reads only the family and
  * the runs it is given a yes for, and `stillAllowed` asks again for everything a page used.
  */
+import { noteWordsOf } from "./actor.js";
 import { replyNoteText } from "./agent-board.js";
 import { comparePositions, type TimelinePosition } from "./chat-v2/keys.js";
 import { ENGINE_API_VERSION, type ConversationItem, type TaskConversation } from "./contracts/engine-api.js";
@@ -110,7 +111,7 @@ export type ConversationRead =
 export type ConversationAsk = {
   store: Store; evidenceRoot: string; family: TaskFamily; now: Date;
   viewer: string;
-  /** A paired phone reads only its own person's notes and answers (companion/reads.ts taskSteps): others' are left out. */
+  /** A paired phone reads only its own person's notes and answers, and the Lead's notes they confirmed. */
   ownNotesOnly: boolean;
   before: string | null;
   localRunner: string | undefined;
@@ -546,15 +547,16 @@ function rowSources(ask: ConversationAsk, before: TimelinePosition, known: Known
       state: row["closed_how"] === "answered" ? "answered" : row["closed_how"] === "ended" ? "closed" : "open" }) }));
     // Notes to the agent. Only a record made as someone typed says the words are theirs.
     table(RANK.message, "n", CONVERSATION_SQL.message, "created_at", ref, (row, key, at) => ({ make: () => {
-      if (theirs(row["author"])) return null;
-      const by = String(row["author"]), full = String(row["note"]);
+      const { account: by, words, confirmed } = noteWordsOf(String(row["author"])), full = String(row["note"]);
+      // Of the notes someone else wrote for its person, a phone shows the Lead's they confirmed (companion/reads.ts taskSteps).
+      if (theirs(by) || ask.ownNotesOnly && words !== "own" && !confirmed) return null;
       // The question it answers, among the last ones asked before it.
       const reply = !full.startsWith(REPLY) ? undefined : (db.prepare("SELECT id, run, key, answer_note FROM agent_question WHERE task_ref = ? AND asked_at <= ? ORDER BY asked_at DESC, id DESC LIMIT 64").all(ref, String(row["created_at"])) as Row[])
         .find(one => Number(one["answer_note"]) === Number(row["id"]));
       const prefix = reply === undefined ? "" : replyNoteText(String(reply["key"]), ""), note = prefix !== "" && full.startsWith(prefix) ? full.slice(prefix.length) : full;
       const { typed, around } = wordsTyped(note, row["authorship_state"] === "verified" ? row["typed"] : null);
       const carried = row["attached_run"] == null || !mayRead(row["attached_run"]) ? undefined : db.prepare("SELECT outcome, reason FROM run WHERE id = ?").get(Number(row["attached_run"]));
-      return { kind: "message", key, at, ...text(typed ?? note), by: who(by), mine: by === viewer, from: typed === null ? "sent" : "person",
+      return { kind: "message", key, at, ...text(typed ?? note), by: who(by), mine: by === viewer, from: words !== "own" ? words : typed === null ? "sent" : "person",
         ...(around === "" ? {} : { context: text(around, NOTE_TEXT).text }), ...(reply === undefined || !mayRead(reply["run"]) ? {} : { replyTo: `a:${Number(reply["id"])}` }),
         receipt: row["delivered_at"] != null ? noteReceipt(carried, true) : row["superseded_at"] != null || row["authorship_state"] !== "verified" ? "ended" : "sent" };
     } }));
