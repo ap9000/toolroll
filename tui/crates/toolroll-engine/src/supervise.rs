@@ -2406,7 +2406,9 @@ impl RunHostSupervisor {
                         items.push((Some(seq), "run_host.event".to_string(),payload));
                     }
                 }
-                if let Some((kind, payload, gap)) = term {
+                if let Some((kind, mut payload, gap)) = term {
+                    // A terminal push can reach the executor before its first replay response.
+                    payload["launchKey"] = json!(key);
                     new_gap = gap;
                     items.push((None, kind, payload));
                 }
@@ -3834,6 +3836,11 @@ mod tests {
         })
         .await;
         assert!(e1.seq < e2.seq && e2.seq < exited.seq);
+        assert!(e1.payload["launchKey"].is_string());
+        assert_eq!(exited.payload["launchKey"], e1.payload["launchKey"]);
+        let public =
+            filter_role_event(Role::Console, exited.seq, &exited.kind, &exited.payload).unwrap();
+        assert!(public.payload.get("launchKey").is_none());
 
         let (st, detail) = handle_supervision_route(
             Role::Console,
@@ -4332,6 +4339,7 @@ mod tests {
             SupervisedStatus::UnsupportedVersion
         );
 
+        let mut terminal = handle.subscribe();
         probe.remove(4900);
         assert!(!handle
             .prove_absence(501, RunAbsenceMode::RecoveryBeforeRedispatch)
@@ -4363,6 +4371,19 @@ mod tests {
             .await
             .is_proven_absent());
 
+        handle.reconcile().await.unwrap();
+        let crashed = next_event_matching(&mut terminal, |e| {
+            e.kind == "run_host.crashed" && e.run_id == Some(501)
+        })
+        .await;
+        let binding = handle.ctx.load_launch_binding(501).await.unwrap();
+        assert_eq!(
+            crashed.payload["launchKey"],
+            launch_cursor_key_from_binding(501, &binding)
+        );
+        let public =
+            filter_role_event(Role::Console, crashed.seq, &crashed.kind, &crashed.payload).unwrap();
+        assert!(public.payload.get("launchKey").is_none());
         handle.shutdown();
         let _ = task.await;
         db.shutdown();

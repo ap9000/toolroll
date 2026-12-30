@@ -989,9 +989,10 @@ export class WorktreePool {
    * borrows says to preserve a failed commit rather than blanket-reset.
    *
    * `leaseEpoch` is the lease the caller holds. A slow worker can wake after its attempt was recovered and the same
-   * checkout leased again: that lease isn't its to end, so nothing changes.
+   * checkout leased again: that lease isn't its to end, so nothing changes. A worker that takes a running attempt over keeps
+   * the lease as it is, so the caller also says whether the attempt is still its own (`stillOurs`).
    */
-  async release(path: string, now: Date, leaseEpoch?: string | null): Promise<LeaseResult> {
+  async release(path: string, now: Date, leaseEpoch?: string | null, stillOurs: () => boolean = () => true): Promise<LeaseResult> {
     const initial = this.store.getWorktree(path);
     if (initial === null) {
       return { ok: false, reason: "git", message: `${path} is not a worktree we made` };
@@ -1023,7 +1024,7 @@ export class WorktreePool {
       if (existing.leaseEpoch !== initial.leaseEpoch) return moved;
 
       const dirty = await this.isDirty(path);
-      if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) return moved;
+      if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch || !stillOurs()) return moved;
       // Free ports/DB resources using this lease's exact allocation token BEFORE publishing the checkout
       // as released, while holding `busy` + `reserveCheckout(path)` so no replacement lease can interleave.
       const expectedToken = typeof existing.leaseEpoch === "string" && existing.leaseEpoch !== ""
@@ -1045,7 +1046,7 @@ export class WorktreePool {
         leaseEpoch: randomBytes(12).toString("hex"),
       };
       this.store.transact(() => {
-        if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) throw Error("Workspace owner changed during release");
+        if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch || !stillOurs()) throw Error("Workspace owner changed during release");
         this.store.saveWorktree(row);
         rmSync(join(path, MARKER), { force: true });
       });
