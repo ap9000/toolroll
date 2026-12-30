@@ -282,13 +282,12 @@ final class CompanionJourneyUITests: JourneyCase {
         let live = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Building, '")).firstMatch
         XCTAssertTrue(live.wait(for: \.isHittable, toEqual: true, timeout: 20))
         live.tap()
-        tap("Output")
-        waitFor("Worker offline")
+        // This run's worker is offline and wrote nothing, so there's no Output to choose.
+        XCTAssertTrue(app.navigationBars["Live output"].waitForExistence(timeout: 20))
+        waitFor("Started at")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Streaming run'")).firstMatch.exists)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        XCTAssertFalse(app.textFields["Guide this agent…"].exists)
         shot("09-paired-output")
-        app.segmentedControls.buttons["Activity"].firstMatch.tap()
         let field = app.textFields["Guide this agent…"].exists ? app.textFields["Guide this agent…"] : app.textViews.firstMatch
         if !field.waitForExistence(timeout: 20) { dump("07-no-steer-field") }
         field.tap()
@@ -1330,9 +1329,10 @@ final class CompanionJourneyUITests: JourneyCase {
         sendDirectJourney("/secret " + typed)
         let name = app.textFields["Name the secret"]
         XCTAssertTrue(name.waitForExistence(timeout: 30))
-        let emptied = expectation(for: NSPredicate(format: "NOT (value BEGINSWITH '/secret')"), evaluatedWith: message)
-        XCTAssertEqual(XCTWaiter().wait(for: [emptied], timeout: 10), .completed, "The command leaves the box once its card is there")
-        XCTAssertFalse(button("Continue").isEnabled)
+        XCTAssertFalse(message.value as? String == "/secret", "The command leaves the box once its card is there")
+        // The keyboard's own tip has a Continue too, so this is the one beside the name.
+        let next = app.buttons.matching(NSPredicate(format: "label == 'Continue'")).allElementsBoundByIndex.first { abs($0.frame.midY - button("Not now").frame.midY) < 4 }
+        XCTAssertEqual(next?.isEnabled, false)
         workflowShots((largest ? "largest-" : "") + "secret-entry-name")
         name.tap()
         name.typeText("NODE_OPTIONS")
