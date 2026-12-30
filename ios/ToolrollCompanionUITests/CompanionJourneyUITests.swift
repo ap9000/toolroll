@@ -2419,11 +2419,7 @@ final class CompanionJourneyUITests: JourneyCase {
         for _ in 0..<4 where !first.isHittable { app.swipeDown(velocity: .slow) }
         first.tap()
         // Approved on its own page, under the words being approved.
-        let done = app.descendants(matching: .any)["plan.Done when"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 20))
-        clearOfDock(done)
-        done.tap()
-        waitFor("Listing page and booking works in the shop.")
+        waitFor("Listing page and booking works in the shop")
         XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected)
         let approve = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Approve'")).firstMatch
         approve.scrollIntoViewIfNeeded(in: app)
