@@ -7,7 +7,7 @@ import { KButton, KDisclose, KField, KFilter, KIcon, KLinkButton, KNote, KNotice
 import { draftsEnded, pageRequest } from "./canvas/page-drafts.js";
 import { move } from "./canvas/pane.js";
 import { createLazyStyleLoader } from "./lazy-style.js";
-import { Changed, DraftBody, wholeReview, type DraftReview } from "./workflow-draft.js";
+import { Changed, wholeReview, type DraftReview } from "./workflow-pages.js";
 import { whenHydrated } from "./render-env.js";
 
 declare const __SO_WORKFLOW_PICKER_CSS__: string | undefined;
@@ -15,12 +15,19 @@ export const ensureStyles = createLazyStyleLoader(() => typeof __SO_WORKFLOW_PIC
 /** For a read: in a task of its own once the page has hydrated in full, so the Workflows page never waits on it. */
 const styled = () => new Promise<void>(resolve => whenHydrated(() => setTimeout(resolve, 0))).then(ensureStyles);
 export { move };
+/** The layout of a drafted workflow, loaded with the first draft. */
+let DraftBody: typeof import("./workflow-draft.js").DraftBody | undefined;
+const loadDraft = async () => { ({ DraftBody } = await import("./workflow-draft.js")); };
 type Props = { trigger?: HTMLElement; project?: string | null; proposal?: number; close?: () => void; changed?: () => void };
 function Review({ review }: { review: DraftReview }) {
-  if (review.workflowDraft) return <>
-    <DraftBody review={review} card={review.workflowDraft} />
-    {!review.nonce && <KNote>Demo only</KNote>}
-  </>;
+  if (review.workflowDraft) {
+    // Never the plain layout: it doesn't say what only a draft's own layout says.
+    if (DraftBody === undefined) throw new Error("A draft was shown before its layout loaded.");
+    return <>
+      <DraftBody review={review} card={review.workflowDraft} />
+      {!review.nonce && <KNote>Demo only</KNote>}
+    </>;
+  }
   const rows = review.rows?.every(r => ["fact", "note", "step", "branch"].includes(r.kind)) ? review.rows : [];
   const facts = rows.filter(row => row.kind === "fact");
   const steps = rows.filter(row => row.kind === "step" || row.kind === "branch");
@@ -104,6 +111,7 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
       const id = request.current;
       try {
         const whole = await wholeReview(first, cursor => more({ step: "preview", workflow: JSON.stringify({ ...workflow, cursor }) }));
+        if (whole?.workflowDraft) await loadDraft();
         if (whole && id === request.current) present(whole);
       } catch (error) {
         if (!(error instanceof Changed)) throw error;
