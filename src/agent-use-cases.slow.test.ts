@@ -83,6 +83,8 @@ async function inventory(w: Wire, prove: Proof) {
   const { provider, env, home, bin, acp } = w;
   const check = createConnectionChecker({ env, home, clock: now, verify: async () => { throw Error("Unexpected online check"); },
     probe: (name, args) => run("/bin/sh", [join(bin, name), ...args], w.options()) });
+  // Detection gives a status command 0.8 s, which a busy machine can spend on starting the stand-in. Asked first, its answer is remembered.
+  if (provider === "claude" || provider === "codex") await check(provider);
   const { agents: found } = await detectAgents({ env, home, check, clock: now, acpChecked: id => id === provider });
   expect(found.map(one => one.id).sort()).toEqual([...agents].sort());
   const agent = found.find(a => a.id === provider)!;
