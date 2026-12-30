@@ -551,7 +551,8 @@ final class CompanionJourneyUITests: JourneyCase {
         let before = try XCTUnwrap(menu.value as? String)
         XCTAssertFalse(before.contains("Opus") && before.contains("High"))
         taps.tap(menu)
-        taps.tap(app.buttons["lead.pick.claude-subscription.claude-opus-5-6.high"].firstMatch)
+        // iOS 27 keeps no identifier on a menu's entries, so this one is found by its words.
+        taps.tap(app.buttons["Claude Opus 5.6, High"].firstMatch)
         XCTAssertEqual(taps.count - start, 2)
         let cancel = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"]
         taps.tap(cancel)
