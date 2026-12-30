@@ -625,10 +625,14 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(app.buttons["home.receipt"].firstMatch.waitForExistence(timeout: 20))
         XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
         app.buttons["home.lead"].firstMatch.tap()
-        app.tabBars.buttons["Threads"].tap()
-        let made = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title))
-        XCTAssertTrue(made.firstMatch.waitForExistence(timeout: 20))
-        XCTAssertEqual(made.count, 1, "Two taps on Send started two tasks")
+        tap("All")
+        let made = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'work.task.' AND label CONTAINS %@", title))
+        for _ in 0..<8 where !made.firstMatch.exists { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(made.firstMatch.waitForExistence(timeout: 10), "The sent task isn't in the list")
+        var tasks = Set(made.allElementsBoundByIndex.map(\.identifier))
+        app.swipeUp(velocity: .slow)
+        tasks.formUnion(made.allElementsBoundByIndex.map(\.identifier))
+        XCTAssertEqual(tasks.count, 1, "Two taps on Send started \(tasks)")
         shot("home-sent-once")
     }
 
@@ -2136,6 +2140,7 @@ final class CompanionJourneyUITests: JourneyCase {
     /// Each picture that can't be read says so where it goes, and trying again brings it back.
     func test17cPicturesThatDoNotLoad() throws {
         launch(["--demo", "--demo-picture-failure"])
+        selectForYou()
         openTask("Cap message size and pace large replies")
         waitFor("Couldn't load the after screenshot")
         waitFor("Couldn't load the before screenshot. Try again")
@@ -2149,6 +2154,7 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("% changed")
 
         launch(["--demo", "--demo-preview-refused"])
+        selectForYou()
         openTask("Cap message size and pace large replies")
         waitFor("Couldn't load the after screenshot")
         tap("Inspect")
@@ -2204,10 +2210,13 @@ final class CompanionJourneyUITests: JourneyCase {
     func test18SwipeToDecideJourney() throws {
         // Off by default on this device.
         launchLocked(["-appearance.swipeToDecide.v1", "<false/>", "--soft-passkey-decline-first"])
-        XCTAssertFalse(app.buttons["work.openDeck"].exists, "Swipe to decide must be off by default")
 
         // Opt in via Settings -> General.
-        openSettings()
+        tap("More")
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(button("Review all").exists, "Swipe to decide must be off by default")
+        app.buttons["Settings"].firstMatch.tap()
+        waitFor("Approvals and safety")
         let search = app.textFields["Search Settings"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap()
@@ -2220,7 +2229,8 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("48-settings-swipe-opt-in")
         tap("settings.close")
 
-        let openDeck = app.buttons["work.openDeck"]
+        tap("More")
+        let openDeck = button("Review all")
         if !openDeck.waitForExistence(timeout: 15) { dump("no-open-deck") }
         XCTAssertTrue(openDeck.exists, "Review all opens the deck once swipe to decide is on")
         openDeck.tap()
@@ -2399,10 +2409,14 @@ final class CompanionJourneyUITests: JourneyCase {
         app.tabBars.buttons["For you"].tap()
         let first = app.descendants(matching: .any)["for-you-listing-page"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 30), "the plan that holds up the most isn't first")
-        XCTAssertTrue(app.descendants(matching: .any)["for-you-row-service-listings"].exists, "what it holds up is under it")
+        // The plan's own card fills the screen, and the list makes the rows below it only when they come near.
+        let under = app.descendants(matching: .any)["for-you-row-service-listings"].firstMatch
+        for _ in 0..<4 where !under.exists { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(under.exists && under.frame.minY > first.frame.minY, "what it holds up is under it")
         XCTAssertFalse(app.buttons["work.task.listing-page"].exists, "the plan is listed once")
         dump("62-up-first")
         shot("62-up-first")
+        for _ in 0..<4 where !first.isHittable { app.swipeDown(velocity: .slow) }
         first.tap()
         // Approved on its own page, under the words being approved.
         waitFor("Listing page and booking works in the shop.")
