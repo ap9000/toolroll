@@ -645,6 +645,12 @@ public struct HomeTaskPrompt {
         title = String(first.prefix(WorkLimits.titleChars))
         details = first.count > WorkLimits.titleChars ? words : String(lines.dropFirst().first ?? "")
     }
+
+    /// What stays in the box once `sent` arrived: the words added since. One changed in the middle stays whole.
+    public static func left(in draft: String, sent: String) -> String {
+        guard draft.hasPrefix(sent) else { return draft }
+        return String(draft.dropFirst(sent.count).drop { $0.isWhitespace })
+    }
 }
 
 public struct DiffTextPage: Decodable, Sendable {

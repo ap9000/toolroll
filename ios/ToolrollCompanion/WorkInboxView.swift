@@ -1715,7 +1715,7 @@ private struct HomeWorkComposer: View {
                 HStack(spacing: DesignTokens.spaceXs) {
                     TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
                         // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
-                        .focused($promptFocused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt").allowsHitTesting(!sending)
+                        .focused($promptFocused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
                         .lineLimit(1...(slim ? 2 : 4)).frame(minWidth: slim ? nil : promptWidth, minHeight: DesignTokens.targetTouch)
                     if promptFocused {
                         Button { promptFocused = false } label: {
@@ -1795,7 +1795,7 @@ private struct HomeWorkComposer: View {
             defer { sending = false }
             guard scope == app.chatScope else { return }
             if mode == "lead" {
-                problem = await chat.askFromHome()
+                problem = await chat.askFromHome(text)
                 guard problem == nil else { return }
                 receipt = ""
             } else if let form {
@@ -1811,7 +1811,7 @@ private struct HomeWorkComposer: View {
                 receipt = made.task.map { "/t/" + $0 } ?? made.flowHref ?? (made.queued == true ? "" : nil)
                 await app.loadInbox(app.activeWorkView, quiet: true)
             }
-            if scope == app.chatScope, receipt != nil, chat.homeDraft == text { chat.homeDraft = "" }
+            if scope == app.chatScope, receipt != nil { chat.homeDraft = HomeTaskPrompt.left(in: chat.homeDraft, sent: text) }
         }
     }
 }

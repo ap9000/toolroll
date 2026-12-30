@@ -608,6 +608,26 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor(title)
     }
 
+    func test11gSendingTwiceStartsOneTask() {
+        launchLocked()
+        let title = "Sort the packing slips by aisle"
+        app.buttons["home.task"].firstMatch.tap()
+        let field = app.descendants(matching: .any)["work.prompt"].firstMatch
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        field.typeText(title)
+        let send = app.buttons["home.send"].firstMatch
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        send.tap(withNumberOfTaps: 2, numberOfTouches: 1)
+        XCTAssertTrue(app.buttons["home.receipt"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
+        app.buttons["home.lead"].firstMatch.tap()
+        app.tabBars.buttons["Threads"].tap()
+        let made = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title))
+        XCTAssertTrue(made.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(made.count, 1, "Two taps on Send started two tasks")
+        shot("home-sent-once")
+    }
+
     func test11gWorkflowPicker() throws {
         launchLocked()
         let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch

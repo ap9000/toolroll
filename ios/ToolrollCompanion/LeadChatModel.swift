@@ -630,9 +630,9 @@ final class LeadChatModel {
 
     func prepareHomeDraft() { ensureBook() }
 
-    func askFromHome() async -> String? {
+    func askFromHome(_ draft: String) async -> String? {
         ensureBook()
-        let words = homeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard app?.canRunActions == true, !words.isEmpty else { return "Offline. Draft not sent." }
         guard words.count <= ChatLimits.maxCharacters else { return "Shorten your message to 2,000 characters." }
         guard phase != .notApprover && phase != .unsupported,
