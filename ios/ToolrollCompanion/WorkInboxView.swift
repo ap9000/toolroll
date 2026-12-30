@@ -209,6 +209,7 @@ struct WorkInboxView: View {
             #endif
         }()
         let chats = activeChats
+        let writing = promptFocused
         return NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 ThreadList(picker: selection) {
@@ -279,7 +280,7 @@ struct WorkInboxView: View {
             .composerBar(softEdge: true) {
                 if !appState.isTerminal && !selection.active {
                     HomeWorkComposer(app: appState, chat: appState.leadChat, canStartWork: canStartWork,
-                                     promptFocused: $promptFocused, openRun: openWorkflowRun)
+                                     promptFocused: $promptFocused, writing: writing, openRun: openWorkflowRun)
                         .id([appState.chatScope, appState.workProject?.id])
                 }
             }
@@ -1655,6 +1656,8 @@ private struct HomeWorkComposer: View {
     @Bindable var chat: LeadChatModel
     let canStartWork: Bool
     @FocusState.Binding var promptFocused: Bool
+    /// The page's own reading of the focus: the binding alone doesn't redraw this box when the keyboard comes up.
+    let writing: Bool
     let openRun: (String) -> Void
     @AppStorage("home.destination") private var mode = "lead"
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1712,7 +1715,7 @@ private struct HomeWorkComposer: View {
                         .focused($promptFocused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
                         .lineLimit(1...(slim ? 2 : 4)).padding(.vertical, slim ? 0 : DesignTokens.spaceXs)
                         .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
-                    if promptFocused {
+                    if writing {
                         Button { promptFocused = false } label: {
                             Image(systemName: "keyboard.chevron.compact.down").frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
                         }.accessibilityLabel("Dismiss keyboard")
