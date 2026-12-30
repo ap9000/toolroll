@@ -2,7 +2,7 @@ name: CI
 
 # Pull requests run the full unit suite on Ubuntu with Node 24 in
 # twelve timing-balanced shards, and the macOS lane of it (every file that can behave differently on a Mac, plus a smoke
-# set in scripts/ci-shards.mjs LANES) in three shards. One required job per OS joins its shards.
+# set in scripts/ci-shards.mjs LANES) in five shards. One required job per OS joins its shards.
 # The area lanes cover Linux cgroup containment, the Linux fence,
 # Windows Job Object containment (each run by native-lanes.yml, and waited for here) and the git lanes.
 # Nightly runs everything on main, including Node 22. main-push.yml runs this whole workflow on a
@@ -569,9 +569,9 @@ jobs:
       max-parallel: ${{ inputs.mac_runner && 1 || 5 }}
       matrix:
         node: ["24"]
-        shard: ${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5,6]' || '[1,2,3]') }}
+        shard: ${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5,6]' || '[1,2,3,4,5]') }}
         total:
-          - ${{ inputs.macos_lane == 'all' && 6 || 3 }}
+          - ${{ inputs.macos_lane == 'all' && 6 || 5 }}
     steps:
       - uses: actions/checkout@v5
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
@@ -771,7 +771,7 @@ jobs:
         shell: bash
         env:
           LANE: ${{ inputs.macos_lane || 'macos-pr' }}
-          COUNT: ${{ inputs.macos_lane == 'all' && 6 || 3 }}
+          COUNT: ${{ inputs.macos_lane == 'all' && 6 || 5 }}
         run: |
           verifier=.trusted-base/scripts/ci-shards.mjs
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi

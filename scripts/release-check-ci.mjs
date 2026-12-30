@@ -10,7 +10,7 @@ const ALLOWED_EVENTS = new Set(["push", "pull_request"]);
 const EMPTY_COVERAGE = Object.freeze({ typecheck: false, build: false, units: false, macos: false });
 
 const LINUX_SHARDS = Array.from({ length: 12 }, (_, i) => i + 1);
-const MACOS_SHARDS = [1, 2, 3];
+const MACOS_SHARDS = [1, 2, 3, 4, 5];
 
 /**
  * Explicit execution-evidence contract for CI substitution: each releasable part names the exact workflow jobs that
@@ -132,8 +132,8 @@ export function ciJobNames(workflow) {
       // Only the exact CI expressions have a known expansion for pull requests and pushes.
       // Nightly calls the workflow with "all" and cannot supply release evidence.
       let values = raw;
-      if (id === "macos-shard" && axis === "shard" && raw === "${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5,6]' || '[1,2,3]') }}") values = MACOS_SHARDS;
-      if (id === "macos-shard" && axis === "total" && Array.isArray(raw) && raw.length === 1 && raw[0] === "${{ inputs.macos_lane == 'all' && 6 || 3 }}") values = [MACOS_SHARDS.length];
+      if (id === "macos-shard" && axis === "shard" && raw === "${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5,6]' || '[1,2,3,4,5]') }}") values = MACOS_SHARDS;
+      if (id === "macos-shard" && axis === "total" && Array.isArray(raw) && raw.length === 1 && raw[0] === "${{ inputs.macos_lane == 'all' && 6 || 5 }}") values = [MACOS_SHARDS.length];
       if (["include", "exclude"].includes(axis) || !Array.isArray(values) || values.some(v => !["string", "number", "boolean"].includes(typeof v) || String(v).includes("${{"))) throw Error("Unknown CI matrix");
       rows = rows.flatMap(row => values.map(value => ({ ...row, [axis]: value })));
     }

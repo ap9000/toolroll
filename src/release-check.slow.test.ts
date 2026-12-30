@@ -753,7 +753,7 @@ describe("release check speed without weakening checks", () => {
       for (const [id, job] of Object.entries(parsed?.jobs ?? {})) {
         let rows: Record<string, unknown>[] = [{}];
         for (const [axis, raw] of Object.entries(job.strategy?.matrix ?? {})) {
-          const values = id === "macos-shard" && axis === "shard" ? [1, 2, 3] : id === "macos-shard" && axis === "total" ? [3] : raw;
+          const values = id === "macos-shard" && axis === "shard" ? [1, 2, 3, 4, 5] : id === "macos-shard" && axis === "total" ? [5] : raw;
           expect(Array.isArray(values), axis).toBe(true);
           rows = rows.flatMap(row => values.map(value => ({ ...row, [axis]: value })));
         }
@@ -783,7 +783,7 @@ describe("release check speed without weakening checks", () => {
       }
     }
     expect(CI_PART_EVIDENCE.macos.map(({ job }) => job)).toEqual([
-      ...[1, 2, 3].map(shard => `node 24 · macos shard ${shard}/3`),
+      ...[1, 2, 3, 4, 5].map(shard => `node 24 · macos shard ${shard}/5`),
       "node 24 · macos-latest",
     ]);
     const journeyStepMap = workflowStepsByJob(journeysText);
@@ -812,8 +812,8 @@ describe("release check speed without weakening checks", () => {
     }
 
     const expected = ciJobNames(ciText);
-    expect(() => ciJobNames(ciText.replace("'[1,2,3]'", "'[1,2]'"))).toThrow(/Unknown CI matrix/);
-    expect(() => ciJobNames(ciText.replace("&& 6 || 3", "&& 6 || 2"))).toThrow(/Unknown CI matrix/);
+    expect(() => ciJobNames(ciText.replace("'[1,2,3,4,5]'", "'[1,2]'"))).toThrow(/Unknown CI matrix/);
+    expect(() => ciJobNames(ciText.replace("&& 6 || 5", "&& 6 || 2"))).toThrow(/Unknown CI matrix/);
     expect(expected).toContain("node 24 · ubuntu-latest");
     expect(expected).toContain("node 24 · macos-latest");
     // Without execution jobs/steps, coverage stays completely false (fail closed).
@@ -1038,8 +1038,8 @@ describe("release check speed without weakening checks", () => {
     appConclusion = "success";
 
     // A green pull request with even one missing Mac test step cannot replace the local Mac tests.
-    for (const shard of [1, 2, 3]) {
-      skipStepsFor = [{ job: `node 24 · macos shard ${shard}/3`, stepSubstr: "test:all" }];
+    for (const shard of [1, 2, 3, 4, 5]) {
+      skipStepsFor = [{ job: `node 24 · macos shard ${shard}/5`, stepSubstr: "test:all" }];
       const partial = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: false, upgrade: false }, platform: "darwin" });
       expect(partial.ci.covers).toEqual({ typecheck: true, build: true, units: true, macos: false });
     }
@@ -1048,7 +1048,7 @@ describe("release check speed without weakening checks", () => {
     skipStepsFor = [
       { job: "node 24 · shard 1/12", stepSubstr: "typecheck" },
       { job: "node 24 · shard 5/12", stepSubstr: "test:all" },
-      { job: "node 24 · macos shard 2/3", stepSubstr: "test:all" },
+      { job: "node 24 · macos shard 2/5", stepSubstr: "test:all" },
       { job: "build · dist", stepSubstr: "build:dist" },
       { job: "journeys · flows (scripted)", stepSubstr: "Scripted journeys" },
       { job: "upgrade path", stepSubstr: "upgrade-path.mjs" },

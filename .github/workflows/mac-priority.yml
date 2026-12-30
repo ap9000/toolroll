@@ -44,7 +44,7 @@ jobs:
               if (run && Date.now() < deadline) {
                 const { jobs } = await read(`runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
                 if (jobs.some(j => j.name === "engine · darwin-arm64" && j.conclusion === "skipped")) break;
-                if ([1, 2, 3].every(i => jobs.some(j => j.name === `node 24 · macos shard ${i}/3` &&
+                if ([1, 2, 3, 4, 5].every(i => jobs.some(j => j.name === `node 24 · macos shard ${i}/5` &&
                     ["in_progress", "completed"].includes(j.status)))) break;
               }
               if (Date.now() + 10000 >= deadline) break;
