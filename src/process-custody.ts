@@ -137,6 +137,7 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   afterAbortedExit?: () => void,
   stampStart?: () => void,
 ): Promise<HostWitnessLaunch<T>> {
+  store.knowThisMachine();
   const { previousReserved, unstamped, witness } = store.transact(() => {
     const before = { previousReserved: store.serviceCursor(`host-reserved:${runId}`), unstamped: store.getRun(runId)?.providerStartedAt === null };
     stampStart?.();

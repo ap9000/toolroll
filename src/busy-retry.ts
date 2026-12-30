@@ -180,12 +180,23 @@ export async function saveAttempt<T>(store: Store, runId: number, what: string, 
   const over = (): AttemptOver | null => store.applicableStopFor(runId) !== null ? new AttemptOver(what, "the attempt was stopped")
     : now() === "held" ? null : new AttemptOver(what, "the attempt ended");
   let waited = false;
+  /** Whose attempt it is comes before anything else that can go wrong: read before the look, after one that failed, and under the lock. */
+  const stillOurs = () => {
+    if (now() === "taken") throw new AttemptLost();
+    const ended = waited ? over() : null;
+    if (ended !== null) throw ended;
+  };
   const saved = await retryWriteOnBusy(store, () => {
-    const asked = ask?.();
+    let asked: unknown;
+    if (ask !== undefined) {
+      stillOurs();
+      try { asked = ask(); } catch (error) {
+        if (!isDatabaseBusy(error)) stillOurs();
+        throw error;
+      }
+    }
     return store.transact(() => {
-      if (now() === "taken") throw new AttemptLost();
-      const ended = waited ? over() : null;
-      if (ended !== null) throw ended;
+      stillOurs();
       return write(asked);
     });
   }, {

@@ -14893,6 +14893,10 @@ export class Store {
     this.runSql("INSERT INTO run_process (run,pid,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?,?)", runId, pid, hostname(), group ? 1 : 0, now.toISOString(), currentBootId(), currentMachineId());
   }
 
+  /** Who this machine is and which boot this is, read before a save that needs them: the first look starts programs, and
+   * both are kept for the life of this process. */
+  knowThisMachine(): void { currentBootId(); storeMachine(this.db); }
+
   /** Reserve a pidless witness before a detached run-host invokes OS `spawn()` (Blocker 9). */
   reserveRunHostSpawnIfAbsent(
     runId: number,
