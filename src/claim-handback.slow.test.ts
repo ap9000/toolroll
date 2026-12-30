@@ -22,6 +22,7 @@ import { SCOUT_BROWSER } from "./scout.js";
 import { isDatabaseBusy, openStore, shortWriterWait, type Store } from "./store.js";
 import { workIndexPage } from "./work-index.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
+import { WorktreePool } from "./worktree.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { initRepo } from "../test/git-identity.js";
 import { watchBegins } from "../test/sqlite-lock.js";
@@ -477,6 +478,81 @@ describe("a claimed task whose start failed goes straight back", () => {
         runOperate("tick", ["--runner", runner!, "--token", token!, "--repo", repo, "--pool", pool, "--json"], () => undefined, { databaseFile: db, now: T0, agentRunner: agent })));
       expect(agentRuns).toBe(1);
     } finally { first.close(); second.close(); }
+  }, 60_000);
+
+  /** A claimed task with its own checkout and, when `hosted`, an attempt whose host has ended and is proven gone. */
+  const withCheckout = async (store: Store, hosted = false) => {
+    const got = claimHere(store, "builder-1", TOKEN, T0, hosted ? "planner" : "scout");
+    if (!("taken" in got)) throw new Error(JSON.stringify(got));
+    const { taken } = got;
+    const trees = new WorktreePool(store, { root: pool });
+    const leased = await trees.lease({ repo, branch: "standing-orders/limiter", runner: "builder-1", taskRef: taken.taskRef, now: T0, base: "main" });
+    if (!leased.ok) throw new Error(leased.message);
+    taken.checkout = { path: leased.worktree.path, epoch: leased.worktree.leaseEpoch, pool: trees };
+    if (hosted) {
+      taken.run = store.startRun({ taskRef: taken.taskRef, leaseId: taken.lease, runner: "builder-1", role: "planner", provider: "claude", model: "sonnet",
+        branch: "standing-orders/limiter", worktree: leased.worktree.path, now: T0,
+        route: { routeDigest: "legacy", phase: "plan", provider: "claude", model: "sonnet", chosen: "legacy" } });
+      store.setServiceCursor(`host-reserved:${taken.run}`, 1, T0);
+      store.setServiceCursor(`host-quiescent:${taken.run}`, 1, T0);
+    }
+    return { taken, trees, tree: () => store.getWorktree(leased.worktree.path)! };
+  };
+
+  test("a worker that takes the task over while the hand-back looks at its checkout keeps claim and checkout", async () => {
+    await ready("scout");
+    const store = openStore(db), other = new DatabaseSync(db);
+    try {
+      const { taken, trees, tree } = await withCheckout(store);
+      const look = Reflect.get(trees, "isDirty") as (path: string) => Promise<boolean | null>;
+      Reflect.set(trees, "isDirty", async (path: string) => {
+        const dirty = await look.call(trees, path);
+        other.prepare("UPDATE claim SET incarnation = 'next' WHERE lease_id = ?").run(taken.lease);
+        return dirty;
+      });
+      await handBack(store, taken, busyError(), () => T0);
+      expect(tree()).toMatchObject({ releasedAt: null, runner: "builder-1", leaseEpoch: taken.checkout!.epoch });
+      expect(store.currentLiveLease(taken.taskRef, T0)).toBe(taken.lease);
+    } finally { other.close(); store.close(); }
+  }, 60_000);
+
+  test("an attempt whose host has ended waits for a short lock like any other hand-back", async () => {
+    await ready("planner");
+    const store = openStore(db), other = new DatabaseSync(db);
+    try {
+      const { taken, tree } = await withCheckout(store, true);
+      other.exec("BEGIN IMMEDIATE");
+      let refusals = 0;
+      const restore = watchBegins(store.raw(), () => { if (++refusals === 2) { restore(); other.exec("COMMIT"); } });
+      await handBack(store, taken, busyError(), () => T0);
+      expect(refusals).toBe(2);
+      expect(store.currentLiveLease(taken.taskRef, T0)).toBeNull();
+      expect(tree().releasedAt).not.toBeNull();
+    } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); store.close(); }
+  }, 60_000);
+
+  test("while the worker stops, a hand-back gets past a moment's lock and gives up on one that stays, without looking at the checkout", async () => {
+    await ready("scout");
+    const store = openStore(db), other = new DatabaseSync(db);
+    try {
+      const { taken, tree } = await withCheckout(store);
+      store.workerShutdown = { handoff: false };
+      other.exec("BEGIN IMMEDIATE");
+      const waits: number[] = [];
+      const restore = watchBegins(store.raw(), db => { ahead += 100; waits.push(Number(db.prepare("PRAGMA busy_timeout").get()?.["timeout"])); });
+      await handBack(store, taken, busyError(), () => T0);
+      restore();
+      expect(Math.max(...waits)).toBeLessThanOrEqual(25);
+      expect(waits.length).toBeLessThanOrEqual(4);
+      expect(tree().releasedAt).toBeNull();
+      const once = watchBegins(store.raw(), () => { once(); other.exec("COMMIT"); });
+      await handBack(store, taken, busyError(), () => T0);
+      expect(other.isTransaction).toBe(false);
+      expect(store.currentLiveLease(taken.taskRef, T0)).toBeNull();
+      // Nobody looked at the tree, so the next lease does.
+      expect(tree()).toMatchObject({ verified: false });
+      expect(tree().releasedAt).not.toBeNull();
+    } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); store.close(); }
   }, 60_000);
 
   test("the worker: another process holds the database as the attempt opens, and the task is planned seconds later", async () => {

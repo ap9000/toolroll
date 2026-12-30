@@ -15,12 +15,12 @@
  * database too: it waits off the event loop, and what it still owes is kept beside the connection, paid first by the
  * connection's next pass and tried again in between. A crash before then is covered by the claim's own end.
  */
-import { attemptStopping, retryWriteOnBusy } from "./busy-retry.js";
+import { attemptStopping, retryWriteOnBusy, STOPPING_HAND_BACK_MS } from "./busy-retry.js";
 import { acquireIfReady, finalize, release, type AcquireResult, type NotReady } from "./claim.js";
 import { endedLaunches, hostedLeaseHeld, isEngineOwnedHost } from "./host-custody.js";
 import { failLaunch } from "./launch-failures.js";
 import type { SignInGate } from "./provider-auth.js";
-import { briefly, isDatabaseBusy, type Store } from "./store.js";
+import { isDatabaseBusy, type Store } from "./store.js";
 import type { WorktreePool } from "./worktree.js";
 
 /** One claim, and what goes back with it. `run` and `checkout` are filled in as each is opened. */
@@ -103,13 +103,14 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
     if (!hostsQuiet(store, ids)) return true;
     // Check occupancy without a writer lock. The transaction checks the exact launches and witnesses again.
     const ended = endedLaunches(store, taken.lease, ids, clock());
-    const hosted = ids.some(id => isEngineOwnedHost(store, id));
     const { checkout } = taken;
-    if (!hosted && checkout !== null) {
+    // Looking at the tree takes Git and two more saves. A stopping worker has no time for them, and a host may have left more behind.
+    const unseen = attemptStopping(store, taken.run) || ids.some(id => isEngineOwnedHost(store, id));
+    if (!unseen && checkout !== null) {
       const row = store.getWorktree(checkout.path);
       if (row !== null && row.releasedAt === null && row.leaseEpoch === checkout.epoch) {
         // A checkout that can't be handed back for any other reason never keeps the task: the next lease inspects it.
-        try { await checkout.pool.release(checkout.path, clock(), checkout.epoch); } catch (problem) { if (isDatabaseBusy(problem)) return false; }
+        try { await checkout.pool.release(checkout.path, clock(), checkout.epoch, ours); } catch (problem) { if (isDatabaseBusy(problem)) return false; }
       }
       if (checkout.disposable === true && (taken.run === null || store.getRun(taken.run)?.providerStartedAt === null)) {
         try { await checkout.pool.discard(checkout.path, clock()); } catch { /* storage cleanup removes it later */ }
@@ -124,7 +125,7 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
       }
       if (hostedLeaseHeld(store, taken.lease, now, ended)) return;
       // As in startup recovery, preserve the tree unverified. A separate pool release could outlive our claim.
-      if (hosted && checkout !== null) {
+      if (unseen && checkout !== null) {
         const tree = store.getWorktree(checkout.path);
         if (tree && tree.releasedAt === null) {
           if (tree.taskRef !== taken.taskRef || tree.runner !== taken.runner || tree.leaseEpoch !== checkout.epoch) return;
@@ -150,12 +151,9 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
         taken.settleTrial?.(taken.run, now);
       }
     });
-    // The save already used its stop allowance. Try SQLite itself once, even with a stale busy mark.
-    if (hosted || attemptStopping(store, taken.run)) {
-      briefly(store, finish, 0);
-      return true;
-    }
-    const given = await retryWriteOnBusy(store, finish, budgetMs === undefined ? {} : { budgetMs });
+    // The save already used its stop allowance: only a short one is left.
+    const budget = attemptStopping(store, taken.run) ? STOPPING_HAND_BACK_MS : budgetMs;
+    const given = await retryWriteOnBusy(store, finish, budget === undefined ? {} : { budgetMs: budget });
     return given.ok;
   } catch (problem) {
     // Anything but a busy database would fail the same way again: the claim's own end covers it.

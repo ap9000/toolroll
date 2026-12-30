@@ -65,7 +65,7 @@ import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./rem
 import { startCommitFor, waitForStart, type StartCommit } from "./fresh-start.js";
 import { duringWorker, joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { cancelledGitRead, joinHousekeeper, setHousekeeperEngineActive, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
-import { AttemptLost, attemptOpened, nameBusyWrite, retryWriteOnBusy, saveGaveUp, writeOrWait } from "./busy-retry.js";
+import { AttemptLost, attemptOpened, nameBusyWrite, retryWriteOnBusy, saveGaveUp, STOPPING_HAND_BACK_MS, writeOrWait } from "./busy-retry.js";
 import { handBack, hostsQuiet, settleOwedHandBacks, takeTask, type Taken } from "./claim-handback.js";
 import { awaitWriter, loopSlicer, markWriterBusy, projectTurn, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
@@ -20774,8 +20774,9 @@ export async function adoptStartupRunsForRepo(
         }
         return true;
       });
-      const finished = stoppedSave ? briefly(store, finish, 0) : finish();
-      if (finished) {
+      const finished = stoppedSave ? await retryWriteOnBusy(store, finish, { budgetMs: STOPPING_HAND_BACK_MS }) : { ok: true as const, value: finish() };
+      if (!finished.ok) throw finished.error;
+      if (finished.value) {
         carried.retired++;
         if (crashed) removeVerifiedRunHostRecord(args.stateDir, crashed.record);
         else if (!updateActivationGated(args.stateDir)) pruneClosedRunHostRecords(args.stateDir, store, now);

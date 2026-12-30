@@ -355,6 +355,16 @@ describe("parallel builds from the service's builder", () => {
     "INSERT INTO run_stop(run, task_ref, requested_by, requested_via, requested_at) SELECT id, task_ref, 'alex', 'cli', started_at FROM run WHERE id=?"
   ).run(runId);
 
+  /** The steps that led here when the hand-back is one of them, however many there are. */
+  const handBackStack = (): string | null => {
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 50;
+    try {
+      const stack = new Error().stack ?? "";
+      return stack.includes("claim-handback") ? stack : null;
+    } finally { Error.stackTraceLimit = limit; }
+  };
+
   const quietWriteProbe = (store: Store, runId: number) => store.serviceCursor(`host-quiescent:${runId}`) === 1 &&
     store.raw().prepare("PRAGMA busy_timeout").get()?.["timeout"] === 0;
 
@@ -409,6 +419,7 @@ describe("parallel builds from the service's builder", () => {
     let launched: hosts.RunHostRecord | undefined;
     let saveError: unknown;
     const handbackWaits: unknown[] = [];
+    let elapsed = 0;
     vi.spyOn(gateway, "invokeAgent").mockImplementation(async (store, runId, spec, invocation, options) => {
       const run = store.getRun(runId)!;
       resumes.push(invocation.resumeSession);
@@ -438,10 +449,13 @@ describe("parallel builds from the service's builder", () => {
         saveError = error;
         if (prolonged && other.isTransaction) {
           if (mode === "held") {
-            // The lock survives display cleanup and the zero-wait hand-back. Let watch cleanup proceed afterwards.
+            // The lock survives display cleanup and the hand-back's short allowance. Let watch cleanup proceed afterwards.
             const restore = watchBegins(store.raw(), connection => {
-              if (!(new Error().stack ?? "").includes("claim-handback")) return;
+              const stack = handBackStack();
+              if (stack === null) return;
               handbackWaits.push(connection.prepare("PRAGMA busy_timeout").get()?.["timeout"]);
+              elapsed += 250;
+              if (!stack.includes("lastChance")) return;
               restore();
               other.exec("ROLLBACK");
             });
@@ -450,7 +464,7 @@ describe("parallel builds from the service's builder", () => {
             if (mode === "takeover") {
               // Change owners after the first check, immediately before the hand-back takes the write lock.
               const restore = watchBegins(store.raw(), () => {}, () => {
-                if (!(new Error().stack ?? "").includes("claim-handback")) return;
+                if (handBackStack() === null) return;
                 restore();
                 other.prepare("UPDATE claim SET incarnation='next' WHERE lease_id=?").run(run.leaseId);
               });
@@ -513,7 +527,6 @@ describe("parallel builds from the service's builder", () => {
       if (result.kind === "exited") store.setServiceCursor(`host-sealed:${runId}:${custody.hostIdentityKey(record)}`, 1, new Date(record.createdAt));
       if (locked && !finish) {
         const realNow = performance.now.bind(performance);
-        let elapsed = 0;
         if (prolonged) vi.spyOn(performance, "now").mockImplementation(() => realNow() + elapsed);
         const restore = watchBegins(store.raw(), () => {
           refused++;
@@ -551,7 +564,7 @@ describe("parallel builds from the service's builder", () => {
         const claim = store.handle.prepare("SELECT released_at, incarnation FROM claim WHERE lease_id=?").get(first!.leaseId)!;
         const checkout = store.getWorktree(first!.worktree!)!;
         if (mode === "held" || mode === "takeover") {
-          if (mode === "held") expect(handbackWaits).toEqual([0]);
+          if (mode === "held") expect([...new Set(handbackWaits)]).toEqual([0]);
           else expect(claim.incarnation).toBe("next");
           expect(first?.outcome).toBeNull();
           expect(claim.released_at).toBeNull();

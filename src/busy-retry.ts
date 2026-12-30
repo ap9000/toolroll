@@ -128,6 +128,8 @@ export function saveGaveUp(error: unknown): boolean {
 
 /** How long a save goes on trying once its worker is stopping: well inside the time a stop has. */
 const STOPPING_WAIT_MS = 1_000;
+/** How long the hand-back after such a save tries. One look isn't enough: another writer holds the lock for a moment all the time. */
+export const STOPPING_HAND_BACK_MS = 250;
 
 /** `shouldStop`: whether this worker is ending this attempt's project, which is less than its own shutdown. */
 type Owner = { runner: string; incarnation: string | null; shouldStop?: () => boolean };
