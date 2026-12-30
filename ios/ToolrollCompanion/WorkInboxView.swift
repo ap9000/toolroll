@@ -1723,7 +1723,7 @@ private struct HomeWorkComposer: View {
                     if !slim { modelChip(scope).layoutPriority(1) }
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
-                    if canStartWork { HomeModes($mode).layoutPriority(slim ? 1 : 0) }
+                    if canStartWork { HomeModes(chosen).layoutPriority(slim ? 1 : 0) }
                     if slim {
                         modelChip(scope)
                         projectPicker.lineLimit(1).homeControlSize("Project")
@@ -1745,8 +1745,6 @@ private struct HomeWorkComposer: View {
         }
         .onAppear { app.shelfHosts += 1 }
         .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
-        // With nothing written yet, what comes next is writing it.
-        .onChange(of: mode) { if mode != "lead", chat.homeDraft.isEmpty { promptFocused = true } }
         .task(id: [mode, String(canStartWork)]) {
             problem = nil
             guard mode != "lead", canStartWork else { return }
@@ -1759,6 +1757,14 @@ private struct HomeWorkComposer: View {
             else if !model.verified { problem = model.refreshFailure ?? "Couldn’t load projects. Choose Task again." }
         }
         .padding(.horizontal, DesignTokens.spaceLg).padding(.vertical, DesignTokens.spaceXs)
+    }
+
+    /// A tap on Task or Workflow with nothing written yet goes straight to writing. Nothing else opens the keyboard.
+    private var chosen: Binding<String> {
+        Binding(get: { mode }, set: {
+            mode = $0
+            if $0 != "lead", chat.homeDraft.isEmpty { promptFocused = true }
+        })
     }
 
     @ViewBuilder private func modelChip(_ scope: String?) -> some View {

@@ -580,6 +580,7 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func test11gStartWorkflowInThreeTaps() {
         launchLocked()
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
         var taps = CountedTaps(app: app)
         taps.tap(app.buttons["home.workflow"].firstMatch)
         let title = "Add a printable order summary"
@@ -593,7 +594,13 @@ final class CompanionJourneyUITests: JourneyCase {
         taps.checkScreen()
         XCTAssertLessThanOrEqual(taps.count, 3)
         XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
-        // The choice stays for the next time, and the journeys after this one write to the Lead.
+        // Workflow is still chosen and nothing is written. Only a tap on it opens the keyboard, not coming back.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(started.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        XCTAssertTrue(app.buttons["home.workflow"].firstMatch.isSelected)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "Coming back opened the keyboard")
+        // The journeys after this one write to the Lead.
         app.buttons["home.lead"].firstMatch.tap()
         started.tap()
         waitFor(title)
