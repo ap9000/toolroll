@@ -1161,6 +1161,12 @@ describe("the CI workflows", () => {
           expect(trial.steps?.slice(0, 4)).toEqual(types.steps?.slice(0, 4));
           expect(trial.steps?.slice(-3)).toEqual(types.steps?.slice(-3));
           expect(trial.steps?.[4]?.uses).toMatch(/^actions\/cache\/restore@/);
+          expect(trial["runs-on"]).toBe("ubuntu-24.04");
+          expect(trial.steps?.[4]).toMatchObject({
+            if: "matrix.mode == 'restore'",
+            with: { path: "/home/runner/.npm", "fail-on-cache-miss": true,
+              key: "node-cache-Linux-x64-npm-${{ hashFiles('package-lock.json') }}" },
+          });
           expect(executed(pr([".github/workflows/typecheck-trial.yml"])).filter(name => name.startsWith("Trial "))).toHaveLength(6);
           expect(types.needs).toBeUndefined();
           expect(types["continue-on-error"]).toBeUndefined();

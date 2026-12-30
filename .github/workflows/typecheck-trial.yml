@@ -54,7 +54,9 @@ jobs:
         if: matrix.mode == 'restore'
         with:
           path: /home/runner/.npm
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('package-lock.json') }}
+          # setup-node uses Node's x64 spelling. runner.arch expands to X64.
+          fail-on-cache-miss: true
+          key: node-cache-Linux-x64-npm-${{ hashFiles('package-lock.json') }}
       - name: The candidate's user and its copy of the checkout
         shell: bash
         run: |
