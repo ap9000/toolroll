@@ -19,12 +19,10 @@ const MACOS_SHARDS = [1, 2, 3];
  * must have succeeded (used for cache-verified vs freshly built host engine binaries).
  */
 export const CI_PART_EVIDENCE = Object.freeze({
-  typecheck: Object.freeze([
-    Object.freeze({
-      job: "node 24 · shard 1/12",
-      steps: Object.freeze(["Tested commit", 'Run "$RUNNER_TEMP/candidate" run -- npm run typecheck']),
-    }),
-  ]),
+  typecheck: Object.freeze(["tsconfig.json", "tsconfig.browser.json"].map(project => Object.freeze({
+    job: `Typecheck · ${project}`,
+    steps: Object.freeze(["Tested commit", `Run "$RUNNER_TEMP/candidate" run -- node_modules/.bin/tsc --noEmit -p ${project}`]),
+  }))),
   build: Object.freeze({
     darwin: Object.freeze([
       Object.freeze({

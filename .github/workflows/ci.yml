@@ -45,6 +45,51 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Start both production projects immediately. The required Linux join checks the matrix even on reuse.
+  typecheck:
+    name: Typecheck · ${{ matrix.project }}
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [tsconfig.json, tsconfig.browser.json]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+      - name: Tested commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA" || { echo "checked out $(git rev-parse HEAD), expected $TESTED_SHA" >&2; exit 1; }
+          echo "tested commit: $TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The harness comes from the base revision: nothing the candidate wrote decides how it is run.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && 'main') || github.sha }}
+          path: .trusted-base
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          # The newest patch release: a cached older one hid SQLite 3.54.1 from the suite (0.9.105).
+          check-latest: true
+          package-manager-cache: false
+      - name: The candidate's user and its copy of the checkout
+        shell: bash
+        run: |
+          harness=.trusted-base/scripts
+          mkdir -p "$RUNNER_TEMP/harness"
+          cp "$harness/ci-candidate.mjs" "$harness/ci-candidate-probe.cjs" "$RUNNER_TEMP/harness/"
+          sudo -n "$(command -v node)" "$RUNNER_TEMP/harness/ci-candidate.mjs" prepare --workspace "$GITHUB_WORKSPACE" --temp "$RUNNER_TEMP" --tool-cache "$RUNNER_TOOL_CACHE"
+      - run: '"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts'
+      - run: '"$RUNNER_TEMP/candidate" canary'
+      - run: '"$RUNNER_TEMP/candidate" run -- node_modules/.bin/tsc --noEmit -p ${{ matrix.project }}'
+
   # Build (or restore and verify from exact-source-hash cache) the native Rust `toolroll-engine` binary once per OS in
   # parallel with `scope`, and hand it to the unit shards and git lanes before `ci-candidate.mjs prepare`, so every
   # shard and Debian git container runs against the exact candidate engine without waiting serially on scope or
@@ -446,9 +491,6 @@ jobs:
       # Inside this job, not beside it: what it proves is this job's own isolation.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" canary'
-      # Types are the same on every shard and platform: one shard per run checks them (pipeline speed).
-      - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && matrix.shard == 1 }}
-        run: '"$RUNNER_TEMP/candidate" run -- npm run typecheck'
       # Verify prebuilt dist/ and refresh mtimes after ci-candidate.mjs prepare copied dist/ before src/.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" run -- node scripts/dist-ready.mjs'
@@ -479,7 +521,7 @@ jobs:
   # candidate's code: no install, and every verifier is the trusted base revision's copy.
   test:
     name: node ${{ matrix.node }} · ubuntu-latest
-    needs: [test-shard, scope]
+    needs: [test-shard, scope, typecheck]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -504,6 +546,10 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$TESTED_SHA" || { echo "checked out $(git rev-parse HEAD), expected $TESTED_SHA" >&2; exit 1; }
           echo "tested commit: $TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Both typechecks passed
+        env:
+          TYPES: ${{ needs.typecheck.result }}
+        run: test "$TYPES" = success || { echo "Typechecks ended $TYPES" >&2; exit 1; }
       - name: Every shard passed
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
