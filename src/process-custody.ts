@@ -99,10 +99,10 @@ export function witnessedRunner(store: Store, runId: number, clock: () => Date, 
         options.onContainerEmpty?.();
       },
     });
-    await saveAttempt(store, runId, "how a process of it ended", clock, () => {
+    await saveAttempt(store, runId, "how a process of it ended", clock, gone => {
       for (const witness of witnesses) store.finishUnspawnedProcess(witness, clock());
-      store.recordRunProcessExits(runId, clock());
-    });
+      store.saveRunProcessExits(runId, gone, clock());
+    }, () => store.goneRunProcesses(runId, clock()));
     return result;
   };
 }
@@ -153,13 +153,13 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
     return { witness, spawned };
   } catch (error) {
     if (spawned !== null) {
-      if (await spawned.abortGate() === true && await settled(store, () => {
+      if (await spawned.abortGate() === true && await settled(store, gone => {
         afterAbortedExit?.();
         store.setServiceCursor(`host-reserved:${runId}`, 0, clock());
         // A child whose pid was never recorded has a witness no process look can settle. It has exited, so it's settled here.
         store.finishUnspawnedProcess(witness, clock());
-        store.recordRunProcessExits(runId, clock());
-      }) && !releasing) throw new AbortedHostLaunch(runId, error);
+        store.saveRunProcessExits(runId, gone, clock());
+      }, () => store.goneRunProcesses(runId, clock())) && !releasing) throw new AbortedHostLaunch(runId, error);
     } else {
       const gatedAbort = (error as { abortGate?: () => Promise<boolean> } | null)?.abortGate;
       const release = () => {
@@ -171,9 +171,9 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
       if (typeof gatedAbort === "function") {
         // The gated child started, but identity probing failed before the gate opened. Wait for the
         // unreaped child to exit via waitpid before releasing the reservation so no live host escapes.
-        if (await gatedAbort() === true && await settled(store, release)) throw new AbortedHostLaunch(runId, error);
+        if (await gatedAbort() === true && await settled(store, release, () => undefined)) throw new AbortedHostLaunch(runId, error);
       } else if (!(error as { hostSpawnAttempted?: boolean } | null)?.hostSpawnAttempted) {
-        await settled(store, release);
+        await settled(store, release, () => undefined);
       }
     }
     throw error;
@@ -181,10 +181,13 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
 }
 
 /** Save that a launch is over, once nothing of it is alive. Another process's lock is waited for, off the event loop,
- * unless Toolroll is stopping. False: it couldn't be saved, so the reservation stays for recovery, and the caller's own
- * error is the one that's told. */
-async function settled(store: Store, write: () => void): Promise<boolean> {
-  const save = () => store.transact(write);
+ * unless Toolroll is stopping. `ask` looks at its processes before each try, never under the lock. False: it couldn't be
+ * saved, so the reservation stays for recovery, and the caller's own error is the one that's told. */
+async function settled<A>(store: Store, write: (asked: A) => void, ask: () => A): Promise<boolean> {
+  const save = () => {
+    const asked = ask();
+    store.transact(() => write(asked));
+  };
   try { save(); return true; } catch (error) { if (!isDatabaseBusy(error)) return false; }
   return retryWriteOnBusy(store, save, { shouldStop: () => store.workerShutdown !== undefined }).then(one => one.ok, () => false);
 }
