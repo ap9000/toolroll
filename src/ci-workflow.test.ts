@@ -1156,6 +1156,11 @@ describe("the CI workflows", () => {
           // Expanding the local command must also expand the CI matrix and release evidence.
           const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
           expect(pkg.scripts.typecheck).toBe("tsc --noEmit && tsc -p tsconfig.browser.json");
+          const trial = workflow("typecheck-trial.yml").jobs["typecheck"]!;
+          expect(trial.steps).toEqual(types.steps);
+          expect(trial.env).toEqual(types.env);
+          expect(trial.strategy?.matrix?.["project"]).toEqual(types.strategy?.matrix?.["project"]);
+          expect(executed(pr([".github/workflows/typecheck-trial.yml"])).filter(name => name.startsWith("Trial "))).toHaveLength(12);
           expect(types.needs).toBeUndefined();
           expect(types["continue-on-error"]).toBeUndefined();
           expect(types.steps?.some(step => step.if !== undefined || step["continue-on-error"] !== undefined)).toBe(false);

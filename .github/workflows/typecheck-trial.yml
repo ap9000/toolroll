@@ -1,0 +1,61 @@
+name: Typecheck runner comparison
+
+# Temporary experiment. Only changes to this experiment launch benchmark jobs.
+on:
+  pull_request:
+    paths: [".github/workflows/typecheck-trial.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: typecheck-trial-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck:
+    name: Trial ${{ matrix.trial }} · ${{ matrix.runner }} · ${{ matrix.project }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        trial: [1, 2, 3]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        project: [tsconfig.json, tsconfig.browser.json]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+      - name: Tested commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA" || { echo "checked out $(git rev-parse HEAD), expected $TESTED_SHA" >&2; exit 1; }
+          echo "tested commit: $TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The harness comes from the base revision: nothing the candidate wrote decides how it is run.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && 'main') || github.sha }}
+          path: .trusted-base
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          # The newest patch release: a cached older one hid SQLite 3.54.1 from the suite (0.9.105).
+          check-latest: true
+          package-manager-cache: false
+      - name: The candidate's user and its copy of the checkout
+        shell: bash
+        run: |
+          harness=.trusted-base/scripts
+          mkdir -p "$RUNNER_TEMP/harness"
+          cp "$harness/ci-candidate.mjs" "$harness/ci-candidate-probe.cjs" "$RUNNER_TEMP/harness/"
+          sudo -n "$(command -v node)" "$RUNNER_TEMP/harness/ci-candidate.mjs" prepare --workspace "$GITHUB_WORKSPACE" --temp "$RUNNER_TEMP" --tool-cache "$RUNNER_TOOL_CACHE"
+      - run: '"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts'
+      - run: '"$RUNNER_TEMP/candidate" canary'
+      - run: '"$RUNNER_TEMP/candidate" run -- node_modules/.bin/tsc --noEmit -p ${{ matrix.project }}'
