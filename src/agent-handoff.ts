@@ -37,6 +37,7 @@ import {
 } from "./handoff-relay.js";
 import { verifiedAuthor, type Run, type Store, type TaskRef } from "./store.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
+import { currentActor, noteAuthor } from "./actor.js";
 import { remoteWords } from "./remote-run.js";
 import { keepAgentWords } from "./task-source.js";
 
@@ -218,6 +219,8 @@ export type ExecuteTaskHandoffInput = {
   /** SHA-256 digest of `confirmedIntent` (`handoffIntentDigest`); required alongside `confirmedIntent` and verified before running. */
   confirmedIntentDigest?: string | undefined;
   by: string;
+  /** Who wrote the note, when it isn't `by`: a Lead whose card the person confirmed. */
+  noteBy?: string;
   evidenceRoot?: string;
   now?: Date;
 };
@@ -2055,7 +2058,9 @@ function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): 
   saveTaskHandoffBrief(store, input.taskId, brief as unknown as Record<string, unknown>);
   // Held before the change is asked for, bound to it (its `at` is this `now`): the worker can apply the change the moment
   // it is written, and must find the brief already there.
-  const waiting = { body: noteBody, by: input.by, at: now.toISOString(), toAgent, toModel };
+  // Whose words these are is settled now: the worker that files a held note knows nothing of who asked.
+  const noteBy = noteAuthor(input.noteBy ?? input.by, currentActor(), remoteWords());
+  const waiting = { body: noteBody, by: noteBy, at: now.toISOString(), toAgent, toModel };
   if (local !== null && scope !== null) {
     if (running) holdHandoffNote(store, input.taskId, waiting);
     const done = localOwnerChangeAgents(store, input.taskId, { phase: "build", provider: toAgent, model: toModel, sawDigest: scope.digest }, running ? "restart" : "now", now);
@@ -2091,7 +2096,7 @@ function handTaskOver(store: Store, input: ExecuteTaskHandoffInput, now: Date): 
   }
   let steerNoteId: number | null = null;
   if (state !== "restarting") {
-    const filed = store.fileSteerNote(input.taskId, verifiedAuthor(input.by), noteBody, now);
+    const filed = store.fileSteerNote(input.taskId, verifiedAuthor(noteBy), noteBody, now);
     if (filed.ok) steerNoteId = filed.id;
   }
   store.recordAction({

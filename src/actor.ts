@@ -31,6 +31,25 @@ export function claimActor(account: string): void {
   if (held !== undefined && held.actor === null) held.actor = { account, lead: false };
 }
 
+const CONFIRMED = ", confirmed";
+/** Who a note's words are from when a model drafted them for this person: `by` once applied, `confirmed` when the person
+ * sent the card. */
+export const draftedFor = (account: string, by: "lead" | "program", confirmed: boolean): string => `${by} for ${account}${confirmed ? CONFIRMED : ""}`;
+/** The author a note is saved under: a program or a Lead never as the person whose sign-in it holds, nor as confirmed by them. */
+export function noteAuthor(author: string, actor: Actor | null, program: boolean): string {
+  if (actor?.lead !== true && actor?.grok !== true && !program) return author;
+  if (author.endsWith(CONFIRMED)) return author.slice(0, -CONFIRMED.length);
+  if (/^(?:lead|program) for |^Grok Bot via /.test(author)) return author;
+  return actor?.lead === true || actor?.grok === true ? actorLabel({ ...actor, account: author }) : draftedFor(author, "program", false);
+}
+/** The person a Lead's note was sent for, and whether they confirmed it. */
+export function leadNoteFor(author: string): { account: string; confirmed: boolean } | null {
+  const account = /^lead for (.+)$/.exec(author)?.[1];
+  if (account === undefined) return null;
+  const confirmed = account.endsWith(CONFIRMED);
+  return { account: confirmed ? account.slice(0, -CONFIRMED.length) : account, confirmed };
+}
+
 /** How the ledger names an actor. */
 export function actorLabel(actor: Actor): string {
   if (actor.grok === true) return `Grok Bot via ${actor.account}`;
