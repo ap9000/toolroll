@@ -44,6 +44,8 @@ A new For you on iPhone and Mac, workflows the Lead drafts for you, and a shared
 - **Asking for a workflow change on iPhone.** The box is back for workflows whose steps the phone can’t show.
 - **Project pages on iPhone.** The app no longer closes when a project's pages can't be refreshed, such as while your
   Mac is out of reach.
+- **Choosing a project's Lead on iPhone.** Lead Model and Projects stays open when you pick a project, so you can choose
+  its model.
 - **Unlock lasts on iPhone.** Starting an agent chat or changing a model no longer ends your unlocked session early.
 - **Selecting threads on iPhone.** Touching and holding a row in For you or Threads selects it again.
 - **Releasing a hold on iPhone.** The task now says when its hold is released.
