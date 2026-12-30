@@ -50,6 +50,14 @@ export function leadNoteFor(author: string): { account: string; confirmed: boole
   return { account: confirmed ? account.slice(0, -CONFIRMED.length) : account, confirmed };
 }
 
+/** The person whose sign-in a note's saved author (noteAuthor) stands for, and whose words the note holds. */
+export function noteWordsOf(author: string): { account: string; words: "own" | "lead" | "agent"; confirmed: boolean } {
+  const lead = leadNoteFor(author);
+  if (lead !== null) return { ...lead, words: "lead" };
+  const account = /^(?:program for |Grok Bot via )(.+)$/.exec(author)?.[1];
+  return account === undefined ? { account: author, words: "own", confirmed: false } : { account, words: "agent", confirmed: false };
+}
+
 /** How the ledger names an actor. */
 export function actorLabel(actor: Actor): string {
   if (actor.grok === true) return `Grok Bot via ${actor.account}`;

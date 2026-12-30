@@ -7,7 +7,7 @@ import { diagnoseTaskDispatch, builderReadyFor, firstRunBuilderRepo } from "../d
 import { forDisplay } from "../evidence.js";
 import { forYouDelta, forYouView } from "../for-you.js";
 import { terminalDiffView } from "../result-evidence-readers.js";
-import { waitingForTasks } from "../engine-reads.js";
+import { agentsForRows, waitingForTasks } from "../engine-reads.js";
 import { withBuilderStep, type FirstRunStep } from "../first-run.js";
 import { landedRowsOf } from "../landed-rows.js";
 import { milestonesOf, parseExecutionPlanDocument } from "../plan.js";
@@ -149,7 +149,7 @@ function crewFor(store: Store, now: Date, job: ListRead | OrderRead, page?: Work
   }) };
 }
 
-function rowFacts(store: Store, now: Date, job: ListRead, work: WorkIndexPage, seen: Set<string>) {
+function rowFacts(store: Store, now: Date, job: ListRead, work: WorkIndexPage, seen: Set<string>, groups: readonly string[]) {
   const providerRows = job.operator || job.localOwner ? store.providerLimits() : null;
   const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
   // spendLineOf filters at now. A clock-skewed record just ahead of it must also end reuse.
@@ -159,7 +159,10 @@ function rowFacts(store: Store, now: Date, job: ListRead, work: WorkIndexPage, s
   const spend = job.operator && providerRows !== null ? spendLineOf(items, providerRows, now) : null;
   const limits = providerRows === null ? null : providerRows.map(one => ({ provider: one.provider, plan: one.plan, window: one.window,
     usedPercent: one.usedPercent, reached: one.reached, resetsAt: one.resetsAt, observedAt: one.observedAt }));
-  return { spend, limits, waiting: waitingForTasks(store, work.items.map(one => one.rootId), now), landed: landedRowsOf(store, work.items),
+  const listed = new Set(work.items.map(one => one.rootId));
+  const agents = agentsForRows(store, [...work.items.map(one => ({ id: one.rootId, task: one.activeTaskId, run: one.liveRunId ?? one.unfinishedRunId ?? one.resultRunId })),
+    ...groups.filter(id => !listed.has(id)).map(id => ({ id, task: id, run: null }))]);
+  return { spend, limits, agents, waiting: waitingForTasks(store, work.items.map(one => one.rootId), now), landed: landedRowsOf(store, work.items),
     metadata: work.items.map(({ rootId, activeTaskId, listedAt, status, archived, movedToRoadmap, review, liveRunId, unfinishedRunId, resultRunId }) =>
       ({ rootId, activeTaskId, listedAt, archived, movedToRoadmap,
         seen: status.views.includes("needs-you") ? seen.has(activeTaskId)
@@ -304,7 +307,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     ...(job.swipe ? { swipeDecide: true as const } : {}), ...(options.deck ? { deck: true as const } : {}),
   };
   return { kind: "list" as const, view: model, crew: crewFor(store, now, job, work),
-    rows: job.rows ? { ...rowFacts(store, now, job, work, seen), alertBadge } : null,
+    rows: job.rows ? { ...rowFacts(store, now, job, work, seen, forYou?.groups.map(group => group.id) ?? []), alertBadge } : null,
     counts: job.rows ? null : project === null && state === null ? groupedCounts(work.projects, linked) : workCountsByProject(store, now, access) };
 }
 

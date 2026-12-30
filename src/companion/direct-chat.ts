@@ -74,7 +74,7 @@ const budget = 500 * 1024;
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const hex = /^[0-9a-f]{32}$/;
 const clip = (text: string, limit: number) => text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
-const scrubPhoneText = (text: string) => publicChatBody(text)
+export const scrubPhoneText = (text: string) => publicChatBody(text)
   .replace(/\bpid\s*[:=#]?\s*\d+\b/gi, "[private]")
   .replace(/\bsession(?:[_ -]?id)?\s*[:=#]\s*[\w-]+|\bsession[_ -]?id\s+[\w-]+|\bsession\s+(?:sess[-_]|thr[-_]|(?=[\w-]*\d))[\w-]+/gi, "[private]")
   .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, "[private]");

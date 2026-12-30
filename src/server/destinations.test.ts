@@ -124,7 +124,7 @@ let demoStore: Store;
 /** The demo's own samples where a row's generic sample names nothing there. `${api}` is the demo's payments project. */
 const DEMO_PATHS: Record<string, string> = {
   "review": "/review?result=fix-payout-rounding&run=6", "task.page": "/t/fix-payout-rounding", "task.release": "/t/fix-payout-rounding/release",
-  "task.steps": "/t/fix-payout-rounding/steps", "task.approval": "/t/fix-payout-rounding/approval", "task.diff": "/t/fix-payout-rounding/diff", "task.result": "/t/fix-payout-rounding/result",
+  "task.steps": "/t/fix-payout-rounding/steps", "task.conversation": "/t/fix-payout-rounding/conversation", "task.approval": "/t/fix-payout-rounding/approval", "task.diff": "/t/fix-payout-rounding/diff", "task.result": "/t/fix-payout-rounding/result",
   "task.land-again": "/t/fix-payout-rounding/land",
   "run.evidence": "/r/6/evidence/8", "flow.page": "/flows/3", "flow.insights": "/flows/3/insights", "flow.export": "/flows/3/export",
   "recipes.start": "/recipes/start?recipe=small-feature", "recipes.edit": "/recipes/edit?recipe=small-feature",

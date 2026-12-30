@@ -55,7 +55,7 @@ import { legacyWorkflowPresets } from "../new-task-workflows.js";
 import { chooseFlowCard } from "../flow-send.js";
 import { seesFlow } from "../flow-visible.js";
 import { flowTextHash, phoneFlowCard, phoneFlowCardWire, type PhoneFlowCard } from "./flow-card.js";
-import { verifiedAuthor, type Store } from "../store.js";
+import { markTypedByPerson, verifiedAuthor, type Store } from "../store.js";
 import { resumeBindingOf, resumeTaskStop } from "../task-control.js";
 import { isPhoneApprovalWindow, PHONE_APPROVAL_WINDOWS } from "../phone-approvals-schema.js";
 import type { CompanionReadRuntime } from "./reads.js";
@@ -1381,6 +1381,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
             const sent = answerAgentQuestion(store, { question: binding.target, answer: note!, author: accountName, at,
               file: (id, text) => store.fileSteerNote(id, verifiedAuthor(accountName), text, at) });
             if (!sent.ok) throw new CompanionActionError("changed", "The question changed. Your answer wasn’t sent.");
+            // Only what the app's own field held (work.ts typedOf); an app that can't tell sends nothing here.
+            const question = store.handle.prepare("SELECT question FROM agent_question WHERE id = ?").get(binding.target)?.["question"];
+            if (typeof params["typed"] === "string") markTypedByPerson(store, { steer: sent.note }, accountName, params["typed"], at, String(question));
           } else if (!release || !store.unhold(task.refId, {}, at, release)) {
             throw new CompanionActionError("changed", "This hold changed. Nothing was released.");
           }

@@ -14,7 +14,7 @@ type Act = keyof typeof PHONE_COVERAGE | "none";
 const routes = {
   "device.hello": "none", "device.self.revoke": "none", "whats-new": "none", "thread.opened": "none",
   "appearance.read": "none", "appearance.save": "none", "work.rows": "none", "decide.deck": "none",
-  "task.steps": "none", "task.diff": "none", "task.result": "none", "task.result.image": "none", "task.approval.read": "none",
+  "task.steps": "none", "task.conversation.read": "none", "task.diff": "none", "task.result": "none", "task.result.image": "none", "task.approval.read": "none",
   "release.card": "none", "agents.live": "none", "run.diff": "none", "run.window.read": "none",
   "run.watch.subscribe": "none", "workspace.events": "none", "push.register.v1": "none",
   "passkey.status": "none", "passkey.activity": "none", "passkey.lock": "none", "passkey.unlock": "unlock",

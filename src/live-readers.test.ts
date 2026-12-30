@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 test("every live file reader uses the run decision or a command-free projection", () => {
   const slot = new Map<string, number>([
     ["liveLogPath", -1], ["liveSubLogPath", -1], ["legacyLiveLogPath", -1], ["openLiveTrusted", -1],
-    ["readLiveWindow", -1], ["readLiveLines", -1], ["readTaskLogSnapshot", -1],
+    ["readLiveWindow", -1], ["readLiveLines", -1], ["readLinesBack", -1], ["mainTailStart", 3], ["readTaskLogSnapshot", -1],
     ["runLiveCommands", 3], ["readMainWindow", 3], ["readChildWindow", 3],
     ["liveWindowLines", 1], ["liveWindowRecords", 1], ["withholdCommands", 1],
     ["parseLiveRecord", 2], ["parseLiveRecords", 2], ["projectLiveText", -1],
@@ -53,15 +53,17 @@ test("every live file reader uses the run decision or a command-free projection"
     "companion/reads.ts": ["runLiveCommands", "commands: runCommands(run.id)", "readChildWindow(read)", "readMainWindow(read)"],
     "live-children-read.ts": ["parseLiveRecord(commands)", "withholdCommands(commands)", "parseLiveRecord(commands)", "parseLiveRecord(commands)", "withholdCommands(commands)", "openLiveTrusted", "readLiveLines"],
     "live-children.ts": ["liveSubLogPath"],
-    "live-main-read.ts": ["openLiveTrusted", "readLiveLines", "parseLiveRecord(options.commands)", "parseLiveRecord(options.commands)", "withholdCommands(options.commands)"],
-    "live-records.ts": ["parseLiveRecord(commands)"],
+    "live-main-read.ts": ["parseLiveRecord(commands)", "parseLiveRecord(commands)", "openLiveTrusted", "openLiveTrusted", "readLinesBack", "openLiveTrusted", "readLiveLines", "withholdCommands(options.commands)"],
+    "live-records.ts": ["parseLiveRecord", "parseLiveRecord(commands)"],
     "live.ts": ["openLiveTrusted", "liveLogPath", "liveLogPath", "liveLogPath", "legacyLiveLogPath", "projectLiveText", 'liveWindowRecords(typeof viewer === "object" && viewer.commands)', "withholdCommands(commands)", "parseLiveRecords(commands)"],
     "operate.ts": ["runLiveCommands(activeRemote() === null)", "readChildWindow({ key, commands, fromStart: true })", "readLiveWindow", "liveWindowRecords(commands)", "readTaskLogSnapshot", "readTaskLogSnapshot", "readTaskLogSnapshot"],
     "peek-cli.ts": ["readLiveWindow", "liveWindowLines({ commands })", "runLiveCommands"],
     "run-efficiency.ts": ["liveLogPath", "legacyLiveLogPath", "liveWindowRecords(commands)", "liveWindowRecords(commands)", "runLiveCommands"],
     "server/agents-live-room.ts": ["openLiveTrusted"],
-    "server/engine-api.ts": ['runLiveCommands(who.via === "cookie")', "commands: commands()", "readChildWindow(read)", "readMainWindow(read)"],
+    "server/engine-api.ts": ['runLiveCommands(who.via === "cookie")', "commands: commands()", "readChildWindow(read)", "readMainWindow(read)", "runLiveCommands"],
     "server/tasks.ts": ["readLiveWindow", "runLiveCommands", "liveWindowRecords(commands)", "liveWindowLines({ commands })"],
     "store.ts": ["runLiveCommands", "runLiveCommands"],
+    // `options` and `read` carry the reader's own decision for that run (ConversationAsk.commands), kept in the windows' key.
+    "task-conversation.ts": ["readMainWindow(options)", "commands", "mainTailStart(read)"],
   });
 });

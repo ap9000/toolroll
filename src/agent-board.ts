@@ -388,7 +388,7 @@ type ReplyRefusal = "no-question" | "closed" | "stale" | "invalid-answer" | "not
 export type ReplyResult = { ok: true; note: number; key: string } | { ok: false; reason: ReplyRefusal; problem?: string };
 
 /** The steering note a reply becomes: the agent reads it in its steering folder, under its own key. */
-function replyNoteText(key: string, answer: string): string {
+export function replyNoteText(key: string, answer: string): string {
   return `Reply to your question "${key}": ${answer}`;
 }
 

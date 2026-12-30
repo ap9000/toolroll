@@ -22,6 +22,7 @@ const FIXTURES: Record<string, EngineResponseName> = {
   "step-cards-plan-first.json": "stepCards",
   "step-cards-sent-back.json": "stepCards",
   "step-cards-plan-stopped.json": "stepCards",
+  "task-conversation.json": "taskConversation",
   "approval-card.json": "approvalCard",
   "approval-card-problem.json": "approvalCard",
   "result-diff.json": "resultDiff",
