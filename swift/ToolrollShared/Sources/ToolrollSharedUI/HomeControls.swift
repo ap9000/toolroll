@@ -9,32 +9,33 @@ public struct HomeModes: View {
 
     public var body: some View {
         if size.isAccessibilitySize {
-            Menu {
-                Picker("Send to", selection: $mode) {
-                    ForEach(Self.titles, id: \.self) { Text(verbatim: $0).tag($0.lowercased()) }
-                }
-                .pickerStyle(.inline)
-            } label: {
-                chip(active: true) {
-                    Text(verbatim: mode.capitalized)
-                    Image(systemName: "chevron.down").font(DesignTokens.typeCaption).accessibilityHidden(true)
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Send to")
-            .accessibilityValue(mode.capitalized)
-            .accessibilityIdentifier("home.mode")
-            .homeControlSize("Send to " + mode.capitalized)
+            menu
         } else {
+            // Where the three don't fit, one menu: none of them is ever cut or out of sight.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: DesignTokens.spaceXs) { modes }.fixedSize()
-                ScrollView(.horizontal) {
-                    HStack(spacing: DesignTokens.spaceXs) { modes }
-                }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
+                menu
             }
         }
+    }
+
+    private var menu: some View {
+        Menu {
+            Picker("Send to", selection: $mode) {
+                ForEach(Self.titles, id: \.self) { Text(verbatim: $0).tag($0.lowercased()) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            chip(active: true) {
+                Text(verbatim: mode.capitalized)
+                Image(systemName: "chevron.down").font(DesignTokens.typeCaption).accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Send to")
+        .accessibilityValue(mode.capitalized)
+        .accessibilityIdentifier("home.mode")
+        .homeControlSize("Send to " + mode.capitalized)
     }
 
     private static let titles = ["Lead", "Task", "Workflow"]
@@ -55,13 +56,13 @@ public struct HomeModes: View {
         }
     }
 
-    /// The chosen one is ink with a check, so it is the strongest in light, in dark and without color.
+    /// The chosen one is ink with a check, so it is the strongest in light, in dark and without color. The others are words.
     private func chip<Label: View>(active: Bool, @ViewBuilder label: () -> Label) -> some View {
         HStack(spacing: DesignTokens.spaceXs) { label() }
             .font(DesignTokens.typeCallout.weight(active ? .semibold : .medium)).fixedSize()
             .foregroundStyle(active ? DesignTokens.surfaceCell : DesignTokens.textPrimary)
             .padding(.horizontal, DesignTokens.spaceSm).frame(minHeight: homeTarget)
-            .background(active ? DesignTokens.textPrimary : DesignTokens.surfaceRaised, in: Capsule())
+            .background(active ? DesignTokens.textPrimary : .clear, in: Capsule())
             .contentShape(Capsule())
     }
 }

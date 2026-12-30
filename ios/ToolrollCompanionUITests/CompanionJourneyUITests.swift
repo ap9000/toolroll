@@ -2759,25 +2759,35 @@ final class HomeJourneyUITests: JourneyCase {
                 launch(["--demo", "--debug-state", "quiet", "--home-width-\(width)", "--scheme", scheme, "-home.destination", "lead",
                         "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue])
                 let place = "\(width), \(scheme)"
-                let lead = app.buttons["home.lead"].firstMatch, task = app.buttons["home.task"].firstMatch
-                XCTAssertTrue(lead.wait(for: \.isHittable, toEqual: true, timeout: 10))
-                XCTAssertTrue(lead.isSelected && !task.isSelected)
-                XCTAssertTrue(app.buttons["home.workflow"].firstMatch.isHittable)
-                let paper = scheme == "dark" ? 0 : 255
-                XCTAssertGreaterThan(abs(fill(lead) - paper), abs(fill(task) - paper) + 100, "The chosen chip is not the strongest at \(place)")
+                let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
+                XCTAssertTrue(prompt.wait(for: \.isHittable, toEqual: true, timeout: 10))
+                XCTAssertGreaterThan(prompt.frame.width, CGFloat(width) - 80, "The words don't get a line of their own at \(place)")
+                let send = app.buttons["home.send"].firstMatch
+                XCTAssertLessThanOrEqual(prompt.frame.maxY, send.frame.minY + 1, "Send shares the words' line at \(place)")
+                if width == 390 {
+                    let lead = app.buttons["home.lead"].firstMatch, task = app.buttons["home.task"].firstMatch
+                    XCTAssertTrue(lead.isSelected && !task.isSelected)
+                    XCTAssertTrue(app.buttons["home.workflow"].firstMatch.isHittable)
+                    let paper = scheme == "dark" ? 0 : 255
+                    XCTAssertGreaterThan(abs(fill(lead) - paper), abs(fill(task) - paper) + 100, "The chosen chip is not the strongest at \(place)")
+                } else {
+                    XCTAssertEqual(app.descendants(matching: .any)["home.mode"].firstMatch.value as? String, "Lead")
+                }
 
                 let model = app.buttons["lead.model"].firstMatch
                 let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "GPT-6.3 Astra, Auto"), object: model)
                 XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-                let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote,
-                    compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).pointSize, weight: .medium)
-                func whole(_ words: String) -> Bool {
-                    let text = model.staticTexts[words].firstMatch
-                    return text.exists && text.frame.width >= (words as NSString).size(withAttributes: [.font: font]).width - 1
-                }
-                XCTAssertTrue(whole(", Auto"), "The effort is cut at \(place)")
-                if width == 390 { XCTAssertTrue(whole("GPT-6.3 Astra"), "The model is cut at \(place)") }
+                XCTAssertGreaterThanOrEqual(min(model.frame.width, model.frame.height), 43)
+                XCTAssertEqual(model.frame.midY, send.frame.midY, accuracy: 2)
+                XCTAssertLessThanOrEqual(model.frame.maxX, send.frame.minX + 1)
                 shot("composer-\(width)-\(scheme)")
+                guard width == 390 else { continue }
+                let line = prompt.frame.height
+                prompt.tap()
+                prompt.typeText("Ask Codex to round refunds once per order, and test it with two gift cards")
+                XCTAssertGreaterThan(prompt.frame.height, line + 10, "The box doesn't grow with the words at \(place)")
+                XCTAssertTrue(send.isHittable && send.isEnabled)
+                shot("composer-writing-\(scheme)")
             }
         }
         for (state, id) in [("failure", "work.task.t-check-failed"), ("merge-ready", "home.merge"), ("plan", "home.approve")] {

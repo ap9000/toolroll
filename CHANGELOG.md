@@ -39,6 +39,7 @@ A new For you on iPhone and Mac, workflows the Lead drafts for you, and a shared
 
 ### Fixed
 
+- **Room to write on iPhone.** In For you, your words get a line of their own. The model is a logo beside Send.
 - **A crash on iPhone.** Fixed the app closing by itself on iOS 27 while it laid out its main frame.
 - **Opening a notification on iPhone.** Tapping one opens its task. The app could close by itself right after.
 - **Asking for a workflow change on iPhone.** The box is back for workflows whose steps the phone can’t show.
