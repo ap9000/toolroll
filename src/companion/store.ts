@@ -153,6 +153,12 @@ export function getPairedDevice(db: CompanionDb, deviceId: string): PairedDevice
   return row === undefined ? null : rowOf(row);
 }
 
+/** Where a moved chat's earlier words came from. An iPhone only carried them, so it isn't named as their Mac. */
+export function movedFrom(store: { handle: CompanionDb }, deviceId: string): string {
+  const name = deviceId.startsWith("mac_") ? getPairedDevice(store.handle, deviceId)?.deviceName.trim() : "";
+  return name || "another Mac";
+}
+
 export function listPairedDevices(db: CompanionDb): PairedDeviceRow[] {
   return db.prepare("SELECT * FROM companion_paired_device ORDER BY created_at DESC, device_id").all().map(rowOf);
 }

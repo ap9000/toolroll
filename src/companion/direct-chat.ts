@@ -1,4 +1,4 @@
-import { decodeMove, moveReceipt, moveRequest, MoveError } from "../agent-thread/chat-move.js";
+import { decodeMove, fromMovingDevice, heldReceipt, macReplyId, movedBy, moveReceipt, moveRequest, MoveError } from "../agent-thread/chat-move.js";
 import { authorizePhoneChange, phoneAct, PhoneProofRequired, protectedProject } from "./phone-policy.js";
 import { openedSince } from "../thread-alerts.js";
 import { directOpening } from "../thread-opening.js";
@@ -25,7 +25,7 @@ import type { DirectChatQueue } from "../contracts/engine-api.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { activePasskeyLease, verifyBoundPhoneAction, sessionRequested, provePhoneSecret, renewPasskeyLease } from "./passkey-gate.js";
-import { listActiveAccountPasskeys, savePasskeyChallenge, settleDeviceIdempotency } from "./store.js";
+import { listActiveAccountPasskeys, movedFrom, savePasskeyChallenge, settleDeviceIdempotency } from "./store.js";
 import { digest, TerminalRefusal, type TerminalAccess } from "./terminal-access.js";
 import { buildActionChallenge, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "./webauthn.js";
 import { TOO_MANY_ITEMS } from "../agent-thread/onepassword.js";
@@ -35,6 +35,7 @@ import { FILING_LIMITS, noSecrets, WORK_LIMITS } from "./work.js";
 export const SECRET_FEATURE = "chat.direct.secret.v1";
 /** `/secret`, and asking about a key in a message (`askSecrets`). */
 export const SECRET_ENTRY_FEATURE = "chat.direct.secret.entry.v1";
+const NOT_ITS_PROJECT = "This Mac isn’t authorized for this project. Check the pairing and project rules.";
 const TERMINAL_NOT_STARTED = "You can watch this terminal once it starts.";
 /** Looking through 1Password changes nothing, so it leaves the write limits to the answer. */
 const LOOK_LIMITS = { device: { perMinute: 30, perHour: 300 }, account: { perMinute: 60, perHour: 600 } } as const;
@@ -503,6 +504,9 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const rows = store.handle.prepare(`SELECT id, request_id, switched_from_provider, seq, status, substr(user_prompt,1,16001) AS prompt, substr(assistant_text,1,40001) AS reply,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id=? ORDER BY seq DESC LIMIT 41`).all(t.id);
     const patches = host.failedPatches(t, rows.filter(r => r["status"] === "failed").map(r => String(r["id"])));
+    // What came with a moved chat, or was sent into it from the other Mac, is never shown as typed here.
+    const moved = movedBy(String(store.handle.prepare("SELECT request_id FROM direct_chat_turn WHERE thread_id=? AND seq=1").get(t.id)?.["request_id"] ?? ""));
+    const elsewhere = moved === null ? "" : "From " + movedFrom(store, moved);
     const turns = [];
     let size = bytes(result);
     let provider = host.switchedFrom(t.id) ?? t.provider;
@@ -522,7 +526,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const parts = carried.get(String(r["id"])) ?? [];
       const onlyLead = parts.length > 0 && parts.every(id => prompts.has(id)) && parts.map(id => prompts.get(id)).join("\n\n") === prompt;
       const origin = request === t.createRequestId && Number(r["seq"]) > 1
-        ? "Continued on " + phoneChatText(labelOf(), 100) : originFor(onlyLead ? parts : [request, ...parts]);
+        ? "Continued on " + phoneChatText(labelOf(), 100)
+        : fromMovingDevice(t.id, moved, r["request_id"] === null ? null : request) ? elsewhere : originFor(onlyLead ? parts : [request, ...parts]);
       const shownPrompt = phoneChatText(prompt, 16000);
       const patch = patches.get(String(r["id"]));
       const shown = patch ? phonePatch(patch) : null;
@@ -735,6 +740,11 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const field = (name: string) => stringOf(params, name, true)!;
       const targetKey = (repo: string) => sha256(JSON.stringify([p.workspaceId, p.recoveryGeneration, p.deviceId, projectId(repo)]));
       const targetRepo = (project: string) => {
+        if (mac) {
+          // One answer for every other project here, so a paired Mac can't learn their names. Two projects may share one.
+          const own = [...visibleRepos(p)].find(repo => p.deviceId.startsWith("mac_" + projectId(repo) + "_"));
+          return own !== undefined && projectName(own) === project ? own : refuse("refused", NOT_ITS_PROJECT);
+        }
         const matches = [...visibleRepos(p)].filter(repo => projectName(repo) === project);
         if (matches.length !== 1) return refuse("refused", "Connect exactly one project with this name on the other Mac.");
         return matches[0]!;
@@ -743,7 +753,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         if (!connected?.() || admit(p).generation !== who.generation || !canSee(p, repo)) return unavailable();
         if (mac && (!p.deviceId.startsWith("mac_" + projectId(repo) + "_") || protectedProject(store, repo) ||
             !store.listProjects().some(project => project.path === repo)))
-          return refuse("refused", "This Mac isn’t authorized for this project. Check the pairing and project rules.");
+          return refuse("refused", NOT_ITS_PROJECT);
         if (turboProject(store, repo).enabled) refuse("refused", "Pause Turbo on the receiving Mac before moving this chat.");
       };
       try {
@@ -754,18 +764,20 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
           onlyKeys(params, ["source", "project", "snapshot", ...(reply ? ["message", "request"] : [])]);
           const repo = targetRepo(field("project")), source = field("source"), snapshot = field("snapshot");
           if (!hex.test(source) || !/^[0-9a-f]{64}$/.test(snapshot)) return unavailable();
+          const moved = moveReceipt(p.deviceId, targetKey(repo), snapshot);
           const lookup = () => {
             ready(repo);
             const row = store.handle.prepare(`SELECT h.id FROM direct_chat_thread h JOIN direct_chat_turn t ON t.thread_id=h.id
               WHERE h.owner=? AND h.account_generation=? AND h.repo=? AND h.archived_at IS NULL AND h.create_request_id=?
-              AND t.seq=1 AND t.request_id=? AND EXISTS (SELECT 1 FROM direct_chat_turn launch
-                WHERE launch.thread_id=h.id AND launch.request_id=h.create_request_id)`).get(who.name, who.generation, repo, moveRequest(source), moveReceipt(targetKey(repo), snapshot));
+              AND t.seq=1 AND (t.request_id=? OR (t.request_id=? AND EXISTS (SELECT 1 FROM direct_chat_turn launch
+                WHERE launch.thread_id=h.id AND launch.request_id=h.create_request_id)))`).get(who.name, who.generation, repo, moveRequest(source), heldReceipt(moved), moved);
             return row ? thread(p, String(row["id"])) : null;
           };
           const current = lookup();
           if (!current) return { arrived: false };
           take(p, reply ? limits : looks);
           if (reply) {
+            if (host.moveIsHeld(current.id)) return refuse("refused", "The files that arrived with this chat wait for a review on the receiving Mac.");
             const message = plainLines(field("message")).trim(), key = field("request");
             if (!message || message.length > 16000 || message.startsWith("/") || secretCommand(message) || !hex.test(key))
               return refuse("refused", "Send a plain message of up to 16,000 characters.");
@@ -777,20 +789,21 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
               } catch { return false; }
             };
             if (!allowed()) return unavailable();
-            const requestId = sha256(JSON.stringify([p.deviceId, source, key, message])).slice(0, 32);
+            const requestId = macReplyId(current.id, p.deviceId, source, key, message);
             const sent = await host.sendMessage({ owner: who.name, threadId: current.id, prompt: message, requestId,
-              by: "person", stillAllowed: allowed });
+              otherMac: true, stillAllowed: allowed });
             if (!sent.ok || !allowed()) return refuse("refused", "Check the chat on the receiving Mac before retrying.");
             onMutated();
           }
           // Only public conversation text. No terminal, secret cards, files or approval actions.
           const conversation = await read(p, route, current, null);
           if (lookup()?.id !== current.id || !("turns" in conversation) || !conversation.turns) return unavailable();
-          return { arrived: true, running: conversation.running, earlier: conversation.earlier, readOnly: current.isLegacy,
+          return { arrived: true, running: conversation.running, earlier: conversation.earlier, readOnly: current.isLegacy, ...(host.moveIsHeld(current.id) ? { held: true } : {}),
             turns: conversation.turns.map(({ id, prompt, reply, status, problem, truncated }) => ({ id, prompt, reply, status, problem, truncated })) };
         }
         if (method === "chat.direct.move.target") {
           onlyKeys(params, ["project"]);
+          take(p, looks);
           const repo = targetRepo(field("project"));
           ready(repo);
           return { destination: targetKey(repo) };
@@ -824,12 +837,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
               return targetKey(repo) === move.destination && (mac || !!grant?.valid(clock()));
             } catch { return false; }
           };
-          const res = await host.receiveMove({ owner: who.name, accountGeneration: who.generation, repo,
+          const res = await host.receiveMove({ owner: who.name, accountGeneration: who.generation, repo, device: p.deviceId,
             destination: move.destination, data, stillAllowed: allowed });
           if (!allowed()) return unavailable();
           if (!res.ok) return refuse("refused", "The receiving Mac couldn’t restore the chat or start its agent. Retry the move from the original chat.");
           onMutated();
-          return { threadId: res.thread.id, started: res.turn.status !== "failed" };
+          return { threadId: res.thread.id, started: !res.held && res.turn.status !== "failed", ...(res.held ? { held: true } : {}) };
         }
         const id = field("threadId"), destination = field("destination");
         if (!/^[a-f0-9]{64}$/.test(destination)) return unavailable();

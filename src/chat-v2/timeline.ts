@@ -23,6 +23,7 @@
  * project would give (attack row A14). Asides are projected only here, only for people: no model, memory, search or
  * queue reader imports this module.
  */
+import { otherMacWords } from "../agent-thread/chat-move.js";
 import { tokenProjects } from "../api-tokens.js";
 import { admitsHistory, ALL_PROJECTS_HISTORY, personalHistory } from "../principal.js";
 import { leadNameOf } from "../lead-identity.js";
@@ -286,14 +287,15 @@ function candidates(store: Store, admission: Admission, cursor: TimelinePosition
   if (admission.direct !== null) {
     // Turns are sequential, so seq orders both of a turn's items; the person's side is never later than the agent's.
     const where = cursor === null ? { sql: "1", params: [] as (string | number)[] } : direction === "older" ? { sql: "t.created_at <= ?", params: [cursor.ts] } : { sql: "COALESCE(t.finished_at, t.created_at) >= ?", params: [cursor.ts] };
-    const rows = db.prepare(`SELECT t.id, t.seq, t.user_prompt, t.assistant_text, t.status, t.created_at, t.finished_at FROM direct_chat_turn t
+    const rows = db.prepare(`SELECT t.id, t.seq, t.request_id, t.user_prompt, t.assistant_text, t.status, t.created_at, t.finished_at FROM direct_chat_turn t
         WHERE t.thread_id = ? AND ${where.sql} ORDER BY t.seq ${order} LIMIT ?`).all(admission.direct.id, ...where.params, take) as Row[];
+    const elsewhere = otherMacWords(db, admission.direct.id);
     const agent: Sender = { kind: "agent", provider: admission.direct.provider, model: admission.direct.model || null };
     for (const row of rows) {
       const turn = text(row["id"]), seq = num(row["seq"]), asked = text(row["created_at"]), answered = row["finished_at"] === null ? asked : text(row["finished_at"]);
       const u: TimelinePosition = { ts: asked, rank: RANK.message, seq: seq * 2, key: `dct:${turn}:u` };
       const a: TimelinePosition = { ts: answered, rank: RANK.directAnswer, seq: seq * 2 + 1, key: `dct:${turn}:a` };
-      if (beyond(u, cursor, direction)) out.push({ position: u, project: null, item: { kind: "message", key: u.key, sender: { kind: "person", name: admission.direct.owner }, text: text(row["user_prompt"]), at: asked, origin: "toolroll" } });
+      if (beyond(u, cursor, direction)) out.push({ position: u, project: null, item: { kind: "message", key: u.key, sender: { kind: "person", name: elsewhere(row["request_id"]) ? "Another Mac" : admission.direct.owner }, text: text(row["user_prompt"]), at: asked, origin: "toolroll" } });
       if (beyond(a, cursor, direction)) out.push({ position: a, project: null, item: { kind: "message", key: a.key, sender: agent, text: text(row["assistant_text"]), at: answered, origin: "toolroll", ...(text(row["status"]) === "running" ? { pending: true } : {}) } });
     }
   }

@@ -77,6 +77,7 @@ import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { SECRET_PATTERNS } from "./secret-shapes.js";
 import { readDisplayArtifact, readVerifiedArtifact, readVerifiedReport, redactSecretLines, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
+import { otherMacWords } from "./agent-thread/chat-move.js";
 import { directChatTargetOf } from "./agent-thread/gemini-chat.js";
 import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, diffCacheOf, directChatProviderLabel, isDirectChatProvider } from "./agent-thread/direct-host.js";
 import { directChatLaunchSource } from "./agent-thread/chat-spend.js";
@@ -576,7 +577,7 @@ const directChatRunning = (store: Store, chatId: string) =>
 const directChatArtifactCount = (store: Store, chatId: string) =>
   Number((store.handle.prepare("SELECT COUNT(*) AS n FROM direct_chat_artifact WHERE thread_id = ?").get(chatId) as Record<string, unknown> | undefined)?.["n"] ?? 0);
 const directChatLastTurn = (store: Store, chatId: string) =>
-  store.handle.prepare("SELECT seq, status, user_prompt, assistant_text, finished_at FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1").get(chatId) as Record<string, unknown> | undefined;
+  store.handle.prepare("SELECT seq, status, request_id, user_prompt, assistant_text, finished_at FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1").get(chatId) as Record<string, unknown> | undefined;
 
 /** How far back a task search reads: enough for a busy month, bounded. */
 const SEARCH_FAMILIES = 400;
@@ -2857,6 +2858,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           turns: Number((ctx.store.handle.prepare("SELECT COUNT(*) AS n FROM direct_chat_turn WHERE thread_id = ?").get(chatId) as Record<string, unknown> | undefined)?.["n"] ?? 0),
           artifacts: directChatArtifactCount(ctx.store, chatId),
           lastStatus: turns === undefined ? null : String(turns["status"] ?? ""),
+          ...(turns !== undefined && otherMacWords(ctx.store.handle, chatId)(turns["request_id"]) ? { lastPromptFrom: "another Mac" } : {}),
           lastPrompt: turns === undefined ? null : String(turns["user_prompt"] ?? "").slice(0, 200),
           lastReplyPreview: turns === undefined ? null : String(turns["assistant_text"] ?? "").slice(0, 300),
           usage: parseJsonRecord(row["usage_json"]),
@@ -2874,14 +2876,16 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (row === null) return { ok: false, message: "No such Direct Chat in your projects." };
       const limit = typeof args["limit"] === "number" ? Math.min(30, Math.max(1, Math.floor(args["limit"]))) : 12;
       const turnRows = (ctx.store.handle.prepare(
-        "SELECT id, seq, status, user_prompt, assistant_text, error_text, usage_json, created_at, finished_at FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT ?",
+        "SELECT id, seq, status, request_id, user_prompt, assistant_text, error_text, usage_json, created_at, finished_at FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT ?",
       ).all(chatId, limit) as Record<string, unknown>[]).reverse();
+      const elsewhere = otherMacWords(ctx.store.handle, chatId);
       const turns = turnRows.map(turn => {
         const tools = (ctx.store.handle.prepare("SELECT name, detail, status FROM direct_chat_tool WHERE turn_id = ? ORDER BY ordinal ASC LIMIT 20").all(String(turn["id"])) as Record<string, unknown>[])
           .map(t => ({ name: String(t["name"] ?? ""), detail: String(t["detail"] ?? "").slice(0, 120), status: String(t["status"] ?? "") }));
         const text = String(turn["assistant_text"] ?? "");
         return {
           seq: Number(turn["seq"] ?? 0), status: String(turn["status"] ?? ""),
+          ...(elsewhere(turn["request_id"]) ? { from: "another Mac" } : {}),
           userPrompt: String(turn["user_prompt"] ?? "").slice(0, 1200),
           assistantText: text.length > 2400 ? `${text.slice(0, 2400)}…` : text,
           errorText: typeof turn["error_text"] === "string" ? turn["error_text"].slice(0, 400) : null,

@@ -24,8 +24,8 @@ function strayPackages(home: string): string[] {
 }
 /** Settings that make an agent's next start run something (hooks, tool servers, extensions). Held whichever agent starts:
  * builds and chats have settings of their own. Claude alone must save its account, in the file that also names its tool servers. */
-const AGENT_STARTUP: readonly string[] = [".config/opencode", ".codex/config.toml", ".codex/hooks.json", ".claude/plugins", ".gemini/settings.json", ".gemini/extensions", ...PI_AGENT.home];
-const CLAUDE_ACCOUNT = ".claude.json";
+export const AGENT_STARTUP: readonly string[] = [".config/opencode", ".codex/config.toml", ".codex/hooks.json", ".claude/plugins", ".gemini/settings.json", ".gemini/extensions", ...PI_AGENT.home];
+export const CLAUDE_ACCOUNT = ".claude.json";
 /** Codex builds and chats sign in with a copy. Only a terminal the person opened renews the original. */
 const CODEX_ACCOUNT = ".codex/auth.json";
 

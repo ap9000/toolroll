@@ -64,7 +64,7 @@ describe("Direct Chat rewind and fork", () => {
       expect(host.previewMove("alex", threadId, "studio").data).toBe(data);
       expect(() => host.previewMove("alex", threadId, "elsewhere")).toThrow();
       expect((await host.sendMessage({ owner: "alex", threadId, requestId: "a".repeat(32), prompt: "Again" })).ok).toBe(false);
-      const receive = () => host.receiveMove({ owner: "alex", accountGeneration: 1, repo: detail.thread.repo,
+      const receive = () => host.receiveMove({ owner: "alex", accountGeneration: 1, repo: detail.thread.repo, device: "dev_phone",
         destination: "studio", data, stillAllowed: () => true });
       const result = await receive();
       if (!result.ok) throw Error(result.error);
