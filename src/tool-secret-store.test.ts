@@ -13,7 +13,8 @@ import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, linkSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, linkSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Server } from "node:http";
@@ -389,6 +390,26 @@ describe("Toolroll's folder for secrets: beside its database, made at start, and
     expect(prepareSecretFolder(state, memoryAnchor())).toEqual({ ok: false, problem: `Secrets are switched off: ${join(state, "tool-secrets")} isn't a folder Toolroll made. Remove it and restart Toolroll.` });
     expect(() => setToolSecrets(REPO, "sentry", { SENTRY_ACCESS_TOKEN: CANARY }, state)).toThrow("isn't a folder Toolroll made");
     expect(filesUnder(elsewhere)).toEqual([]);
+  });
+
+  test("a secrets file another process replaces just as it's opened is read as the new one, never called a hard link", () => {
+    chooseSecretStore("files");
+    started();
+    setToolSecrets(REPO, "sentry", { SENTRY_ACCESS_TOKEN: "old" }, state);
+    const file = join(state, "tool-secrets", REPO_HASH, "sentry.json"), open = fs.openSync;
+    let swaps = 2;
+    fs.openSync = (...args: Parameters<typeof open>) => {
+      const fd = open(...args);
+      if (args[0] === file && swaps > 0) {
+        writeFileSync(`${file}.next`, JSON.stringify({ SENTRY_ACCESS_TOKEN: `new-${swaps--}` }), { mode: 0o600 });
+        renameSync(`${file}.next`, file);
+      }
+      return fd;
+    };
+    syncBuiltinESMExports();
+    try { expect(readToolSecrets(REPO, "sentry", state)).toEqual({ SENTRY_ACCESS_TOKEN: "new-1" }); }
+    finally { fs.openSync = open; syncBuiltinESMExports(); }
+    expect(swaps).toBe(0);
   });
 
   test("bypass, with no keychain: a project folder planted as a link is refused; a second name planted for a secrets file is replaced, never written through", () => {

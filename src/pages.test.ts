@@ -549,13 +549,16 @@ test("two processes saving the same digest cannot both pass the final comparison
       };
       fs.renameSync = (...args) => {
         process.send("renaming");
-        if (${first}) fs.readSync(0, Buffer.alloc(1), 0, 1, null);
+        if (${first}) { fs.readSync(0, Buffer.alloc(1), 0, 1, null); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); }
         rename(...args);
       };
       syncBuiltinESMExports();
-      const result = updatePage(${JSON.stringify(repo)}, "race", {
+      const save = () => updatePage(${JSON.stringify(repo)}, "race", {
         now: new Date(0), actor: "editor", rationale: "Notes", body: "${first ? "one" : "two"}",
         expectedDigest: "${made.page.digest}" });
+      // The page's own wait is 100 ms, and the first writer holds it longer, as on a slow computer: ask again, as told.
+      let result = save();
+      while (!${first} && result.error === "busy") result = save();
       process.exitCode = result.ok ? 0 : result.error === "stale" ? 2 : 1;
       process.disconnect();
     `;

@@ -456,19 +456,24 @@ function checkOwnFolder(path: string, info: Stats): void {
   if (!mine(info) || (info.mode & 0o077) !== 0) refuse(path, "isn't owner-only");
 }
 
-/** `path` opened without following a link, as a plain owner-only file with one name; null when there is none. */
+/** `path` opened without following a link, as a plain owner-only file with one name; null when there is none. A save
+ * renames a new file over the old one: opened just before that, the old one has no name left, and the new one is read. */
 function openOwnFile(path: string, flags: number): { fd: number; info: Stats } | null {
-  let fd: number;
-  try { fd = openSync(path, flags | constants.O_NOFOLLOW); } catch (error) {
-    if (codeOf(error) === "ENOENT") return null;
-    if (codeOf(error) === "ELOOP") refuse(path, "is a link");
-    throw new SecretStoreError("A file of Toolroll's secrets can't be read.");
+  for (let tries = 0; ; tries++) {
+    let fd: number;
+    try { fd = openSync(path, flags | constants.O_NOFOLLOW); } catch (error) {
+      if (codeOf(error) === "ENOENT") return null;
+      if (codeOf(error) === "ELOOP") refuse(path, "is a link");
+      throw new SecretStoreError("A file of Toolroll's secrets can't be read.");
+    }
+    const info = fstatSync(fd);
+    if (info.nlink === 0 && tries < 100) { closeSync(fd); continue; }
+    const problem = !info.isFile() ? "isn't a plain file" : !mine(info) ? "isn't this user's"
+      : (info.mode & 0o077) !== 0 ? "is readable by other users" : info.nlink === 0 ? "keeps being replaced" : info.nlink !== 1 ? "has another name (a hard link)" : null;
+    if (problem === null) return { fd, info };
+    closeSync(fd);
+    refuse(path, problem, problem === "is readable by other users" ? "Make it owner-only (chmod 600) and restart Toolroll." : problem === "keeps being replaced" ? "Try again in a moment." : undefined);
   }
-  const info = fstatSync(fd);
-  const problem = !info.isFile() ? "isn't a plain file" : !mine(info) ? "isn't this user's"
-    : (info.mode & 0o077) !== 0 ? "is readable by other users" : info.nlink !== 1 ? "has another name (a hard link)" : null;
-  if (problem !== null) { closeSync(fd); refuse(path, problem, problem === "is readable by other users" ? "Make it owner-only (chmod 600) and restart Toolroll." : undefined); }
-  return { fd, info };
 }
 
 /** The key in `file`: 32 bytes, read through openOwnFile; null when there is none. */
