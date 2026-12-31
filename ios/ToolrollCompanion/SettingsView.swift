@@ -103,8 +103,8 @@ struct SettingsView: View {
     private var matches: [SettingsLink] {
         let terms = search.split(whereSeparator: \.isWhitespace)
         var links = groups.joined().map { SettingsLink($0) }
-        let roleNames = [("plan", "Planning", "planner planning"), ("build", "Building", "builder"),
-                         ("review", "Review", "reviewer"), ("lead", "Lead model", "chat provider conversation")]
+        let roleNames = [("plan", "Plans with", "planner planning"), ("build", "Builds with", "builder"),
+                         ("review", "Reviews with", "reviewer"), ("lead", "Lead model", "chat provider conversation")]
         for (role, title, keywords) in roleNames {
             let hasModel = models?.groups(for: role, search: search).isEmpty == false
             links.append(SettingsLink(role == "lead" ? .lead : .agents, title, role,

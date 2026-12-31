@@ -99,20 +99,20 @@ const pairWire = (qr: PairingQrPayload, direct: string | null): Promise<PhoneSoc
   direct === null ? PhoneSocket.open(hostedUrlOf(qr), qr.pairConnToken!) : PhoneSocket.open(`${direct}?role=pair&id=${qr.pairSessionId}`, null);
 
 /** Steps 2–4 on the phone: scan, handshake, pair.ready (the Mac then shows the code). */
-async function scan(qr: PairingQrPayload, direct: string | null = null, deviceName = "Test iPhone", purpose?: string): Promise<PairingPhone> {
+async function scan(qr: PairingQrPayload, direct: string | null = null, deviceName = "Test iPhone"): Promise<PairingPhone> {
   const phone = await PairingPhone.scan(qr, await pairWire(qr, direct));
-  await phone.ready(deviceName, purpose);
+  await phone.ready(deviceName);
   return phone;
 }
 
 /** The whole pairing: QR, scan, ready, the owner confirms the code, the outcome, pair.done. */
-async function pairPhone(service: CompanionService, binding = "owner:session-1", direct: string | null = null, macProject?: string): Promise<PairedPhone> {
+async function pairPhone(service: CompanionService, binding = "owner:session-1", direct: string | null = null): Promise<PairedPhone> {
   const started = service.startPairing("owner", binding, generationOf(storeOf(service)));
   if (!started.ok) throw new Error(started.error);
-  const phone = macProject ? await scan(started.qr, direct, "Studio", "mac-move-v1") : await scan(started.qr, direct);
+  const phone = await scan(started.qr, direct);
   await until(() => service.engine.pairingView(started.qr.pairSessionId, binding)?.status === "awaiting_confirm");
   expect(service.engine.pairingView(started.qr.pairSessionId, binding)?.confirmCode).toBe(phone.code);
-  expect((await service.engine.confirmPairing(started.qr.pairSessionId, binding, macProject)).ok).toBe(true);
+  expect((await service.engine.confirmPairing(started.qr.pairSessionId, binding)).ok).toBe(true);
   const outcome = await phone.answer(1);
   if (outcome === null || !outcome.ok) throw new Error(`no outcome: ${outcome === null ? "closed" : outcome.code}`);
   const paired = phone.paired(outcome.result);
@@ -471,13 +471,6 @@ describe("the direct path: a phone on this Mac's network, no relay", () => {
     // can come in from anywhere at once.
     const away = await connectPhone(phone);
     expect(await away.call("device.hello")).toMatchObject({ ok: true });
-    // A project-scoped Mac stays restricted over both paths, even with phone capabilities.
-    const peer = await pairPhone(service, "owner:desktop", direct, "p" + "a".repeat(16));
-    for (const path of [direct, null]) {
-      const session = await connectPhone(peer, path);
-      expect(await session.call("device.hello", { features: ["passkey.act.v1"] })).toMatchObject({ ok: true, result: { deviceId: peer.deviceId } });
-      expect(await session.call("work.rows")).toMatchObject({ ok: false, code: "route_not_allowed" });
-    }
   });
 
   test("the listener takes no token, no other route, and nothing from outside a private network", async () => {

@@ -1470,7 +1470,6 @@ public final class WorkbenchStore {
         let updated = try? await client.checkAgents(project: project)
         guard self.client === client, pickerProject == project else { return }
         if let updated { agentsRead = updated }
-        leadSettingsRevision += 1
         await refreshSetupState()
         if let project, self.client === client { try? await refreshDirectChatPicker(project: project) }
     }

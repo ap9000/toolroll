@@ -65,14 +65,11 @@ function engineOf(handlers: Partial<CompanionReadHandlers> = {}, extra: Partial<
     if (!started.ok) throw new Error(started.error);
     return started.qr;
   };
-  const pair = async (project?: string): Promise<PairedPhone> => {
+  const pair = async (): Promise<PairedPhone> => {
     const qr = start();
     const phone = await PairingPhone.scan(qr, EngineWire.open(engine, "pair", qr.pairSessionId));
-    if (project) {
-      await phone.ready("Studio", "mac-move-v1");
-      expect(await engine.confirmPairing(qr.pairSessionId, BINDING)).toMatchObject({ ok: false });
-    } else await phone.ready();
-    await engine.confirmPairing(qr.pairSessionId, BINDING, project);
+    await phone.ready();
+    await engine.confirmPairing(qr.pairSessionId, BINDING);
     const outcome = await phone.answer(1);
     if (outcome === null || !outcome.ok) throw new Error("no outcome");
     const paired = phone.paired(outcome.result);
@@ -228,12 +225,6 @@ describe("lead chat routes (ADR 0006)", () => {
 
   test("Direct Chat advertises one capability, dispatches only six paired calls and never ships", async () => {
     const { engine, pair } = engineOf({}, { directChat: { card: () => null, replyStatus: () => ({}), call: async (p, method) => ({ kind: p.kind, method }), lock: () => {} } });
-    const peer = await pair("p" + "1".repeat(16));
-    const mac = await PhoneSession.connect(peer, EngineWire.open(engine, "device", peer.deviceId));
-    expect(await mac.call("device.hello", { features: ["passkey.act.v1", "terminals.v1"] })).toMatchObject({ ok: true, result: { features: ["mac.move.v1"] } });
-    for (const method of ["work.rows", "chat.direct.move.seal", "chat.direct.send", "chat.direct.list", "passkey.register.begin", "workspace.events"])
-      expect(await mac.call(method)).toMatchObject({ ok: false, code: "route_not_allowed" });
-    expect(await mac.call("chat.direct.move.target")).toMatchObject({ ok: true });
     const phone = await pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
     expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.direct.v1", "chat.direct.queue.v1", "threads.live.v1"] } });
@@ -241,7 +232,6 @@ describe("lead chat routes (ADR 0006)", () => {
       const method = "chat.direct." + operation;
       expect(await s.call(method)).toMatchObject({ ok: true, result: { kind: "paired-device", method } });
     }
-    expect(await s.call("chat.direct.move.receive")).toMatchObject({ ok: false, code: "route_not_allowed" });
     expect(await s.call("chat.direct.ship")).toMatchObject({ ok: false, code: "route_not_allowed" });
   });
 

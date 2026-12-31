@@ -471,7 +471,6 @@ final class CompanionAppState {
     /// Every paired Mac (most recently added last) and the one on screen. Each has its own keys, data and session
     /// (MacSession). Every async operation takes the on-screen Mac's ticket when it starts and uses that Mac's session to
     /// the end; after every suspension it checks the ticket before touching what's on screen.
-    var directMove: DirectMove?
     private(set) var macs: [PairedMac] = []
     private(set) var activeMacID: String?
     /// What the last read from each Mac found (All Macs and the switcher).
@@ -6461,98 +6460,5 @@ extension CompanionAppState {
               let url = URL(string: path, relativeTo: origin)?.absoluteURL, url.host == origin.host,
               url.scheme == origin.scheme, url.port == origin.port, url.user == nil, url.password == nil else { return nil }
         return url
-    }
-}
-
-struct DirectMove: Identifiable {
-    let id = UUID()
-    let source: String
-    let target: PairedMac
-    let thread: String
-    let project: String
-
-    struct Review: Decodable, Sendable {
-        let digest, base, provider, model, project: String
-        let files: [String]
-        let commits, turns: Int
-        let dirty, sealed: Bool
-    }
-    struct Target: Decodable, Sendable { let destination: String }
-    struct Check: Decodable, Sendable { let ready: Bool }
-    struct Packet: Decodable, Sendable { let data: String }
-    struct Receipt: Decodable, Sendable { let threadId: String; let started: Bool }
-    struct Problem: LocalizedError {
-        let errorDescription: String?
-        init(_ text: String) { errorDescription = text }
-    }
-}
-
-extension CompanionAppState {
-    private func moveTarget(_ move: DirectMove) throws -> PairedMac {
-        guard directMove?.id == move.id, pairing == .idle, !isDemoMode, !isTerminal,
-              let mac = macs.first(where: { $0.id == move.target.id }),
-              CompanionMacPin(record: mac.record) == CompanionMacPin(record: move.target.record),
-              mac.record.recoveryGeneration == move.target.record.recoveryGeneration,
-              mac.scope != move.source else { throw DirectMove.Problem("Pairing changed. Choose the Mac again.") }
-        return mac
-    }
-
-    func reviewMove(_ move: DirectMove) async throws -> (String, DirectMove.Review) {
-        guard let ticket = sessions.ticket(), let source = sessions.current(ticket), source.scope == move.source else {
-            throw CancellationError()
-        }
-        let mac = try moveTarget(move)
-        let other = sessions.session(for: mac)
-        if let glance = other.glance { await glance.value }
-        guard isCurrent(ticket, source), await connectQuietly(other, mac: try moveTarget(move)),
-              isCurrent(ticket, source), !other.retired else { throw DirectMove.Problem("Can’t reach the other Mac. Check its connection.") }
-        defer {
-            if sessions.active !== other {
-                Task { @MainActor in
-                    if self.sessions.active !== other && other.glance == nil { await other.client.disconnect() }
-                }
-            }
-        }
-        let route: DirectMove.Target = try await other.client.call("chat.direct.move.target", params: ["project": move.project])
-        guard isCurrent(ticket, source), !other.retired else { throw CancellationError() }
-        let review: DirectMove.Review = try await source.client.call("chat.direct.move.preview",
-            params: ["threadId": move.thread, "destination": route.destination])
-        guard review.project == move.project, isCurrent(ticket, source), !other.retired else { throw CancellationError() }
-        let check: DirectMove.Check = try await other.client.call("chat.direct.move.check",
-            params: ["project": move.project, "destination": route.destination, "provider": review.provider,
-                     "base": review.base, "model": review.model, "source": move.thread])
-        guard check.ready, isCurrent(ticket, source), !other.retired else { throw CancellationError() }
-        _ = try moveTarget(move)
-        return (route.destination, review)
-    }
-
-    func sealMove(_ move: DirectMove, destination: String, review: DirectMove.Review) async throws -> String {
-        _ = try moveTarget(move)
-        guard let ticket = sessions.ticket(), let source = sessions.current(ticket), source.scope == move.source,
-              leadChat.composerFiles.values.allSatisfy(\.isEmpty),
-              leadChat.book.drafts["direct:" + move.thread] == nil else {
-            throw DirectMove.Problem("Send or clear your draft and attachments first.")
-        }
-        let packet: DirectMove.Packet = try await source.client.call("chat.direct.move.seal",
-            params: ["threadId": move.thread, "destination": destination, "digest": review.digest])
-        guard isCurrent(ticket, source),
-              SHA256.hash(data: Data(packet.data.utf8)).map({ String(format: "%02x", $0) }).joined() == review.digest else {
-            throw DirectMove.Problem("Couldn’t confirm the saved move. Retry from the original chat.")
-        }
-        return packet.data
-    }
-
-    func finishMove(_ move: DirectMove, data: String, digest: String) async throws -> DirectMove.Receipt {
-        let target = try moveTarget(move)
-        guard chatScope == move.source || chatScope == target.scope else { throw CancellationError() }
-        if chatScope != target.scope { switchMac(to: target.id) }
-        guard let ticket = sessions.ticket(), let session = sessions.current(ticket), session.scope == target.scope,
-              await reconnect(quiet: false), isCurrent(ticket, session), session.pin == CompanionMacPin(record: target.record)
-        else { throw DirectMove.Problem("Can’t connect. Retry when the receiving Mac is online.") }
-        _ = try moveTarget(move)
-        let received: DirectMove.Receipt = try await session.client.call("chat.direct.move.receive",
-            params: ["data": data, "digest": digest])
-        guard isCurrent(ticket, session), directMove?.id == move.id else { throw CancellationError() }
-        return received
     }
 }

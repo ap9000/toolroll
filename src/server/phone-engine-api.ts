@@ -42,8 +42,8 @@ export function startPairing(service: PhoneService, accountName: string, binding
 }
 
 /** The owner's "Codes match — pair". */
-export function confirmPairing(service: PhoneService, pairSessionId: string, binding: string, macProject?: string): Promise<{ ok: true; deviceId: string } | { ok: false; error: string }> {
-  return service.engine.confirmPairing(pairSessionId, binding, macProject);
+export function confirmPairing(service: PhoneService, pairSessionId: string, binding: string): Promise<{ ok: true; deviceId: string } | { ok: false; error: string }> {
+  return service.engine.confirmPairing(pairSessionId, binding);
 }
 
 /** The owner's Cancel (the engine records it as `cancelled`, shown as a neutral notice). */

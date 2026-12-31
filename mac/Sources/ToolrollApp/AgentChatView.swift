@@ -64,7 +64,6 @@ public struct AgentChatView: View {
     @Bindable var store: WorkbenchStore
     let thread: AgentChatThread
 
-    @State private var showMovedChat = false
     @State private var isComposerDropTargeted: Bool = false
     @State private var expandedToolMessageIds: Set<String> = []
     @State private var selectedDiffFileFilter: String? = nil
@@ -512,16 +511,7 @@ public struct AgentChatView: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
 
-                if thread.moveSaved {
-                    HStack {
-                        Text("Move saved. This copy is read-only.")
-                        Button("Open on paired Mac…") { showMovedChat = true }
-                    }
-                    .padding()
-                    .sheet(isPresented: $showMovedChat) { MacDevicesSheet(store: store, thread: thread.id) }
-                } else {
-                    composerFooter
-                }
+                composerFooter
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerOverlayHeight = max(68, $0) }
         }
