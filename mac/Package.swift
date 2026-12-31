@@ -14,6 +14,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/openclaw/AXorcist.git", revision: "192906f44700948e29c3568d32c685c19516d190"),
         .package(path: "../swift/ToolrollShared"),
+        .package(path: "../ios/Packages/ToolrollCompanionCore"),
         .package(url: "https://github.com/Lakr233/libghostty-spm.git", exact: "2.2.2026120701"),
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.21.0"),
     ],
@@ -47,6 +48,7 @@ let package = Package(
         .executableTarget(
             name: "ToolrollApp",
             dependencies: [
+                .product(name: "ToolrollCompanionCore", package: "ToolrollCompanionCore"),
                 "ToolrollCore",
                 "ToolrollRoadmapUI",
                 "Sparkle",

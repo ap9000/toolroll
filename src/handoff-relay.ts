@@ -81,7 +81,7 @@ function fsyncDirectory(dir: string): void {
 }
 
 /** Write `content` to `file` durably: exclusive temp file + fsync(file) + rename + fsync(dir). */
-function atomicWriteFileDurable(file: string, content: string): void {
+export function atomicWriteFileDurable(file: string, content: string): void {
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;

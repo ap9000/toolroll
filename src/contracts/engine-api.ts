@@ -1208,6 +1208,7 @@ export const directChatQueuedFollowUpSchema = z.object({
   held: z.string().nullable().optional(),
 });
 export const directChatSummarySchema = z.object({
+  moveSaved: z.boolean().optional(),
   seen: z.boolean().optional(),
   id: hex32,
   title: z.string(),

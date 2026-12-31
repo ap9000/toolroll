@@ -203,11 +203,11 @@ describe("the page", () => {
     expect(page.body).toMatch(/Tailscale<\/span><code class="k-mono">100\.101\.102\.103:4199<\/code>/);
     expect(page.body).not.toContain("Tailscale: not found");
     expect(page.body).toContain("If macOS asks whether Toolroll may accept incoming connections, click Allow. Phones can't reach this Mac while it's asleep.");
-    expect(page.body).toContain("Pair an iPhone");
+    expect(page.body).toContain("Get pairing code");
     expect(page.body).toContain('action="/settings/phone/pair"');
-    // The relay switch is secondary; Pair an iPhone is the page's one primary.
+    // The relay switch is secondary; Get pairing code is the page's one primary.
     expect(primaries(page.body)).toBe(1);
-    expect(page.body).toMatch(/k-btn-primary[^>]*><span class="k-face">Pair an iPhone/);
+    expect(page.body).toMatch(/k-btn-primary[^>]*><span class="k-face">Get pairing code/);
     expect(page.body).not.toContain("this computer");
     expect(page.body).not.toContain("Simulator");
     expect(page.screen?.functional).toBeUndefined();
@@ -274,7 +274,7 @@ describe("pairing", () => {
     expect(visible(shown.body, "scan")).toBe(true);
     expect(shown.body).toContain('data-view="code" hidden');
     expect(shown.body).toContain('<figure class="k-phone-qr"><svg');
-    expect(shown.body).toContain("Can't scan? Copy the pairing code and paste it in the app.");
+    expect(shown.body).toContain("Pair a Mac or copy the code");
     expect(shown.body).toContain("This code works once, for 5 minutes.");
     // Without JavaScript: a link back to this page to compare codes, never a button that loses the QR.
     expect(shown.body).toContain('<noscript><p class="k-note">After you scan it, <a class="k-link" href="/settings/phone#phone-pair">');
@@ -563,7 +563,7 @@ describe("passkey approvals", () => {
     expect(page.body).toMatch(/<option value="60"[^>]*>Once per hour<\/option>/);
     expect(page.body).toContain("Releases, secrets, protected work and exceptions always ask.");
     // Status colour only: no caution colour on the section (the design palette test guards the colours), and the one ink act
-    // stays Pair an iPhone.
+    // stays Get pairing code.
     expect(page.body).not.toMatch(/warn/i);
     expect(primaries(page.body)).toBe(1);
   });
