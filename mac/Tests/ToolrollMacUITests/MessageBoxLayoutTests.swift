@@ -32,23 +32,17 @@ extension AccountSwitchTests {
         try await until("The message box") { screen.containsIdentifier("work.prompt") && screen.containsIdentifier("setup.menu") }
         if lead {
             try await until("Lead model") { screen.exposes("GPT-6.3 Astra") }
-            try expectOneLine(["shelf.summary", "composer.project", "lead.model"], in: screen)
-            let projectPill = try place("composer.project", in: screen)
-            let send = try place("home.send", in: screen)
-            #expect(projectPill.minY > send.maxY)
-            let controls = ["home.send", "composer.attach", "Start voice dictation", "Send to"]
-            try expectOneLine(controls + ["setup.menu"], in: screen)
-            try checkPrompt(lines, in: screen)
+            try expectOneLine(["Work", "New task"], in: screen)
+            try expectOneLine(["shelf.summary", "lead.model"], in: screen)
+        }
+        let controls = ["home.send", "composer.attach", "Start voice dictation"] + (lead ? ["composer.project", "Send to"] : [])
+        try expectOneLine(controls + ["setup.menu"], in: screen)
+        try checkPrompt(lines, in: screen)
+        if lead {
             store.preferredOrchestrationMode = "chat"
             try await until("Direct chat model") { screen.exposes("Chat model") }
-            try expectOneLine(["shelf.summary", "composer.project"], in: screen)
             try expectOneLine(controls + ["Chat model"], in: screen)
             try checkPrompt(lines, in: screen)
-        } else {
-            let controls = ["home.send", "composer.attach", "Start voice dictation", "setup.menu"]
-            try expectOneLine(controls, in: screen)
-            let words = try place("work.prompt", in: screen), send = try place("home.send", in: screen)
-            #expect(words.minY > send.maxY)
         }
     }
 

@@ -13,11 +13,6 @@ public extension EnvironmentValues {
         get { self[ShelfHeight.self] }
         set { self[ShelfHeight.self] = newValue }
     }
-
-    var shelfCompactPill: Bool {
-        get { self[ShelfCompactPill.self] }
-        set { self[ShelfCompactPill.self] = newValue }
-    }
 }
 
 private enum ShelfClock: EnvironmentKey {
@@ -26,10 +21,6 @@ private enum ShelfClock: EnvironmentKey {
 
 private enum ShelfHeight: EnvironmentKey {
     static let defaultValue: CGFloat = 240
-}
-
-private enum ShelfCompactPill: EnvironmentKey {
-    static let defaultValue = false
 }
 
 public extension View {
@@ -208,31 +199,24 @@ struct ShelfRowLayout: Layout {
     }
 }
 
-public extension View {
+extension View {
     /// The closed shelf's own surface, for what stands beside it.
     func shelfSurface() -> some View {
         modifier(ShelfSurface(expanded: false, helpers: false))
             .shadow(color: DesignTokens.separator.opacity(0.25), radius: 10, y: 4)
-    }
-
-    /// Compact pill surface for macOS toolbar chips sitting above the Lead composer.
-    func shelfPillSurface() -> some View {
-        modifier(ShelfSurface(expanded: false, helpers: false, compactPill: true))
-            .shadow(color: DesignTokens.separator.opacity(0.18), radius: 6, y: 2)
     }
 }
 
 private struct ShelfSurface: ViewModifier {
     let expanded: Bool
     let helpers: Bool
-    var compactPill = false
     @Environment(\.toolrollInterface) private var style
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: compactPill ? 15 : helpers ? DesignTokens.Radius.shelf : expanded ? DesignTokens.spaceXl : DesignTokens.radiusComposer,
+        let shape = RoundedRectangle(cornerRadius: helpers ? DesignTokens.Radius.shelf : expanded ? DesignTokens.spaceXl : DesignTokens.radiusComposer,
                                      style: .continuous)
         let solid = opaque || style == .classic
         content
@@ -256,17 +240,11 @@ private struct ShelfSurface: ViewModifier {
                     }
                 }
             }
-            .overlay {
-                if compactPill {
-                    shape.strokeBorder(Color.primary.opacity(scheme == .dark ? 0.14 : 0.10), lineWidth: 0.75)
-                }
-            }
     }
 }
 
 private struct ShelfLayout: ViewModifier {
     @Environment(\.pairedShelf) private var paired
-    @Environment(\.shelfCompactPill) private var compactPill
     let expanded: Bool
     let feedback: Bool
     var helpers = false
@@ -276,19 +254,18 @@ private struct ShelfLayout: ViewModifier {
 
     func body(content: Content) -> some View {
         let muted = contrast == .increased ? DesignTokens.textPrimary : DesignTokens.textSecondaryOpaque
-        let pill = compactPill && !expanded
         content
             .frame(maxHeight: expanded ? limit : nil)
-            .fixedSize(horizontal: pill, vertical: !paired)
+            .fixedSize(horizontal: false, vertical: !paired)
             .font(.subheadline)
             .foregroundStyle(muted)
             .buttonStyle(.plain)
             .multilineTextAlignment(.leading)
             .lineLimit(size.isAccessibilitySize ? nil : 1)
             .truncationMode(.tail)
-            .modifier(ShelfSurface(expanded: expanded, helpers: helpers, compactPill: pill))
-            .shadow(color: DesignTokens.separator.opacity(pill ? 0.18 : 0.25), radius: pill ? 6 : 10, y: pill ? 2 : 4)
-            .padding(.bottom, pill ? 0 : 2)
+            .modifier(ShelfSurface(expanded: expanded, helpers: helpers))
+            .shadow(color: DesignTokens.separator.opacity(0.25), radius: 10, y: 4)
+            .padding(.bottom, 2)
             #if os(iOS)
             .sensoryFeedback(.selection, trigger: feedback)
             #endif
@@ -308,7 +285,6 @@ private extension View {
 
 public struct LiveShelfView: View {
     @Environment(\.pairedShelf) private var paired
-    @Environment(\.shelfCompactPill) private var compactPill
     private let model: LiveShelfModel
     @Binding private var selection: LiveShelfModel.Selection
     private let compact: Bool
@@ -514,42 +490,35 @@ public struct LiveShelfView: View {
             }
         }
         .overlay(alignment: .trailing) {
-            if !(compactPill && !expanded) {
-                chevron.padding(.trailing, Self.inset).frame(height: target)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-            }
+            chevron.padding(.trailing, Self.inset).frame(height: target)
+                .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
 
     private var chevron: some View {
         Image(systemName: expanded ? "chevron.down" : "chevron.up")
-            .font(compactPill && !expanded ? .system(size: 9.5, weight: .semibold) : DesignTokens.typeFootnote).foregroundStyle(muted)
+            .font(DesignTokens.typeFootnote).foregroundStyle(muted)
             .contentTransition(still ? .identity : .opacity)
     }
 
     private var summary: some View {
-        let pill = compactPill && !expanded
-        return Button {
+        Button {
             if compact { dismissInput() } else { change { $0.expanded.toggle() } }
         } label: {
-            HStack(spacing: pill ? 6 : DesignTokens.spaceSm) {
+            HStack(spacing: DesignTokens.spaceSm) {
                 if model.live != nil {
-                    ActiveWorkRing(size: pill ? 11.5 : 13, lineWidth: 1.6, color: DesignTokens.statusWorking)
+                    ActiveWorkRing(size: 13, lineWidth: 1.6, color: DesignTokens.statusWorking)
                 }
-                words.font(pill ? .system(size: 12, weight: .medium) : DesignTokens.typeFootnote).monospacedDigit()
-                    .lineLimit(pill ? 1 : nil).fixedSize(horizontal: pill, vertical: !pill)
-                if !pill { Spacer(minLength: 0) }
+                words.font(DesignTokens.typeFootnote).monospacedDigit()
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
                 if let earliest = earliestRunningSince {
                     LiveElapsedLabel(since: earliest, color: muted)
                 }
-                if pill {
-                    chevron
-                } else {
-                    chevron.hidden()
-                }
+                chevron.hidden()
             }
-            .padding(.horizontal, pill ? 11 : LiveShelfView.inset)
-            .frame(maxWidth: pill ? nil : .infinity, minHeight: pill ? 30 : target, maxHeight: pill ? 30 : (paired ? .infinity : nil), alignment: .leading)
+            .padding(.horizontal, LiveShelfView.inset)
+            .frame(maxWidth: .infinity, minHeight: target, maxHeight: paired ? .infinity : nil, alignment: .leading)
             .contentShape(Rectangle())
         }
         #if os(iOS)

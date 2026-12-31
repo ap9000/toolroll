@@ -205,59 +205,6 @@ struct LeadMenuBarJourneys {
         try await until { !panel.showingNeeds }
     }
 
-    @Test("Expanding Needs you or conversation resizes the panel so header and composer stay inside bounds")
-    func expandedPanelFitsBounds() async throws {
-        AccessibilityReaders.start()
-        defer { AccessibilityReaders.stop() }
-        let store = sample()
-        let messages = (1...25).map { LeadMessage(id: $0, role: $0.isMultiple(of: 2) ? "assistant" : "operator", text: "Message \($0) with enough detail to scroll cleanly.") }
-        store.leadChat = LeadChatResponse(messages: messages)
-        let panel = LeadMenuBarController(offscreen: VoiceDictationController())
-        panel.bind(store: store)
-        defer { panel.teardown() }
-        panel.statusClick()
-        let window = try #require(panel.content?.window)
-        let content = try #require(panel.content)
-        content.layoutSubtreeIfNeeded()
-        await Task.yield()
-        let compactHeight = window.frame.height
-
-        func frameOf(_ id: String) -> CGRect? {
-            content.layoutSubtreeIfNeeded()
-            return crewFind({ $0.accessibilityIdentifier?() == id }, in: content)?.accessibilityFrame?()
-        }
-
-        let count = store.needsCount
-        #expect(count > 0)
-        try await press("lead.needs.\(count)", in: panel)
-        try await until {
-            content.layoutSubtreeIfNeeded()
-            return panel.showingNeeds && window.frame.height >= 450
-        }
-        #expect(window.frame.height > compactHeight + 100)
-        let needsBack = try #require(frameOf("lead.needs.\(count)"))
-        let needsSend = try #require(frameOf("lead.send"))
-        #expect(window.frame.contains(needsBack), "Header button \(needsBack) clipped outside \(window.frame)")
-        #expect(window.frame.contains(needsSend), "Composer send \(needsSend) clipped outside \(window.frame)")
-
-        panel.showingNeeds = false
-        panel.isExpanded = true
-        try await until {
-            content.layoutSubtreeIfNeeded()
-            return window.frame.height >= 450 && frameOf("lead.send") != nil
-        }
-        let chatHeader = try #require(frameOf("lead.needs.\(count)"))
-        let chatSend = try #require(frameOf("lead.send"))
-        #expect(window.frame.contains(chatHeader), "Chat header \(chatHeader) clipped outside \(window.frame)")
-        #expect(window.frame.contains(chatSend), "Chat composer \(chatSend) clipped outside \(window.frame)")
-
-        panel.isExpanded = false
-        try await until {
-            content.layoutSubtreeIfNeeded()
-            return window.frame.height < 400
-        }
-    }
-
     @Test("Lead text meets AA on glass and solid surfaces", arguments: [ColorScheme.light, .dark])
     func contrast(scheme: ColorScheme) {
         var environment = EnvironmentValues()
