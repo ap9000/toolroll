@@ -2,6 +2,7 @@ import { statSync, writeFileSync, mkdtempSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { parsePageBlocks } from "./contracts/page-blocks.js";
 import { createPage, readPage, updatePage } from "./pages.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
 import { toolResultBytes, executeLeadTool, LEAD_TOOLS, type LeadToolContext } from "./lead-tools.js";
@@ -67,6 +68,10 @@ test("Lead page tools list, create, read, write and link Pages, recording the Le
   }
   const list = call("page_list", { repo: "r1" });
   expect(list.ok && (list.body as { pages: unknown[] }).pages).toHaveLength(2);
+  expect(call("page_create", { repo: "r1", slug: "progress", genre: "roadmap", rationale: "Track the project" }).ok).toBe(true);
+  const tracker = readPage(repo, "progress");
+  expect(tracker.ok && parsePageBlocks(tracker.page.body).blocks.map(block => block.source))
+    .toEqual(["tasks", "pr-ci", "roadmap", "memory"]);
   const elsewhere = call("page_list", { repo: "r2" });
   expect(elsewhere.ok && (elsewhere.body as { pages: unknown[] }).pages).toHaveLength(0);
 });

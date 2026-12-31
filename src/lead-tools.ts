@@ -801,6 +801,10 @@ export const LEAD_CORE_TOOLS: ReadonlySet<string> = new Set([
 
 /** Words a deferred tool is found by, beyond its name and description. */
 const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
+  page_list: ["mockup", "wireframe", "prototype", "project tracker", "dashboard", "design mock", "design preview", "track project progress"],
+  page_create: ["mockup", "wireframe", "prototype", "project tracker", "dashboard", "design mock", "design preview", "track project progress"],
+  page_read: ["mockup", "prototype", "wireframe", "tracker", "dashboard", "design preview", "track project progress"],
+  page_write: ["revise mockup", "update tracker", "update dashboard", "update prototype", "revise wireframe", "update design preview"],
   tidy_preview: ["tidy", "clean up", "cleanup", "put away", "archive", "old tasks", "stale", "clutter"],
   get_brief: ["brief", "catch up", "overview", "everything", "project knowledge"],
   get_project_activity: ["activity", "elapsed", "how long", "revisions", "cost", "backlog", "history", "throughput"],
@@ -3422,11 +3426,15 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_create: {
-    description: "32 KB per call. Create a Page (docs/pages/<slug>.md). For app, send one offline <html>...</html> body with inline scripts and styles. No links, forms, external files or live data. Replace it whole with page_write. For longer text pages use page_edit. For slides use ## headings and open Present on the Page. For saved screens open Screens on a design, spec or user-journey Page. Pass thread_id or task_id to attach it to that Direct Chat thread or task. For a dashboard use the blocks in page_write. To export, open the Page card and choose More, then Save HTML or PDF. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
+    description: "Create a Page (docs/pages/<slug>.md, 32 KB per call). For app send offline <html>...</html> with inline scripts/styles. No links, forms, external files or live data. Label mock data. Replace via page_write. Use page_edit for long text. Slides: ## headings, then Present. Saved screens: Screens on design, spec or user-journey Pages. Attach via thread_id (Direct Chat) or task_id. Live tracker: roadmap without body. Revise the same Page. Export via More → Save HTML or PDF. Give rationale; you’re recorded as writer. Chat shows the card. Don’t paste text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
-      const made = createPage(project, args.slug, { ...pageFields(args), ...pageWriter(ctx, project, args.rationale) });
+      const tracker = args.genre === "roadmap" && args.body === undefined ? {
+        body: ["## Current tasks", "[[live:tasks limit=8]]", "## Pull requests and checks", "[[live:pr-ci limit=5]]",
+          "## Roadmap", "[[roadmap:board=global view=list]]", "## Project decisions", "[[live:memory limit=5]]"].join("\n\n"),
+      } : {};
+      const made = createPage(project, args.slug, { ...tracker, ...pageFields(args), ...pageWriter(ctx, project, args.rationale) });
       return made.ok ? { ok: true, body: { ...pageDetail(ctx, project, made.page), said: `Created page ${made.page.slug}.` } } : { ok: false, message: made.message };
     },
   },

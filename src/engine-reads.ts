@@ -240,7 +240,7 @@ export function stepCardsOf({ store, localRunner, family, phone, now, access, ev
         if (!bound) return;
         if (!bound.requiresCandidate || (bound.head && bound.runId && bound.scopeDigest)) {
           const reply = one.answer?.round === one.rounds ? cleanFindingText(one.answer.detail, FINDING_TEXT_LIMIT) : "";
-          const summary = [held.summary, reply].filter(Boolean).join("\n\n");
+          const summary = reply ? `Reported issue\n${held.summary}\n\nBuilder’s reply\n${reply}` : held.summary;
           return { kind: "finding", task, summary, finding: one.id, round: one.rounds,
             ...(bound.runId && bound.head && bound.scopeDigest ? { run: bound.runId, head: bound.head, digest: bound.scopeDigest } : {}) };
         }

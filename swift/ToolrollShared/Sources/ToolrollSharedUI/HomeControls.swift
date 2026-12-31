@@ -78,38 +78,18 @@ public extension View {
 }
 
 public struct HomeCrewTitleSlot: View {
-    let count: Int?
     let open: () -> Void
 
-    public init(count: Int?, open: @escaping () -> Void) {
-        self.count = count
-        self.open = open
-    }
+    public init(open: @escaping () -> Void) { self.open = open }
 
     public var body: some View {
         Button(action: open) {
             Image(systemName: "person.3.fill")
                 .dynamicTypeSize(...DynamicTypeSize.large)
-                .padding(.trailing, (count ?? 0) > 0 ? DesignTokens.spaceSm : 0)
-                .padding(.top, (count ?? 0) > 0 ? DesignTokens.spaceSm : 0)
-                .frame(minWidth: homeTarget, minHeight: DesignTokens.targetDesktop)
-                .overlay(alignment: .topTrailing) {
-                    if let count, count > 0 {
-                        Text(count, format: .number)
-                            .font(DesignTokens.typeCaption.bold()).monospacedDigit()
-                            .dynamicTypeSize(...DynamicTypeSize.large)
-                            .fixedSize().padding(.horizontal, DesignTokens.spaceXs)
-                            .frame(minWidth: DesignTokens.spaceLg, minHeight: DesignTokens.spaceLg)
-                            .foregroundStyle(DesignTokens.statusOnNeeds)
-                            .background(DesignTokens.statusNeeds, in: Capsule())
-                            .padding(.top, DesignTokens.spaceXs)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .frame(minHeight: homeTarget)
+                .frame(minWidth: homeTarget, minHeight: homeTarget)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(count.map { "Crew, \($0) waiting" } ?? "Crew")
+        .accessibilityLabel("Crew")
         .accessibilityHint("Opens Lead chat")
         .accessibilityIdentifier("home.crew")
         .help("Crew · Open Lead chat")
@@ -200,13 +180,21 @@ public struct HomeAgents: View {
     @State private var busy = false
     @FocusState private var editing: Bool
 
-    public init(_ lanes: [Lane], send: @escaping @MainActor (Lane, String?) async throws -> String) {
+    private let compact: Bool
+    @State private var showControls = false
+
+    public init(_ lanes: [Lane], compact: Bool = false, send: @escaping @MainActor (Lane, String?) async throws -> String) {
         self.lanes = lanes
+        self.compact = compact
         self.send = send
     }
 
     public var body: some View {
-        if !lanes.isEmpty {
+        if compact && !lanes.isEmpty && active == nil && !busy && message == nil {
+            Button(showControls ? "Hide agent controls" : "Show agent controls") { showControls.toggle() }
+                .buttonStyle(.plain).font(DesignTokens.typeFootnote).frame(minHeight: homeTarget)
+        }
+        if !lanes.isEmpty && (!compact || showControls || active != nil || busy || message != nil) {
             VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
                 ScrollView(.horizontal) {
                     HStack(spacing: DesignTokens.spaceSm) {

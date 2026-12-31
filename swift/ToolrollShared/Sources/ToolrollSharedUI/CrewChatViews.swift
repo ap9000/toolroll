@@ -226,10 +226,15 @@ public struct CrewRows: View {
     public var body: some View {
         let rows = model.rows(after: anchor)
         if !rows.isEmpty {
-            LazyVStack(alignment: .leading, spacing: D.spaceMd) {
-                ForEach(rows) { row in
-                    CrewPostRow(model: model, row: row)
-                }
+            let posts = ForEach(rows) { row in
+                CrewPostRow(model: model, row: row)
+            }
+            // Measure a single page exactly. Lazy height corrections fight the
+            // transcript’s bottom anchor as the keyboard resizes the viewport.
+            if rows.count <= 20 {
+                VStack(alignment: .leading, spacing: D.spaceMd) { posts }
+            } else {
+                LazyVStack(alignment: .leading, spacing: D.spaceMd) { posts }
             }
         }
     }

@@ -77,7 +77,7 @@ public struct WorkflowProposalCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.spaceLg) {
+        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
             VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
                 Text(verbatim: heading).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 if !summary.isEmpty { quiet(summary).accessibilityIdentifier("proposal.setup") }
@@ -180,7 +180,7 @@ public struct WorkflowProposalCard: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: DesignTokens.spaceSm))
                 : AnyLayout(LeadingWide(spacing: DesignTokens.spaceSm))
             layout {
-                Button(action: approve) { Text(draft.change?.button ?? "Approve").frame(maxWidth: .infinity) }
+                Button(action: approve) { Text(draft.change?.button ?? (draft.replaces == nil ? "Approve and start" : "Approve")).frame(maxWidth: .infinity) }
                     .buttonStyle(ThemeButtonStyle(.primary, compact: false)).accessibilityIdentifier("proposal.approve")
                 if draft.change == nil {
                     Button { editing = true } label: { Text("Edit").frame(maxWidth: .infinity) }
@@ -347,7 +347,7 @@ private struct ProposalDetails: View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceLg) {
             Button { open.toggle() } label: {
                 HStack {
-                    Text("Why and details").font(.subheadline)
+                    Text("All terms").font(.subheadline)
                     Spacer(minLength: DesignTokens.spaceSm)
                     Image(systemName: open ? "chevron.up" : "chevron.down").imageScale(.small)
                         .foregroundStyle(DesignTokens.textSecondaryOpaque).accessibilityHidden(true)

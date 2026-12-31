@@ -80,8 +80,8 @@ final class ThemeSurfacesUITests: JourneyCase {
             }
         }
 
-        // Roadmap tab
-        app.tabBars.buttons["Roadmap"].tap()
+        // Roadmap from For you
+        app.openRoadmap()
         let firstRoadmap = app.descendants(matching: .any)["roadmap.row.rm_demo_2"].firstMatch
         XCTAssertTrue(firstRoadmap.waitForExistence(timeout: 15), "\(theme) \(mode): Roadmap rows missing")
         shot("\(theme)-roadmap-\(mode)")

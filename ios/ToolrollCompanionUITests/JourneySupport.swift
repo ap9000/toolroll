@@ -327,6 +327,12 @@ func captured<T>(_ body: () async throws -> T) async -> Result<T, Error> {
 }
 
 extension XCUIApplication {
+    func openRoadmap() {
+        tabBars.buttons["For you"].tap()
+        navigationBars.buttons["More"].firstMatch.tap()
+        buttons["Roadmap"].firstMatch.tap()
+    }
+
     func editableField(_ identifier: String) -> XCUIElement {
         let types = [XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue]
         let editable = NSPredicate(format: "identifier == %@ AND elementType IN %@", identifier, types as NSArray)

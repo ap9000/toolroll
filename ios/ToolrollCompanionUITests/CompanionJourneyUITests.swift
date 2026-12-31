@@ -595,15 +595,15 @@ final class CompanionJourneyUITests: JourneyCase {
         let accept = app.buttons["task.complete"].firstMatch
         XCTAssertFalse(accept.exists, "A held finding is skipped by Accept")
         shot("68-chat-finding")
-        tap("Decide")
+        tap("Review issue")
         waitFor("Does this need a fix?")
-        let close = app.buttons["Close as is"].firstMatch
+        let close = app.buttons["Waive issue"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         XCTAssertFalse(close.isEnabled, "A finding is closed without a reason")
-        tap("Cancel")
+        tap("Keep open")
         waitGone("Does this need a fix?")
-        XCTAssertTrue(app.buttons["Decide"].firstMatch.waitForExistence(timeout: 10), "Cancel settled the finding")
-        tap("Decide")
+        XCTAssertTrue(app.buttons["Review issue"].firstMatch.waitForExistence(timeout: 10), "Cancel settled the finding")
+        tap("Review issue")
         let reason = app.descendants(matching: .any)["finding.reason"].firstMatch
         XCTAssertTrue(reason.waitForExistence(timeout: 10))
         reason.tap()
@@ -2910,7 +2910,7 @@ final class CompanionJourneyUITests: JourneyCase {
         if !showsMac("Studio A") && !showsMac("Studio B") { try pairSecondMac() }
         if !showsMac("Studio A") { switchToMac("Studio A") }
         waitForMac("Studio A")
-        app.tabBars.buttons["Roadmap"].tap()
+        app.openRoadmap()
         waitFor("Show elapsed timer in Deck undo bar", timeout: 30)
         shot("54-iphone-roadmap-list")
 
@@ -3404,8 +3404,8 @@ final class HomeJourneyUITests: JourneyCase {
                 let bar = app.navigationBars["For you"].firstMatch
                 let crew = bar.buttons["home.crew"].firstMatch
                 XCTAssertTrue(crew.waitForExistence(timeout: 10))
-                let count = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Crew, 3 waiting"), object: crew)
-                XCTAssertEqual(XCTWaiter.wait(for: [count], timeout: 5), .completed)
+                XCTAssertEqual(crew.label, "Crew")
+                XCTAssertTrue(bar.frame.contains(crew.frame))
                 XCTAssertTrue(bar.buttons["Pages"].exists && bar.buttons["More"].exists)
                 XCTAssertEqual(bar.frame.width, CGFloat(width), accuracy: 1)
                 // One standard row, and the page's name is spoken, not drawn.
@@ -3414,10 +3414,8 @@ final class HomeJourneyUITests: JourneyCase {
                     .allElementsBoundByIndex.filter { bar.frame.contains($0.frame) }
                 XCTAssertFalse(title.isEmpty, "VoiceOver has no name for the screen at \(place)")
                 for name in title { XCTAssertLessThanOrEqual(name.frame.width, 1, "Drawn title at \(place)") }
-                let badge = crew.staticTexts["3"].firstMatch
-                XCTAssertTrue(badge.exists)
-                XCTAssertTrue(crew.frame.contains(badge.frame) && bar.frame.contains(badge.frame), "Clipped badge at \(place)")
-                assertInk(badge.screenshot(), contrast: 50)
+                XCTAssertFalse(crew.staticTexts["3"].exists)
+                assertInk(crew.screenshot(), contrast: 50)
 
                 let hero = decisionCount
                 XCTAssertTrue(hero.waitForExistence(timeout: 10))
@@ -3492,6 +3490,8 @@ final class HomeJourneyUITests: JourneyCase {
             XCTAssertGreaterThan(prompt.frame.height, line + 10, "The box doesn't grow with the words in \(scheme)")
             let send = app.buttons["home.send"].firstMatch
             XCTAssertTrue(send.isHittable && send.isEnabled)
+            let model = app.buttons["lead.model"].firstMatch
+            XCTAssertLessThanOrEqual(model.frame.height, send.frame.height + 8, "The model picker covers the inbox while typing")
             shot("composer-writing-\(scheme)")
             let close = app.buttons["Dismiss keyboard"].firstMatch
             XCTAssertTrue(close.waitForExistence(timeout: 5), "Nothing closes the keyboard in \(scheme)")

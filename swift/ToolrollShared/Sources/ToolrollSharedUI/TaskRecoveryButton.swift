@@ -1,6 +1,14 @@
 import SwiftUI
 import ToolrollShared
 
+public extension StepRecovery {
+    var fixPrompt: String? {
+        guard kind == "finding", let finding, let round else { return nil }
+        let build = run.map { ", build #\($0)" } ?? ""
+        return "Review issue #\(finding) on task \(task) (round \(round)\(build)). Check that it’s still current and propose a fix. Keep the issue open and respect any existing pause."
+    }
+}
+
 public struct TaskRecoveryButton: View {
     private let request: StepRecovery
     private let submit: (TaskRecovery) -> Void
@@ -39,7 +47,7 @@ public struct TaskRecoveryButton: View {
             case "scope":
                 Button("Edit request") { showing = true }.accessibilityIdentifier("task.scope")
             case "finding":
-                Button("Close finding") { showing = true }.accessibilityIdentifier("finding.close")
+                Button("Review issue") { showing = true }.accessibilityIdentifier("finding.close")
             case "plan":
                 Button("Plan earlier version") { showing = true }.accessibilityIdentifier("task.requestPlan")
             default: EmptyView()
@@ -85,19 +93,33 @@ public struct TaskRecoveryButton: View {
                             }
                         }
                     } else if request.kind == "finding" {
-                        if let run = request.run, let head = request.head {
-                            Text("Build #\(run) · \(head)").textSelection(.enabled)
+                        Section {
+                            TextField("Reason (required)", text: Binding(
+                                get: { draft.note ?? "" }, set: { draft.note = $0 }
+                            ), axis: .vertical)
+                            .lineLimit(2...8)
+                        } header: {
+                            Text("Why is it safe to proceed?")
+                        } footer: {
+                            Text("Waiving this issue records your reason. It doesn’t fix the code or complete the task.")
                         }
-                        field("Why can this close?", \.note)
+                        if let run = request.run, let head = request.head {
+                            Section("Applies to build #\(String(run))") {
+                                Text(verbatim: head).font(.footnote.monospaced()).textSelection(.enabled)
+                            }
+                        }
                     } else if request.kind == "archive" {
                         Text("You can restore this version from Archive.")
                     }
                 }
                 .formStyle(.grouped)
-                .navigationTitle(title)
+                .navigationTitle(request.kind == "finding" ? "Review issue" : title)
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { showing = false }
+                        Button(request.kind == "finding" ? "Keep open" : "Cancel") { showing = false }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(title) {
@@ -122,7 +144,7 @@ public struct TaskRecoveryButton: View {
         case "unlink": "Stop waiting"
         case "resume": "Resume tasks"
         case "scope": "Save request"
-        case "finding": "Close finding"
+        case "finding": "Waive issue"
         case "archive": "Archive"
         default: "Request plan"
         }

@@ -419,6 +419,14 @@ public struct TaskCockpitView: View {
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 } else {
+                    if let prompt = request.fixPrompt {
+                        Button("Ask for a fix") {
+                            guard store.stepCards?.recovery == request else { return }
+                            store.prepareLeadPrompt(prompt)
+                        }
+                        .disabled(!store.workDraft.isEmpty || store.workDraft.isSending || store.busyLabel != nil)
+                        .help(store.workDraft.isEmpty ? "Open a draft in Lead chat" : "Finish your existing draft first")
+                    }
                     TaskRecoveryButton(request) { edited in
                         Task { [sender = store.sender] in await store.recoverTask(edited, from: sender) }
                     }

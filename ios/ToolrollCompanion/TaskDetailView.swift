@@ -1320,6 +1320,16 @@ struct TaskDetailView: View {
         return SendBackTarget(run: run, source: source)
     }
 
+    private func reviewIssueButton(_ request: StepRecovery) -> some View {
+        Button("Review issue") {
+            answered = 0
+            decisionReason = steps.value?.resultAsk?.changed ?? ""
+            deciding = request
+        }
+        .buttonStyle(ThemeButtonStyle())
+        .disabled(appState.actionInFlight || !appState.canRunActions || steps.failure != nil)
+    }
+
     private func decisionSheet(_ cards: StepCards, _ request: StepRecovery, _ one: StepFinding) -> some View {
         let changed = cards.resultAsk?.changed
         let count = answered + cards.decisions.count
@@ -1353,7 +1363,7 @@ struct TaskDetailView: View {
                 }
                 TextField("Reason for closing", text: $decisionReason, axis: .vertical)
                     .accessibilityIdentifier("finding.reason")
-                Button(changed == nil ? "Close as is" : "Close as outdated") {
+                Button(changed == nil ? "Waive issue" : "Close as outdated") {
                     var edit = TaskRecovery(request)
                     edit.note = reason
                     let scope = appState.chatScope
@@ -1377,14 +1387,14 @@ struct TaskDetailView: View {
                 .buttonStyle(ThemeButtonStyle(changed == nil ? .secondary : .primary))
                 .disabled(reason.isEmpty)
             } footer: {
-                Text("Closing keeps this version and resolves this finding.")
+                Text("This resolves the issue without changing the build or completing the task.")
             }
             .disabled(appState.actionInFlight || !appState.canRunActions || steps.failure != nil)
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(count > 1 ? "Decision \(answered + 1) of \(count)" : "Does this need a fix?")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { deciding = nil } } }
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Keep open") { deciding = nil } } }
     }
 
     private func sideOfFinding(_ name: String, _ words: String) -> some View {
@@ -2184,7 +2194,24 @@ struct TaskDetailView: View {
             }.buttonStyle(ThemeButtonStyle())
         } else if let request = cards.recovery, request.kind != "plan" && needsPasskeySetup {
             ApprovalsNeedPasskeyCard(appState: appState)
+        } else if let request = cards.recovery, request.kind == "finding",
+                  cards.resultAsk?.act == "decide", FindingPin(request) != nil,
+                  cards.decisions.contains(where: { $0.id == request.finding }) {
+            reviewIssueButton(request)
         } else if let request = cards.recovery {
+            if let prompt = request.fixPrompt {
+                Button("Ask for a fix") {
+                    guard steps.value?.recovery == request, steps.failure == nil else { return }
+                    let lead = appState.leadChat
+                    lead.open(.task(taskId), title: title)
+                    if !lead.draft.contains(prompt) {
+                        lead.draft = [lead.draft, prompt].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    }
+                }
+                .buttonStyle(ThemeButtonStyle(.secondary))
+                .accessibilityHint("Opens an editable message in the task’s Lead chat.")
+                .disabled(appState.actionInFlight || !appState.canRunActions || steps.failure != nil)
+            }
             TaskRecoveryButton(request) { edited in
                 Task {
                     if await appState.recoverTask(edited, on: taskId) { actionSuccessCount += 1 }
@@ -2501,12 +2528,7 @@ struct TaskDetailView: View {
                         Button("Send back to fix") { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
                             .buttonStyle(ThemeButtonStyle())
                     } else if act == "decide", let request = cards.recovery {
-                        Button("Decide") {
-                            answered = 0
-                            decisionReason = ask?.changed ?? ""
-                            deciding = request
-                        }
-                        .buttonStyle(ThemeButtonStyle())
+                        reviewIssueButton(request)
                     } else if let ask, ["review", "checks"].contains(act) {
                         Button(ask.label) {
                             let scope = appState.chatScope

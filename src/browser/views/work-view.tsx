@@ -1390,6 +1390,7 @@ function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { i
         <input type="hidden" name="return" value={offer.returnTo} />
         <KButton variant="primary" type="submit" label={check === "failed" ? "Retry checks" : verbs.runChecks} />
       </PostForm> : null;
+  const revising = snapshot?.sendBack != null && note.trim() !== "";
   if (snapshot === null) return <div className="k-acts" ref={pane}>{checks}
     <KLinkButton label="Review the result" href={href} data-full-load="" data-work-review="" /></div>;
   return <div className="so-work-decide" ref={pane} data-work-decide={snapshot.accept !== null ? "accept" : "send-back"}>
@@ -1401,12 +1402,12 @@ function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { i
     {snapshot.sendBack !== null && <form className="so-work-send" onSubmit={event => { event.preventDefault(); void press("send"); }} data-work-send-back="">
       <KField label="What should change?">{({ id }) => <KTextarea id={id} rows={1} value={note} disabled={busy !== null}
         onChange={event => { setNote(event.target.value); drafts?.set(draftKey, event.target.value); }} />}</KField>
-      <KButton type="submit" variant={snapshot.accept || checks ? "tinted" : "primary"} busy={busy === "sending" ? "Sending…" : false}
+      <KButton type="submit" variant={!revising && (snapshot.accept || checks) ? "tinted" : "primary"} busy={busy === "sending" ? "Sending…" : false}
         label={snapshot.sendBack.buildNow ? "Send back and build" : verbs.sendBack}
         aria-disabled={!armed || busy !== null ? true : undefined} disabled={!note.trim() || busy !== null} />
     </form>}
     {checks}
-    {snapshot.accept !== null && <KButton variant="primary" label={snapshot.accept.label === "Accept" ? "Accept result" : snapshot.accept.label}
+    {snapshot.accept !== null && <KButton variant={revising ? "ghost" : "primary"} label={snapshot.accept.label === "Accept" ? "Accept result" : snapshot.accept.label}
       busy={busy === "accepting" ? "Accepting…" : busy === "checking" ? "Checking…" : false}
       aria-disabled={!armed || busy !== null ? true : undefined} data-work-accept="" onClick={event => { if (pressedByPerson(event)) void press("accept"); }} />}
     {said && <p className={`so-home-said${said.tone === "refused" ? " is-refused" : ""}`} role="status" data-work-said-act={said.tone}>{said.text}</p>}
