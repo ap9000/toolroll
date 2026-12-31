@@ -1,3 +1,4 @@
+import { liveWitness } from "../test/live-witness.js";
 /**
  * Review-loop Slice 1 invariants (codex-158full.md items 1-7 & plan-v2 §2.1-2.2).
  *
@@ -1659,7 +1660,9 @@ test("review hand-back helpers clear review_pass.reviewer_run alongside build_re
   };
 
   const stopped = setupPendingPass("hb-stop", "stop");
+  const checkStopped = liveWitness(store, stopped.reviewerRun, now, at(2));
   expect(handBackServiceStoppedReview(store, stopped.reviewerRun, stopped.requestId, stopped.sourceRun, at(2))).toBe(true);
+  checkStopped();
   expect(store.handle.prepare("SELECT reviewer_run FROM review_pass WHERE request_id = ?").get(stopped.requestId)).toEqual({ reviewer_run: null });
 
   const crashed = setupPendingPass("hb-crash", "crash");

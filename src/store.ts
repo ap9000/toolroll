@@ -153,7 +153,7 @@ import { hostname } from "node:os";
 import { ownedProcessCount, runOwnerTag } from "./exec.js";
 import { worktreeProcessOccupancy } from "./worktree.js";
 import { processMayBeAlive } from "./process-liveness.js";
-import { answerTo, askingFirst } from "./asked-first.js";
+import { answerTo, askingFirst, duringStoreWrite } from "./asked-first.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
 import { currentMachineId, isThisMachine, liveHostAliases, rememberHostAliases, thisMachine, type ThisMachine } from "./machine-identity.js";
 import { containerEmptiness } from "./container-state.js";
@@ -281,7 +281,7 @@ const SECURITY_KINDS = new Set(["secret-detected", "security-release"]);
 /** A failure that leaves nothing for the lead to try: the attempts are spent. */
 const SPENT_KINDS = new Set(["attempts-exhausted", "plan-attempts-exhausted"]);
 /** Whose processes a save will ask about: all of `runs` and what they own, folders too; only the processes of `ending`. */
-type SettlingAbout = { retries?: () => number[]; allStops?: boolean; processes?: number; runs?: readonly number[]; ending?: number | undefined };
+type SettlingAbout = { endings?: () => readonly number[]; retries?: () => number[]; allStops?: boolean; processes?: number; runs?: readonly number[]; ending?: number | undefined };
 
 /** What stops a finished run reading stopped (Store.stopQuiescenceFact). */
 export type StopFactKind = "open" | "alive" | "elsewhere" | "unprovable" | "unknown" | "settling";
@@ -3054,7 +3054,7 @@ export class Store {
       // at its generation, the owner active, its session saved), read inside this same transaction.
       const local = currentLocalOwner();
       if (local !== null && localOwnerInFlight(local) && !localOwnerStandsNow(this, local)) throw new Error(LOCAL_OWNER_LAPSED);
-      result = body();
+      result = duringStoreWrite(body);
       this.db.exec("COMMIT");
       deferred = this.deferredReads;
     } catch (error) {
@@ -5786,7 +5786,8 @@ export class Store {
   // ---- worktrees ----------------------------------------------------------
 
   saveWorktree(worktree: WorktreeRow, mutation: Mutation = {}): void {
-    this.overWorkspace(worktree.path, released => this.once(mutation, "saveWorktree", () => {
+    const now = mutation.at ?? new Date(worktree.releasedAt ?? worktree.leasedAt ?? worktree.createdAt);
+    this.overWorkspace(worktree.path, now, released => this.once(mutation, "saveWorktree", () => {
       released();
       this.runSql(`INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, leased_at, released_at, verified, lease_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET repo
                     = excluded.repo, branch = excluded.branch, runner = excluded.runner, task_ref = excluded.task_ref, leased_at = excluded.leased_at, released_at = excluded.released_at, verified =
@@ -5822,18 +5823,22 @@ export class Store {
       WHERE r.worktree=? AND (r.outcome IS NULL OR h.value=1)`, row => String(row["lease_id"]), path); // every owner has to have let go
   }
 
+  /** The pool may need to save setup, adoption or an ownership check in the same transaction as the lease. */
+  savingWorkspaces<T>(paths: readonly string[], now: Date, save: () => T): T {
+    return endingLeases(this, () => paths.flatMap(path => this.workspaceLeases(path)), now, () => this.transact(save));
+  }
+
   /** A save that gives a checkout to someone else or forgets it, once `released` finds every run that had it done with it. */
-  private overWorkspace(path: string, save: (released: () => void) => void): void {
-    const now = new Date();
+  private overWorkspace(path: string, now: Date, save: (released: () => void) => void): void {
     const released = (): void => {
       if (this.workspaceLeases(path).some(lease => hostedLeaseHeld(this, lease, now))) throw Error("The run still holds this workspace");
     };
-    endingLeases(this, () => this.workspaceLeases(path), now, () => this.transact(() => save(released)));
+    this.savingWorkspaces([path], now, () => save(released));
   }
 
   /** Drop the row only when its previous owner has relinquished custody. */
-  forgetWorktree(path: string): void {
-    this.overWorkspace(path, released => {
+  forgetWorktree(path: string, now: Date): void {
+    this.overWorkspace(path, now, released => {
       released();
       this.runSql("DELETE FROM worktree WHERE path = ?", path);
     });
@@ -6186,7 +6191,12 @@ export class Store {
     },
     now: Date,
   ): { commentIds: number[]; folded: { verdict: ProofVerdictRow["verdict"] } | null } {
-    return this.transact(() => {
+    const endings = () => {
+      const author = this.getRun(args.reviewerRunId);
+      const root = author && this.reviewerRoot(author, true);
+      return root && root.id !== args.reviewerRunId ? [root.id, args.reviewerRunId] : [args.reviewerRunId];
+    };
+    return this.settling(now, () => {
       // The last provider turn and this write are separated by application
       // code. Re-prove the admitted runner incarnation inside the SAME
       // transaction that lands the review so a rotation cannot win that
@@ -6258,7 +6268,7 @@ export class Store {
         ...[args.bindings.proof, args.bindings.checkLog, args.bindings.context].filter((x): x is { artifactId: number; sha256: string } => x != null),
       ], now, args.learningAssessment);
       return { commentIds, folded };
-    });
+    }, { endings });
   }
 
   // ---- run notes (M6) -----------------------------------------------------
@@ -16387,8 +16397,10 @@ export class Store {
     return askingFirst(this.db, () => {
       this.knowThisMachine();
       const stopping = about.allStops ? this.mapAll("SELECT run FROM run_stop WHERE settled_at IS NULL ORDER BY run", row => Number(row["run"])) : [];
-      if (about.ending !== undefined) {
-        const stop = this.applicableStopFor(about.ending);
+      const endings = new Set(about.endings?.());
+      if (about.ending !== undefined) endings.add(about.ending);
+      for (const id of endings) {
+        const stop = this.applicableStopFor(id);
         if (stop && stop.settledAt === null) stopping.push(stop.run);
       }
       if (endsAt !== null && about.retries) {
@@ -16398,8 +16410,8 @@ export class Store {
       }
       const whole = new Set([...stopping, ...about.runs ?? []].flatMap(root => this.ownedRunsOf(root)));
       for (const id of whole) this.askAboutProcesses(id, endsAt, true);
-      const single = about.processes ?? about.ending;
-      if (single !== undefined && !whole.has(single)) this.askAboutProcesses(single, endsAt, false);
+      if (about.processes !== undefined) endings.add(about.processes);
+      for (const id of endings) if (!whole.has(id)) this.askAboutProcesses(id, endsAt, false);
     }, save);
   }
 
@@ -19907,7 +19919,7 @@ export function handBackServiceStoppedReview(
   sourceRunId: number,
   now: Date,
 ): boolean {
-  return store.transact(() => {
+  return store.settling(now, () => {
     const run = store.getRun(reviewerRunId);
     if (run === null || run.role !== "reviewer" || run.outcome !== null) return false;
     store.finishRun(reviewerRunId, { outcome: "failed", reason: "service-stop", now });
@@ -19924,7 +19936,7 @@ export function handBackServiceStoppedReview(
     }
     store.bumpWake();
     return true;
-  });
+  }, { ending: reviewerRunId });
 }
 
 /** Maximum number of crash recoveries before a crashing run host fails the run with a plain reason (c4-adopt). */

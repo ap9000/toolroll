@@ -762,6 +762,16 @@ export type Finalized = {
   "scout-failure": ScoutFailureDisposition;
 };
 
+/** A repair can end with its parent even when nobody requested a stop. A completion has only the lease. */
+export function settlingAttempt<T>(store: Store, lease: string, run: number | undefined, now: Date, save: () => T): T {
+  const endings = () => {
+    if (run !== undefined) return store.ownedRunsOf(run);
+    return store.handle.prepare("SELECT r.id FROM run r JOIN run_stop s ON s.run = r.id WHERE r.lease_id = ? AND r.outcome IS NULL")
+      .all(lease).map(row => Number(row["id"]));
+  };
+  return endingLeases(store, () => [lease], now, () => store.settling(now, save, { endings }));
+}
+
 /**
  * THE ONE WAY AN ATTEMPT ENDS: seal `outcome` for `leaseId` in one fenced transaction.
  *
@@ -775,7 +785,7 @@ export type Finalized = {
  * the same transaction, so nothing of it exists without the release, and a crash rolls all of it back together.
  */
 export function finalize<O extends Outcome>(store: Store, leaseId: string, outcome: O): Finalized[O["kind"]] {
-  return endingLeases(store, () => [leaseId], outcome.now, () => store.settling(outcome.now, () => {
+  return settlingAttempt(store, leaseId, "runId" in outcome ? outcome.runId : undefined, outcome.now, () => {
     switch (outcome.kind) {
       case "complete": return sealComplete(store, leaseId, outcome);
       case "park": return sealPark(store, leaseId, outcome);
@@ -789,7 +799,7 @@ export function finalize<O extends Outcome>(store: Store, leaseId: string, outco
       case "scout": return sealScout(store, leaseId, outcome);
       case "scout-failure": return sealScoutFailure(store, leaseId, outcome);
     }
-  }, { ending: "runId" in outcome ? outcome.runId : undefined })) as Finalized[O["kind"]];
+  }) as Finalized[O["kind"]];
 }
 
 /**

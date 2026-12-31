@@ -446,7 +446,13 @@ describe("one review per finished build (c1)", () => {
     expect(assignment("work")).toMatchObject({ state: "checking", handoff: null, review: { state: "pending" } });
 
     const calls: { args: string[] }[] = [];
-    const reports = await pass(reviewer([], calls));
+    const agent = reviewer([], calls);
+    const reports = await pass(async (...args) => {
+      const result = await agent(...args);
+      store.recordRunProcess(reviewers("work")[0]!.id, process.pid, now(), false);
+      vi.spyOn(Date, "now").mockReturnValue(now().getTime() + 60_000);
+      return result;
+    });
     expect(reports).toEqual([{ run, outcome: "reviewed", detail: "0 findings, 0 high" }]);
     expect(calls).toHaveLength(1);
     const argv = calls[0]!.args;

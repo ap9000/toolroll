@@ -261,6 +261,9 @@ describe("safe task stop and resume (v52)", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(T0.getTime() + 3_600_000);
     try {
       const witness = { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString() };
+      const exited = { ...witness, exitedAt: later(1_000).toISOString() };
+      expect(processMayBeAlive(fakePid(2), true, exited, () => later(60_999).getTime())).toBe(true);
+      expect(processMayBeAlive(fakePid(2), true, exited, () => later(61_000).getTime())).toBe(false);
       expect(askingFirst(store.handle, () => processMayBeAlive(fakePid(2), true, witness),
         () => processMayBeAlive(fakePid(2), true, { ...witness, exitedAt: later(1_000).toISOString() }))).toBe(false);
       expect(processMayBeAlive(fakePid(2), true, { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString() })).toBe(true);

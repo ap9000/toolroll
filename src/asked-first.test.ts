@@ -1,3 +1,4 @@
+import { liveWitness } from "../test/live-witness.js";
 /**
  * What a save needs a program for is asked before it (asked-first.ts). test/no-programs-in-saves.ts fails any test here
  * in which one is started while the database is held, so each of these also proves that.
@@ -24,7 +25,7 @@ import { standingBranch } from "./teardown-git.js";
 import { fakePid } from "../test/fake-pid.js";
 import { allowProgramsInSaves } from "../test/no-programs-in-saves.js";
 import { bindHandBackResume, handBackRunForSwitch, retireCrashedRunHost, settleProcesslessClaims, openStore, type Store } from "./store.js";
-import { MARKER, worktreeProcessOccupancy } from "./worktree.js";
+import { MARKER, WorktreePool, worktreeProcessOccupancy } from "./worktree.js";
 
 vi.mock("node:child_process", { spy: true });
 const T0 = new Date("2026-12-20T08:00:00.000Z");
@@ -131,6 +132,17 @@ describe("settling a stopped run asks about its folder before the save", () => {
     store.finishRun(one.runId, { outcome: "failed", reason: "interrupted", now: later(2_000), stopSettlement: "interrupted" });
     expect(store.stopOf(one.runId)?.settlement).toBe("interrupted");
     expect(engineAsked("worktree-occupancy")).toBe(1);
+  });
+
+  test("a changed witness stays open until the new question can be asked outside the save", () => {
+    const one = attempt("changed");
+    store.recordRunProcess(one.runId, process.pid, T0, false);
+    const changed = justBeforeTheSave(() => {
+      store.handle.prepare("UPDATE run_process SET observed_at = ? WHERE run = ?").run(later(500).toISOString(), one.runId);
+    });
+    store.finishRun(one.runId, { outcome: "failed", now: later(2_000) });
+    expect(changed()).toBe(true);
+    expect(store.handle.prepare("SELECT exited_at FROM run_process WHERE run = ?").get(one.runId)?.["exited_at"]).toBeNull();
   });
 
   test("when its worker's lease seals it", () => {
@@ -370,6 +382,17 @@ describe("a host that ended, before anyone saw that its folder is free", () => {
     expect(engineAsked("worktree-occupancy")).toBeGreaterThan(0);
   });
 
+  test("a hand-back ends the repair on the same lease, including its own witnesses", () => {
+    const one = endedHost("repair");
+    const child = attempt("child").runId;
+    store.handle.prepare("UPDATE run SET role = 'repair', task_ref = ?, parent_run = ?, lease_id = ? WHERE id = ?")
+      .run(one.taskRef, one.runId, one.leaseId, child);
+    const check = liveWitness(store, child, T0, later(2_000));
+    expect(handBack(one).ok).toBe(true);
+    expect(store.getRun(child)?.reason).toBe("interrupted");
+    check();
+  });
+
   test("a host pointer appearing just before recovery preserves the claim", () => {
     const one = endedHost("adopt");
     store.handle.prepare("DELETE FROM housekeeping_cursor WHERE key = ?").run(`run_launch:${one.runId}`);
@@ -471,9 +494,34 @@ describe("a host that ended, before anyone saw that its folder is free", () => {
     expect(engineAsked("worktree-occupancy")).toBeGreaterThan(0);
   });
 
+  test("a second launch rechecks even a host previously marked quiet", async () => {
+    const one = endedHost("quiet");
+    store.setServiceCursor(`host-quiescent:${one.runId}`, 1, T0);
+    await expect(launchWitnessedRunHost(store, one.runId, () => later(2_000), () => { throw new Error("reached launch"); }, () => {})).rejects.toThrow("reached launch");
+    expect(engineAsked("worktree-occupancy")).toBe(1);
+  });
+
+  test("a pool release rechecks a sealed host before it gives the checkout back", async () => {
+    const one = endedHost("returned");
+    expect(spawnSync("git", ["init", "-q", "-b", "main"], { cwd: one.worktree }).status).toBe(0);
+    const pool = new WorktreePool(store, { root: dir });
+    expect(await pool.release(one.worktree, later(2_000))).toMatchObject({ ok: true });
+    expect(store.getWorktree(one.worktree)?.releasedAt).toBe(later(2_000).toISOString());
+    expect(engineAsked("worktree-occupancy")).toBeGreaterThan(0);
+  });
+
+  test.each(["save", "forget"])("a checkout %s records exits at the caller's time", action => {
+    const one = endedHost("clock");
+    store.recordRunProcess(one.runId, endedPid(), T0, false);
+    const at = later(2_000);
+    if (action === "save") store.saveWorktree(store.getWorktree(one.worktree)!, { at });
+    else store.forgetWorktree(one.worktree, at);
+    expect(store.handle.prepare("SELECT exited_at FROM run_process WHERE run = ?").get(one.runId)?.["exited_at"]).toBe(at.toISOString());
+  });
+
   test("its checkout can be forgotten, and the engine was asked before the save", () => {
     const one = endedHost("forgotten");
-    store.forgetWorktree(one.worktree);
+    store.forgetWorktree(one.worktree, later(2_000));
     expect(store.getWorktree(one.worktree)).toBeNull();
     expect(engineAsked("worktree-occupancy")).toBeGreaterThan(0);
   });
@@ -485,7 +533,7 @@ describe("a host that ended, before anyone saw that its folder is free", () => {
     expect(reap(store, later(61_000))).toEqual([]);
     expect(takeAgain(one)).toMatchObject({ ok: false, reason: "held" });
     expect(() => handBackRunForSwitch(store, one.runId, "update", later(2_000))).toThrow("unresolved host custody");
-    expect(() => store.forgetWorktree(one.worktree)).toThrow("still holds this workspace");
+    expect(() => store.forgetWorktree(one.worktree, later(2_000))).toThrow("still holds this workspace");
     expect(one.released()).toBeNull();
   });
 

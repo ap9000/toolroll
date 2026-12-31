@@ -1,3 +1,4 @@
+import { liveWitness } from "../test/live-witness.js";
 /** Historical review parsing and stored rows remain readable. These tests
  * retain strict payload parsing, transactional ingestion, custody fences,
  * signed route authority, one-result bindings and legacy retry-row limits.
@@ -590,7 +591,11 @@ describe("the reviewer role in the store", () => {
     // same leaf is a valid lineage and root + leaf finalize atomically.
     store.finishRun(firstCorrection, { outcome: "failed", reason: "reviewer-malformed-review", now: T0 });
     expect(store.proveRunnerCustodyForSpawn(acceptedLeaf, T0)).toBe(true);
+    const checkRoot = liveWitness(store, root, T0, T0);
+    const checkLeaf = liveWitness(store, acceptedLeaf, new Date(T0.getTime() - 1), T0);
     expect(store.ingestReview(review, T0).commentIds).toHaveLength(1);
+    checkRoot();
+    checkLeaf();
     expect(store.getRun(root)).toMatchObject({ outcome: "no-change", reason: "reviewed — 1 comment(s)" });
     expect(store.getRun(firstCorrection)).toMatchObject({ outcome: "failed", reason: "reviewer-malformed-review" });
     expect(store.getRun(acceptedLeaf)).toMatchObject({ outcome: "no-change", reason: "structured review repaired" });

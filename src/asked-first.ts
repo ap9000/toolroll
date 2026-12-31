@@ -8,11 +8,22 @@
  */
 let known: Map<string, unknown> | null = null;
 
+let writing = false;
+
+/** A changed process question must keep custody until a later look, even in an unprepared outer save. */
+export function duringStoreWrite<T>(body: () => T): T {
+  const outer = writing;
+  writing = true;
+  try { return body(); }
+  finally { writing = outer; }
+}
+
 /** The answer asked before this save, or `ask()`'s. Name everything it depends on in `question`. */
-export function answerTo<T>(question: () => readonly unknown[], ask: () => T): T {
-  if (known === null) return ask();
+export function answerTo<T>(question: () => readonly unknown[], ask: () => T, unknownDuringWrite?: () => T): T {
+  if (known === null) return writing && unknownDuringWrite ? unknownDuringWrite() : ask();
   const key = JSON.stringify(question());
   if (known.has(key)) return known.get(key) as T;
+  if (writing && unknownDuringWrite) return unknownDuringWrite();
   const answer = ask();
   known.set(key, answer);
   return answer;

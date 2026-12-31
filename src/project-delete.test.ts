@@ -411,7 +411,7 @@ test.each(["unrecorded", "detached", "custom pool, detached", "unregistered", "m
   if (state === "unrecorded") store.handle.prepare("UPDATE run SET worktree = ? WHERE worktree = ?").run(join(pool, "old"), path);
   const customDetached = state === "custom pool, detached";
   if (state === "detached" || customDetached) git("-C", path, "checkout", "--detach", "-q");
-  if (state === "unrecorded" || state === "detached" || customDetached) store.forgetWorktree(path);
+  if (state === "unrecorded" || state === "detached" || customDetached) store.forgetWorktree(path, NOW);
   // A worker on a custom pool: no run row points at the checkout, and deletion consults only the default pool.
   if (customDetached) store.handle.prepare("UPDATE run SET worktree = ? WHERE worktree = ?").run(join(pool, "old"), path);
   if (state === "unregistered") {
@@ -421,7 +421,7 @@ test.each(["unrecorded", "detached", "custom pool, detached", "unregistered", "m
   const missing = state === "missing folder" || state === "default pool";
   if (missing) {
     git("worktree", "remove", "--force", path);
-    store.forgetWorktree(path);
+    store.forgetWorktree(path, NOW);
     held = worktreePath(pool, repo, branch);
     mkdirSync(join(held, ".."), { recursive: true });
   } else {

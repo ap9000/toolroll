@@ -2753,15 +2753,20 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
 function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: () => Date, error: unknown): BuildReviewReport {
   // Never a broken worker pass, never a held result: settle what is left.
   const words = `the review failed (${error instanceof Error ? error.message.slice(0, 200) : "unknown error"})`;
-  store.transact(() => {
-    const row = store.handle.prepare("SELECT reviewer_run FROM build_review WHERE run = ? AND state = 'pending'").get(request.run);
+  const pending = () => store.handle.prepare("SELECT reviewer_run FROM build_review WHERE run = ? AND state = 'pending'").get(request.run);
+  const at = clock();
+  store.settling(at, () => {
+    const row = pending();
     if (row === undefined) return;
     const reviewerRun = row["reviewer_run"] === null ? null : store.getRun(Number(row["reviewer_run"]));
     if (reviewerRun && reviewHostPending(store, reviewerRun.id)) return;
-    if (reviewerRun !== null && reviewerRun.outcome === null) store.finishRun(reviewerRun.id, { outcome: "failed", reason: "reviewer-error", now: clock() });
+    if (reviewerRun !== null && reviewerRun.outcome === null) store.finishRun(reviewerRun.id, { outcome: "failed", reason: "reviewer-error", now: at });
     store.consumeReviewRequest(request.id, "not-reviewed", clock());
     settle(store, request.run, "not-reviewed", { reason: words, passKind: request.passKind, requestId: request.id }, clock());
-  });
+  }, { endings: () => {
+    const id = pending()?.["reviewer_run"];
+    return id == null ? [] : [Number(id)];
+  } });
   return { run: request.run, outcome: "not-reviewed", detail: words };
 }
 
@@ -2922,24 +2927,25 @@ function settleReviewPass(
   // Something else may have ended this review while its save waited, and that ending stands. Or a person asked it to
   // stop, and then what it found isn't used. Asked under the write lock, so no other writer can come between the answer
   // and the save.
-  const endedOrStopped = (): BuildReviewReport | null => {
+  const endedOrStopped = (at: Date): BuildReviewReport | null => {
     if (store.getRun(reviewerRunId)?.outcome !== null) return { run: sourceRunId, outcome: "not-reviewed", detail: "this review had already ended" };
     if (store.applicableStopFor(reviewerRunId) === null) return null;
     const reason = stopWords(store, reviewerRunId, null, "the review was stopped");
-    store.finishRun(reviewerRunId, { outcome: "refused", reason: "reviewer-stopped", now: clock() });
+    store.finishRun(reviewerRunId, { outcome: "refused", reason: "reviewer-stopped", now: at });
     settle(store, sourceRunId, "not-reviewed", { reason, passKind, requestId: input.requestId ?? null }, clock());
     return { run: sourceRunId, outcome: "not-reviewed", detail: reason };
   };
   const evaluated = evaluateReviewInvariants(input.requiredInvariants ?? [], input.invariants ?? [], input.findings);
   const words = incompleteReview(evaluated, input.requiredInvariants ?? []);
   if (!input.limitReason && words !== null) {
-    return store.transact(() => {
-      const over = endedOrStopped();
+    const at = clock();
+    return store.settling(at, () => {
+      const over = endedOrStopped(at);
       if (over !== null) return over;
-      store.finishRun(reviewerRunId, { outcome: "failed", reason: "reviewer-incomplete", now: clock() });
+      store.finishRun(reviewerRunId, { outcome: "failed", reason: "reviewer-incomplete", now: at });
       settle(store, sourceRunId, "not-reviewed", { reason: words, passKind, requestId: input.requestId ?? null }, clock());
       return { run: sourceRunId, outcome: "not-reviewed", detail: words };
-    });
+    }, { ending: reviewerRunId });
   }
   // The model's reply limit cannot discard a file that needs a person.
   const findings = [...input.hiddenFindings, ...mergeReviewFindings([...input.findings, ...evaluated.synthesizedFindings])];
@@ -2955,10 +2961,10 @@ function settleReviewPass(
     catch { learningFailure(store, repo, sourceRunId, clock()); }
   }
   // The reviewer's ending, the send-back, unified findings, final-pass handoff/escalation, settled row, and follow-up commit together.
-  const settled = store.transact(() => {
-    const over = endedOrStopped();
+  const at = clock();
+  const settled = store.settling(at, () => {
+    const over = endedOrStopped(at);
     if (over !== null) return over;
-    const at = clock();
     store.finishRun(reviewerRunId, input.limitReason
       ? { outcome: "failed", reason: "reviewer-incomplete", now: at }
       : { outcome: "no-change", reason: "reviewed", now: at });
@@ -3086,7 +3092,7 @@ function settleReviewPass(
       : null;
     const problemSummary = [settleReason, blockedFinalReason].filter((one): one is string => one !== null).join("; ") || null;
     return { sentBackAs, problem: problemSummary, followUp, queuedFinal };
-  });
+  }, { ending: reviewerRunId });
   if ("outcome" in settled) return settled;
   const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
   const revision = reviewValue(settled.sentBackAs);
@@ -3127,11 +3133,12 @@ async function runAdmittedReview(
         handBackServiceStoppedReview(store, admitted.reviewerRunId, request.id, request.run, clock());
         return { run: request.run, outcome: "not-reviewed", detail: "Toolroll stopped during review; it will rerun after restart" };
       }
-      store.transact(() => {
+      const at = clock();
+      store.settling(at, () => {
         if (store.getRun(admitted.reviewerRunId)?.outcome !== null) return; // Ended by another writer: that ending stands.
-        store.finishRun(admitted.reviewerRunId, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
+        store.finishRun(admitted.reviewerRunId, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: at });
         settle(store, request.run, "not-reviewed", { reason: reviewed.words, passKind: request.passKind, requestId: request.id }, clock());
-      });
+      }, { ending: admitted.reviewerRunId });
       return { run: request.run, outcome: "not-reviewed", detail: reviewed.words };
     }
     return await writeOrWait(store, () => settleReviewPass(store, {
@@ -3220,11 +3227,12 @@ export async function adoptReviewHost(
         handBackServiceStoppedReview(store, run.id, rev.requestId, rev.sourceRunId, clock());
         return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "Toolroll stopped during review; it will rerun after restart" };
       }
-      store.transact(() => {
+      const at = clock();
+      store.settling(at, () => {
         if (store.getRun(run.id)?.outcome !== null) return; // Ended by another writer: that ending stands.
-        store.finishRun(run.id, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
+        store.finishRun(run.id, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: at });
         settle(store, rev.sourceRunId, "not-reviewed", { reason: reviewed.words, passKind, requestId: rev.requestId }, clock());
-      });
+      }, { ending: run.id });
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: reviewed.words };
     }
     return await writeOrWait(store, () => settleReviewPass(store, {

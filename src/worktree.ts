@@ -33,7 +33,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
 import { execEngineLivenessSync } from "./engine-launch.js";
-import { answerTo } from "./asked-first.js";
+import { answerTo, askingFirst } from "./asked-first.js";
 import { currentMachineId, isThisMachine, thisMachine } from "./machine-identity.js";
 import { isDatabaseBusy } from "./db-tuning.js";
 import type { Run, Store, WorktreeRow } from "./store.js";
@@ -74,6 +74,7 @@ export type PoolOptions = {
   /** Where worktrees are created. Outside the repo, and outside any sync root. */
   root: string;
   runner?: Runner;
+  clock?: () => Date;
   /** Optional OS-process occupancy check for warm-slot claims (defaults to fail-closed `processesInStrict`). */
   warmOccupied?: (path: string) => boolean;
 };
@@ -414,7 +415,7 @@ export function worktreeProcessOccupancy(path: string, requireExisting = false):
     catch (error) { return String((error as NodeJS.ErrnoException).code); }
   };
   const res = answerTo(() => [...args, note(dirname(path), statSync), note(path, statSync), note(reservationPath(path)), note(join(path, MARKER))],
-    () => execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args));
+    () => execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args), () => null);
   if (res === null || res.unreadable !== undefined) {
     throw new Error(res?.unreadable ?? `${path}: workspace occupancy could not be verified`);
   }
@@ -476,6 +477,7 @@ export function nestedRepositoryIn(root: string, limit = 20_000): string | null 
 
 export class WorktreePool {
   private readonly runner: Runner;
+  private readonly clock: () => Date;
   /** The pool's own git in a project's repository and its checkouts (making, moving and reading them): hardened against
    * a frozen view of the repository's config and info (teardown-git.ts checkoutGit), which agents can write. An injected
    * runner (tests' stubbed git) is used as given. */
@@ -495,6 +497,7 @@ export class WorktreePool {
     private readonly options: PoolOptions,
   ) {
     this.runner = options.runner ?? run;
+    this.clock = options.clock ?? (() => new Date());
     // Bound to the project's repository from the pool's own request or record (teardown-git.ts GitBinding).
     this.hardened = repo => this.runner === run ? checkoutGit(run, "build", { repo }) : this.runner;
   }
@@ -801,8 +804,8 @@ export class WorktreePool {
       }
       if (finishHandoff === undefined && quarantined(path)) return held();
       try {
-        this.store.transact(() => {
-          this.store.saveWorktree(row);
+        this.store.savingWorkspaces([path], request.now, () => {
+          this.store.saveWorktree(row, { at: request.now });
           if (finishHandoff !== undefined && setup.digest !== null) {
             this.store.stampWorktreeSetup(path, setup.digest);
             row.setupDigest = setup.digest;
@@ -821,8 +824,8 @@ export class WorktreePool {
         // withdraw only our own new lease if the hold cannot be cleared.
         try { finishHandoff(); }
         catch {
-          this.store.transact(() => {
-            if (this.store.getWorktree(path)?.leaseEpoch === leaseEpoch) this.store.forgetWorktree(path);
+          this.store.savingWorkspaces([path], request.now, () => {
+            if (this.store.getWorktree(path)?.leaseEpoch === leaseEpoch) this.store.forgetWorktree(path, request.now);
           });
           return held();
         }
@@ -1054,9 +1057,9 @@ export class WorktreePool {
         // against the tenancy that just ended can only discard (finding 28).
         leaseEpoch: randomBytes(12).toString("hex"),
       };
-      this.store.transact(() => {
+      this.store.savingWorkspaces([path], now, () => {
         if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch || !stillOurs()) throw Error("Workspace owner changed during release");
-        this.store.saveWorktree(row);
+        this.store.saveWorktree(row, { at: now });
         rmSync(join(path, MARKER), { force: true });
       });
 
@@ -1118,8 +1121,7 @@ export class WorktreePool {
       removeCheckoutBuildCache(existing.repo, path);
       const leftover = readVerifiedCheckoutResources(path);
       if (leftover !== null) await releaseCheckoutResources(this.options.root, path, leftover.token);
-      this.store.forgetWorktree(path);
-      void now;
+      this.store.forgetWorktree(path, now);
       return { ok: true };
     } finally {
       try { await releaseReservation(); } finally { busy.delete(path); }
@@ -1203,7 +1205,9 @@ export class WorktreePool {
     // builder may create and record a worktree while the listing is in
     // flight. Recheck under the writer transaction, and never forget an
     // owned checkout or a directory that appeared after the listing.
-    return this.store.transact(() => {
+    return askingFirst(this.store.handle, () => {
+      for (const path of adoptable) this.inUse(path);
+    }, () => this.store.savingWorkspaces([...adoptable, ...found.missing], now, () => {
       const adopted: string[] = [];
       const forgotten: string[] = [];
       for (const path of adoptable) {
@@ -1226,11 +1230,11 @@ export class WorktreePool {
       for (const path of found.missing) {
         const current = this.store.getWorktree(path);
         if (current === null || current.repo !== repo || (current.runner !== null && current.releasedAt === null) || existsSync(path)) continue;
-        this.store.forgetWorktree(path);
+        this.store.forgetWorktree(path, now);
         forgotten.push(path);
       }
       return { ok: true as const, adopted, forgotten };
-    });
+    }));
   }
 
   /**
@@ -1443,7 +1447,7 @@ export class WorktreePool {
       const fresh = this.store.getWorktree(path);
       if (fresh === null || fresh.runner !== null || fresh.releasedAt !== row.releasedAt || this.inUse(path).held) return { ok: false, message: `${path} is in use` };
       if (!existsSync(path)) {
-        this.store.transact(() => { const still = this.store.getWorktree(path); if (still !== null && still.runner === null && still.releasedAt === row.releasedAt) this.store.forgetWorktree(path); });
+        this.forgetIfIdle(row);
         return { ok: true, row };
       }
       return (await this.removeWorkingCopy(row)) ? { ok: true, row } : { ok: false, message: `git would not remove ${path}` };
@@ -1498,9 +1502,14 @@ export class WorktreePool {
 
   private forgetRemoved(row: WorktreeRow): void {
     forgetIncludedRecord(row.path);
-    this.store.transact(() => {
+    this.forgetIfIdle(row);
+  }
+
+  private forgetIfIdle(row: WorktreeRow): void {
+    const now = this.clock();
+    this.store.savingWorkspaces([row.path], now, () => {
       const still = this.store.getWorktree(row.path);
-      if (still !== null && still.runner === null && still.releasedAt === row.releasedAt) this.store.forgetWorktree(row.path);
+      if (still !== null && still.runner === null && still.releasedAt === row.releasedAt) this.store.forgetWorktree(row.path, now);
     });
   }
 
