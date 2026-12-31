@@ -71,6 +71,8 @@ struct WorkHomeView: View {
     @State private var homeSlashIndex: Int = 0
     @State private var homeSlashDismissed: String? = nil
     @State private var swarmRoster = SwarmRoster()
+    @State private var showingModePopover = false
+    @State private var showingProjectPopover = false
     private var workflowProject: String? { store.resolvedProjectPath(for: activeProject) ?? activeProject }
     @State private var workingVisible = false
     private func repeatsWorking(_ lanes: [LiveShelfModel.Lane]) -> Bool {
@@ -253,7 +255,9 @@ struct WorkHomeView: View {
                 }
             }
             if store.showLeadConversation {
-                if currentGear == .lead { MacShelfRow(store: store, lead: crewBox?.agent == nil) } else { MacLiveShelf(store: store).equatable() }
+                MacShelfRow(store: store, lead: currentGear == .lead && crewBox?.agent == nil) {
+                    projectSelectorMenu
+                }
             }
             else {
                 let lanes = agents
@@ -832,8 +836,7 @@ struct WorkHomeView: View {
     }
 
     private var composerSettings: some View {
-        HStack(spacing: 8) {
-            projectSelectorMenu.frame(maxWidth: 160)
+        HStack(spacing: 6) {
             gearSwitch
             if currentGear == .task {
                 planFirstToggle
@@ -865,18 +868,19 @@ struct WorkHomeView: View {
 
     @ViewBuilder private var composerMenuItems: some View {
         if store.showLeadConversation {
-            Button("Ask the lead") {
+            Button("Ask the lead", systemImage: "sparkles") {
                 store.preferredOrchestrationMode = "lead"
                 if crew.active || crew.choice != nil { crew.choose(.lead) }
             }
         }
-        Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
-        if store.showLeadConversation { Button("New task") { store.preferredOrchestrationMode = "task" } }
-        Button("Manage workflows…") { store.isWorkflowListOpen = true }
+        Button("Direct chat", systemImage: "bubble.left.and.bubble.right") { store.preferredOrchestrationMode = "chat" }
+        if store.showLeadConversation { Button("New task", systemImage: "hammer") { store.preferredOrchestrationMode = "task" } }
+        Divider()
+        Button("Manage workflows…", systemImage: "flowchart") { store.isWorkflowListOpen = true }
         Button("New terminal", systemImage: "terminal") { store.openNewTerminal(project: activeProject) }
             .disabled(!store.supportsProjectTerminals)
         Divider()
-        Menu("Lead prompts") {
+        Menu("Lead prompts", systemImage: "text.quote") {
             ForEach(["Catch me up on my tasks and chats", "What needs my attention?",
                      "Check my subscription usage and agents"], id: \.self) { prompt in
                 Button(prompt) { store.prepareLeadPrompt(prompt) }
@@ -886,11 +890,63 @@ struct WorkHomeView: View {
     }
 
     private var gearSwitch: some View {
-        Menu { composerMenuItems } label: { Text(crewBox?.agent == nil ? submitLabel : "Agent").lineLimit(1) }
-        .menuStyle(.borderlessButton)
+        Button {
+            showingModePopover.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Text(crewBox?.agent == nil ? submitLabel : "Agent")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.tint)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.tint.opacity(0.85))
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(
+                showingModePopover ? ToolrollPalette.raised : Color.clear,
+                in: Capsule()
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
         .fixedSize()
         .accessibilityLabel("Send to")
         .accessibilityValue(submitLabel)
+        .popover(isPresented: $showingModePopover, arrowEdge: .top) {
+            ComposerModePopover(
+                showLeadConversation: store.showLeadConversation,
+                currentGear: store.preferredOrchestrationMode,
+                supportsTerminals: store.supportsProjectTerminals,
+                promptsDisabled: !store.workDraft.isEmpty || store.workDraft.isSending,
+                onSelectLead: {
+                    store.preferredOrchestrationMode = "lead"
+                    if crew.active || crew.choice != nil { crew.choose(.lead) }
+                    showingModePopover = false
+                },
+                onSelectChat: {
+                    store.preferredOrchestrationMode = "chat"
+                    showingModePopover = false
+                },
+                onSelectTask: {
+                    store.preferredOrchestrationMode = "task"
+                    showingModePopover = false
+                },
+                onManageWorkflows: {
+                    showingModePopover = false
+                    store.isWorkflowListOpen = true
+                },
+                onNewTerminal: {
+                    showingModePopover = false
+                    store.openNewTerminal(project: activeProject)
+                },
+                onSelectPrompt: { prompt in
+                    showingModePopover = false
+                    store.prepareLeadPrompt(prompt)
+                }
+            )
+        }
     }
 
     private var chatEffortMenu: some View {
@@ -954,56 +1010,53 @@ struct WorkHomeView: View {
     }
 
     private var projectSelectorMenu: some View {
-        Menu {
-            ForEach(store.allProjects, id: \.self) { project in
-                Button {
-                    store.activeProject = project
-                } label: {
-                    HStack {
-                        Text(project)
-                        if project == activeProject {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-            if !store.unconnectedGitRepos.isEmpty {
-                Divider()
-                Menu("Found on this Mac (\(store.unconnectedGitRepos.count))") {
-                    ForEach(store.unconnectedGitRepos.prefix(20)) { repo in
-                        Button(repo.branch.map { "\(repo.name) (\($0))" } ?? repo.name) {
-                            Task { [sender = store.sender] in await store.addLocalProject(path: repo.path, from: sender) }
-                        }
-                    }
-                }
-            }
-            if !store.allProjects.isEmpty || !store.unconnectedGitRepos.isEmpty {
-                Divider()
-            }
-            Button("Add Local Project…") {
-                store.isAddProjectSheetOpen = true
-            }
+        Button {
+            showingProjectPopover.toggle()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Image(systemName: "folder")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ToolrollPalette.muted)
                 Text(activeProject ?? "Workspace")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .tracking(-0.1)
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.muted)
             }
-            .padding(.horizontal, 9)
-            .frame(height: 26)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .frame(maxWidth: 200)
+            .shelfPillSurface()
+            .contentShape(Capsule())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityIdentifier("composer.project")
+        .accessibilityLabel("Project")
+        .accessibilityValue(activeProject ?? "Workspace")
+        .popover(isPresented: $showingProjectPopover, arrowEdge: .top) {
+            ComposerProjectPopover(
+                projects: store.allProjects,
+                activeProject: activeProject,
+                unconnectedRepos: Array(store.unconnectedGitRepos.prefix(20)),
+                onSelectProject: { project in
+                    store.activeProject = project
+                    showingProjectPopover = false
+                },
+                onAddRepo: { path in
+                    showingProjectPopover = false
+                    Task { [sender = store.sender] in await store.addLocalProject(path: path, from: sender) }
+                },
+                onAddLocal: {
+                    showingProjectPopover = false
+                    store.isAddProjectSheetOpen = true
+                }
+            )
+        }
     }
 
     @ViewBuilder
@@ -1695,5 +1748,233 @@ struct MacWorkflowSheet: View {
 private extension View {
     func composerLine() -> some View {
         frame(minHeight: DesignTokens.targetDesktop).padding(.vertical, 3)
+    }
+}
+
+private struct ComposerPopoverRow: View {
+    let title: String
+    let icon: String
+    var subtitle: String? = nil
+    var selected: Bool = false
+    var trailingChevron: String? = nil
+    var disabled: Bool = false
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(selected ? ToolrollPalette.tint : ToolrollPalette.muted)
+                    .frame(width: 18, alignment: .center)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: title)
+                        .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(disabled ? ToolrollPalette.muted : ToolrollPalette.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(verbatim: subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 6)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.tint)
+                } else if let trailingChevron {
+                    Image(systemName: trailingChevron)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.muted)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 28)
+            .background(
+                selected ? ToolrollPalette.raised : (hovered && !disabled ? Color.primary.opacity(0.06) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct ComposerModePopover: View {
+    let showLeadConversation: Bool
+    let currentGear: String
+    let supportsTerminals: Bool
+    let promptsDisabled: Bool
+    let onSelectLead: () -> Void
+    let onSelectChat: () -> Void
+    let onSelectTask: () -> Void
+    let onManageWorkflows: () -> Void
+    let onNewTerminal: () -> Void
+    let onSelectPrompt: (String) -> Void
+    @State private var showPrompts = false
+
+    private let leadPrompts = [
+        "Catch me up on my tasks and chats",
+        "What needs my attention?",
+        "Check my subscription usage and agents",
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if showLeadConversation {
+                ComposerPopoverRow(
+                    title: "Ask the lead",
+                    icon: "sparkles",
+                    selected: currentGear == "lead" || currentGear.isEmpty,
+                    action: onSelectLead
+                )
+            }
+            ComposerPopoverRow(
+                title: "Direct chat",
+                icon: "bubble.left.and.bubble.right",
+                selected: currentGear == "chat",
+                action: onSelectChat
+            )
+            if showLeadConversation {
+                ComposerPopoverRow(
+                    title: "New task",
+                    icon: "hammer",
+                    selected: currentGear == "task",
+                    action: onSelectTask
+                )
+            }
+
+            Divider()
+                .opacity(0.45)
+                .padding(.vertical, 4)
+
+            ComposerPopoverRow(
+                title: "Manage workflows…",
+                icon: "flowchart",
+                action: onManageWorkflows
+            )
+            ComposerPopoverRow(
+                title: "New terminal",
+                icon: "terminal",
+                disabled: !supportsTerminals,
+                action: onNewTerminal
+            )
+
+            Divider()
+                .opacity(0.45)
+                .padding(.vertical, 4)
+
+            ComposerPopoverRow(
+                title: "Lead prompts",
+                icon: "text.quote",
+                trailingChevron: showPrompts ? "chevron.down" : "chevron.right",
+                disabled: promptsDisabled,
+                action: { showPrompts.toggle() }
+            )
+
+            if showPrompts && !promptsDisabled {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(leadPrompts, id: \.self) { prompt in
+                        ComposerPopoverRow(
+                            title: prompt,
+                            icon: "arrow.turn.down.right",
+                            action: { onSelectPrompt(prompt) }
+                        )
+                    }
+                }
+                .padding(.leading, 8)
+                .padding(.top, 2)
+            }
+        }
+        .padding(8)
+        .frame(width: 248)
+    }
+}
+
+private struct ComposerProjectPopover: View {
+    let projects: [String]
+    let activeProject: String?
+    let unconnectedRepos: [DiscoveredGitRepo]
+    let onSelectProject: (String) -> Void
+    let onAddRepo: (String) -> Void
+    let onAddLocal: () -> Void
+    @State private var showFound = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Project")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.muted)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 4)
+
+            if !projects.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(projects, id: \.self) { project in
+                            ComposerPopoverRow(
+                                title: project,
+                                icon: project == activeProject ? "folder.fill" : "folder",
+                                selected: project == activeProject,
+                                action: { onSelectProject(project) }
+                            )
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: min(CGFloat(projects.count) * 30, 240))
+            }
+
+            if !unconnectedRepos.isEmpty {
+                if !projects.isEmpty {
+                    Divider()
+                        .opacity(0.45)
+                        .padding(.vertical, 4)
+                }
+                ComposerPopoverRow(
+                    title: "Found on this Mac (\(unconnectedRepos.count))",
+                    icon: "macbook",
+                    trailingChevron: showFound ? "chevron.down" : "chevron.right",
+                    action: { showFound.toggle() }
+                )
+                if showFound {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(unconnectedRepos) { repo in
+                                ComposerPopoverRow(
+                                    title: repo.name,
+                                    icon: "plus.circle",
+                                    subtitle: repo.branch,
+                                    action: { onAddRepo(repo.path) }
+                                )
+                            }
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: min(CGFloat(unconnectedRepos.count) * 34, 170))
+                    .padding(.leading, 8)
+                }
+            }
+
+            if !projects.isEmpty || !unconnectedRepos.isEmpty {
+                Divider()
+                    .opacity(0.45)
+                    .padding(.vertical, 4)
+            }
+
+            ComposerPopoverRow(
+                title: "Add Local Project…",
+                icon: "folder.badge.plus",
+                action: onAddLocal
+            )
+        }
+        .padding(8)
+        .frame(width: 264)
     }
 }
