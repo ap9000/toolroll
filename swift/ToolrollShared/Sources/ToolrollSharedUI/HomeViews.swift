@@ -226,18 +226,36 @@ public struct HomeDecisionLabel: View {
         .foregroundStyle(muted)
     }
 
-    @ViewBuilder private var marks: some View {
-        ForEach(decision.facts, id: \.label) { fact in
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                switch fact.level {
-                case .failed: Image(systemName: Vocabulary.Marks.failed.sf).foregroundStyle(DesignTokens.statusFailed).accessibilityHidden(true)
-                case .warning: Image(systemName: "exclamationmark.triangle").foregroundStyle(DesignTokens.statusNeeds).accessibilityHidden(true)
-                case .waiting: WorkStatusSymbol(.neutral)
-                case .passed: Image(systemName: Vocabulary.Marks.passed.sf).foregroundStyle(DesignTokens.statusDone).accessibilityHidden(true)
-                }
-                Text(verbatim: fact.label)
-                    .foregroundStyle(fact.level == .failed ? DesignTokens.statusFailed : muted)
+    private var marks: some View {
+        Self.markItems(decision.facts, muted: muted)
+    }
+
+    nonisolated private static func markItems(_ facts: [HomeDecision.Fact], muted: Color) -> some View {
+        ForEach(facts, id: \.label) { fact in
+            HomeFactRow(fact: fact, muted: muted)
+        }
+    }
+}
+
+private struct HomeFactRow: View {
+    let fact: HomeDecision.Fact
+    let muted: Color
+
+    nonisolated init(fact: HomeDecision.Fact, muted: Color) {
+        self.fact = fact
+        self.muted = muted
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            switch fact.level {
+            case .failed: Image(systemName: Vocabulary.Marks.failed.sf).foregroundStyle(DesignTokens.statusFailed).accessibilityHidden(true)
+            case .warning: Image(systemName: "exclamationmark.triangle").foregroundStyle(DesignTokens.statusNeeds).accessibilityHidden(true)
+            case .waiting: WorkStatusSymbol(.neutral)
+            case .passed: Image(systemName: Vocabulary.Marks.passed.sf).foregroundStyle(DesignTokens.statusDone).accessibilityHidden(true)
             }
+            Text(verbatim: fact.label)
+                .foregroundStyle(fact.level == .failed ? DesignTokens.statusFailed : muted)
         }
     }
 }
