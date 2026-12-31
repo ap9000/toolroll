@@ -5,6 +5,12 @@ import ToolrollCompanionCore
 import ToolrollSharedUI
 import struct ToolrollShared.FeedbackNote
 
+/// Evaluates a section in its own SwiftUI frame so large conditional branches never stack on Thread 0.
+private struct DeferredTaskSection: View {
+    let build: () -> AnyView
+    var body: some View { build() }
+}
+
 /// Isolated draft notes so typing in question, plan-decision, or retry fields never redraws `TaskDetailView`.
 @MainActor
 @Observable
@@ -345,7 +351,7 @@ struct TaskDetailView: View {
             TaskMessages(messages: messages.filter { !$0.answer || acceptedAnswer == nil })
         }
         leadAnswers
-        bodyContent
+        DeferredTaskSection { bodyContentView() }
         if let cards = steps.value, next != .reviewChanges { unsentAnswers(cards) }
         if showsChat, chat.loaded, let cards = steps.value, cards.liveRun == nil, next == .none || next == .viewChanges {
             TaskChatAfter(change: changeAfter(cards), askLead: { appState.leadChat.open(.task(taskId), title: title) })
@@ -446,7 +452,7 @@ struct TaskDetailView: View {
                             .accessibilityElement(children: .combine)
                         }
                     } else {
-                        afterChat(proxy)
+                        DeferredTaskSection { afterChatView(proxy) }
                     }
                     if showsChat {
                         Color.clear.frame(height: 1).id(TaskChatScroll.end).accessibilityHidden(true)
@@ -742,34 +748,92 @@ struct TaskDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private var bodyContent: some View {
+    @inline(never)
+    private func afterChatView(_ proxy: ScrollViewProxy) -> AnyView {
+        AnyView(afterChat(proxy))
+    }
+
+    @inline(never)
+    private func bodyContentView() -> AnyView {
         if let moved = steps.value?.movedToRoadmap {
-            movedToRoadmapCard(moved)
-            if let cards = steps.value { historySection(cards) }
+            return movedBodyView(moved)
         } else if let ask = liveAsk, let cards = steps.value {
-            liveQuestion(ask, cards)
-            historySection(cards)
+            return liveAskBodyView(ask, cards)
         } else if let request = steps.value?.recovery, next == .unblockTask {
-            Text(request.summary).fixedSize(horizontal: false, vertical: true)
-            if let cards = steps.value, request.kind != "archive" { historySection(cards) }
+            return recoveryBodyView(request)
         } else if next == .approvePlan, isRelease {
-            releaseContent
+            return releaseBodyView()
         } else if next == .approvePlan, let cards = steps.value, let terms = cards.waitingTerms {
-            decideContent(terms: terms, cards: cards)
+            return decideBodyView(terms: terms, cards: cards)
         } else if let question = activeQuestion, next == .answerQuestion {
-            questionContent(question)
-            if let cards = steps.value { historySection(cards) }
+            return questionBodyView(question)
         } else if let cards = steps.value, next == .reviewChanges {
+            return reviewBodyView(cards)
+        } else if let cards = steps.value {
+            return defaultBodyView(cards)
+        }
+        return AnyView(EmptyView())
+    }
+
+    @inline(never)
+    private func movedBodyView(_ moved: StepMovedToRoadmap) -> AnyView {
+        AnyView(Group {
+            movedToRoadmapCard(moved)
+            if let cards = steps.value { DeferredTaskSection { historySectionView(cards) } }
+        })
+    }
+
+    @inline(never)
+    private func liveAskBodyView(_ ask: AgentQuestion, _ cards: StepCards) -> AnyView {
+        AnyView(Group {
+            liveQuestion(ask, cards)
+            DeferredTaskSection { historySectionView(cards) }
+        })
+    }
+
+    @inline(never)
+    private func recoveryBodyView(_ request: StepRecovery) -> AnyView {
+        AnyView(Group {
+            Text(request.summary).fixedSize(horizontal: false, vertical: true)
+            if let cards = steps.value, request.kind != "archive" { DeferredTaskSection { historySectionView(cards) } }
+        })
+    }
+
+    @inline(never)
+    private func releaseBodyView() -> AnyView {
+        AnyView(releaseContent)
+    }
+
+    @inline(never)
+    private func decideBodyView(terms: ApprovalTerms, cards: StepCards) -> AnyView {
+        AnyView(decideContent(terms: terms, cards: cards))
+    }
+
+    @inline(never)
+    private func questionBodyView(_ question: StepQuestion) -> AnyView {
+        AnyView(Group {
+            questionContent(question)
+            if let cards = steps.value { DeferredTaskSection { historySectionView(cards) } }
+        })
+    }
+
+    @inline(never)
+    private func reviewBodyView(_ cards: StepCards) -> AnyView {
+        AnyView(Group {
             closedQuestion(cards)
             unsentAnswers(cards)
             reviewContent(cards)
             reviewHandoff(cards)
             findingsSection(cards)
             taskTerminalRow(cards)
-            changesSection.id("changes")
-            historySection(cards)
-        } else if let cards = steps.value {
+            DeferredTaskSection { changesSectionView() }.id("changes")
+            DeferredTaskSection { historySectionView(cards) }
+        })
+    }
+
+    @inline(never)
+    private func defaultBodyView(_ cards: StepCards) -> AnyView {
+        AnyView(Group {
             if showsProgress {
                 if cards.cards?.contains(where: { $0.key == .review && $0.state == .current }) != true, let tile, let items = tile.planSteps {
                     PlanProgress(items, agent: agent, asking: tile.state == "needs-you" && acceptedAnswer == nil,
@@ -790,14 +854,14 @@ struct TaskDetailView: View {
                 findingsSection(cards)
             }
             if showsProgress {
-                historySection(cards)
-                changesSection.id("changes")
+                DeferredTaskSection { historySectionView(cards) }
+                DeferredTaskSection { changesSectionView() }.id("changes")
             } else {
                 taskTerminalRow(cards)
-                changesSection.id("changes")
-                historySection(cards)
+                DeferredTaskSection { changesSectionView() }.id("changes")
+                DeferredTaskSection { historySectionView(cards) }
             }
-        }
+        })
     }
 
     private var pageCards: some View {
@@ -1570,6 +1634,11 @@ struct TaskDetailView: View {
 
     // MARK: Changes
 
+    @inline(never)
+    private func changesSectionView() -> AnyView {
+        AnyView(changesSection)
+    }
+
     @ViewBuilder
     private var changesSection: some View {
         if let value = diff.value, let run = value.run,
@@ -1622,6 +1691,11 @@ struct TaskDetailView: View {
 
     // MARK: History
 
+    @inline(never)
+    private func historySectionView(_ cards: StepCards) -> AnyView {
+        AnyView(historySection(cards))
+    }
+
     @ViewBuilder
     private func historySection(_ cards: StepCards) -> some View {
         // The chat already says what happened. Who approved it, and the ids behind it, stay under Details.
@@ -1644,25 +1718,27 @@ struct TaskDetailView: View {
 
     private func historyDisclosure(_ cards: StepCards, finished: [StepCard]) -> some View {
         DisclosureGroup(isExpanded: $showHistory) {
-            VStack(alignment: .leading, spacing: 0) {
-                Divider().overlay(ToolrollTheme.hairline).padding(.bottom, 12)
-                ForEach(Array(finished.enumerated()), id: \.offset) { index, card in
-                    historyRow(card, isLast: index == finished.count - 1)
+            if showHistory {
+                VStack(alignment: .leading, spacing: 0) {
+                    Divider().overlay(ToolrollTheme.hairline).padding(.bottom, 12)
+                    ForEach(Array(finished.enumerated()), id: \.offset) { index, card in
+                        historyRow(card, isLast: index == finished.count - 1)
+                    }
+                    if let tile, let start = RelativeTime.date(tile.startedAt) {
+                        Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if !showsChat, let messages = cards.messages {
+                        TaskMessages(messages: messages.filter { waitingForAnswer || ($0.answer && acceptedAnswer != nil) })
+                    }
+                    if showsChat, case .watchLive(let run) = next, chatNotice(cards) == nil {
+                        Button("Live output") { liveSheet = LiveSheet(run: run) }
+                            .frame(minHeight: DesignTokens.targetTouch)
+                    }
+                    detailsBlock(cards)
                 }
-                if let tile, let start = RelativeTime.date(tile.startedAt) {
-                    Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
-                }
-                if !showsChat, let messages = cards.messages {
-                    TaskMessages(messages: messages.filter { waitingForAnswer || ($0.answer && acceptedAnswer != nil) })
-                }
-                if showsChat, case .watchLive(let run) = next, chatNotice(cards) == nil {
-                    Button("Live output") { liveSheet = LiveSheet(run: run) }
-                        .frame(minHeight: DesignTokens.targetTouch)
-                }
-                detailsBlock(cards)
+                .padding(.top, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.top, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             Text(cards.approval?.you == true && cards.approval?.automatic == false ? "What you approved" : finished.isEmpty ? "Details" : "History")
                 .font(.callout)

@@ -44,7 +44,8 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
 const GROUPS = {
   watch: { journeys: 7, about: "Follow the current step and plan on a running build" },
   console: { journeys: 21, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and renewed approvals, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
-  pages: { journeys: 13, about: "What’s new, every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
+  canvas: { journeys: 2, about: "Pages in Canvas: edited, recovered from a draft and kept through two people's changes; attached to a chat and a task, compared and applied" },
+  pages: { journeys: 12, about: "What’s new, every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
   stop: { journeys: 1, about: "A build stopped and resumed" },
@@ -54,7 +55,7 @@ const GROUPS = {
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
   mail: { journeys: 2, about: "A real mail server: the email inbox and follow-ups (needs Docker)" },
   flows: { journeys: 5, about: "Code steps and schedules in flows, the live canvas, starter kits and one-click connections" },
-  "direct-chat": { journeys: 6, about: "Secret card, Turbo mode, the Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
+  "direct-chat": { journeys: 5, about: "Secret card, Turbo mode, the Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
   update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
@@ -353,7 +354,7 @@ await journey("console", SCRIPTED, "A wrong password is refused, and a signed-ou
   await wrong.close();
 });
 
-await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concurrent changes", [], async () => {
+await journey("canvas", SCRIPTED, "Canvas page editing, draft recovery and concurrent changes", [], async () => {
   const folder = w.out.includes("/evidence/") ? w.out : join("evidence", basename(w.out));
   mkdirSync(folder, { recursive: true });
   await watchHydration(page);
@@ -7078,7 +7079,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
   }
 });
 
-await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and a task opens beside it, is compared and applied, and returns to the same place", [], async () => {
+await journey("canvas", SCRIPTED, "Canvas: a page attached to a thread and a task opens beside it, is compared and applied, and returns to the same place", [], async () => {
   const install = await freshInstall("canvas", { claude: false, laptop: true, agents: liveDirectChatAgents });
   const context = await w.browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
   const failures = [];
