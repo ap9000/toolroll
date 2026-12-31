@@ -136,8 +136,12 @@ public struct WorkflowSteps: View {
     }
 
     private var routes: some View {
-        ForEach(progress.branches.indices, id: \.self) { index in
-            Label(progress.branches[index], systemImage: "arrow.triangle.branch")
+        Self.branchRoutes(progress.branches)
+    }
+
+    nonisolated private static func branchRoutes(_ branches: [String]) -> some View {
+        ForEach(branches.indices, id: \.self) { index in
+            Label(branches[index], systemImage: "arrow.triangle.branch")
         }
     }
 

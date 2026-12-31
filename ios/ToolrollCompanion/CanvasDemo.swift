@@ -75,7 +75,7 @@ private actor DemoPage {
     let project = CanvasPageProject(id: "demo-shop", name: "Shop")
     let options = [
         CanvasPageOption(key: "A", title: "Round each item", preview: "Show the discount on every line of the receipt."),
-        CanvasPageOption(key: "B", title: "Round the total", preview: "Add the discounts first, then round once at checkout.")
+        CanvasPageOption(key: "B", title: "Round the total", preview: "Add the discounts first, then round once at checkout.", recommended: true)
     ]
     let thread = DemoDirectChatBook.claudeThreadID
     let task = CompanionDemoFixtures.decideTask

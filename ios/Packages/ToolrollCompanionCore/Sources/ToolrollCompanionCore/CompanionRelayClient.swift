@@ -382,6 +382,7 @@ public actor CompanionRelayClient {
     public func pair(
         qr: PairingQRPayload,
         deviceName: String,
+        macMove: Bool = false,
         onCodeReady: @Sendable (String) async -> Void,
         persist: @Sendable (CompanionPairingKeys) async throws -> Void
     ) async throws -> CompanionPairingCompletion {
@@ -453,7 +454,7 @@ public actor CompanionRelayClient {
         let keys: CompanionPairingKeys
         do {
             try link.send(CompanionFrame(type: .req, streamId: CompanionWire.pairReadyStream, seq: 0, payload: try JSONEncoder().encode(
-                RPCRequest(method: "pair.ready", params: ["deviceName": name])
+                RPCRequest(method: "pair.ready", params: macMove ? ["deviceName": name, "purpose": "mac-move-v1"] : ["deviceName": name])
             )))
             let code = try CompanionDerivations.confirmationCode(handshakeHash: pairSession.handshakeHash)
             await onCodeReady(code)
@@ -1011,7 +1012,7 @@ public actor CompanionRelayClient {
         }
         let hello: DeviceHello
         do {
-            let features = (acceptTerminals ? ["terminals.v1"] : []) + [DirectChat.secretFeature, "task.queued.v1"] + (confirmation == nil ? [] : ["passkey.act.v1", "task.recovery.v1"])
+            let features = (acceptTerminals ? ["terminals.v1"] : []) + [DirectChat.secretFeature, "task.queued.v1"] + (confirmation == nil ? [] : ["passkey.act.v1", "task.recovery.v1", "chat.direct.move.v1"])
             hello = try await call("device.hello", params: ["features": features], as: DeviceHello.self, timeout: timing.hello, requireConfirmed: false)
             if directHelloPending == gen { directHelloPending = nil }
         } catch {
@@ -1988,8 +1989,10 @@ extension CompanionRelayClient {
         try checkTerminal(gen)
         guard permit.valid, let t = terminalWatchState, t.token == token,
               watches[t.id] != nil, t.wire.epoch == epoch else { throw TerminalFailure.closed }
-        if case .input(let text) = command, !paste, hostedTerminal && (budget.groupTyping || t.flush != nil) {
-            guard t.group.count + text.utf8.count <= 16384, t.permit == nil || t.permit === permit else {
+        let hasFlush = t.flush != nil
+        if case .input(let text) = command, !paste, hostedTerminal && (budget.groupTyping || hasFlush) {
+            let samePermit = t.permit == nil ? true : t.permit === permit
+            guard t.group.count + text.utf8.count <= 16384, samePermit else {
                 abortTerminal(t.id, TerminalFailure.slow)
                 throw TerminalFailure.slow
             }

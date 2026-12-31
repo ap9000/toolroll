@@ -70,9 +70,22 @@ public struct DirectSecretView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
             if let outcome {
-                (title + Text(verbatim: " · " + outcome))
-                    .font(.callout).lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
-                    .focusable().focused($receiptFocused).accessibilityFocused($spoken)
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(DesignTokens.textDone)
+                        .accessibilityHidden(true)
+                    (title + Text(verbatim: " · " + outcome))
+                        .font(.callout).lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
+                        .focusable().focused($receiptFocused).accessibilityFocused($spoken)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(cardFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                )
                 if entry.problem == .recorded { message(.recorded) }
             } else {
                 Group {
@@ -87,8 +100,12 @@ public struct DirectSecretView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(DesignTokens.spaceMd)
-                .background(cardFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+                .padding(14)
+                .background(cardFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                )
             }
         }
         .onChange(of: editing) { _, focused in
@@ -185,8 +202,25 @@ public struct DirectSecretView: View {
     }
 
     @ViewBuilder private var heading: some View {
-        Text(verbatim: asked.label).font(.headline)
-        Text(verbatim: asked.name).font(.callout.monospaced()).foregroundStyle(.secondary)
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "key.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(DesignTokens.tintAction)
+                .frame(width: 28, height: 28)
+                .background(DesignTokens.tintAction.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: asked.label).font(.headline)
+                if !asked.name.isEmpty {
+                    Text(verbatim: asked.name)
+                        .font(.caption.monospaced().weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+            }
+        }
     }
 
     private func message(_ problem: DirectSecretFailure) -> some View {
@@ -206,9 +240,17 @@ public struct DirectSecretView: View {
     }
 
     private var naming: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
-            Text("Name the secret").font(.headline)
-            field(TextField("", text: $entry.name, prompt: Text(verbatim: "STRIPE_KEY")))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "key.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DesignTokens.tintAction)
+                    .frame(width: 28, height: 28)
+                    .background(DesignTokens.tintAction.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                Text("Name the secret").font(.headline)
+            }
+            field(TextField("", text: $entry.name, prompt: Text(verbatim: "STRIPE_KEY")), icon: "tag")
                 .focused($editing)
                 .accessibilityLabel(Text("Name the secret"))
                 .privacySensitive()
@@ -224,21 +266,33 @@ public struct DirectSecretView: View {
         }
     }
 
-    private func field(_ input: some View) -> some View {
-        input
-            .autocorrectionDisabled()
-            #if os(iOS)
-            .textContentType(nil)
-            .frame(minHeight: DesignTokens.targetTouch)
-            #else
-            .frame(minHeight: DesignTokens.targetDesktop)
-            #endif
-            .textFieldStyle(.plain)
-            .padding(.horizontal, DesignTokens.spaceSm)
-            .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
-            #if os(iOS)
-            .opacity(phase == .active ? 1 : 0)
-            #endif
+    private func field(_ input: some View, icon: String = "lock") -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(editing ? DesignTokens.tintAction : .secondary)
+                .accessibilityHidden(true)
+            input
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textContentType(nil)
+                #endif
+                .textFieldStyle(.plain)
+        }
+        #if os(iOS)
+        .frame(minHeight: DesignTokens.targetTouch)
+        #else
+        .frame(minHeight: max(34, DesignTokens.targetDesktop))
+        #endif
+        .padding(.horizontal, 10)
+        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+                .strokeBorder(editing ? DesignTokens.tintAction.opacity(0.7) : Color.primary.opacity(0.12), lineWidth: editing ? 1.5 : 1)
+        )
+        #if os(iOS)
+        .opacity(phase == .active ? 1 : 0)
+        #endif
     }
 
     private func question(_ choice: DirectSecretChoice) -> some View {
@@ -253,7 +307,7 @@ public struct DirectSecretView: View {
                 fromOnePassword
             } else if choice.needsValue {
                 let revision = entry.revision
-                field(SecureField("", text: Binding(get: { entry.value }, set: { if revision == entry.revision && !entry.busy { entry.value = $0 } })))
+                field(SecureField("", text: Binding(get: { entry.value }, set: { if revision == entry.revision && !entry.busy { entry.value = $0 } }), prompt: Text("Enter secret value")))
                     .focused($editing)
                     .id(revision)
                     .accessibilityLabel(Text(verbatim: asked.label))
@@ -263,7 +317,12 @@ public struct DirectSecretView: View {
                     #endif
                     .textSelection(.disabled)
                     .onSubmit { submit(choice) }
-                if browses { Button("Use 1Password", action: browse).buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false)) }
+                if browses {
+                    Button(action: browse) {
+                        Label("Use 1Password", systemImage: "key.viewfinder")
+                    }
+                    .buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false))
+                }
             }
             if let problem = entry.problem { message(problem) }
             #if os(iOS)
@@ -300,20 +359,33 @@ public struct DirectSecretView: View {
 
     /// What the card would use, in place of the field.
     private var fromOnePassword: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+        HStack(spacing: 10) {
+            Image(systemName: "key.viewfinder")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(DesignTokens.tintAction)
+                .accessibilityHidden(true)
             Text(verbatim: entry.picked?.name ?? "Saved item").privacySensitive()
+                .font(.subheadline.weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)
                 #if os(iOS)
                 .opacity(phase == .active ? 1 : 0)
                 #endif
+            Spacer(minLength: 6)
             if !entry.waiting {
-                HStack {
+                HStack(spacing: 6) {
                     if browses { Button("Change", action: browse) }
                     if entry.picked != nil { Button("Clear") { entry.unpick(asked) } }
                 }
                 .buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false))
             }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+        )
     }
 
     private var wait: some View {

@@ -67,7 +67,7 @@ import type { CompanionActionHandlers } from "./actions.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
 import type { CompanionChatHandlers } from "./chat.js";
 import type { CompanionRoadmapHandlers } from "./roadmap.js";
-import { DIRECT_ROUTES, QUEUE_FEATURE, SECRET_ENTRY_FEATURE, SECRET_FEATURE, SECRET_ONEPASSWORD_FEATURE, type CompanionDirectChat } from "./direct-chat.js";
+import { DIRECT_ROUTES, MAC_MOVE_ROUTES, QUEUE_FEATURE, SECRET_ENTRY_FEATURE, SECRET_FEATURE, SECRET_ONEPASSWORD_FEATURE, type CompanionDirectChat } from "./direct-chat.js";
 import type { CompanionWorkHandlers } from "./work.js";
 import {
   activatePendingDevice,
@@ -412,6 +412,7 @@ type PairingStatus = "awaiting_scan" | "awaiting_ready" | "awaiting_confirm" | "
 /** What Settings shows of one pairing (polled every second while it's open). */
 export interface PairingView {
   pairSessionId: string;
+  macMove?: boolean;
   status: PairingStatus;
   expiresAtMs: number;
   confirmCode: string | null;
@@ -441,6 +442,7 @@ interface Pairing {
   binding: string;
   /** The account's credential generation that authorized the pairing: it must still hold when the phone is saved. */
   accountGeneration: number;
+  macMove?: boolean;
   pairPsk: Buffer;
   expiresAtMs: number;
   status: PairingStatus;
@@ -523,6 +525,7 @@ interface ActivePeerConn {
   taskRecovery?: boolean;
   queuedTasks?: boolean;
   secretCards?: boolean;
+  chatMove?: boolean;
   phoneActs?: boolean;
   terminalId?: number;
   terminalValid: Map<number, () => boolean>;
@@ -790,6 +793,7 @@ export class CompanionDaemonEngine {
     this.expireIfDue(p);
     return {
       pairSessionId: p.pairSessionId,
+      ...(p.macMove ? { macMove: true } : {}),
       status: p.status,
       expiresAtMs: p.expiresAtMs,
       confirmCode: p.status === "awaiting_confirm" || p.status === "confirming" ? p.confirmCode : null,
@@ -801,13 +805,15 @@ export class CompanionDaemonEngine {
 
   /** Step 5 of pairing: the owner confirms the code. Claimed synchronously before any await: a second confirm (a double
    * click, another tab) finds "confirming" and is refused. */
-  async confirmPairing(pairSessionId: string, binding: string): Promise<{ ok: true; deviceId: string } | { ok: false; error: string }> {
+  async confirmPairing(pairSessionId: string, binding: string, macProject?: string): Promise<{ ok: true; deviceId: string } | { ok: false; error: string }> {
     const p = this.pairings.get(pairSessionId);
     if (p === undefined || p.binding !== binding) return { ok: false, error: "Unknown pairing session." };
     this.expireIfDue(p);
     if (p.status !== "awaiting_confirm" || p.attachedKey === null || p.phoneStaticPub === null || p.deviceRelayPub === null || p.handshakeHash === null) {
       return { ok: false, error: p.status === "expired" ? "That pairing code expired. Pair again." : "That pairing can't be confirmed now. Pair again." };
     }
+    if (!!p.macMove !== (macProject !== undefined) || (macProject !== undefined && !/^p[0-9a-f]{16}$/.test(macProject)))
+      return { ok: false, error: "Pair again and choose the project for this Mac." };
     // The phone that showed the code must still be the one attached.
     const attached = this.peers.get(p.attachedKey);
     if (attached === undefined || attached.state !== "pair_attached") {
@@ -828,27 +834,36 @@ export class CompanionDaemonEngine {
 
     // confirming: the PSK has done its job (every socket that will prove it already holds its session keys).
     const identity = this.store.workspaceIdentity();
-    const deviceId = `dev_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    // The receiver assigns the role and project. Neither hello features nor a display name can change it.
+    const deviceId = (macProject ? "mac_" + macProject + "_" : "dev_") + randomUUID().replace(/-/g, "").slice(0, 16);
     const pskEntropy = randomPsk32();
     const devicePsk = deriveDevicePsk(pskEntropy, p.handshakeHash, identity.id, deviceId);
     p.status = "confirming";
     p.pairPsk.fill(0);
     p.deviceId = deviceId;
     p.pendingCreatedAtMs = now;
-    savePendingDevice(this.store.handle, {
-      deviceId,
-      accountName: p.accountName,
-      deviceName: p.deviceName ?? "iPhone",
-      phoneStaticPub: p.phoneStaticPub,
-      deviceRelayPub: p.deviceRelayPub,
-      devicePsk,
-      recoveryGeneration: identity.recoveryGeneration,
-      accountGeneration: p.accountGeneration,
-      createdAt: new Date(now).toISOString(),
+    const phoneStaticPub = p.phoneStaticPub, deviceRelayPub = p.deviceRelayPub;
+    this.store.transact(() => {
+      savePendingDevice(this.store.handle, {
+        deviceId,
+        accountName: p.accountName,
+        deviceName: p.deviceName ?? "iPhone",
+        phoneStaticPub,
+        deviceRelayPub,
+        devicePsk,
+        recoveryGeneration: identity.recoveryGeneration,
+        accountGeneration: p.accountGeneration,
+        createdAt: new Date(now).toISOString(),
+      });
+      if (macProject) {
+        const scopedProject = macProject;
+        this.store.recordAction({ at: new Date(now).toISOString(), actor: p.accountName, repo: null, taskId: null, runId: null,
+          action: "Mac chat pairing", outcome: "pending", source: "policy",
+          detail: `Approved automatic starts, Git imports and replies on transferred chats for ${deviceId} in ${scopedProject}` });
+      } else {
+        setPhoneApprovalPolicy(this.store, { deviceId, minutes: DEFAULT_PHONE_APPROVAL_WINDOW, by: p.accountName, via: "pairing", now: new Date(now) });
+      }
     });
-    // A new pairing starts with the default approvals setting (v193: ask once, then an hour), chosen on the Mac by the
-    // person who confirmed it; the phone's setup screen may keep it, tighten it, or loosen it with a passkey.
-    setPhoneApprovalPolicy(this.store, { deviceId, minutes: DEFAULT_PHONE_APPROVAL_WINDOW, by: p.accountName, via: "pairing", now: new Date(now) });
 
     let admissionError: string | null = null;
     try {
@@ -1236,6 +1251,7 @@ export class CompanionDaemonEngine {
         pairing.deviceRelayPub = peer.pairProof.deviceRelayPub;
         pairing.handshakeHash = peer.pairProof.handshakeHash;
         pairing.confirmCode = deriveConfirmationCode(peer.pairProof.handshakeHash);
+        pairing.macMove = params["purpose"] === "mac-move-v1";
         pairing.deviceName = sanitizeDeviceName(params["deviceName"]);
         // The phone waits (with keepalive PINGs) for the outcome: bounded by the pairing's expiry, not a per-socket timer.
         return;
@@ -1575,8 +1591,9 @@ export class CompanionDaemonEngine {
       peer.queuedTasks = Array.isArray(params.features) && params.features.includes(QUEUED_TASK_FEATURE);
       peer.phoneActs = Array.isArray(params.features) && params.features.includes("passkey.act.v1");
       peer.secretCards = this.directChat !== null && Array.isArray(params.features) && params.features.includes(SECRET_FEATURE);
+      peer.chatMove = !!this.actions && peer.phoneActs && peer.secretCards && Array.isArray(params.features) && params.features.includes("chat.direct.move.v1");
       // Negotiate once per Noise session. Only a direct listener or an explicitly identified relay qualifies.
-      if (this.terminals && Array.isArray(params.features) && params.features.includes(TERMINAL_FEATURE) &&
+      if (!principal.deviceId.startsWith("mac_") && this.terminals && Array.isArray(params.features) && params.features.includes(TERMINAL_FEATURE) &&
           (peer.link.relay || (peer.link.localNetwork !== undefined && !peer.link.pacing && !peer.link.maxPeers))) {
         peer.terminals = new TerminalConnection(this.terminals, principal, peer.link.relay ?? null, this.nowMs,
           () => this.peers.get(peer.key) === peer && peer.state === "authenticated" && peer.session !== null &&
@@ -1594,6 +1611,13 @@ export class CompanionDaemonEngine {
       recordPhoneConnection(this.store.databaseFile(), peer.link.localNetwork === true);
     }
 
+    if (peer.principal!.deviceId.startsWith("mac_")) {
+      if (method !== "device.hello" && method !== "device.self.revoke" && !MAC_MOVE_ROUTES.has(method)) {
+        this.sendRpcError(peer, frame.streamId, "route_not_allowed", "This Mac can only move chats.");
+        return;
+      }
+      peer.chatMove = this.directChat !== null;
+    }
     try { phoneAct(method, params); }
     catch { this.sendRpcError(peer, frame.streamId, "route_not_allowed", "Not allowed."); return; }
     if (peer.terminals && TERMINAL_METHODS.has(method)) {
@@ -1607,7 +1631,7 @@ export class CompanionDaemonEngine {
       || (this.chat.teamLeads !== undefined && (method === "team.leads.v1" || method === "team.lead.create.v1")));
     const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
     const isRoadmap = this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method));
-    const isDirect = this.directChat !== null && DIRECT_ROUTES.has(method);
+    const isDirect = this.directChat !== null && DIRECT_ROUTES.has(method) && (!method.startsWith("chat.direct.move.") || peer.chatMove);
     const isWork = this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method);
     const isBrowser = this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method);
     const isPush = this.push !== null && PAIRED_DEVICE_PUSH_ROUTES.has(method);
@@ -1756,7 +1780,7 @@ export class CompanionDaemonEngine {
           // console's address for Handoff.
           const paths = this.pathsOf();
           result = hello !== null && typeof hello === "object"
-            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello, principal, peer.secretCards, peer.terminals, peer.taskRecovery) }
+            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...(principal.deviceId.startsWith("mac_") ? { features: peer.chatMove ? ["mac.move.v1"] : [] } : this.helloFeatures(hello, principal, peer.secretCards, peer.terminals, peer.taskRecovery, peer.chatMove)) }
             : hello;
           break;
         }
@@ -1864,7 +1888,7 @@ export class CompanionDaemonEngine {
   }
 
   /** device.hello's `features`: what this Mac answers beyond Gate 1 (an older Mac sends none). */
-  private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false, terminals?: TerminalConnection, taskRecovery = false): { features: string[] } {
+  private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false, terminals?: TerminalConnection, taskRecovery = false, chatMove = false): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== TERMINAL_SETTINGS && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE && one !== SECRET_ONEPASSWORD_FEATURE && one !== TASK_RECOVERY_FEATURE) : [];
     if (taskRecovery) features.push(TASK_RECOVERY_FEATURE);
@@ -1890,6 +1914,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_HISTORY_FEATURE)) features.push(CANVAS_HISTORY_FEATURE);
     if (this.directChat !== null && !features.includes("chat.direct.v1")) features.push("chat.direct.v1");
     if (this.directChat !== null) features.push(QUEUE_FEATURE);
+    if (chatMove) features.push("chat.direct.move.v1");
     if (secretCards) features.push(SECRET_FEATURE, SECRET_ENTRY_FEATURE, SECRET_ONEPASSWORD_FEATURE);
     if (this.directChat !== null && !features.includes("threads.live.v1")) features.push("threads.live.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);

@@ -36,7 +36,7 @@ export type PageRecord = { slug: string; path: string; frontmatter: PageFrontmat
 export type PageSummary = { slug: string; title: string; genre: PageGenre; status: PageStatus; updatedAt: string; path: string; digest: string;
   threadIds: string[]; taskIds: string[]; chosenOption: string | null; preview: string; options: (PageOption & { preview: string })[] };
 
-export type PageOption = { key: string; title: string };
+export type PageOption = { key: string; title: string; recommended?: boolean };
 
 export type PageReturn = { kind: "thread" | "task"; id: string; href: string; title: string | null; visible: boolean };
 
@@ -101,6 +101,23 @@ export function pageFence(line: string, open = "") {
   return run[0] === "`" && info.includes("`") ? "" : run;
 }
 
+const RECOMMENDED_PREFIX = /^(?:\(recommended\)|\[recommended\]|recommended[ \t]*[:—–-])[ \t]*/i;
+const RECOMMENDED_SUFFIX = /[ \t]*(?:\(recommended\)|\[recommended\]|[—–·-][ \t]*recommended)$/i;
+
+function stripRecommendedTag(raw: string): { title: string; recommended: boolean } {
+  let title = raw.trim();
+  let recommended = false;
+  if (RECOMMENDED_PREFIX.test(title)) {
+    title = title.replace(RECOMMENDED_PREFIX, "").trim();
+    recommended = true;
+  }
+  if (RECOMMENDED_SUFFIX.test(title)) {
+    title = title.replace(RECOMMENDED_SUFFIX, "").trim();
+    recommended = true;
+  }
+  return { title, recommended };
+}
+
 /** Splits a Page into its options. The Mac and iPhone apps split it themselves (CanvasPageModels.swift): only spaces and
  * tabs count as space here, so both read every page the same (test/fixtures/canvas-page-parts.json). */
 export function pageParts(body: string): { before: string; options: PageSection[]; after: string } {
@@ -125,7 +142,13 @@ export function pageParts(body: string): { before: string; options: PageSection[
     if (heading && !options.some(option => option.key === heading[1])) {
       if (!options.length) before = body.slice(0, at);
       else after += body.slice(start, at);
-      current = { key: heading[1]!, title: heading[2]!.trim().slice(0, 200), body: "" };
+      const parsed = stripRecommendedTag(heading[2]!);
+      current = {
+        key: heading[1]!,
+        title: parsed.title.slice(0, 200),
+        ...(parsed.recommended ? { recommended: true } : {}),
+        body: "",
+      };
       options.push(current);
       start = at + line.length;
       if (body[start] === "\r") start++;

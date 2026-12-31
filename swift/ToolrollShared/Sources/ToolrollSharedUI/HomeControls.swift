@@ -45,20 +45,30 @@ public struct HomeModes: View {
     private static let titles = ["Lead", "Swarm", "Workflow", "Task"]
     #endif
 
+    // Avoid ForEach inside ViewThatFits so SwiftUI's AsyncRenderer never invokes a MainActor closure off-thread.
+    @ViewBuilder
     private var modes: some View {
-        ForEach(Self.titles, id: \.self) { title in
-            let active = mode == title.lowercased()
-            Button { mode = title.lowercased() } label: {
-                chip(active: active) {
-                    if active { Image(systemName: "checkmark").font(DesignTokens.typeCaption.bold()).accessibilityHidden(true) }
-                    Text(verbatim: title)
-                }
+        modeButton("Lead")
+        modeButton("Swarm")
+        modeButton("Workflow")
+        modeButton("Task")
+        #if os(macOS)
+        modeButton("Chat")
+        #endif
+    }
+
+    private func modeButton(_ title: String) -> some View {
+        let active = mode == title.lowercased()
+        return Button { mode = title.lowercased() } label: {
+            chip(active: active) {
+                if active { Image(systemName: "checkmark").font(DesignTokens.typeCaption.bold()).accessibilityHidden(true) }
+                Text(verbatim: title)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityAddTraits(active ? .isSelected : [])
-            .accessibilityIdentifier("home." + title.lowercased())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("home." + title.lowercased())
     }
 
     /// The chosen one is ink with a check, so it is the strongest in light, in dark and without color. The others are words.

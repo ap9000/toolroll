@@ -1,7 +1,8 @@
 import { getPasskeyChallenge } from "./store.js";
 import { phoneNeedsCount } from "./counts.js";
 import { recordThreadOpening } from "../thread-opening.js";
-import { randomBytes } from "node:crypto";
+import { phoneParams } from "./phone-policy.js";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
@@ -22,7 +23,7 @@ import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { withRemote } from "../remote-run.js";
 import { createDecisionServer, phoneDirectChatOf, phoneReadsOf, phoneTerminalAccessOf } from "../serve.js";
 import { TerminalHost, type Pty, type PtySpawn } from "../live-terminal.js";
-import { writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -69,7 +70,7 @@ async function unlock() {
 const projects: string[] = [];
 beforeAll(() => { repo = makeGitRepo(mkTempDir(projects)); });
 afterAll(() => cleanTempDirs(projects));
-beforeEach(() => {
+function setupMac() {
   const root = mkTempDir(dirs);
   store = openStore(join(root, "test.db"));
   if (!addApprover(store, "alex", now).ok) throw Error("owner");
@@ -96,8 +97,97 @@ beforeEach(() => {
       return { pid, pgid: pid, startIdentity: "s1764028800" };
     } });
   direct = connect();
-});
+}
+beforeEach(setupMac);
 afterEach(async () => { host.close(); await host.drainPendingCleanups(); store.close(); cleanTempDirs(dirs); });
+
+test.each(["phone", "mac"])("a %s move checks its grant and retries a lost receipt without a second run", async mode => {
+  async function paired() {
+    const actions = createCompanionActions({ runtime: runtime() as CompanionReadRuntime, workspaceLabel: () => "Mac" });
+    const passkey = simulatedPasskey(), principal = phone, rpc = direct;
+    const handle = derivePasskeyUserHandle(principal.workspaceId, "alex");
+    await enrollAndUnlock(actions, principal, passkey, handle, { coverage: 1 });
+    return async (act: string, params: Record<string, unknown>, sign = false) => {
+      const method = "chat.direct.move." + act;
+      if (!sign) return rpc.call(principal, method, params, null, () => true);
+      const body = JSON.stringify(params), salt = randomBytes(24).toString("hex");
+      const digest = createHash("sha256").update([salt, method, body].join("\n")).digest("hex");
+      const { challenge } = await actions.approvalChallenge(principal, { verb: "policy", action: "phone", digest }) as { challenge: string };
+      const assertion = assertionPayload(passkey, challenge, handle);
+      return rpc.call(principal, method, phoneParams(method, { phoneAct: { body, salt, challenge, assertion } }), null, () => true);
+    };
+  }
+  const from = mode === "phone" ? await paired() : null;
+  const made = await host.createThread({ owner: who.name, localGeneration: null, accountGeneration: who.generation,
+    requestId: "a".repeat(32), repo, provider: "codex", modelId: "gpt-6-astra", prompt: "Check the totals" });
+  if (!made.ok) throw Error(made.error);
+  const source = host, first = store, threadId = made.thread.id, project = made.thread.project;
+  writeFileSync(join(made.thread.clonePath, "review.txt"), "Check the totals again.");
+  custody.kill(made.turn.pid!);
+  source.reconcileRunningTurns();
+  setupMac();
+  try {
+    store.upsertProject(repo, "Payments", now);
+    function desktop(projectKey: string) {
+      const principal = { ...phone, deviceId: "mac_" + projectKey + "_" + randomBytes(8).toString("hex") };
+      savePendingDevice(store.handle, { ...principal, deviceName: "Book", phoneStaticPub: randomBytes(32), deviceRelayPub: randomBytes(32),
+        devicePsk: randomBytes(32), accountGeneration: who.generation, createdAt: now.toISOString() });
+      expect(activatePendingDevice(store, principal.deviceId, now)).toBe("activated");
+      return { principal, send: (act: string, params: Record<string, unknown>) =>
+        direct.call(principal, "chat.direct.move." + act, params, null, () => true) };
+    }
+    const mac = desktop(canvasProjectId(repo, canvasIdKey(store)));
+    const to = mode === "mac" ? mac.send : await paired();
+    if (mode === "mac") {
+      await expect(desktop("p" + "0".repeat(16)).send("target", { project })).rejects.toThrow(/authorized/);
+      await expect(mac.send("seal", { threadId })).rejects.toThrow();
+    }
+    const { destination } = await to("target", { project });
+    const preview = source.previewMove("alex", threadId, String(destination));
+    const review = from ? await from("preview", { threadId, destination }) : { ...preview, ...preview.move };
+    expect(review.files).toEqual(["review.txt"]);
+    const { digest, base, provider, model } = review;
+    const check = { project, destination, base, provider, model, source: threadId };
+    await expect(to("check", { ...check, base: "0".repeat(40) })).rejects.toThrow(/base commit/);
+    expect(await to("check", check)).toEqual({ ready: true });
+    if (from) await expect(from("seal", { threadId, destination, digest })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+    expect(source.getThreadRecord("alex", threadId)?.isLegacy).toBe(false);
+    const { data } = !from ? { data: source.sealMove("alex", threadId, String(destination), String(digest), () => {}) }
+      : await from("seal", { threadId, destination, digest }, true);
+    expect(source.getThreadRecord("alex", threadId)?.isLegacy).toBe(true);
+    if (mode === "phone") await expect(to("receive", { digest, data })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+    const result = await to("receive", { digest, data }, true);
+    expect(result).toMatchObject({ started: true });
+    const received = host.getThreadRecord("alex", String(result.threadId))!;
+    expect(readFileSync(join(received.clonePath, "review.txt"), "utf8")).toBe("Check the totals again.");
+    expect(await call("read", { threadId: result.threadId })).toMatchObject({
+      turns: [{ prompt: "Check the totals" }, { origin: "Continued on Mac" }],
+    });
+    expect(await to("receive", { digest, data }, true)).toEqual(result);
+    if (mode === "mac") {
+      const params = { project, source: threadId, snapshot: createHash("sha256").update(JSON.stringify(preview.move)).digest("hex") };
+      expect(await mac.send("read", params)).toMatchObject({ arrived: true, turns: [{ prompt: "Check the totals" }, { status: "running" }] });
+      const other = desktop(canvasProjectId(repo, canvasIdKey(store)));
+      expect(await other.send("read", params)).toMatchObject({ arrived: false });
+      const message = { ...params, request: "b".repeat(32), message: "Show the totals by month." };
+      expect(await other.send("reply", message)).toMatchObject({ arrived: false });
+      await expect(mac.send("reply", { ...message, message: "/ship" })).rejects.toThrow(/plain message/);
+      expect(launches).toBe(1);
+      custody.kill(host.getThread("alex", received.id)!.turns.at(-1)!.pid!);
+      host.reconcileRunningTurns();
+      expect(await mac.send("reply", message)).toMatchObject({ arrived: true, turns: [{}, {}, { prompt: message.message }] });
+      expect(await mac.send("reply", message)).toMatchObject({ arrived: true });
+      revokePairedDeviceRecord(store.handle, mac.principal.deviceId, now);
+      await expect(to("receive", { digest, data })).rejects.toMatchObject({ code: "standing_revoked" });
+    }
+    expect(launches).toBe(mode === "mac" ? 2 : 1);
+    expect(host.getThread("alex", String(result.threadId))?.turns.slice(0, 2).map(t => t.userPrompt)).toEqual(["Check the totals", expect.stringContaining("Continue")]);
+  } finally {
+    source.close();
+    await source.drainPendingCleanups();
+    first.close();
+  }
+});
 
 test("a paired owner can deny a step, pause while locked and resume only with sending access", async () => {
   store.upsertProject(repo, "Payments", now);

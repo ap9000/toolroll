@@ -64,22 +64,12 @@ struct CanvasPageCards: View {
 
 private struct PageOptions: View {
     let options: [CanvasPageOption]
+    let chosen: String?
     @Binding var key: String
-    @Environment(\.dynamicTypeSize) private var size
 
-    @ViewBuilder var body: some View {
-        if options.count > 1 {
-            if options.count > 5 || size.isAccessibilitySize {
-                Picker("Option", selection: $key) {
-                    ForEach(options) { option in
-                        Text(verbatim: option.key + "  " + option.title).tag(option.key)
-                    }
-                }.pickerStyle(.menu).frame(minHeight: 44)
-            } else {
-                Picker("Option", selection: $key) {
-                    ForEach(options) { option in Text(verbatim: option.key).tag(option.key) }
-                }.pickerStyle(.segmented)
-            }
+    var body: some View {
+        CanvasOptionButtons(options: options, selectedKey: key, chosenKey: chosen) {
+            key = $0
         }
     }
 }
@@ -196,9 +186,9 @@ private struct CanvasPageCard: View {
                     if summary.status == "archived" { Text("Archived") }
                 }.font(.footnote).foregroundStyle(.secondary)
             }
-            PageOptions(options: options, key: selection).disabled(saving)
+            PageOptions(options: options, chosen: chosen, key: selection).disabled(saving)
             VStack(alignment: .leading, spacing: 4) {
-                if let option, !option.title.isEmpty { Text(verbatim: option.title).font(.headline).lineLimit(2) }
+                if let option, !option.displayTitle.isEmpty { Text(verbatim: option.displayTitle).font(.headline).lineLimit(2) }
                 let preview = option == nil ? summary.preview : summary.options.first { $0.key == option?.key }?.preview ?? ""
                 if !preview.isEmpty && preview != summary.title { Text(verbatim: preview).lineLimit(3) }
             }
@@ -211,7 +201,11 @@ private struct CanvasPageCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard))
+        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+        )
     }
 
     @ViewBuilder private var actions: some View {
@@ -497,7 +491,7 @@ private struct PageDocument<Footer: View>: View {
             if !loading && failure == nil && !isInteractiveApp {
                 VStack(spacing: 8) {
                     if let detail {
-                        PageOptions(options: detail.options, key: $selection)
+                        PageOptions(options: detail.options, chosen: detail.page.frontmatter.chosenOption, key: $selection)
                     }
                     Picker("View", selection: $changes) {
                         Text("Preview").tag(false)

@@ -3,6 +3,7 @@ import { scanForSecrets } from "./evidence.js";
 import { intent, journal, restore, revision } from "./page-journal.js";
 import { pageSections } from "./page-sections.js";
 import { replaceLockedPage, withPageLock, pageSource, pageOptions, pageProjectId, readPage, type PageRecord } from "./pages.js";
+import { pageParts, plainPreview } from "./contracts/canvas-page.js";
 import { historyIncludesProject } from "./principal.js";
 import type { LeadPageRef } from "./contracts/engine-api.js";
 import type { LeadMessage, Store } from "./store.js";
@@ -131,7 +132,17 @@ export function replyPages(store: Store, person: string, repos: readonly string[
     seen.set(key, read);
     if (!read.ok) return { id, deleted: read.status === 404 };
     const { frontmatter: meta, body, digest } = read.page;
-    const options = pageOptions(body, meta.genre).map(o => ({ key: o.key, title: clean(o.title, 48) }));
+    const options = meta.genre === "deck" || meta.genre === "app"
+      ? []
+      : pageParts(body).options.map(o => {
+        const preview = clean(plainPreview(o.body, 110), 110);
+        return {
+          key: o.key,
+          title: clean(o.title, 48),
+          ...(preview ? { preview } : {}),
+          ...(o.recommended ? { recommended: true } : {}),
+        };
+      });
     const entry = now && journal(store, id, now, digest);
     return { id, project, slug, actor, at, undo: entry?.undo ? undefined : entry?.token,
       undone: entry?.undo ? true : undefined, latest: !!row.latest, digest, genre: meta.genre, status: meta.status,
