@@ -4,7 +4,7 @@ import ToolrollShared
 /// Only the focused list receives unmodified keys. Editing a note or opening a sheet
 /// moves focus away. A new question starts without a selection, even after Undo.
 public struct QuestionAnswers: View {
-    public struct Option: Identifiable {
+    public struct Option: Identifiable, Sendable {
         public let id: String
         let label: String
         let detail: String
@@ -29,7 +29,6 @@ public struct QuestionAnswers: View {
     let compact: Bool
     @State private var addingNote = false
     @FocusState private var noteFocused: Bool
-    @Environment(\.self) private var env
     let save: (String) -> Void
     @State private var selected: String?
     @State private var closed = false
@@ -104,10 +103,18 @@ public struct QuestionAnswers: View {
     }
 
     @ViewBuilder private var compactChoices: some View {
-        ForEach(options) { answerButton($0) }
+        let onSave = QuestionSaveBox(save)
+        Self.compactButtons(options: options, selected: selected, save: onSave)
         if note != nil && !addingNote {
             Button("Add a note") { addingNote = true }
                 .buttonStyle(ThemeButtonStyle(.secondary, expand: false))
+        }
+    }
+
+    nonisolated private static func compactButtons(options: [Option], selected: String?, save: QuestionSaveBox) -> some View {
+        let primary = options.first(where: \.recommended)?.id ?? options.first?.id
+        return ForEach(options) { option in
+            QuestionAnswerButton(option: option, primary: primary, selected: selected, compact: true, save: save)
         }
     }
 
@@ -155,14 +162,41 @@ public struct QuestionAnswers: View {
 
     /// On the task page each choice submits through the same confirmation and passkey flow.
     private func answerButton(_ option: Option) -> some View {
+        let primary = options.first(where: \.recommended)?.id ?? options.first?.id
+        return QuestionAnswerButton(option: option, primary: primary, selected: selected, compact: compact, save: QuestionSaveBox(save))
+    }
+}
+
+/// Carries a MainActor-created submit callback across a nonisolated ForEach builder; only invoked on MainActor.
+private struct QuestionSaveBox: @unchecked Sendable {
+    let run: (String) -> Void
+    nonisolated init(_ run: @escaping (String) -> Void) { self.run = run }
+}
+
+private struct QuestionAnswerButton: View {
+    let option: QuestionAnswers.Option
+    let primary: String?
+    let selected: String?
+    let compact: Bool
+    let save: QuestionSaveBox
+    @Environment(\.self) private var env
+
+    nonisolated init(option: QuestionAnswers.Option, primary: String?, selected: String?, compact: Bool, save: QuestionSaveBox) {
+        self.option = option
+        self.primary = primary
+        self.selected = selected
+        self.compact = compact
+        self.save = save
+    }
+
+    var body: some View {
         let colors = env.toolrollThemeColors
         let accent = env.colorScheme == .dark && env.toolrollButtonAccent == DesignTokens.tintAction
             ? ToolrollColor.mix(DesignTokens.tintAction, .white, 0.5, in: env) : env.toolrollButtonAccent
-        let primary = options.first(where: \.recommended)?.id ?? options.first?.id
         let filled = compact ? option.id == primary : option.recommended
         let pair = colors.buttons.pair(filled ? .primary : .secondary, accent: accent, cell: colors.surfaceCell, in: env)
-        return Button {
-            save(option.id)
+        Button {
+            save.run(option.id)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {

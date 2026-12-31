@@ -43,12 +43,11 @@ import { result as checkResult, resultsEnabled } from "./check-results.mjs";
 /** Groups at once when --at-once doesn't say. */
 export const LANES = 4;
 
-/** Longest-first scheduling priority for scripts/app-e2e.mjs groups (measured on ubuntu-24.04) so slow groups like
- * mail (3.8m) and pages (3.5m) start immediately instead of trailing alone at the end. Unlisted groups stay in their
- * declared order. */
+/** The scripts/app-e2e.mjs groups, longest first by their medians in the required lane on ubuntu-24.04 (2026-12-22 to
+ * 31), so a long group never starts last and runs on alone. Unlisted groups keep their declared order. */
 const APP_GROUP_PRIORITY = [
-  "mail", "pages", "update", "task", "onboarding", "console", "easy-start",
-  "stop", "maya", "direct-chat", "flows", "lead", "rosa", "memory",
+  "direct-chat", "canvas", "pages", "update", "watch", "lead", "mail", "task", "onboarding", "console", "easy-start",
+  "flows", "maya", "memory", "stop", "rosa",
 ];
 
 /** Order groups longest-first within the selected lane. */

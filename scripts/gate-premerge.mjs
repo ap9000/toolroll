@@ -8,7 +8,7 @@
  *   - the build, once, shared by every lane after it;
  *   - journeys.yml's lanes: core (app groups task,console,onboarding,easy-start,flows, the contract suite and the
  *     decide deck), flows and roadmap;
- *   - journeys-app.yml's lead, maya and direct-chat groups;
+ *   - journeys-app.yml's lead, maya, direct-chat and canvas groups;
  *   - wire-budgets.yml: the wire budgets and the phone speed budget;
  *   - rust.yml's cargo fmt --all --check, when a Rust file changed against the base.
  *
@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 /** journeys.yml's core lane groups (app-e2e.mjs). */
 export const CORE_GROUPS = ["task", "console", "onboarding", "easy-start", "flows"];
 /** journeys-app.yml's groups the gate adds: the ones whose GitHub failures a local pass had missed. */
-export const APP_GROUPS = ["lead", "maya", "direct-chat"];
+export const APP_GROUPS = ["lead", "maya", "direct-chat", "canvas"];
 /** Files rust.yml formats: tui/ and any Rust source. */
 export const RUST_FILES = [/^tui\//, /\.rs$/, /^Cargo\.(?:toml|lock)$/];
 
