@@ -61,6 +61,7 @@ private struct LeadSentRow: View {
     @State private var shown = false
     @Environment(CrewChatModel.self) private var model: CrewChatModel?
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.toolrollThemeColors) private var colors
 
     private var sent: LeadSent { card.sent }
     /// The agent this went to, while it works in a crew this person may write to.
@@ -86,10 +87,14 @@ private struct LeadSentRow: View {
         .padding(.vertical, D.spaceMd)
         .frame(maxWidth: .infinity, alignment: .leading)
         #if os(iOS)
-        .background(D.surfaceCell, in: RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous))
+        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous))
         #else
-        .background(D.surfaceField, in: RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous))
+        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous))
         #endif
+        .overlay(
+            RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
         .accessibilityElement(children: .contain)
     }
 

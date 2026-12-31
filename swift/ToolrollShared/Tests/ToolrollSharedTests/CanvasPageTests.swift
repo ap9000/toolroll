@@ -71,6 +71,16 @@ private final class DraftTextView: UITextView {
             == "Go with option B: Stack (docs/pages/layouts.md).")
     #expect(CanvasPageApply.line(slug: "layouts", title: "Layouts\nnext", option: nil)
             == "Use docs/pages/layouts.md: Layouts next.")
+    let recommended = CanvasPageOption(key: "A", title: "Per order (Recommended)")
+    #expect(recommended.displayTitle == "Per order" && recommended.isRecommended)
+    #expect(CanvasPageApply.line(slug: "discounts", title: "Discounts", option: recommended)
+            == "Go with option A: Per order (docs/pages/discounts.md).")
+    let explicit = CanvasPageOption(key: "B", title: "Per item", recommended: true)
+    #expect(explicit.displayTitle == "Per item" && explicit.isRecommended)
+    let prefixed = InlineOptionText.parse("(Recommended) Keep subtle shadow")
+    #expect(prefixed.label == "Keep subtle shadow" && prefixed.recommended)
+    let plain = InlineOptionText.parse("Keep subtle shadow")
+    #expect(plain.label == "Keep subtle shadow" && !plain.recommended)
     let list = #"{"project":{"id":"p","name":"App"},"canEdit":false,"pages":[],"invalid":[{"slug":"bad","message":"error"}],"total":0}"#
     #expect(try JSONDecoder().decode(CanvasPageList.self, from: Data(list.utf8)).invalid.count == 1)
     let original = PagePicture("Cart", source: "/r/2/evidence/5") { _ in Data() }

@@ -120,6 +120,7 @@ struct LeadAnswerRow: View {
     @State private var shown = false
     @Environment(LeadAnswers.self) private var answers: LeadAnswers?
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.toolrollThemeColors) private var colors
 
     private var sent: LeadSent { card.sent }
     private var title: String { answer.was == nil ? "Answered by the Lead" : "Answer changed" }
@@ -145,10 +146,14 @@ struct LeadAnswerRow: View {
         .padding(.vertical, D.spaceMd)
         .frame(maxWidth: .infinity, alignment: .leading)
         #if os(iOS)
-        .background(D.surfaceCell, in: RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous))
+        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous))
         #else
-        .background(D.surfaceField, in: RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous))
+        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous))
         #endif
+        .overlay(
+            RoundedRectangle(cornerRadius: D.radiusCard, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
         .accessibilityElement(children: .contain)
     }
 

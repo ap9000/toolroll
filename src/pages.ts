@@ -283,7 +283,12 @@ export function recentPages(projects: { path: string; id: string }[]) {
 }
 
 function summaryOf({ slug, frontmatter: f, path, body, digest }: PageRecord): PageSummary {
-  const options = f.genre === "deck" ? [] : pageParts(body).options.map(({ key, title, body }) => ({ key, title, preview: plainPreview(body, 280) }));
+  const options = f.genre === "deck" ? [] : pageParts(body).options.map(({ key, title, recommended, body }) => ({
+    key,
+    title,
+    ...(recommended ? { recommended: true } : {}),
+    preview: plainPreview(body, 280),
+  }));
   return { slug, title: f.title, genre: f.genre, status: f.status, updatedAt: f.updated_at, path, digest,
     threadIds: f.thread_ids, taskIds: f.task_ids, chosenOption: f.chosen_option, options, preview: plainPreview(body, 280) };
 }
@@ -344,7 +349,11 @@ function allPages(project: string): PageRecord[] {
 export function pageOptions(body: string, genre?: string): PageOption[] {
   // "## A: ..." in a deck is a slide, never a choice to record.
   if (genre === "deck" || genre === "app") return [];
-  return pageParts(body).options.map(({ key, title }) => ({ key, title }));
+  return pageParts(body).options.map(({ key, title, recommended }) => ({
+    key,
+    title,
+    ...(recommended ? { recommended: true } : {}),
+  }));
 }
 
 export type PageWrite = {

@@ -397,7 +397,8 @@ private struct ChatAskCard: View {
                 }
                 Text(verbatim: ask.question).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 QuestionAnswers(ask.options.enumerated().map {
-                    .init(String($0.offset), $0.element, "", recommended: false, irreversible: false)
+                    let parsed = InlineOptionText.parse($0.element)
+                    return .init(String($0.offset), parsed.label, "", recommended: parsed.recommended, irreversible: false)
                 }, direct: true) { id in
                     if let index = Int(id), ask.options.indices.contains(index) { answer(ask.options[index]) }
                 }

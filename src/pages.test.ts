@@ -417,6 +417,10 @@ describe("Pages attached to threads and tasks, A/B/C options", () => {
     const { repo } = world();
     const body = "# UX\n\n## Option A: Split drawer\n\n## Option B — Full sheet\n\n```\n## Option Z\n```\n\n## C. Focus\n\n## Decision\n";
     expect(pageOptions(body)).toEqual([{ key: "A", title: "Split drawer" }, { key: "B", title: "Full sheet" }, { key: "C", title: "Focus" }]);
+    expect(pageOptions("## Option A: Per item\n\n## Option B: Per order (Recommended)\n")).toEqual([
+      { key: "A", title: "Per item" },
+      { key: "B", title: "Per order", recommended: true },
+    ]);
     expect(createPage(repo, "ux", { ...who, genre: "ab-decision", body }).ok).toBe(true);
     expect(updatePage(repo, "ux", { ...who, chosenOption: "B", status: "decided" }).ok).toBe(true);
     expect(updatePage(repo, "ux", { ...who, title: "UX again" }).ok).toBe(true);
