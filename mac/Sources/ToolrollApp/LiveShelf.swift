@@ -67,26 +67,49 @@ extension View {
     }
 }
 
-struct MacShelfRow: View {
+struct MacShelfRow<Accessory: View>: View {
     let store: WorkbenchStore
     var pane: MacShelfPane? = nil
     var lead = true
+    @ViewBuilder let accessory: () -> Accessory
+
+    init(store: WorkbenchStore, pane: MacShelfPane? = nil, lead: Bool = true, @ViewBuilder accessory: @escaping () -> Accessory) {
+        self.store = store
+        self.pane = pane
+        self.lead = lead
+        self.accessory = accessory
+    }
 
     var body: some View {
         let shelf = MacLiveShelf(store: store, pane: pane)
+        let hasProjects = !shelf.model.projects.isEmpty
+        let expanded = (pane ?? store.primaryShelf).selection.expanded && hasProjects
+        let showModel = store.modelsRead.canChange && lead
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
-            if store.modelsRead.canChange {
-                let expanded = (pane ?? store.primaryShelf).selection.expanded && !shelf.model.projects.isEmpty
-                ShelfRow(expanded: expanded, shown: lead) {
-                    shelf.equatable()
-                } pill: {
-                    LeadComposerControls(store: store, short: true, lead: lead)
-                }
-            } else {
+            if expanded {
                 shelf.equatable()
+            } else {
+                HStack(alignment: .center, spacing: 6) {
+                    if hasProjects {
+                        shelf.equatable()
+                            .environment(\.shelfCompactPill, true)
+                    }
+                    Spacer(minLength: 8)
+                    accessory()
+                    if showModel {
+                        LeadComposerControls(store: store, short: true, lead: lead)
+                            .environment(\.shelfCompactPill, true)
+                    }
+                }
             }
             if store.changingLead, store.modelPasswordPrompt != nil { ModelChangeFeedback(store: store) }
         }
+    }
+}
+
+extension MacShelfRow where Accessory == EmptyView {
+    init(store: WorkbenchStore, pane: MacShelfPane? = nil, lead: Bool = true) {
+        self.init(store: store, pane: pane, lead: lead) { EmptyView() }
     }
 }
 
