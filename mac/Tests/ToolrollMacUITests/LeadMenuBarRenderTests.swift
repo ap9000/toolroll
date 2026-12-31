@@ -258,6 +258,35 @@ struct LeadMenuBarJourneys {
         }
     }
 
+    @Test("A long Needs you list builds only the rows in view and stays inside the panel",
+          arguments: [CGRect(x: 0, y: 0, width: 1440, height: 875), CGRect(x: 0, y: 0, width: 1024, height: 360)])
+    func longNeedsList(screen: CGRect) async throws {
+        AccessibilityReaders.start()
+        defer { AccessibilityReaders.stop() }
+        let store = sample(), total = 2_000
+        store.workRowsResponse = WorkRowsResponse(needsCount: total, rows: (1...total).map {
+            WorkRow(id: "t-\($0)", title: "Waiting \($0)", project: "toolroll", status: .needs, word: "Question")
+        })
+        let panel = LeadMenuBarController(offscreen: VoiceDictationController(), screen: screen)
+        panel.bind(store: store)
+        defer { panel.teardown() }
+        panel.statusClick()
+        let window = try #require(panel.content?.window), content = try #require(panel.content)
+        func row(_ n: Int) -> AnyObject? { crewFind({ $0.accessibilityIdentifier?() == "lead.task.t-\(n)" }, in: content) }
+        try await press("lead.needs.\(store.needsCount)", in: panel)
+        try await until {
+            content.layoutSubtreeIfNeeded()
+            return panel.showingNeeds && window.frame.height >= min(450, screen.height - 60) && row(1) != nil
+        }
+        #expect(screen.contains(window.frame), "\(window.frame) leaves \(screen)")
+        #expect(store.waitingEverywhere.count == total)
+        #expect(row(total) == nil && row(200) == nil)
+        for id in ["lead.needs.\(store.needsCount)", "lead.send"] {
+            let frame = try #require(crewFind({ $0.accessibilityIdentifier?() == id }, in: content)?.accessibilityFrame?())
+            #expect(window.frame.contains(frame), "\(id) at \(frame) is outside \(window.frame)")
+        }
+    }
+
     @Test("Lead text meets AA on glass and solid surfaces", arguments: [ColorScheme.light, .dark])
     func contrast(scheme: ColorScheme) {
         var environment = EnvironmentValues()

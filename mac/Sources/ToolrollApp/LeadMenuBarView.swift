@@ -410,7 +410,7 @@ struct LeadMenuBarView: View {
             .padding(.horizontal, 4)
 
             ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(store.turboNeeds, id: \.id) { need in
                         if let id = need.turboThreadId {
                             needRowButton(title: store.turboTitle(need), subtitle: "Allow this step?") {

@@ -109,14 +109,16 @@ public final class LeadMenuBarController {
 
     let voice: VoiceDictationController
     let offscreen: Bool
+    private let testScreen: CGRect?
     private let openWindow: () -> Void
     private(set) var usesLiveServices = false
     var content: NSView? { panel?.contentView }
     var dictating: Bool { voice.ownsStart(openSessionId) && voice.isListening }
 
-    init(offscreen testVoice: VoiceDictationController? = nil, openWindow: (() -> Void)? = nil) {
+    init(offscreen testVoice: VoiceDictationController? = nil, screen: CGRect? = nil, openWindow: (() -> Void)? = nil) {
         voice = testVoice ?? .shared
         offscreen = testVoice != nil
+        testScreen = screen
         self.openWindow = openWindow ?? {
             if testVoice == nil { ToolrollWindowCoordinator.shared.showMainWindow() }
         }
@@ -494,7 +496,8 @@ public final class LeadMenuBarController {
         return window.convertToScreen(frameInWindow)
     }
 
-    private func activeScreen() -> (screen: NSScreen, anchor: CGRect?)? {
+    private func activeScreen() -> (visible: CGRect, anchor: CGRect?)? {
+        if let testScreen { return (testScreen, nil) }
         let anchor = statusButtonScreenRect()
         let screens = NSScreen.screens
         let anchored = anchor.flatMap { rect in
@@ -503,17 +506,17 @@ public final class LeadMenuBarController {
         let mouse = NSEvent.mouseLocation
         let pointer = screens.first { $0.frame.contains(mouse) }
         guard let screen = anchored ?? pointer ?? NSScreen.main ?? screens.first else { return nil }
-        return (screen, anchored == nil ? nil : anchor)
+        return (screen.visibleFrame, anchored == nil ? nil : anchor)
     }
 
     private func refreshExpandedHeight() {
-        guard let visible = activeScreen()?.screen.visibleFrame else { return }
+        guard let visible = activeScreen()?.visible else { return }
         expandedHeight = min(488, max(0, visible.height - LeadMenuBarLayout.edgePadding * 2 - LeadMenuBarLayout.topGap - 12))
     }
 
     private func computedPanelFrame(height: CGFloat) -> CGRect {
         guard let target = activeScreen() else { return .zero }
-        let visible = target.screen.visibleFrame
+        let visible = target.visible
         expandedHeight = min(488, max(0, visible.height - LeadMenuBarLayout.edgePadding * 2 - LeadMenuBarLayout.topGap - 12))
         return LeadMenuBarLayout.anchoredFrame(
             panelSize: CGSize(width: LeadMenuBarLayout.panelWidth, height: height),
