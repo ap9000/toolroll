@@ -32,18 +32,132 @@ extension AccountSwitchTests {
         try await until("The message box") { screen.containsIdentifier("work.prompt") && screen.containsIdentifier("setup.menu") }
         if lead {
             try await until("Lead model") { screen.exposes("GPT-6.3 Astra") }
-            try expectOneLine(["Work", "New task"], in: screen)
-            try expectOneLine(["shelf.summary", "lead.model"], in: screen)
-        }
-        let controls = ["home.send", "composer.attach", "Start voice dictation"] + (lead ? ["composer.project", "Send to"] : [])
-        try expectOneLine(controls + ["setup.menu"], in: screen)
-        try checkPrompt(lines, in: screen)
-        if lead {
+            try expectOneLine(["Work", store.leadChat.leadName], in: screen)
+            try expectOneLine(["shelf.summary", "composer.project", "lead.model"], in: screen)
+            let projectPill = try place("composer.project", in: screen)
+            let send = try place("home.send", in: screen)
+            #expect(projectPill.minY > send.maxY)
+            let controls = ["home.send", "composer.attach", "Start voice dictation", "Send to"]
+            try expectOneLine(controls + ["setup.menu"], in: screen)
+            try checkPrompt(lines, in: screen)
             store.preferredOrchestrationMode = "chat"
             try await until("Direct chat model") { screen.exposes("Chat model") }
+            try expectOneLine(["shelf.summary", "composer.project"], in: screen)
             try expectOneLine(controls + ["Chat model"], in: screen)
             try checkPrompt(lines, in: screen)
+        } else {
+            let controls = ["home.send", "composer.attach", "Start voice dictation", "setup.menu"]
+            try expectOneLine(controls, in: screen)
+            let words = try place("work.prompt", in: screen), send = try place("home.send", in: screen)
+            #expect(words.minY > send.maxY)
         }
+    }
+
+    private static let longName = "storefront-checkout-payments-and-refunds-service"
+    private static let longLead = "Storefront Checkout and Refunds Release Lead"
+
+    @Test("Long project and Lead names give way, so nothing leaves a narrow message box", arguments: [440, 560, 900] as [CGFloat])
+    func longNamesFit(width: CGFloat) async throws {
+        let store = WorkbenchStore(demoMode: true)
+        store.isSetupOpen = false
+        store.preferredOrchestrationMode = "lead"
+        store.openLeadCanvas()
+        store.activeProject = Self.longName
+        store.leadChat = LeadChatResponse(leadName: Self.longLead, canSend: true, busy: false, messages: store.leadChat.messages)
+        let screen = Screen(WorkHomeView(store: store).frame(width: width))
+        defer { screen.close() }
+        try await until("The line") { screen.containsIdentifier("composer.project") && screen.containsIdentifier("lead.model") }
+        let names = ["shelf.summary", "composer.project", "lead.model"]
+        try expectOneLine(names, in: screen)
+        let places = try names.map { try place($0, in: screen) }
+        let edge = screen.window.convertToScreen(screen.window.contentView!.frame)
+        let left = edge.midX - width / 2, right = edge.midX + width / 2
+        #expect(places[0].minX >= left - 1 && places[2].maxX <= right + 1)
+        #expect(places[0].maxX <= places[1].minX && places[1].maxX <= places[2].minX)
+        #expect(places[1].width <= 201)
+        #expect(MainWorkbenchView.mainPanelMinWidth >= 440)
+        #expect(places[0].width >= 130 && places[1].width >= 96)
+
+        let line = ["composer.attach", "work.prompt", "composer.mode", "Start voice dictation", "home.send"]
+        try expectOneLine(line, in: screen)
+        let row = try line.map { try place($0, in: screen) }
+        #expect(row[0].minX >= left - 1 && row[4].maxX <= right + 1)
+        for (one, next) in zip(row, row.dropFirst()) { #expect(one.maxX <= next.minX + 1) }
+        #expect(row[1].width >= 119 && row[2].width >= 96)
+        #expect(screen.exposes("Ask \(Self.longLead)"))
+
+        store.preferredOrchestrationMode = "chat"
+        try await until("Direct chat model") { screen.exposes("Chat model") }
+        #expect(try place("home.send", in: screen).maxX <= right + 1)
+    }
+
+    @Test("The project can be changed while live work is open, and opening it keeps the same shelf")
+    func projectWhileOpen() async throws {
+        let store = WorkbenchStore(demoMode: true)
+        store.isSetupOpen = false
+        store.preferredOrchestrationMode = "lead"
+        store.openLeadCanvas()
+        let screen = Screen(WorkHomeView(store: store))
+        defer { screen.close() }
+        try await until("The shelf") { screen.containsIdentifier("shelf.summary") && !store.primaryShelf.mounts.isEmpty }
+        let mounts = store.primaryShelf.mounts
+        try await until("Open") { screen.control("shelf.summary")?.accessibilityPerformPress?() == true }
+        try await until("Opened") { store.primaryShelf.selection.expanded }
+        try await until("The project stays") { screen.containsIdentifier("composer.project") }
+        #expect(store.primaryShelf.mounts == mounts)
+        #expect(try place("composer.project", in: screen).maxY <= place("shelf.summary", in: screen).minY)
+        let clicks = CountedClicks(), next = try #require(store.allProjects.last)
+        try await until("Projects") { screen.control("composer.project")?.accessibilityPerformPress?() == true }
+        try await until("The last project") { clicks.pressPopover(screen, "choice.project.\(next)") }
+        try await until("Chosen") { store.activeProject == next }
+        #expect(store.primaryShelf.selection.expanded)
+    }
+
+    private func popover(beside screen: Screen, holding id: String) -> NSWindow? {
+        NSApp.windows.first { $0.isVisible && $0 !== screen.window && screen.control(id, in: $0.contentView) != nil }
+    }
+
+    private func type(_ code: UInt16, _ characters: String, in window: NSWindow) throws {
+        window.sendEvent(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                       context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+    }
+
+    @Test("The Project and Ask Lead lists open, say what is chosen, and take a choice", arguments: [false, true])
+    func composerLists(keyboard: Bool) async throws {
+        let store = WorkbenchStore(demoMode: true)
+        store.isSetupOpen = false
+        store.preferredOrchestrationMode = "lead"
+        store.openLeadCanvas()
+        store.activeProject = try #require(store.allProjects.first)
+        let screen = Screen(WorkHomeView(store: store))
+        defer { screen.close() }
+        let clicks = CountedClicks(), first = try #require(store.allProjects.first), last = try #require(store.allProjects.last)
+        #expect(first != last)
+        func choose(_ id: String, steps: Int) async throws {
+            try await until("The list with \(id)") { popover(beside: screen, holding: "choice." + id) != nil }
+            let list = try #require(popover(beside: screen, holding: "choice." + id))
+            guard keyboard else {
+                #expect(clicks.pressPopover(screen, "choice." + id))
+                return
+            }
+            list.makeKey()
+            for _ in 0..<steps {
+                try type(125, "\u{F701}", in: list)
+                await Task.yield()
+            }
+            try type(36, "\r", in: list)
+        }
+        try await until("Projects") { screen.control("composer.project")?.accessibilityPerformPress?() == true }
+        try await until("The chosen project") { popover(beside: screen, holding: "choice.project.\(first)") != nil }
+        let row = screen.control("choice.project.\(first)", in: popover(beside: screen, holding: "choice.project.\(first)")?.contentView)
+        #expect((row as? NSAccessibilityElementProtocol & NSObject)?.value(forKey: "accessibilitySelected") as? Bool == true)
+        try await choose("project.\(last)", steps: store.allProjects.count)
+        try await until("The other project") { store.activeProject == last }
+        try await until("The list closes") { popover(beside: screen, holding: "choice.project.\(last)") == nil }
+
+        try await until("Ask Lead") { screen.control("composer.mode")?.accessibilityPerformPress?() == true }
+        try await choose("mode.task", steps: 3)
+        try await until("New task") { store.preferredOrchestrationMode == "task" }
     }
 
     private func checkPrompt(_ lines: Int, in screen: Screen) throws {

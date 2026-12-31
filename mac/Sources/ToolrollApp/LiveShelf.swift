@@ -67,26 +67,39 @@ extension View {
     }
 }
 
-struct MacShelfRow: View {
+struct MacShelfRow<Accessory: View>: View {
     let store: WorkbenchStore
     var pane: MacShelfPane? = nil
     var lead = true
+    @ViewBuilder let accessory: () -> Accessory
+
+    init(store: WorkbenchStore, pane: MacShelfPane? = nil, lead: Bool = true, @ViewBuilder accessory: @escaping () -> Accessory) {
+        self.store = store
+        self.pane = pane
+        self.lead = lead
+        self.accessory = accessory
+    }
 
     var body: some View {
         let shelf = MacLiveShelf(store: store, pane: pane)
+        let expanded = (pane ?? store.primaryShelf).selection.expanded && !shelf.model.projects.isEmpty
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
-            if store.modelsRead.canChange {
-                let expanded = (pane ?? store.primaryShelf).selection.expanded && !shelf.model.projects.isEmpty
-                ShelfRow(expanded: expanded, shown: lead) {
-                    shelf.equatable()
-                } pill: {
+            ShelfPillLayout(expanded: expanded) {
+                VStack(spacing: 0) { shelf.equatable() }
+                accessory()
+                if store.modelsRead.canChange && lead && !expanded {
                     LeadComposerControls(store: store, short: true, lead: lead)
                 }
-            } else {
-                shelf.equatable()
             }
+            .environment(\.shelfCompactPill, true)
             if store.changingLead, store.modelPasswordPrompt != nil { ModelChangeFeedback(store: store) }
         }
+    }
+}
+
+extension MacShelfRow where Accessory == EmptyView {
+    init(store: WorkbenchStore, pane: MacShelfPane? = nil, lead: Bool = true) {
+        self.init(store: store, pane: pane, lead: lead) { EmptyView() }
     }
 }
 

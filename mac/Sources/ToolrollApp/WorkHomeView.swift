@@ -71,6 +71,8 @@ struct WorkHomeView: View {
     @State private var homeSlashIndex: Int = 0
     @State private var homeSlashDismissed: String? = nil
     @State private var swarmRoster = SwarmRoster()
+    @State private var showingModePopover = false
+    @State private var showingProjectPopover = false
     private var workflowProject: String? { store.resolvedProjectPath(for: activeProject) ?? activeProject }
     @State private var workingVisible = false
     private func repeatsWorking(_ lanes: [LiveShelfModel.Lane]) -> Bool {
@@ -253,7 +255,9 @@ struct WorkHomeView: View {
                 }
             }
             if store.showLeadConversation {
-                if currentGear == .lead { MacShelfRow(store: store, lead: crewBox?.agent == nil) } else { MacLiveShelf(store: store).equatable() }
+                MacShelfRow(store: store, lead: currentGear == .lead && crewBox?.agent == nil) {
+                    projectSelectorMenu
+                }
             }
             else {
                 let lanes = agents
@@ -290,7 +294,7 @@ struct WorkHomeView: View {
                 HStack(spacing: DesignTokens.spaceSm) {
                     Text("For you").font(DesignTokens.typeLargeTitle).fixedSize().accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
-                    projectSelectorMenu.frame(maxWidth: 160)
+                    projectSelectorMenu
                     HomeCrewTitleSlot { store.openLeadCanvas() }
                     Button {
                         if store.resolvedProjectPath(for: activeProject) != nil { showingPages = true }
@@ -789,7 +793,7 @@ struct WorkHomeView: View {
             .frame(minWidth: 120)
             .composerLine()
 
-            if store.showLeadConversation { composerSettings.composerLine() }
+            if store.showLeadConversation { composerSettings.composerLine().layoutPriority(currentGear == .lead ? 0 : 1) }
             if store.workDraft.isSending { working.composerLine() }
 
             VoiceMicButton(controller: VoiceDictationController.shared, compact: true).composerLine()
@@ -832,8 +836,7 @@ struct WorkHomeView: View {
     }
 
     private var composerSettings: some View {
-        HStack(spacing: 8) {
-            projectSelectorMenu.frame(maxWidth: 160)
+        HStack(spacing: DesignTokens.spaceSm) {
             gearSwitch
             if currentGear == .task {
                 planFirstToggle
@@ -863,34 +866,80 @@ struct WorkHomeView: View {
         }
     }
 
-    @ViewBuilder private var composerMenuItems: some View {
-        if store.showLeadConversation {
-            Button("Ask the lead") {
+    private var composerChoices: [[ComposerChoice]] {
+        let lead = store.showLeadConversation
+        var modes = [ComposerChoice("mode.chat", "Direct chat", icon: "bubble.left.and.bubble.right", selected: currentGear == .chat) {
+            store.preferredOrchestrationMode = "chat"
+        }]
+        if lead {
+            modes.insert(ComposerChoice("mode.lead", "Ask the lead", icon: "sparkles", selected: currentGear == .lead) {
                 store.preferredOrchestrationMode = "lead"
                 if crew.active || crew.choice != nil { crew.choose(.lead) }
+            }, at: 0)
+            modes.append(ComposerChoice("mode.task", "New task", icon: "hammer", selected: currentGear == .task) { store.preferredOrchestrationMode = "task" })
+        }
+        let prompts = ["Catch me up on my tasks and chats", "What needs my attention?", "Check my subscription usage and agents"].map { prompt in
+            ComposerChoice("prompt.\(prompt)", prompt, icon: "arrow.turn.down.right") { store.prepareLeadPrompt(prompt) }
+        }
+        return [modes, [
+            ComposerChoice("workflows", "Manage workflows…", icon: "flowchart") { store.isWorkflowListOpen = true },
+            ComposerChoice("terminal", "New terminal", icon: "terminal", disabled: !store.supportsProjectTerminals) { store.openNewTerminal(project: activeProject) },
+        ], [
+            ComposerChoice("prompts", "Lead prompts", icon: "text.quote", disabled: !store.workDraft.isEmpty || store.workDraft.isSending, inside: prompts),
+        ]]
+    }
+
+    private var projectChoices: [[ComposerChoice]] {
+        let found = store.unconnectedGitRepos.prefix(20).map { repo in
+            ComposerChoice("found.\(repo.path)", repo.name, icon: "plus.circle", detail: repo.branch) {
+                Task { [sender = store.sender] in await store.addLocalProject(path: repo.path, from: sender) }
             }
         }
-        Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
-        if store.showLeadConversation { Button("New task") { store.preferredOrchestrationMode = "task" } }
-        Button("Manage workflows…") { store.isWorkflowListOpen = true }
-        Button("New terminal", systemImage: "terminal") { store.openNewTerminal(project: activeProject) }
-            .disabled(!store.supportsProjectTerminals)
-        Divider()
-        Menu("Lead prompts") {
-            ForEach(["Catch me up on my tasks and chats", "What needs my attention?",
-                     "Check my subscription usage and agents"], id: \.self) { prompt in
-                Button(prompt) { store.prepareLeadPrompt(prompt) }
+        return [
+            store.allProjects.map { project in
+                ComposerChoice("project.\(project)", project, icon: "folder", selected: project == activeProject) { store.activeProject = project }
+            },
+            found.isEmpty ? [] : [ComposerChoice("found", "Found on this Mac (\(store.unconnectedGitRepos.count))", icon: "macbook", inside: found)],
+            [ComposerChoice("add", "Add Local Project…", icon: "folder.badge.plus") { store.isAddProjectSheetOpen = true }],
+        ].filter { !$0.isEmpty }
+    }
+
+    private var composerMenuItems: some View {
+        ForEach(Array(composerChoices.enumerated()), id: \.offset) { at, group in
+            if at > 0 { Divider() }
+            ForEach(group) { choice in
+                if choice.inside.isEmpty {
+                    Button(choice.title, systemImage: choice.icon, action: choice.act).disabled(choice.disabled)
+                } else {
+                    Menu(choice.title, systemImage: choice.icon) {
+                        ForEach(choice.inside) { one in Button(one.title, action: one.act) }
+                    }
+                    .disabled(choice.disabled)
+                }
             }
         }
-        .disabled(!store.workDraft.isEmpty || store.workDraft.isSending)
     }
 
     private var gearSwitch: some View {
-        Menu { composerMenuItems } label: { Text(crewBox?.agent == nil ? submitLabel : "Agent").lineLimit(1) }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+        Button { showingModePopover.toggle() } label: {
+            HStack(spacing: DesignTokens.spaceXs) {
+                Text(crewBox?.agent == nil ? submitLabel : "Agent").font(DesignTokens.typeCallout.weight(.medium))
+                    .lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(DesignTokens.typeCaption.weight(.semibold))
+            }
+            .foregroundStyle(ToolrollPalette.tint)
+            .padding(.horizontal, DesignTokens.spaceSm)
+            .frame(height: DesignTokens.space3xl)
+            .toolrollHoverSurface(cornerRadius: DesignTokens.Radius.small)
+        }
+        .buttonStyle(.plain)
+        .help(submitLabel)
         .accessibilityLabel("Send to")
         .accessibilityValue(submitLabel)
+        .accessibilityIdentifier("composer.mode")
+        .popover(isPresented: $showingModePopover, arrowEdge: .top) {
+            ComposerChoices(groups: composerChoices) { showingModePopover = false }
+        }
     }
 
     private var chatEffortMenu: some View {
@@ -954,56 +1003,27 @@ struct WorkHomeView: View {
     }
 
     private var projectSelectorMenu: some View {
-        Menu {
-            ForEach(store.allProjects, id: \.self) { project in
-                Button {
-                    store.activeProject = project
-                } label: {
-                    HStack {
-                        Text(project)
-                        if project == activeProject {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
+        Button { showingProjectPopover.toggle() } label: {
+            HStack(spacing: DesignTokens.spaceSm) {
+                Image(systemName: "folder").font(DesignTokens.typeFootnote.weight(.medium)).foregroundStyle(ToolrollPalette.muted)
+                Text(activeProject ?? "Workspace").font(DesignTokens.typeCallout.weight(.medium)).foregroundStyle(ToolrollPalette.ink)
+                    .lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.up.chevron.down").font(DesignTokens.typeCaption.weight(.semibold)).foregroundStyle(ToolrollPalette.muted)
             }
-            if !store.unconnectedGitRepos.isEmpty {
-                Divider()
-                Menu("Found on this Mac (\(store.unconnectedGitRepos.count))") {
-                    ForEach(store.unconnectedGitRepos.prefix(20)) { repo in
-                        Button(repo.branch.map { "\(repo.name) (\($0))" } ?? repo.name) {
-                            Task { [sender = store.sender] in await store.addLocalProject(path: repo.path, from: sender) }
-                        }
-                    }
-                }
-            }
-            if !store.allProjects.isEmpty || !store.unconnectedGitRepos.isEmpty {
-                Divider()
-            }
-            Button("Add Local Project…") {
-                store.isAddProjectSheetOpen = true
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "folder")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-                Text(activeProject ?? "Workspace")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .tracking(-0.1)
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 26)
-            .contentShape(Rectangle())
+            .padding(.horizontal, DesignTokens.spaceMd)
+            .frame(height: DesignTokens.space3xl)
+            .shelfPillSurface()
+            .contentShape(Capsule())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .help(activeProject ?? "Workspace")
         .accessibilityIdentifier("composer.project")
+        .accessibilityLabel("Project")
+        .accessibilityValue(activeProject ?? "Workspace")
+        .popover(isPresented: $showingProjectPopover, arrowEdge: .top) {
+            ComposerChoices(heading: "Project", groups: projectChoices) { showingProjectPopover = false }
+        }
+        .frame(maxWidth: 200, alignment: .trailing)
     }
 
     @ViewBuilder

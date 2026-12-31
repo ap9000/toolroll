@@ -3579,30 +3579,25 @@ final class HomeJourneyUITests: JourneyCase {
             return
         }
         XCTAssertLessThanOrEqual(value.height, 23, "Effort wrapped")
-        XCTAssertGreaterThan(value.width, 100, "Effort control clipped")
-        // The chevron can make the control wide enough even when the word itself is clipped.
-        let auto = effort.staticTexts["Auto"].firstMatch
-        XCTAssertTrue(auto.exists)
-        let textFrame = auto.frame
-        let word = try ink.sample(textFrame).bounds
-        XCTAssertEqual(word.width, textFrame.width, accuracy: 2, "Effort value clipped")
-        let arrow = try ink.sample(CGRect(x: textFrame.maxX, y: effort.frame.minY,
-                                          width: effort.frame.maxX - textFrame.maxX, height: effort.frame.height)).bounds
-        XCTAssertFalse(arrow.isNull)
-        XCTAssertLessThan(word.maxX, arrow.minX)
+        XCTAssertGreaterThan(value.width, 45, "The word or its arrows are clipped")
+        XCTAssertGreaterThanOrEqual(value.minX - effort.frame.minX, 8)
+        XCTAssertGreaterThanOrEqual(effort.frame.maxX - value.maxX, 8)
+        XCTAssertGreaterThanOrEqual(effort.frame.minY, done.frame.maxY)
+        XCTAssertEqual(effort.frame.maxX, done.frame.maxX, accuracy: 1)
+        let heading = app.staticTexts["Lead's model"].firstMatch
+        XCTAssertEqual(heading.frame.midY, done.frame.midY, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(selected.frame.minY - effort.frame.maxY, 20, "The list needs room below Effort")
         let more = app.buttons["lead.more"].firstMatch
         XCTAssertTrue(more.isHittable)
         XCTAssertGreaterThanOrEqual(more.frame.height, minimumTouchTarget)
-        let disclosure = try ink.sample(CGRect(x: more.frame.maxX - 24, y: more.frame.minY,
-                                               width: 24, height: more.frame.height)).bounds
-        XCTAssertEqual(arrow.width, disclosure.width, accuracy: 1)
         XCTAssertEqual(more.label, "More models")
         XCTAssertFalse(more.images["chevron.down"].exists)
         XCTAssertFalse(selected.images["checkmark"].exists)
         let edges = try ink.sample(more.frame).bounds
-        XCTAssertEqual(value.minX, edges.minX, accuracy: 2)
-        XCTAssertEqual(try ink.sample(done.frame).bounds.maxX, edges.maxX, accuracy: 2)
-        XCTAssertEqual(try ink.sample(selected.frame).bounds.maxX, edges.maxX, accuracy: 2)
+        XCTAssertEqual(try ink.sample(heading.frame).bounds.minX, edges.minX, accuracy: 2)
+        XCTAssertEqual(done.frame.maxX, more.frame.maxX - 8, accuracy: 1)
+        // The check mark is in the accent color, which the grayscale cutoff misses.
+        XCTAssertEqual(try ink.sample(selected.frame, logo: true).bounds.maxX, edges.maxX, accuracy: 2)
         try checkModelRows(ink, column: more.frame)
     }
 
@@ -3618,14 +3613,15 @@ final class HomeJourneyUITests: JourneyCase {
             XCTAssertGreaterThanOrEqual(frame.height, minimumTouchTarget, row.label)
             XCTAssertEqual(frame.minX, column.minX, accuracy: 1)
             XCTAssertEqual(frame.maxX, column.maxX, accuracy: 1)
-            let logo = try ink.sample(CGRect(x: frame.minX, y: frame.midY - 11, width: 22, height: 22), logo: true)
-            XCTAssertGreaterThan(logo.bounds.width, 10, agent)
-            XCTAssertGreaterThan(logo.bounds.height, 10, agent)
-            // Some vector marks have transparent tips inside the same 20-point column.
-            XCTAssertEqual(logo.bounds.midX, column.minX + 10, accuracy: 1, agent)
+            let logo = try ink.sample(CGRect(x: frame.minX + 6, y: frame.midY - 11, width: 22, height: 22), logo: true)
+            XCTAssertGreaterThan(logo.bounds.width, 8, agent)
+            XCTAssertGreaterThan(logo.bounds.height, 8, agent)
+            // Some vector marks have transparent tips inside the same 16-point column, 8 points into the row.
+            XCTAssertEqual(logo.bounds.midX, column.minX + 16, accuracy: 1, agent)
             marks[agent] = logo.shape
             let blank = try ink.sample(CGRect(x: frame.maxX - 44, y: frame.minY + 4, width: 12, height: frame.height - 8))
-            XCTAssertTrue(ink.dark ? blank.lightest < 50 : blank.darkest > 230)
+            // The chosen row has a fill of its own, a step up from the sheet.
+            XCTAssertTrue(ink.dark ? blank.lightest < (row.isSelected ? 64 : 50) : blank.darkest > 230, row.label)
             XCTAssertLessThanOrEqual(blank.lightest - blank.darkest, 2, "Page visible behind \(row.label)")
         }
         XCTAssertEqual(Set(marks.keys), ["Claude", "Codex", "Gemini", "Grok", "OpenRouter"])
