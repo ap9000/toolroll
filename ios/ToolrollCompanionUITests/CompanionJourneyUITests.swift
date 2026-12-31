@@ -2269,7 +2269,7 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("agents-list")
 
         tap("models.role.plan")
-        let sheetBar = app.navigationBars["Plans with"]
+        let sheetBar = app.navigationBars["Planning"]
         XCTAssertTrue(sheetBar.waitForExistence(timeout: 10), "model picker sheet title did not appear")
         XCTAssertGreaterThan(sheetBar.frame.minY, app.frame.height * 0.25, "model picker should open at medium detent, not squashed at the top")
         if backBefore.exists {
