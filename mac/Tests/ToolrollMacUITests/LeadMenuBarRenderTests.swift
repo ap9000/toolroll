@@ -205,6 +205,88 @@ struct LeadMenuBarJourneys {
         try await until { !panel.showingNeeds }
     }
 
+    @Test("Expanding Needs you or conversation resizes the panel so header and composer stay inside bounds")
+    func expandedPanelFitsBounds() async throws {
+        AccessibilityReaders.start()
+        defer { AccessibilityReaders.stop() }
+        let store = sample()
+        let messages = (1...25).map { LeadMessage(id: $0, role: $0.isMultiple(of: 2) ? "assistant" : "operator", text: "Message \($0) with enough detail to scroll cleanly.") }
+        store.leadChat = LeadChatResponse(messages: messages)
+        let panel = LeadMenuBarController(offscreen: VoiceDictationController())
+        panel.bind(store: store)
+        defer { panel.teardown() }
+        panel.statusClick()
+        let window = try #require(panel.content?.window)
+        let content = try #require(panel.content)
+        content.layoutSubtreeIfNeeded()
+        await Task.yield()
+        let compactHeight = window.frame.height
+
+        func frameOf(_ id: String) -> CGRect? {
+            content.layoutSubtreeIfNeeded()
+            return crewFind({ $0.accessibilityIdentifier?() == id }, in: content)?.accessibilityFrame?()
+        }
+
+        let count = store.needsCount
+        #expect(count > 0)
+        try await press("lead.needs.\(count)", in: panel)
+        try await until {
+            content.layoutSubtreeIfNeeded()
+            return panel.showingNeeds && window.frame.height >= 450
+        }
+        #expect(window.frame.height > compactHeight + 100)
+        let needsBack = try #require(frameOf("lead.needs.\(count)"))
+        let needsSend = try #require(frameOf("lead.send"))
+        #expect(window.frame.contains(needsBack), "Header button \(needsBack) clipped outside \(window.frame)")
+        #expect(window.frame.contains(needsSend), "Composer send \(needsSend) clipped outside \(window.frame)")
+
+        panel.showingNeeds = false
+        panel.isExpanded = true
+        try await until {
+            content.layoutSubtreeIfNeeded()
+            return window.frame.height >= 450 && frameOf("lead.send") != nil
+        }
+        let chatHeader = try #require(frameOf("lead.needs.\(count)"))
+        let chatSend = try #require(frameOf("lead.send"))
+        #expect(window.frame.contains(chatHeader), "Chat header \(chatHeader) clipped outside \(window.frame)")
+        #expect(window.frame.contains(chatSend), "Chat composer \(chatSend) clipped outside \(window.frame)")
+
+        panel.isExpanded = false
+        try await until {
+            content.layoutSubtreeIfNeeded()
+            return window.frame.height < 400
+        }
+    }
+
+    @Test("A long Needs you list builds only the rows in view and stays inside the panel",
+          arguments: [CGRect(x: 0, y: 0, width: 1440, height: 875), CGRect(x: 0, y: 0, width: 1024, height: 360)])
+    func longNeedsList(screen: CGRect) async throws {
+        AccessibilityReaders.start()
+        defer { AccessibilityReaders.stop() }
+        let store = sample(), total = 2_000
+        store.workRowsResponse = WorkRowsResponse(needsCount: total, rows: (1...total).map {
+            WorkRow(id: "t-\($0)", title: "Waiting \($0)", project: "toolroll", status: .needs, word: "Question")
+        })
+        let panel = LeadMenuBarController(offscreen: VoiceDictationController(), screen: screen)
+        panel.bind(store: store)
+        defer { panel.teardown() }
+        panel.statusClick()
+        let window = try #require(panel.content?.window), content = try #require(panel.content)
+        func row(_ n: Int) -> AnyObject? { crewFind({ $0.accessibilityIdentifier?() == "lead.task.t-\(n)" }, in: content) }
+        try await press("lead.needs.\(store.needsCount)", in: panel)
+        try await until {
+            content.layoutSubtreeIfNeeded()
+            return panel.showingNeeds && window.frame.height >= min(450, screen.height - 60) && row(1) != nil
+        }
+        #expect(screen.contains(window.frame), "\(window.frame) leaves \(screen)")
+        #expect(store.waitingEverywhere.count == total)
+        #expect(row(total) == nil && row(200) == nil)
+        for id in ["lead.needs.\(store.needsCount)", "lead.send"] {
+            let frame = try #require(crewFind({ $0.accessibilityIdentifier?() == id }, in: content)?.accessibilityFrame?())
+            #expect(window.frame.contains(frame), "\(id) at \(frame) is outside \(window.frame)")
+        }
+    }
+
     @Test("Lead text meets AA on glass and solid surfaces", arguments: [ColorScheme.light, .dark])
     func contrast(scheme: ColorScheme) {
         var environment = EnvironmentValues()
