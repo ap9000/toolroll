@@ -355,7 +355,7 @@ struct DirectChatView: View {
                     if app.hasSeveralMacs, !app.isDemoMode, let scope, let value = snapshot,
                        value.chat.id == id, app.chatScope == scope, app.macFeatures?.contains("chat.direct.move.v1") == true,
                        !value.chat.readOnly || value.chat.title.hasPrefix("Move saved · ") {
-                        Menu(value.chat.readOnly ? "Retry move" : "Move chat to Mac", systemImage: "arrow.right.square") {
+                        Menu(value.chat.readOnly ? "Retry move" : "Move chat", systemImage: "arrow.right.square") {
                             ForEach(app.macs.filter { $0.scope != scope }) { mac in
                                 Button(mac.displayLabel, systemImage: ChatMoveDestination.symbol(for: mac.displayLabel)) {
                                     app.directMove = DirectMove(source: scope, target: mac, thread: id, project: value.chat.project)

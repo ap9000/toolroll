@@ -725,7 +725,7 @@ export function oneTimePhonePairScreen(options: {
                     h("span", null, p.path)))),
                 h("p", { className: "k-note" }, "This device can transfer Git changes, read and reply to chats it moves, and start agents here using your account without asking again."),
                 h("button", { type: "submit", className: "k-btn k-btn-primary" }, h("span", { className: "k-face" }, "Allow moves and automatic starts"))
-              ) : h("p", null, "Connect an eligible project on this Mac first.")),
+              ) : h("p", null, "Connect an eligible project first.")),
             expiresNote,
             h("div", { className: "k-acts" }, h("div", { "data-phone-confirm": "" }, confirmForm), cancelForm),
             options.setsUpApprovals

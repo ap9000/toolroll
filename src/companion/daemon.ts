@@ -856,9 +856,10 @@ export class CompanionDaemonEngine {
         createdAt: new Date(now).toISOString(),
       });
       if (macProject) {
+        const scopedProject = macProject;
         this.store.recordAction({ at: new Date(now).toISOString(), actor: p.accountName, repo: null, taskId: null, runId: null,
           action: "Mac chat pairing", outcome: "pending", source: "policy",
-          detail: `Approved automatic starts, Git imports and replies on transferred chats for ${deviceId} in ${macProject}` });
+          detail: `Approved automatic starts, Git imports and replies on transferred chats for ${deviceId} in ${scopedProject}` });
       } else {
         setPhoneApprovalPolicy(this.store, { deviceId, minutes: DEFAULT_PHONE_APPROVAL_WINDOW, by: p.accountName, via: "pairing", now: new Date(now) });
       }

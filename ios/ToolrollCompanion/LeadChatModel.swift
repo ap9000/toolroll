@@ -2298,27 +2298,27 @@ enum ChatImagePrepName {
 }
 
 extension LeadChatModel {
-    func openContinuation(_ text: String, on mac: PairedMac, from scope: String) -> String? {
+    func openContinuation(_ text: String, on target: PairedMac, from scope: String) -> String? {
         guard let app, app.chatScope == scope, bookIdentity == scope,
               app.macs.contains(where: {
-                  $0.id == mac.id && $0.scope == mac.scope && $0.record.workspaceId == mac.record.workspaceId &&
-                  $0.record.recoveryGeneration == mac.record.recoveryGeneration &&
-                  $0.record.macStaticPubBase64Url == mac.record.macStaticPubBase64Url
-              }), app.macSummaries.contains(where: { $0.id == mac.id && $0.reach != .refused }),
-              mac.scope != scope, !app.isDemoMode else { return "The pairing changed. Choose the Mac again." }
-        guard composerFiles.values.allSatisfy(\.isEmpty) else { return "Send or remove pending attachments before switching Macs." }
-        guard let saved = failedSaves[mac.scope]?.book ?? store.readableBook(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
-        else { return "Couldn’t check the draft on that Mac. Nothing was changed." }
-        guard saved.drafts[ChatThread.lead.key] == nil else { return "There’s a Lead draft on this Mac. Send or clear it first." }
+                  $0.id == target.id && $0.scope == target.scope && $0.record.workspaceId == target.record.workspaceId &&
+                  $0.record.recoveryGeneration == target.record.recoveryGeneration &&
+                  $0.record.macStaticPubBase64Url == target.record.macStaticPubBase64Url
+              }), app.macSummaries.contains(where: { $0.id == target.id && $0.reach != .refused }),
+              target.scope != scope, !app.isDemoMode else { return "The pairing changed. Choose the destination again." }
+        guard composerFiles.values.allSatisfy(\.isEmpty) else { return "Send or remove pending attachments before switching." }
+        guard let saved = failedSaves[target.scope]?.book ?? store.readableBook(machineId: target.record.machineId, deviceId: target.record.deviceId)
+        else { return "Couldn’t check the destination draft. Nothing was changed." }
+        guard saved.drafts[ChatThread.lead.key] == nil else { return "There’s already a Lead draft there. Send or clear it first." }
         flushBeforeLeaving()
-        guard failedSaves[scope] == nil else { return "Couldn’t save your draft. Stay on this Mac and try again." }
-        app.switchMac(to: mac.id)
-        guard app.activeMacID == mac.id, app.chatScope == mac.scope, bookIdentity == mac.scope,
-              !app.isTerminal else { return "Couldn’t open that Mac. Nothing was sent." }
+        guard failedSaves[scope] == nil else { return "Couldn’t save your draft. Stay here and try again." }
+        app.switchMac(to: target.id)
+        guard app.activeMacID == target.id, app.chatScope == target.scope, bookIdentity == target.scope,
+              !app.isTerminal else { return "Couldn’t switch destinations. Nothing was sent." }
         open(.lead)
-        guard book.prepareContinuation(text, destination: mac.scope) else { return "Couldn’t add the excerpt. Nothing was sent." }
+        guard book.prepareContinuation(text, destination: target.scope) else { return "Couldn’t add the excerpt. Nothing was sent." }
         flushSave()
-        if failedSaves[mac.scope] != nil { notice = "Draft couldn’t be saved. Keep this chat open." }
+        if failedSaves[target.scope] != nil { notice = "Draft couldn’t be saved. Keep this chat open." }
         return nil
     }
 }

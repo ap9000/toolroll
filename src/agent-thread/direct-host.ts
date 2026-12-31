@@ -787,7 +787,7 @@ export class DirectChatHost {
       const data = readFileSync(this.moveFile(id, digest), "utf8");
       if (moveDigest(data) !== digest) throw new MoveError("The saved move is damaged.");
       const move = decodeMove(data);
-      if (move.destination !== destination || move.source !== id) throw new MoveError("Retry with the Mac you picked for this move.");
+      if (move.destination !== destination || move.source !== id) throw new MoveError("Retry with the destination you picked for this move.");
       return { data, digest, move, files: t.diffCache.changedFiles, sealed: true };
     }
     const queue = this.queueOf(t);

@@ -2654,7 +2654,7 @@ struct MacContinuationSheet: View {
                     Text("No recent messages to share. Messages that may contain keys are excluded.")
                 }
             }
-            .navigationTitle("Continue on Mac")
+            .navigationTitle("Continue elsewhere")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .onChange(of: app.chatScope) { _, current in if current != review.scope { dismiss() } }

@@ -1989,8 +1989,10 @@ extension CompanionRelayClient {
         try checkTerminal(gen)
         guard permit.valid, let t = terminalWatchState, t.token == token,
               watches[t.id] != nil, t.wire.epoch == epoch else { throw TerminalFailure.closed }
-        if case .input(let text) = command, !paste, hostedTerminal && (budget.groupTyping || t.flush != nil) {
-            guard t.group.count + text.utf8.count <= 16384, t.permit == nil || t.permit === permit else {
+        let hasFlush = t.flush != nil
+        if case .input(let text) = command, !paste, hostedTerminal && (budget.groupTyping || hasFlush) {
+            let samePermit = t.permit == nil ? true : t.permit === permit
+            guard t.group.count + text.utf8.count <= 16384, samePermit else {
                 abortTerminal(t.id, TerminalFailure.slow)
                 throw TerminalFailure.slow
             }
