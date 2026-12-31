@@ -1,6 +1,4 @@
 import { detachedWork } from "../remote-run.js";
-import { captureGit, decodeMove, encodeMove, moveDigest, moveReceipt, moveRequest, MoveError, restoreGit, type ChatMove } from "./chat-move.js";
-import { atomicWriteFileDurable } from "../handoff-relay.js";
 import { secretScrubber } from "./secret-request.js";
 import { programEnv } from "../program-folders.js";
 import { continueSaved } from "./secret-answer.js";
@@ -60,7 +58,7 @@ import { chatHomeKindOf, chatHomesOf, ensureChatHome, seedCodexHome, seedPiHome 
 import type { ChatTurnProvider, ChatTurnSpec } from "./chat-turn.js";
 import { codexHomeDir } from "../provider-home.js";
 import { PROVIDER_KEY_ENV } from "../keys.js";
-import { runHardenedMainGit, applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, cloneHolds, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
+import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, cloneHolds, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
 import { geminiChatAllowed, geminiToolModel, directChatTargetOf } from "./gemini-chat.js";
 import { rewriteClonePaths } from "./clone-paths.js";
 import { createTimelineBuilder, deriveTimelineFromLog, feedTimelineEvent, finalizeTimelineForClient, markTimelineSubResult, scanLogLines, TimelineCache, type DirectChatTimelineItem, type TimelineBuilder } from "./direct-timeline.js";
@@ -613,7 +611,7 @@ export class DirectChatHost {
   }
   refreshDiffCache = (thread: DirectChatThreadRow): DirectChatDiffSummary => this.readDiffs(thread).kept;
   private readDiffs(thread: DirectChatThreadRow): { live: DirectChatDiffSummary; kept: DirectChatDiffSummary } {
-    const binding = this.bindingOf(thread), read = thread.isLegacy ? null : binding === null ? { ...UNREAD_DIFF } : this.readDiffFn({ binding, baseSha: thread.baseSha });
+    const binding = this.bindingOf(thread), read = binding === null ? (thread.isLegacy ? null : { ...UNREAD_DIFF }) : this.readDiffFn({ binding, baseSha: thread.baseSha });
     const saved = diffCacheOf(this.qGet("SELECT diff_cache_json FROM direct_chat_thread WHERE id = ?", thread.id)?.["diff_cache_json"]);
     if (read === null) return { live: saved, kept: saved };
     let diff: DirectChatDiffSummary = read.unread === true ? { ...saved, unread: true } : { changedFiles: read.changedFiles, diffText: read.diffText, dirty: read.dirty };
@@ -624,7 +622,7 @@ export class DirectChatHost {
       if (scrub) diff = { ...diff, changedFiles: diff.changedFiles.map(scrub), diffText: scrub(diff.diffText) };
     }
     const secrets = this.secretsLeft(thread.id), kept = this.withoutSecrets(thread.id, diff, scrub);
-    this.qRun("UPDATE direct_chat_thread SET diff_cache_json = ? WHERE id = ? AND is_legacy = 0", JSON.stringify(secrets > 0 ? { ...kept, secrets } : kept), thread.id);
+    this.qRun("UPDATE direct_chat_thread SET diff_cache_json = ? WHERE id = ?", JSON.stringify(secrets > 0 ? { ...kept, secrets } : kept), thread.id);
     return { live: diff, kept };
   }
   inspectThreadDiff(owner: string, threadId: string): { ok: true; diff: DirectChatDiffSummary; running: boolean } | { ok: false; status: number; error: string } {
@@ -746,7 +744,6 @@ export class DirectChatHost {
   }
   attachFile(input: { owner: string; threadId: string; filename: string; mimeType?: string | undefined; bytes: Buffer }) {
     const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false as const, ...found };
-    if (found.thread.isLegacy) return { ok: false as const, status: 409, error: "This chat is read-only." };
     const managed = assertManagedClonePath(this.stateRoot, found.thread.clonePath); if (!managed.ok) return { ok: false as const, status: 409, error: managed.error };
     const saved = saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: found.thread.id, turnId: null, kind: "attachment", filename: input.filename, mimeType: input.mimeType, bytes: input.bytes, clonePath: found.thread.clonePath, gitDir: found.thread.gitDir, now: this.now() });
     if (saved.ok) this.touchAndNotify(found.thread.id);
@@ -758,7 +755,6 @@ export class DirectChatHost {
   }
   applyMainEdits(owner: string, threadId: string): ApplyMainDirtyPatchResult {
     const found = this.lookupOwned(owner, threadId); if ("error" in found) return { ok: false, ...found };
-    if (found.thread.isLegacy) return { ok: false as const, status: 409, error: "This chat is read-only." };
     const binding = this.bindingOf(found.thread); if (binding === null) return { ok: false, status: 409, error: "This chat has no isolated clone workspace (read-only)." };
     if (this.isTurnRunning(found.thread.id)) return { ok: false, status: 409, error: "Stop the running turn before bringing in uncommitted edits." };
     const res = applyMainDirtyPatch({ repo: found.thread.repo, binding });
@@ -773,87 +769,7 @@ export class DirectChatHost {
     const repaired = repairCloneGitBinding(binding); if (!repaired.ok) return { ok: false, status: 409, error: repaired.error };
     this.refreshDiffCache(found.thread); this.touchAndNotify(found.thread.id); return { ok: true, said: "Workspace git binding repaired." };
   }
-  private moveFile(id: string, digest: string) {
-    if (!HEX32.test(id) || !/^[0-9a-f]{64}$/.test(digest)) throw new MoveError("Invalid move receipt.");
-    return join(this.stateRoot, "direct-chat", "moves", id, digest);
-  }
-
-  previewMove(owner: string, id: string, destination: string) {
-    const found = this.getThread(owner, id);
-    if (!found) throw new MoveError("This chat is unavailable.");
-    const t = found.thread;
-    if (t.isLegacy) {
-      const digest = String(this.qGet("SELECT json_extract(diff_cache_json,'$.move') AS digest FROM direct_chat_thread WHERE id=?", id)?.["digest"]);
-      const data = readFileSync(this.moveFile(id, digest), "utf8");
-      if (moveDigest(data) !== digest) throw new MoveError("The saved move is damaged.");
-      const move = decodeMove(data);
-      if (move.destination !== destination || move.source !== id) throw new MoveError("Retry with the destination you picked for this move.");
-      return { data, digest, move, files: t.diffCache.changedFiles, sealed: true };
-    }
-    const queue = this.queueOf(t);
-    if (found.running || found.queuedSwitch || found.queuedFollowUp || queue.items.length || queue.held)
-      throw new MoveError("Finish the reply and clear the queue before moving.");
-    if (!found.turns.length || this.secretsLeft(id) || found.attachments.length)
-      throw new MoveError("Empty chats and chats with attachments or retained secrets can’t move.");
-    const binding = this.bindingOf(t);
-    if (found.turns.some(turn => workflowPrompt(turn.userPrompt))) throw new MoveError("This chat contains a local command or secret request. Keep working here.");
-    if (!binding) throw new MoveError("The isolated copy is unavailable.");
-    const { git, files } = captureGit(binding, t.baseSha);
-    const data = encodeMove({ version: 1, source: id, destination, title: t.title, project: t.project,
-      provider: t.provider, model: t.modelId, effort: t.effort, ...git,
-      turns: found.turns.map(turn => ({ prompt: turn.userPrompt, answer: turn.assistantText,
-        status: turn.status, at: turn.createdAt, finished: turn.finishedAt })) });
-    return { data, digest: moveDigest(data), move: decodeMove(data), files, sealed: false };
-  }
-
-  // The saved packet is immutable. Only its receipt in the same transaction as the
-  // read-only transition permits delivery, including after a lost phone response.
-  sealMove(owner: string, id: string, destination: string, digest: string, approve: () => void) {
-    const before = this.getThreadRecord(owner, id);
-    const review = this.previewMove(owner, id, destination);
-    const changed = new MoveError("The chat changed. Review the move again.");
-    if (!before || review.digest !== digest) throw changed;
-    if (!review.sealed) atomicWriteFileDurable(this.moveFile(id, digest), review.data);
-    this.store.transact(() => {
-      const live = this.getThreadRecord(owner, id);
-      if (!live || live.updatedAt !== before.updatedAt || live.isLegacy !== before.isLegacy || this.isTurnRunning(id) ||
-          this.queueOf(live).items.length || this.pendingSwitch(live) || this.secretsLeft(id)) throw changed;
-      approve();
-      if (!review.sealed) {
-        this.qRun("UPDATE direct_chat_thread SET is_legacy=1, title=?, diff_cache_json=?, updated_at=? WHERE id=? AND owner=?",
-          "Move saved · " + before.title, JSON.stringify({ ...before.diffCache, changedFiles: review.files, move: digest }), this.now().toISOString(), id, owner);
-      }
-    });
-    this.notifyThreadChanged(id);
-    return review.data;
-  }
-
-  checkMoveTarget(repo: string, base: string, provider: string, model: string, owner: string, source: string) {
-    if (!HEX32.test(source) || !isDirectChatProvider(provider)) throw new MoveError("Choose a supported agent.");
-    const previous = this.qGet("SELECT repo FROM direct_chat_thread WHERE owner=? AND create_request_id=?", owner, moveRequest(source));
-    if (previous) {
-      if (previous["repo"] !== repo) throw new MoveError("The original destination project changed.");
-      return;
-    }
-    if (runHardenedMainGit(["rev-parse", "HEAD"], repo).trim() !== base)
-      throw new MoveError("The other Mac needs the same base commit. Sync the project before moving.");
-    const target = directChatTargetOf(this.store, provider, model, null, geminiChatAllowed(this.store, repo));
-    if (!target.ok || target.provider !== provider || target.modelId !== model ||
-        (isAcpChatProvider(provider) ? !admitAcpChat(this.store, provider, model).ok : !this.locateBinary(provider)))
-      throw new MoveError("Set up the same agent and model on the other Mac first.");
-  }
-
-  async receiveMove(input: { owner: string; accountGeneration: number; repo: string; destination: string; data: string; stillAllowed: () => boolean }) {
-    const move = decodeMove(input.data);
-    if (move.destination !== input.destination || !isDirectChatProvider(move.provider)) throw new MoveError("This move belongs to another Mac.");
-    const requestId = moveRequest(move.source);
-    return this.createThread({ owner: input.owner, accountGeneration: input.accountGeneration, localGeneration: null,
-      requestId, repo: input.repo, provider: move.provider, modelId: move.model, effort: move.effort,
-      prompt: "Continue the unfinished work from this chat in the restored checkout. Check the current state first. Do not repeat completed actions or assume earlier approvals apply.",
-      move, stillAllowed: input.stillAllowed });
-  }
-
-  async createThread(input: DirectAdmission & { move?: ChatMove; owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }) {
+  async createThread(input: DirectAdmission & { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }) {
     if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     input = { ...input, prompt: plainLines(input.prompt) };
     const trimmedPrompt = input.prompt.trim(); if (trimmedPrompt === "") return { ok: false as const, status: 400, error: "Write a message to start a chat." };
@@ -867,23 +783,13 @@ export class DirectChatHost {
     const work = this.createThreadImpl(input, trimmedPrompt); this.inFlightCreates.set(key, work);
     try { return await work; } finally { this.inFlightCreates.delete(key); }
   }
-  private async createThreadImpl(asked: DirectAdmission & { move?: ChatMove; owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }, trimmedPrompt: string): Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean; slashCommand?: DirectChatSlashReceipt } | { ok: false; status: number; error: string }> {
+  private async createThreadImpl(asked: DirectAdmission & { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }, trimmedPrompt: string): Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean; slashCommand?: DirectChatSlashReceipt } | { ok: false; status: number; error: string }> {
     // createThread already asked about this text.
     const typed = asked.typed ? { typed: { asks: false } } : {};
     const existing = this.qGet("SELECT * FROM direct_chat_thread WHERE owner = ? AND create_request_id = ?", asked.owner, asked.requestId);
     if (existing) {
       const t = this.mapThread(existing), first = this.loadTurns(t.id)[0];
       if (asked.stillAllowed && (t.repo !== asked.repo || t.archivedAt !== null || t.accountGeneration !== asked.accountGeneration)) return ACCESS_CHANGED;
-      if (asked.move) {
-        const turns = this.loadTurns(t.id);
-        if (first?.requestId !== moveReceipt(asked.move.destination, moveDigest(JSON.stringify(asked.move)))) return ACCESS_CHANGED;
-        const admitted = turns.find(turn => turn.requestId === asked.requestId);
-        if (admitted) return { ok: true, thread: t, turn: admitted, created: false };
-        if (turns.length !== asked.move.turns.length) return ACCESS_CHANGED;
-        const resumed = await this.sendMessage({ owner: asked.owner, threadId: t.id, requestId: asked.requestId,
-          prompt: trimmedPrompt, ...(asked.stillAllowed && { stillAllowed: asked.stillAllowed }) });
-        return resumed.ok ? { ...resumed, thread: t } : resumed;
-      }
       if (first) {
         if (first.status === "failed" && first.pid === null) return { ok: false, status: 409, error: "The agent couldn't start." };
         return { ok: true, thread: t, turn: first, created: false };
@@ -897,7 +803,6 @@ export class DirectChatHost {
     // A Gemini chat runs inside protection for Toolroll’s files when its check stands here, else on agy -p (gemini-chat.ts).
     const target = directChatTargetOf(this.store, asked.provider, asked.modelId ?? "", null, geminiChatAllowed(this.store, asked.repo));
     if (!target.ok) return { ok: false, status: 400, error: target.error };
-    if (asked.move && (target.provider !== asked.move.provider || target.modelId !== asked.move.model)) return ACCESS_CHANGED;
     const input = { ...asked, provider: target.provider, modelId: target.modelId };
     // An ACP agent is admitted by its check here (acp-chat.ts), before anything is cloned; the others by their CLI.
     if (isAcpChatProvider(input.provider)) { const admitted = admitAcpChat(this.store, input.provider, input.modelId?.trim() || this.defaultModelOf(input.provider)); if (!admitted.ok) return { ok: false, status: 409, error: admitted.error }; }
@@ -912,10 +817,7 @@ export class DirectChatHost {
     const threadId = randomBytes(16).toString("hex"), shortId = threadId.slice(0, 8), safeRepo = basename(input.repo).replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
     const clonePath = join(this.stateRoot, "direct-chat", "clones", `${safeRepo}-${shortId}`), gitDir = join(this.stateRoot, "direct-chat", "gitdirs", threadId), branch = `toolroll/chat-${shortId}`;
     let prep: { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
-    try {
-      prep = await this.prepareCloneFn({ stateRoot: this.stateRoot, repo: input.repo, clonePath, gitDir, branch });
-      if (input.move) restoreGit({ stateRoot: this.stateRoot, clonePath, gitDir: prep.gitDir, configSha256: prep.configSha256 }, prep.baseSha, input.move);
-    }
+    try { prep = await this.prepareCloneFn({ stateRoot: this.stateRoot, repo: input.repo, clonePath, gitDir, branch }); }
     catch (e) {
       if (!quarantined(clonePath)) {
         for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) { try { if (existsSync(p)) rmSync(p, { recursive: true, force: true }); } catch {} }
@@ -928,27 +830,7 @@ export class DirectChatHost {
     }
     const title = workflowPrompt(trimmedPrompt) ? "Direct Chat" : sanitizeLine((trimmedPrompt.split(/\r?\n/)[0]?.trim() ?? trimmedPrompt).slice(0, 72)) || "New chat";
     const modelId = input.modelId?.trim() || this.defaultModelOf(input.provider), effort = normalizeDirectChatEffort(input.effort, input.provider) ?? "", stamp = this.now().toISOString();
-    const insert = () => {
-      if (input.move && input.stillAllowed?.() === false) throw new MoveError("Access changed before the chat was saved.");
-      this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)", threadId, input.owner, input.localGeneration, input.accountGeneration, input.requestId, input.move ? sanitizeLine(input.move.title).slice(0, 100) : title, input.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, input.provider, modelId, effort, prep.mainDirtyFiles.length > 0 ? JSON.stringify(prep.mainDirtyFiles) : null, stamp, stamp);
-      if (input.move) {
-        const receipt = moveReceipt(input.move.destination, moveDigest(JSON.stringify(input.move)));
-        const dir = join(this.stateRoot, "direct-chat", "turns", threadId);
-        for (const [index, turn] of input.move.turns.entries()) {
-          const id = randomBytes(16).toString("hex");
-          this.qRun("INSERT INTO direct_chat_turn (id,thread_id,seq,request_id,user_prompt,log_path,stderr_path,byte_offset,status,assistant_text,created_at,finished_at) VALUES (?,?,?,?,?,?,?,0,?,?,?,?)",
-            id, threadId, index + 1, index === 0 ? receipt : null, turn.prompt, join(dir, id + ".jsonl"), join(dir, id + ".stderr"), turn.status, turn.answer, turn.at, turn.finished);
-        }
-      }
-    };
-    if (input.move) {
-      try { this.store.transact(insert); }
-      catch (error) {
-        if (!quarantined(clonePath)) for (const path of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) this.scheduleAsyncDelete(path);
-        throw error;
-      }
-      this.refreshDiffCache(this.getThreadRecord(input.owner, threadId)!);
-    } else insert();
+    this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)", threadId, input.owner, input.localGeneration, input.accountGeneration, input.requestId, title, input.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, input.provider, modelId, effort, prep.mainDirtyFiles.length > 0 ? JSON.stringify(prep.mainDirtyFiles) : null, stamp, stamp);
     const started = await this.sendMessage({ owner: input.owner, threadId, requestId: input.requestId, prompt: trimmedPrompt, ...(input.stillAllowed ? { stillAllowed: input.stillAllowed } : {}), ...typed });
     if (!started.ok) {
       // Refused before its first turn was written (a budget, a fence): nothing is left behind, so a retry starts clean.
@@ -2128,7 +2010,6 @@ export class DirectChatHost {
     this.pendingHandoffPrompt.delete(thread.id);
     this.pendingEndedBackground.delete(thread.id);
     this.touchAndNotify(thread.id, null, "change", { sql: "archived_at = ?", vals: [this.now().toISOString()] });
-    if (thread.isLegacy && HEX32.test(thread.id)) this.scheduleAsyncDelete(join(this.stateRoot, "direct-chat", "moves", thread.id));
     let removedClone = false;
     if (!input.keepClone) {
       if (copy !== "missing") {

@@ -5,15 +5,6 @@ import struct ToolrollShared.LeadModel
 extension ModelRoleSummary {
     var isPrimaryRole: Bool { ["plan", "build", "review"].contains(key) }
 
-    func pickerChoices(gemini: [DirectChatModelOption]) -> [ModelChoice] {
-        choices.compactMap { group in
-            if !group.models.isEmpty { return group }
-            guard group.provider == "antigravity", key == "build" || key.hasPrefix("build-") || key == "repair" else { return nil }
-            let models = gemini.filter { $0.provider == .gemini }.map { ModelOption(value: $0.modelId, label: $0.label) }
-            return models.isEmpty ? nil : ModelChoice(provider: group.provider, label: group.label, models: models)
-        }
-    }
-
     var selectedName: String {
         guard let providerID, let choice = choices.first(where: { $0.provider == providerID }) else { return LeadModel.shortName(words) }
         if let index = choice.models.firstIndex(where: { $0.formValue(forProvider: providerID) == current }) {
@@ -25,9 +16,9 @@ extension ModelRoleSummary {
 
     var actionTitle: String {
         switch key {
-        case "plan": "Planning"
-        case "build": "Building"
-        case "review": "Review"
+        case "plan": "Plans with"
+        case "build": "Builds with"
+        case "review": "Reviews with"
         default: label
         }
     }
@@ -54,12 +45,15 @@ extension WorkbenchStore {
             }
         }
 
-        let signedIn = agentsRead.agents.contains { $0.id == "antigravity" && ($0.ready || $0.state == "signed-in") }
-        var list = role?.pickerChoices(gemini: signedIn ? directChatModels(for: .gemini) : []) ?? []
+        var list = role?.choices ?? []
         guard !activeProfile.isDemo else { return list }
+        let installed = Set(agentsRead.agents.filter { $0.ready || $0.state == "signed-in" }.map(\.id))
         if isLocalSession {
-            for id in ["claude", "codex"] where !list.contains(where: { $0.provider == id }) {
-                let provider = AgentChatProvider(rawValue: id)
+            for id in ["claude", "codex", "antigravity"] where !list.contains(where: { $0.provider == id }) {
+                if id == "antigravity" && (key == "plan" || key == "review" || (!installed.contains(id) && !Self.hasExecutable("agy"))) {
+                    continue
+                }
+                let provider = id == "antigravity" ? AgentChatProvider.gemini : AgentChatProvider(rawValue: id)
                 var options = id == "codex" ? Self.loadLocalCodexModels() : []
                 if options.isEmpty {
                     options = directChatModels(for: provider).map { ModelOption(value: $0.modelId, label: $0.label) }
@@ -67,7 +61,18 @@ extension WorkbenchStore {
                 list.append(ModelChoice(provider: id, label: agentName(for: provider), models: options))
             }
         }
-        return list.filter { !$0.models.isEmpty && agentsRead.offersBuild(provider: $0.provider, roleKey: key) }
+        return list.filter { agentsRead.offersBuild(provider: $0.provider, roleKey: key) }
+    }
+
+    private static func hasExecutable(_ binary: String) -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.local/bin/\(binary)",
+            "\(home)/.gemini/bin/\(binary)",
+            "/opt/homebrew/bin/\(binary)",
+            "/usr/local/bin/\(binary)",
+        ]
+        return candidates.contains { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     private static func loadLocalCodexModels() -> [ModelOption] {
@@ -95,7 +100,7 @@ struct ChatModelMenu: View {
         Menu {
             ForEach(store.agentsRead.chatOffers) { offer in
                 let provider = offer.provider
-                Menu(offer.title) {
+                Section(offer.title) {
                     if !offer.ready || store.directChatModels(for: provider).isEmpty {
                         Button {
                             store.showSettings(.agents)
@@ -160,7 +165,7 @@ struct ModelRoleMenu: View {
             Spacer(minLength: 8)
             Menu {
                 ForEach(store.modelChoices(for: role.key, taskId: taskId)) { choice in
-                    Menu(choice.provider == "antigravity" ? "Gemini (Antigravity)" : choice.label) {
+                    Section(choice.label) {
                         let titles = choice.titles(showPrices: showPrices)
                         ForEach(Array(choice.models.enumerated()), id: \.element.value) { index, option in
                             let title = titles[index]

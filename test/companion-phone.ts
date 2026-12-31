@@ -158,8 +158,8 @@ export class PairingPhone {
 
   async sendFrame(frame: CompanionFrame): Promise<void> { await this.wire.send(this.session.encrypt(encodeFrame(frame))); }
 
-  async ready(deviceName: unknown = "Test iPhone", purpose?: string): Promise<void> {
-    await this.sendFrame(req(1, "pair.ready", { deviceName, purpose }));
+  async ready(deviceName: unknown = "Test iPhone"): Promise<void> {
+    await this.sendFrame(req(1, "pair.ready", { deviceName }));
   }
 
   async ping(seq = 1): Promise<void> {

@@ -185,48 +185,36 @@ struct AgentsModelsView: View {
     }
 
     private func roleRows(_ data: AgentSettings) -> some View {
-        let tasks = data.roles.filter { $0.role != "lead" }
-        return Group {
-            Section {
-                ForEach(data.roles.filter { $0.role == "lead" }) { choice in
-                    modelRow(choice, data: data)
-                }
-            } footer: {
-                if let notice = data.notice { Text(notice) }
-                else if !data.canChange { Text("Only a workspace operator can change these settings.") }
-            }
-            if !leadOnly && !tasks.isEmpty {
-                Section("Task defaults") {
-                    ForEach(tasks) { choice in modelRow(choice, data: data) }
-                }
-            }
-        }
-    }
-
-    private func modelRow(_ choice: AgentSettings.Choice, data: AgentSettings) -> some View {
-        let editable = data.canChange || (appState.isDemoMode && choice.role == "lead")
-        return Button { editing = choice } label: {
-            HStack(spacing: 12) {
-                let group = data.catalog.first { $0.provider == choice.provider }
-                AgentMark(id: group?.logo ?? choice.provider)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(choice.title)
-                    Text(choice.summary(group)).foregroundStyle(.secondary)
-                    if choice.effortUnavailable == true { Text(LeadModel.unavailable).font(.footnote) }
-                    if project != "all" && !choice.overridden {
-                        Text("Using defaults").font(.footnote).foregroundStyle(.secondary)
+        Section {
+            ForEach(data.roles.filter { !leadOnly || $0.role == "lead" }) { choice in
+                let editable = data.canChange || (appState.isDemoMode && choice.role == "lead")
+                Button { editing = choice } label: {
+                    HStack(spacing: 12) {
+                        let group = data.catalog.first { $0.provider == choice.provider }
+                        AgentMark(id: group?.logo ?? choice.provider)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(choice.title)
+                            Text(choice.summary(group)).foregroundStyle(.secondary)
+                            if choice.effortUnavailable == true { Text(LeadModel.unavailable).font(.footnote) }
+                            if project != "all" && !choice.overridden {
+                                Text("Using defaults").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if editable { Image(systemName: Vocabulary.Symbols.next).font(.footnote).foregroundStyle(.secondary) }
                     }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                Spacer(minLength: 0)
-                if editable { Image(systemName: Vocabulary.Symbols.next).font(.footnote).foregroundStyle(.secondary) }
+                .buttonStyle(.plain)
+                .disabled(!editable || checking)
+                .accessibilityIdentifier("models.role.\(choice.role)")
+                .id(choice.role)
             }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+        } footer: {
+            if let notice = data.notice { Text(notice) }
+            else if !data.canChange { Text("Only a workspace operator can change these settings.") }
         }
-        .buttonStyle(.plain)
-        .disabled(!editable || checking)
-        .accessibilityIdentifier("models.role.\(choice.role)")
-        .id(choice.role)
     }
 
     private func inventory(_ data: AgentSettings) -> some View {
@@ -350,9 +338,9 @@ extension AgentSettings {
 private extension AgentSettings.Choice {
     var title: String {
         switch role {
-        case "plan": "Planning"
-        case "build": "Building"
-        case "review": "Review"
+        case "plan": "Plans with"
+        case "build": "Builds with"
+        case "review": "Reviews with"
         case "lead": "Lead"
         default: role
         }
@@ -369,9 +357,7 @@ private extension AgentSettings.Choice {
         if provider.hasSuffix("-api") { return "\(name) · \(model ?? "Default") · Mac only" }
         guard let model, model != "default" else { return name }
         let label = group?.options.first { $0.value == model }?.title
-        let title = label ?? model
-        let prefix = title.lowercased().hasPrefix(name.lowercased() + " ") ? nil : name
-        return [prefix, title, effort.map(LeadModel.label(for:))].compactMap { $0 }.joined(separator: " · ")
+        return [name, label ?? model, effort.map(LeadModel.label(for:))].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -455,7 +441,7 @@ private struct ModelList: View {
     private func providerHeader(_ group: AgentSettings.Group) -> some View {
         HStack {
             AgentMark(id: group.logo)
-            Text(group.provider == "antigravity" ? "Gemini (Antigravity)" : group.label)
+            Text(group.label)
             let providers = settings.agents.filter {
                 $0.id == group.logo || (group.provider == "gemini-subscription" && $0.id == "antigravity")
             }

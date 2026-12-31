@@ -15,10 +15,6 @@
  * Everything this page asks of the companion engine goes through phone-engine-api.ts (the frozen §7 interfaces).
  */
 
-import { canvasProjectId } from "../canvas-reads.js";
-import { canvasIdKey } from "../companion/canvas.js";
-import { protectedProject } from "../companion/phone-policy.js";
-import { liveInstallOwner } from "../owner-mode.js";
 import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import type { PhoneViewData } from "../browser/views/settings-types.js";
@@ -117,7 +113,7 @@ export const PHONE_PAIRING_SCRIPT =
   `function apply(v){var s=v&&v.status;` +
   `if(s==="awaiting_scan"||s==="awaiting_ready")return show("scan");` +
   `if(s==="awaiting_confirm"){var c=String(v.confirmCode||"");each("[data-phone-code]",function(e){e.textContent=c;});` +
-  `each("[data-mac-confirm]",function(e){e.hidden=!v.macMove;});each("[data-phone-confirm]",function(e){e.hidden=!!v.macMove;});each("[data-phone-code-spoken]",function(e){e.textContent=spell(c);});each("[data-phone-device]",function(e){e.textContent=lead(v.deviceName);});return show("code");}` +
+  `each("[data-phone-code-spoken]",function(e){e.textContent=spell(c);});each("[data-phone-device]",function(e){e.textContent=lead(v.deviceName);});return show("code");}` +
   `if(s==="confirming")return show("confirming");if(s==="finishing")return show("finishing");leave();}` +
   `function poll(){if(done)return;if(document.hidden){setTimeout(poll,1000);return;}` +
   `fetch("/settings/phone/pairings/"+encodeURIComponent(id),{credentials:"same-origin",cache:"no-store",redirect:"manual",headers:{accept:"application/json"}})` +
@@ -163,7 +159,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
 
   const outcomeInfo = (view: PairingView): { tone: "info" | "notice"; text: string } | null => {
     switch (view.status) {
-      case "paired": return { tone: "info", text: view.macMove ? "Mac connected. Move a chat from the sending Mac." : "Your iPhone is paired. Open the Toolroll app to see your work." };
+      case "paired": return { tone: "info", text: "Your iPhone is paired. Open the Toolroll app to see your work." };
       case "cancelled": return { tone: "info", text: "Pairing cancelled." };
       case "expired": return { tone: "notice", text: "That pairing code expired. Pair again." };
       case "contested": return { tone: "notice", text: "Another device used this code, so pairing stopped. Pair again and keep the code to yourself." };
@@ -354,17 +350,15 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
         current: currentPhones.map(phone => {
           const seen = phone.lastSeenAt === null ? "never connected" : `last connected ${relativeAge(phone.lastSeenAt, now)}`;
           const policy = phoneApprovalPolicyOf(store, phone.deviceId);
-          const isMac = phone.deviceId.startsWith("mac_");
-          const scope = isMac ? moveProjects(who).find(project => phone.deviceId.startsWith("mac_" + project.id + "_")) : null;
           return {
             deviceId: phone.deviceId,
             name: phone.name,
-            sub: isMac ? `Mac · ${scope ? "Chat moves and replies · " + scope.path : "Project unavailable"} · ${seen}` : phone.state === "finishing"
+            sub: phone.state === "finishing"
               ? `Finishing on the iPhone… · paired ${pairedOn(phone.pairedAt)}`
               : `Paired ${pairedOn(phone.pairedAt)} · ${seen} · Approvals: ${windowChoice(policy.minutes).toLowerCase()}`,
             state: phone.state,
             minutes: Math.min(policy.minutes, 60),
-            ...(options.local && !isMac ? { terminalGrants: terminalRows(who, phone.deviceId, phone.name) } : {}),
+            ...(options.local ? { terminalGrants: terminalRows(who, phone.deviceId, phone.name) } : {}),
             minuteChoices: [0, policy.minutes === 15 ? 15 : 60].map(m => [String(m), windowChoice(m)] as const),
           };
         }),
@@ -375,11 +369,11 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
         })),
       },
       passkeys: {
-        showSection: passworded && (currentPhones.some(row => !row.deviceId.startsWith("mac_")) || activePasskeys.length > 0),
+        showSection: passworded && (currentPhones.length > 0 || activePasskeys.length > 0),
         enrollmentOpen,
         lastStepSaid,
         stateText: activePasskeys.length === 0 ? "Not set up" : `${activePasskeys.length} active · ${promptLabel(windowMins)}`,
-        canEnable: !enrollmentOpen && on && currentPhones.some(row => !row.deviceId.startsWith("mac_")),
+        canEnable: !enrollmentOpen && on && currentPhones.length > 0,
         enableLabel: activePasskeys.length === 0 ? "Set up a passkey on iPhone" : "Add another passkey",
         active: activePasskeys.map((k: AccountPasskeyRow) => ({
           credentialId: k.credentialId,
@@ -459,13 +453,6 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     return redirect(ctx.response, "/settings/phone");
   }
 
-  function moveProjects(who: CookieWho) {
-    const owner = liveInstallOwner(store, runtime.clock());
-    if (!owner.ok || owner.owner !== who.name || !store.isInstanceOperator(who.name) || store.isDemo()) return [];
-    return store.listProjects().filter(p => store.accountCanAccess(who.name, p.path) && !protectedProject(store, p.path))
-      .map(p => ({ id: canvasProjectId(p.path, canvasIdKey(store)), path: p.path }));
-  }
-
   async function pairAct(ctx: HandlerContext): Promise<void> {
     const who = browserCaller(ctx.who);
     const body = readForm(ctx.posted, CONSOLE_FORMS.phonePair);
@@ -491,7 +478,6 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
         leftMs: Math.max(0, started.expiresAtMs - runtime.clock().getTime()),
         qrSvg: qrSvgData(qrPayload),
         qrPayload,
-        moveProjects: moveProjects(who),
         setsUpApprovals: activePasskeys.length === 0,
         script: PHONE_PAIRING_SCRIPT,
       }),
@@ -513,12 +499,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
       cancelPairing(service, pairing, binding);
       return redirect(ctx.response, "/settings/phone#phone-pair");
     }
-    const project = body.get("macProject") ?? undefined;
-    if (project !== undefined && (body.getAll("macProject").length !== 1 || body.has("setup") ||
-        !moveProjects(who).some(row => row.id === project))) {
-      return render(ctx.response, 403, who, { problem: "Choose an available project and pair again." });
-    }
-    const confirmed = await confirmPairing(service, pairing, binding, project);
+    const confirmed = await confirmPairing(service, pairing, binding);
     if (!confirmed.ok) return render(ctx.response, 409, who, { problem: confirmed.error });
     // The same act opens passkey setup for this phone when the account has no passkey yet (ADR 0005) — only when the
     // form it came from said so (its line under the button and `setup=1` are drawn together), so a passkey revoked since
@@ -554,7 +535,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     // asking more often needs nothing. The phone's open window ends either way.
     const saved = store.transact((): "missing" | "password" | "same" | "changed" => {
       const phone = getPairedDevice(store.handle, deviceId);
-      if (deviceId.startsWith("mac_") || phone === null || phone.accountName !== who.name || phone.revokedAt !== null) return "missing";
+      if (phone === null || phone.accountName !== who.name || phone.revokedAt !== null) return "missing";
       const before = phoneApprovalPolicyOf(store, deviceId);
       if (before.minutes === minutes && before.source === "phone") return "same";
       // Asking less often — a longer window, or a fixed one made renewable — takes the password typed now.
@@ -630,7 +611,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
 
   function terminalRows(who: CookieWho, deviceId: string, name: string) {
     const settings = deps.terminalSettings;
-    if (deviceId.startsWith("mac_") || !settings || who.authority !== "full" || !store.isInstanceOperator(who.name)) return [];
+    if (!settings || who.authority !== "full" || !store.isInstanceOperator(who.name)) return [];
     try {
       return settings.access.options(terminalPrincipal(who, deviceId)).map(item => ({
         ...item, device: deviceId, deviceName: name, account: who.name,
@@ -658,7 +639,6 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     let badPassword = false;
     try {
       const device = one("device"), project = one("project");
-      requireTerminal(!device.startsWith("mac_"));
       const level = one("level"), relay = one("relay") || null;
       const before = one("before"), revision = Number(one("revision"));
       requireTerminal(isLevel(level) && isLevel(before) && Number.isSafeInteger(revision) && String(revision) === one("revision"));

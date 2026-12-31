@@ -730,19 +730,6 @@ describe("Direct Chat HTTP + SSE routes", () => {
     enterSettlingWindow(8904);
     const repairOk = await world.post(`/engine/direct-chats/${threadId}/repair`, {});
     expect(repairOk.status).toBe(200);
-
-    // A desktop move is bound to another workspace and the exact preview.
-    const path = `/engine/direct-chats/${threadId}/handoff`;
-    const fields = { macMove: "preview", destination: "a".repeat(64), receiver: "other-workspace" };
-    expect((await world.post(path, { ...fields, receiver: world.store.workspaceIdentity().id })).status).toBe(409);
-    const preview = await world.post(path, fields);
-    expect(preview.status, preview.body).toBe(200);
-    const { digest } = JSON.parse(preview.body);
-    expect((await world.post(path, { ...fields, macMove: "seal", digest: "b".repeat(64) })).status).toBe(409);
-    const move = await world.post(path, { ...fields, macMove: "seal", digest });
-    expect(move.status, move.body).toBe(200);
-    expect(JSON.parse(move.body).data).toBeTruthy();
-    expect(JSON.parse((await world.post(path, fields)).body)).toMatchObject({ digest, sealed: true });
     expect(JSON.parse(repairOk.body)).toMatchObject({ ok: true });
   });
 
