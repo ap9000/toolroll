@@ -72,9 +72,10 @@ export function answerTo<T>(question: () => readonly unknown[], ask: () => T, su
 
 /** Only the outer save can release the lock. Even a translated or swallowed miss aborts the whole attempt. */
 export function saving<T>(db: object, write: (body: () => T, keep: () => void) => T, body: () => T): T {
-  if (active || (prepared && prepared.db !== db)) throw new Error("Cannot save a second store inside this save.");
-  const answers = prepared?.answers ?? newAnswers();
-  prepared = undefined;
+  // Another store's save can be open around this one. Each keeps its own answers and undoes only itself.
+  const outer = active;
+  const answers = prepared?.db === db ? prepared.answers : newAnswers();
+  if (prepared?.db === db) prepared = undefined;
   let changes = 0;
   for (let pass = 1; pass <= MAX_ATTEMPTS; pass++) {
     const attempt: Attempt = { answers, undo: [] };
@@ -92,7 +93,7 @@ export function saving<T>(db: object, write: (body: () => T, keep: () => void) =
             throw attempt.missing.error;
           }
           throw error;
-        } finally { active = undefined; }
+        } finally { active = outer; }
       }, () => { attempt.undo.length = 0; });
     } catch (error) {
       undoSince(0, attempt);
@@ -100,7 +101,9 @@ export function saving<T>(db: object, write: (body: () => T, keep: () => void) =
       if (!miss || error !== miss.error) throw error;
       if (pass === MAX_ATTEMPTS || (answers.subjects.has(miss.subject) && ++changes >= MAX_CHANGES)) break;
       answers.subjects.add(miss.subject);
-      answers.byKey.set(miss.key, askOnce(miss.ask));
+      // The outer save still holds its lock: the question goes to it first.
+      if (outer && !outer.answers.byKey.has(miss.key)) { outer.missing = miss; throw miss.error; }
+      answers.byKey.set(miss.key, outer?.answers.byKey.get(miss.key) ?? askOnce(miss.ask));
     }
   }
   throw new SaveChanged();
@@ -109,10 +112,10 @@ export function saving<T>(db: object, write: (body: () => T, keep: () => void) =
 /** Optional batching for common saves. The first outer write takes ownership of the batch. */
 export function askingFirst<T>(db: object, ask: () => void, save: () => T): T {
   if (active || (db as { isTransaction?: boolean }).isTransaction) return save();
-  const owns = !prepared;
-  prepared ??= { db, answers: newAnswers() };
+  const outer = prepared, owns = outer?.db !== db;
+  if (owns) prepared = { db, answers: newAnswers() };
   try {
     try { ask(); } catch { /* The save handles errors for questions it still needs. */ }
     return save();
-  } finally { if (owns) prepared = undefined; }
+  } finally { if (owns) prepared = outer; }
 }

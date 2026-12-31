@@ -21,7 +21,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { takeProgramsInSaves } from "../test/no-programs-in-saves.js";
 import { processMayBeAlive } from "./process-liveness.js";
-import { answerTo, askingFirst, SaveChanged } from "./asked-first.js";
+import { answerTo, askingFirst, onRollback, SaveChanged } from "./asked-first.js";
 import { acquire, finalize, interruptIfStopped, reap, release } from "./claim.js";
 import { disposeBuildOutcome } from "./dispose.js";
 import { handBack as returnClaim, takeTask } from "./claim-handback.js";
@@ -122,11 +122,26 @@ describe("asked first", () => {
     expect(waits).toEqual([10, 4]);
   });
 
-  test("one save cannot borrow another store's answers", () => {
+  test("two stores' saves keep their own answers and undo only themselves", () => {
     const other = openStore(":memory:");
     try {
-      expect(() => store.transact(() => other.transact(() => other.setServiceCursor("other", 1, T0)))).toThrow(/second store/i);
-      expect(other.serviceCursor("other")).toBe(0);
+      const undone: string[] = [];
+      expect(() => store.transact(() => {
+        onRollback(() => undone.push("outer"));
+        other.transact(() => { onRollback(() => undone.push("inner")); other.setServiceCursor("other", 1, T0); });
+        store.setServiceCursor("mine", 1, T0);
+        throw new Error("No.");
+      })).toThrow("No.");
+      expect([undone, other.serviceCursor("other"), store.serviceCursor("mine")]).toEqual([["outer"], 1, 0]);
+
+      // A question of the inner save is asked with neither lock held.
+      const asked: unknown[] = [];
+      const free = (one: Store) => (one.handle as { isTransaction?: boolean }).isTransaction === false;
+      const answer = store.transact(() => {
+        store.setServiceCursor("mine", 2, T0);
+        return other.transact(() => answerTo(() => ["inner"], () => { asked.push([free(store), free(other)]); return "yes"; }));
+      });
+      expect([answer, asked, store.serviceCursor("mine")]).toEqual(["yes", [[true, true]], 2]);
     } finally { other.close(); }
   });
 
