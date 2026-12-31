@@ -1,7 +1,7 @@
 /**
  * The pre-merge gate's choices (scripts/gate-premerge.mjs): the base it compares with (the merge base with origin/main
  * or main, HEAD~1 only when neither exists), the files changed since it, and the commands it runs, which must include
- * GitHub CI's lead, maya and direct-chat journey groups, the wire and phone budgets, the gate-change disclosure and
+ * GitHub CI's lead, maya, direct-chat and canvas journey groups, the wire and phone budgets, the gate-change disclosure and
  * cargo fmt --check. Throwaway repositories cover the base and changed-file discovery.
  */
 import { describe, expect, test } from "vitest";
@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { orderGroups } from "../scripts/e2e-parallel.mjs";
 import { APP_GROUPS, baseOf, changedSince, CORE_GROUPS, dirtyTree, RUST_FILES, premergePlan } from "../scripts/gate-premerge.mjs";
 
 const BASE = "a".repeat(40), HEAD = "b".repeat(40);
@@ -23,6 +24,15 @@ function repo() {
 }
 
 describe("the pre-merge gate", () => {
+  test("the app lane starts its longest groups first, and every group it owes has a place in that order", () => {
+    const owed = /groups="([a-z,-]+)"/.exec(readFileSync(".github/workflows/journeys-app.yml", "utf8"))![1]!.split(",");
+    const order = orderGroups(["no-such-group", ...owed].map(name => ({ name })), "app").map((one: { name: string }) => one.name);
+    expect(order.slice(0, 3)).toEqual(["direct-chat", "canvas", "pages"]);
+    // A group nobody timed would start last and run on alone, as direct-chat did (2026-12-31).
+    expect(order.at(-1)).toBe("no-such-group");
+    expect(order).toHaveLength(owed.length + 1);
+  });
+
   test("compares with the merge base of origin/main, so main's later commits aren't this branch's changes", () => {
     const r = repo();
     try {
@@ -67,7 +77,7 @@ describe("the pre-merge gate", () => {
     } finally { r.done(); }
   });
 
-  test("runs the quick check and the gate-change disclosure against the base, then CI's lanes plus lead, maya and direct-chat, and the budgets", () => {
+  test("runs the quick check and the gate-change disclosure against the base, then CI's lanes plus lead, maya, direct-chat and canvas, and the budgets", () => {
     const steps = premergePlan({ base: BASE, head: HEAD, rust: null, cargo: true });
     const lines = steps.map(line);
     expect(lines[0]).toBe(`node scripts/quick-check.mjs --base ${BASE}`);
@@ -76,8 +86,8 @@ describe("the pre-merge gate", () => {
     const app = lines.filter(one => one.includes("scripts/app-e2e.mjs"));
     expect(app).toHaveLength(2);
     expect(app[0]).toContain(`--run-groups ${CORE_GROUPS.join(",")}`);
-    expect(APP_GROUPS).toEqual(["lead", "maya", "direct-chat"]);
-    expect(app[1]).toContain("--run-groups lead,maya,direct-chat");
+    expect(APP_GROUPS).toEqual(["lead", "maya", "direct-chat", "canvas"]);
+    expect(app[1]).toContain("--run-groups lead,maya,direct-chat,canvas");
     for (const one of [...app, ...lines.filter(one => /flows-e2e|roadmap-e2e/.test(one))]) {
       expect(one).toContain("--journeys scripted");
       expect(one).toContain("--every-group");
