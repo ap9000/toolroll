@@ -1,9 +1,8 @@
-import { decodeMove, moveReceipt, moveRequest, MoveError } from "../agent-thread/chat-move.js";
 import { authorizePhoneChange, phoneAct, PhoneProofRequired, protectedProject } from "./phone-policy.js";
 import { openedSince } from "../thread-alerts.js";
 import { directOpening } from "../thread-opening.js";
 import { answerSecret, localItemFor, secretChoices, secretFallback, secretView } from "../agent-thread/secret-answer.js";
-import { turboProject, changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
+import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
@@ -14,7 +13,7 @@ import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
 import { publicChatBody, publicChatText } from "../chat-display.js";
 import type { SessionViewState } from "../contracts/session-view.js";
 import { dispatchDirectCard } from "../direct-chat-card.js";
-import { EngineError, ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, type DeviceRuntime } from "../engine-service.js";
+import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, type DeviceRuntime } from "../engine-service.js";
 import { liveInstallOwner } from "../owner-mode.js";
 import { projectName } from "../project.js";
 import { activeRemote } from "../remote-run.js";
@@ -42,11 +41,7 @@ const LOOK_LIMITS = { device: { perMinute: 30, perHour: 300 }, account: { perMin
 export const SECRET_ONEPASSWORD_FEATURE = "chat.direct.secret.onepassword.v1";
 /** What waits in a chat, each message on its own, and changing it. */
 export const QUEUE_FEATURE = "chat.direct.queue.v1";
-export const MAC_MOVE_ROUTES: ReadonlySet<string> = new Set([
-  "chat.direct.move.target", "chat.direct.move.check", "chat.direct.move.receive", "chat.direct.move.read", "chat.direct.move.reply",
-]);
 export const DIRECT_ROUTES = new Set([
-  ...MAC_MOVE_ROUTES, "chat.direct.move.preview", "chat.direct.move.seal",
   "chat.direct.list",
   "chat.direct.read",
   "chat.direct.diff",
@@ -521,8 +516,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const request = String(r["request_id"]);
       const parts = carried.get(String(r["id"])) ?? [];
       const onlyLead = parts.length > 0 && parts.every(id => prompts.has(id)) && parts.map(id => prompts.get(id)).join("\n\n") === prompt;
-      const origin = request === t.createRequestId && Number(r["seq"]) > 1
-        ? "Continued on " + phoneChatText(labelOf(), 100) : originFor(onlyLead ? parts : [request, ...parts]);
+      const origin = originFor(onlyLead ? parts : [request, ...parts]);
       const shownPrompt = phoneChatText(prompt, 16000);
       const patch = patches.get(String(r["id"]));
       const shown = patch ? phonePatch(patch) : null;
@@ -722,8 +716,6 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
 
   async function call(p: Phone, method: string, params: Record<string, unknown>, route: string | null = null, connected?: () => boolean, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const who = admit(p);
-    const mac = p.deviceId.startsWith("mac_");
-    if (mac && !MAC_MOVE_ROUTES.has(method)) return unavailable();
     phoneAct(method, params);
     let use: ReturnType<typeof authorizePhoneChange>;
     function authorize(repo: string, preview = false) {
@@ -731,142 +723,6 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       return use;
     }
     if (!DIRECT_ROUTES.has(method)) return unavailable();
-    if (method.startsWith("chat.direct.move.")) {
-      const field = (name: string) => stringOf(params, name, true)!;
-      const targetKey = (repo: string) => sha256(JSON.stringify([p.workspaceId, p.recoveryGeneration, p.deviceId, projectId(repo)]));
-      const targetRepo = (project: string) => {
-        const matches = [...visibleRepos(p)].filter(repo => projectName(repo) === project);
-        if (matches.length !== 1) return refuse("refused", "Connect exactly one project with this name on the other Mac.");
-        return matches[0]!;
-      };
-      const ready = (repo: string) => {
-        if (!connected?.() || admit(p).generation !== who.generation || !canSee(p, repo)) return unavailable();
-        if (mac && (!p.deviceId.startsWith("mac_" + projectId(repo) + "_") || protectedProject(store, repo) ||
-            !store.listProjects().some(project => project.path === repo)))
-          return refuse("refused", "This Mac isn’t authorized for this project. Check the pairing and project rules.");
-        if (turboProject(store, repo).enabled) refuse("refused", "Pause Turbo on the receiving Mac before moving this chat.");
-      };
-      try {
-        if (!connected?.()) return unavailable();
-        if (method === "chat.direct.move.read" || method === "chat.direct.move.reply") {
-          if (!mac) return unavailable();
-          const reply = method === "chat.direct.move.reply";
-          onlyKeys(params, ["source", "project", "snapshot", ...(reply ? ["message", "request"] : [])]);
-          const repo = targetRepo(field("project")), source = field("source"), snapshot = field("snapshot");
-          if (!hex.test(source) || !/^[0-9a-f]{64}$/.test(snapshot)) return unavailable();
-          const lookup = () => {
-            ready(repo);
-            const row = store.handle.prepare(`SELECT h.id FROM direct_chat_thread h JOIN direct_chat_turn t ON t.thread_id=h.id
-              WHERE h.owner=? AND h.account_generation=? AND h.repo=? AND h.archived_at IS NULL AND h.create_request_id=?
-              AND t.seq=1 AND t.request_id=? AND EXISTS (SELECT 1 FROM direct_chat_turn launch
-                WHERE launch.thread_id=h.id AND launch.request_id=h.create_request_id)`).get(who.name, who.generation, repo, moveRequest(source), moveReceipt(targetKey(repo), snapshot));
-            return row ? thread(p, String(row["id"])) : null;
-          };
-          const current = lookup();
-          if (!current) return { arrived: false };
-          take(p, reply ? limits : looks);
-          if (reply) {
-            const message = plainLines(field("message")).trim(), key = field("request");
-            if (!message || message.length > 16000 || message.startsWith("/") || secretCommand(message) || !hex.test(key))
-              return refuse("refused", "Send a plain message of up to 16,000 characters.");
-            noSecrets(message);
-            const allowed = () => {
-              try {
-                const live = lookup(), view = sessionViews?.describe(who.name, current.id);
-                return live?.id === current.id && !live.isLegacy && !view?.open && !view?.switchingToTerminal && !view?.pendingPrompt;
-              } catch { return false; }
-            };
-            if (!allowed()) return unavailable();
-            const requestId = sha256(JSON.stringify([p.deviceId, source, key, message])).slice(0, 32);
-            const sent = await host.sendMessage({ owner: who.name, threadId: current.id, prompt: message, requestId,
-              by: "person", stillAllowed: allowed });
-            if (!sent.ok || !allowed()) return refuse("refused", "Check the chat on the receiving Mac before retrying.");
-            onMutated();
-          }
-          // Only public conversation text. No terminal, secret cards, files or approval actions.
-          const conversation = await read(p, route, current, null);
-          if (lookup()?.id !== current.id || !("turns" in conversation) || !conversation.turns) return unavailable();
-          return { arrived: true, running: conversation.running, earlier: conversation.earlier, readOnly: current.isLegacy,
-            turns: conversation.turns.map(({ id, prompt, reply, status, problem, truncated }) => ({ id, prompt, reply, status, problem, truncated })) };
-        }
-        if (method === "chat.direct.move.target") {
-          onlyKeys(params, ["project"]);
-          const repo = targetRepo(field("project"));
-          ready(repo);
-          return { destination: targetKey(repo) };
-        }
-        if (method === "chat.direct.move.check") {
-          onlyKeys(params, ["project", "destination", "base", "provider", "model", "source"]);
-          const repo = targetRepo(field("project"));
-          ready(repo);
-          if (field("destination") !== targetKey(repo)) return unavailable();
-          take(p, looks);
-          host.checkMoveTarget(repo, field("base"), field("provider"), field("model"), who.name, field("source"));
-          ready(repo);
-          return { ready: true };
-        }
-        if (method === "chat.direct.move.receive") {
-          onlyKeys(params, ["data", "digest"]);
-          const data = field("data");
-          if (sha256(data) !== field("digest")) return unavailable();
-          const move = decodeMove(data), repo = targetRepo(move.project);
-          if (move.destination !== targetKey(repo)) return unavailable();
-          ready(repo);
-          // A Mac's standing grant is only for imports in its one project. It is
-          // rechecked by ready() at every commit point, including after clone preparation.
-          const grant = mac ? null : store.transact(() => authorizePhoneChange(store, p, method, params, repo, clock(), true));
-          if (!mac && !grant) return unavailable();
-          take(p);
-          host.checkMoveTarget(repo, move.base, move.provider, move.model, who.name, move.source);
-          const allowed = () => {
-            try {
-              ready(repo);
-              return targetKey(repo) === move.destination && (mac || !!grant?.valid(clock()));
-            } catch { return false; }
-          };
-          const res = await host.receiveMove({ owner: who.name, accountGeneration: who.generation, repo,
-            destination: move.destination, data, stillAllowed: allowed });
-          if (!allowed()) return unavailable();
-          if (!res.ok) return refuse("refused", "The receiving Mac couldn’t restore the chat or start its agent. Retry the move from the original chat.");
-          onMutated();
-          return { threadId: res.thread.id, started: res.turn.status !== "failed" };
-        }
-        const id = field("threadId"), destination = field("destination");
-        if (!/^[a-f0-9]{64}$/.test(destination)) return unavailable();
-        const source = thread(p, id);
-        if (destination === targetKey(source.repo)) return refuse("refused", "Choose a different Mac.");
-        const validSource = () => {
-          if (!connected?.() || admit(p).generation !== who.generation || thread(p, id).repo !== source.repo) return unavailable();
-          const view = sessionViews?.describe(who.name, id);
-          if (view?.open || view?.switchingToTerminal || view?.pendingPrompt || terminalQueued.has(id))
-            refuse("refused", "Close the terminal and answer any waiting question before moving this chat.");
-        };
-        validSource();
-        if (method === "chat.direct.move.preview") {
-          onlyKeys(params, ["threadId", "destination"]);
-          take(p, looks);
-          const { move, digest, files, sealed } = host.previewMove(who.name, id, destination);
-          validSource();
-          return { digest, sealed, base: move.base, provider: move.provider, model: move.model,
-            project: move.project, files, commits: move.commits.length, turns: move.turns.length,
-            dirty: !!(move.index.patch || move.work.patch) };
-        }
-        if (method !== "chat.direct.move.seal") return unavailable();
-        onlyKeys(params, ["threadId", "destination", "digest"]);
-        authorizePhoneChange(store, p, method, params, source.repo, clock(), true, undefined, true);
-        take(p);
-        const data = host.sealMove(who.name, id, destination, field("digest"), () => {
-          validSource();
-          authorizePhoneChange(store, p, method, params, source.repo, clock(), true);
-        });
-        validSource();
-        onMutated();
-        return { data };
-      } catch (error) {
-        if (error instanceof EngineError) throw error;
-        return refuse("refused", error instanceof MoveError ? error.message : "Couldn’t verify the chat and Git changes. Check the project and try again.");
-      }
-    }
     if (method === "chat.direct.list") {
       onlyKeys(params, []);
       return { chats: list(p, route) };

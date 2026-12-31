@@ -17,9 +17,6 @@ struct ToolrollCompanionApp: App {
                 .background(appearance.model.value.palette.colors.surfaceWindow.ignoresSafeArea())
                 .liveShelfBounds()
                 .environment(appState)
-                .sheet(item: $appState.directMove) { move in
-                    DirectMoveSheet(app: appState, move: move)
-                }
                 .background { TouchWatcher(ended: { appState.touched() }).accessibilityHidden(true) }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     appState.phoneLocked()

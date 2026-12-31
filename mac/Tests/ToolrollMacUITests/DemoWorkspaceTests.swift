@@ -187,14 +187,6 @@ func isolatedDemoPreferences() throws {
 @Test("Choosing a model changes just that role and a preset changes every role")
 func modelScope() async throws {
     let store = WorkbenchStore(demoMode: true)
-    let empty = ModelChoice(provider: "antigravity", label: "Gemini", models: [])
-    let gemini = store.directChatModels(for: .gemini)
-    let build = ModelRoleSummary(key: "build", label: "Building", current: "", words: "", choices: [empty])
-    let plan = ModelRoleSummary(key: "plan-strong", label: "Planning", current: "", words: "", choices: [empty])
-    let offered = try #require(build.pickerChoices(gemini: gemini).first)
-    #expect(offered.provider == "antigravity" && offered.models.map(\.value) == gemini.map(\.modelId))
-    #expect(plan.pickerChoices(gemini: gemini).isEmpty)
-    #expect(build.pickerChoices(gemini: []).isEmpty)
     let original = store.modelsRead.roles
     let choices = store.modelChoices(for: "plan", taskId: nil)
     let codex = try #require(choices.first { $0.provider == "codex" })

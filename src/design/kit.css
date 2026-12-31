@@ -798,8 +798,6 @@ pre.k-scode { white-space: pre-wrap; }
 .k-phone-addrs .k-mono { font-size: 12.5px; color: var(--tr-text-primary); }
 .k-phone-line { display: block; margin-top: 6px; }
 .k-phone-pairing { display: grid; gap: 0; }
-.k-mac-projects { display: grid; gap: 8px; max-height: 32vh; overflow: auto; overflow-wrap: anywhere; margin: 10px 0; padding: 2px; }
-.k-mac-projects + .k-note { margin: 0 0 12px; }
 .k-phone-pairing [hidden] { display: none !important; }
 .k-phone-steps { margin: 0 0 12px; padding-left: 1.2em; font-size: 12.5px; line-height: 1.55; color: var(--tr-text-muted); }
 .k-phone-steps strong { color: var(--tr-text-primary); font-weight: 600; }

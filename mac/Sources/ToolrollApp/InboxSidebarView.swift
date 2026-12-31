@@ -1,6 +1,5 @@
 import SwiftUI
 import ToolrollCore
-import enum ToolrollShared.ContinuationText
 import enum ToolrollShared.HostBadgePolicy
 import enum ToolrollShared.RepoPill
 import enum ToolrollShared.ThreadBucket
@@ -776,10 +775,6 @@ struct ToolrollBrandMark: View {
 }
 
 struct WorkspaceMenu: View {
-    @State private var showMove = false
-    @State private var moveThread: String?
-    @State private var review: WorkspaceContinuation?
-    @State private var switching = false
     @Bindable var store: WorkbenchStore
 
     var body: some View {
@@ -795,25 +790,6 @@ struct WorkspaceMenu: View {
                             Text(profile.displayTitle)
                         }
                     }
-                }
-            }
-            if store.isLocalSession && !store.activeProfile.isDemo {
-                Button("Devices…") { showMove = true }
-                if let id = store.selectedChatThread?.id, id.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {
-                    Button("Move chat to Mac…") { moveThread = id; showMove = true }
-                }
-            }
-            if !store.activeProfile.isDemo, store.showLeadConversation || store.selectedChatThread != nil {
-                let others = store.profiles.filter { !$0.isDemo && $0.name != store.activeProfile.name && $0.name != "local" && $0.workspaceId?.isEmpty == false }
-                if !others.isEmpty {
-                    Menu("Copy to Lead draft") {
-                        ForEach(others) { target in
-                            Button(target.displayTitle) {
-                                review = WorkspaceContinuation(store: store, target: target)
-                            }
-                        }
-                    }
-                    .disabled(switching)
                 }
             }
             Divider()
@@ -872,36 +848,6 @@ struct WorkspaceMenu: View {
         .menuIndicator(.hidden)
         .frame(maxWidth: .infinity, alignment: .leading)
         .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-        .sheet(isPresented: $showMove, onDismiss: { moveThread = nil }) {
-            MacDevicesSheet(store: store, thread: moveThread)
-        }
-        .sheet(item: $review) { proposal in
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Continue on " + proposal.target.displayTitle).font(.title2.bold())
-                Text(verbatim: proposal.target.account + " · " + proposal.target.origin).textSelection(.enabled)
-                if let text = proposal.text {
-                    Text("Switch workspaces and open a Lead draft. Files, approvals and work stay here.")
-                    ScrollView { Text(verbatim: text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                } else {
-                    Text(proposal.unavailable)
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { review = nil }.keyboardShortcut(.cancelAction)
-                    if proposal.text != nil {
-                        Button("Open draft") {
-                            review = nil
-                            switching = true
-                            Task {
-                                defer { switching = false }
-                                await proposal.open(in: store)
-                            }
-                        }.buttonStyle(.borderedProminent)
-                    }
-                }
-            }
-            .padding(24).frame(width: 480, height: proposal.text == nil ? nil : 440)
-        }
         .help("Workspace: \(store.activeProfile.displayTitle)")
         .accessibilityLabel("Toolroll workspace menu, \(store.activeProfile.displayTitle), \(store.activeProfile.isDemo ? "offline" : (store.sseConnected ? "connected" : "not connected"))")
     }
@@ -1210,81 +1156,5 @@ private struct ThreadTerminalStateBadge: View {
                 .foregroundStyle(color)
                 .lineLimit(1)
         }
-    }
-}
-
-@MainActor
-private struct WorkspaceContinuation: Identifiable {
-    let id = UUID()
-    let source: AccountChats
-    let target: ConnectionProfile
-    let thread: String?
-    let text: String?
-    let unavailable: String
-
-    init(store: WorkbenchStore, target: ConnectionProfile) {
-        self.source = store.chats
-        self.target = target
-        self.thread = store.selectedChatThreadId
-        self.text = Self.excerpt(store)
-        if !store.sseConnected || store.chats.owner == nil {
-            unavailable = "Reconnect to the current workspace before switching."
-        } else if Self.busy(store) {
-            unavailable = "Wait for the reply to finish, then try again."
-        } else {
-            unavailable = "No recent messages to share. Messages that may contain keys are excluded."
-        }
-    }
-
-    private static func busy(_ store: WorkbenchStore) -> Bool {
-        if let chat = store.selectedChatThread {
-            return store.runningChatThreadIds.contains(chat.id) || chat.messages.last?.isStreaming == true
-        }
-        let lead = store.pastLeadChat ?? store.leadChat
-        return lead.busy || !lead.queued.isEmpty
-    }
-
-    private static func excerpt(_ store: WorkbenchStore) -> String? {
-        guard store.sseConnected, store.chats.owner != nil, !busy(store) else { return nil }
-        let lines: [ContinuationText.Line]
-        if let chat = store.selectedChatThread {
-            lines = chat.messages.suffix(24).compactMap {
-                $0.secretCard == nil && !$0.isError ? .init(user: $0.role == .user, text: $0.text) : nil
-            }
-        } else {
-            let lead = store.pastLeadChat ?? store.leadChat
-            guard store.showLeadConversation else { return nil }
-            lines = lead.messages.suffix(24).compactMap {
-                guard $0.automatic != true, ["operator", "assistant"].contains($0.role) else { return nil }
-                return .init(user: $0.role == "operator", text: $0.text)
-            }
-        }
-        return ContinuationText.excerpt(lines, source: store.activeProfile.displayTitle, limit: 2000)
-    }
-
-    func open(in store: WorkbenchStore) async {
-        guard store.chats === source, store.selectedChatThreadId == thread,
-              let text, Self.excerpt(store) == text, store.profiles.contains(target) else {
-            store.notice = .init(kind: .refusal, message: "The conversation or workspace changed. Review it again.")
-            return
-        }
-        guard source.drafts.values.allSatisfy({ $0.isEmpty && !$0.isQueued && !$0.isSending }),
-              source.home.isEmpty, source.leadTab.isEmpty, source.newWork.isEmpty,
-              source.pendingWaitingLeadMessages.isEmpty, source.pendingChatReviewComments.values.allSatisfy(\.isEmpty),
-              source.pendingTaskReviewComments.isEmpty, source.pendingTaskReviewCommentsByTask.values.allSatisfy(\.isEmpty),
-              source.taskSteerDrafts.values.allSatisfy(\.isEmpty) else {
-            store.notice = .init(kind: .refusal, message: "Send or clear pending drafts before switching workspaces.")
-            return
-        }
-        await store.switchProfile(name: target.name)
-        guard store.activeProfile == target, store.chats !== source, let owner = store.chats.owner,
-              !owner.local, owner.install == target.workspaceId, owner.account == target.account, owner.origin == target.origin,
-              store.workDraft.isEmpty, !store.workDraft.isSending, !store.workDraft.isQueued else {
-            store.notice = .init(kind: .refusal, message: "Couldn’t open an empty draft in that workspace. Nothing was sent.")
-            return
-        }
-        store.selectedProject = nil
-        store.openLeadCanvas()
-        store.leadDraft = text
     }
 }

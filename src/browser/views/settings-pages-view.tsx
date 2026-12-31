@@ -3655,7 +3655,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
       </KSettingsSection>
 
       {data.pair ? (
-        <KSettingsSection id="phone-pair" title="Pair a Mac or iPhone">
+        <KSettingsSection id="phone-pair" title="Pair an iPhone">
           {livePairing ? (
             (() => {
               const activeView =
@@ -3749,8 +3749,8 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                     proof: "phone-pair",
                     action: "/settings/phone/pair",
                     native: true,
-                    save: { label: "Get pairing code", variant: "primary" },
-                    confirm: "Pair a Mac or iPhone with Toolroll",
+                    save: { label: "Pair an iPhone", variant: "primary" },
+                    confirm: "Pair an iPhone with Toolroll",
                     note: "You'll get a QR code to scan with the Toolroll app. It works once, for 5 minutes.",
                     fields: [],
                   }}
@@ -3776,7 +3776,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
         </KSettingsSection>
       ) : null}
       {data.devices.showSection ? (
-        <KSettingsSection id="phone-devices" title={data.devices.current.some(row => row.deviceId.startsWith("mac_")) ? "Paired devices" : "Your phones"} state={data.devices.current.length === 0 ? " · None" : ` · ${data.devices.current.length}`}>
+        <KSettingsSection id="phone-devices" title="Your phones" state={data.devices.current.length === 0 ? " · None" : ` · ${data.devices.current.length}`}>
           {data.devices.current.length === 0 ? (
             <KNote>No phones are paired.</KNote>
           ) : (
@@ -3796,7 +3796,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                       </KActs>
                     </HiddenPostForm>
                   </KDisclose>
-                  {!phone.deviceId.startsWith("mac_") && <SettingsSectionForm
+                  <SettingsSectionForm
                     form={{
                       id: `phone-approvals-${phone.deviceId}`,
                       proof: "phone-approvals",
@@ -3815,7 +3815,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                         },
                       ],
                     }}
-                  />}
+                  />
                   <SettingsSectionForm
                     form={{
                       id: `phone-remove-${phone.deviceId}`,

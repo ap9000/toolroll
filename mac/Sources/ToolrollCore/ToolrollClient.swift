@@ -3708,35 +3708,3 @@ extension ToolrollClient {
         }
     }
 }
-
-extension ToolrollClient {
-    public struct MoveReview: Decodable, Sendable {
-        public let digest, snapshot, project, base, provider, model: String
-        public let files: [String]
-        public let commits, turns: Int
-        public let sealed: Bool
-    }
-
-    public func reviewMacMove(thread: String, receiver: String, destination: String) async throws -> MoveReview {
-        guard Self.isHex32ThreadId(thread) else { throw ToolrollClientError.refused("Reopen the chat.") }
-        return try await sendDirectChatForm(path: "/engine/direct-chats/\(thread)/handoff",
-            fields: [("macMove", "preview"), ("destination", destination), ("receiver", receiver)], as: MoveReview.self)
-    }
-
-    public func sealMacMove(thread: String, receiver: String, destination: String, digest: String) async throws -> String {
-        struct Packet: Decodable { let data: String }
-        guard Self.isHex32ThreadId(thread), case .localSession(let local) = transport else { throw ToolrollClientError.unauthenticated }
-        let base = try LocalConsoleConnector.validatedLoopbackOrigin(local.origin)
-        let fields = [("csrf", local.csrf), ("macMove", "seal"), ("destination", destination), ("receiver", receiver), ("digest", digest)]
-        var request = try makeRequest(path: "/engine/direct-chats/\(thread)/handoff", method: "POST",
-            body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded", accept: "application/json", includeMutationKey: true)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        let (data, response) = try await formResponse(request, fields: fields, delegate: NoRedirectSessionDelegate.shared)
-        guard let http = response as? HTTPURLResponse, LocalConsoleConnector.matchesOrigin(http.url, expected: base),
-              http.statusCode == 200, let reply = try? decoder.decode(Packet.self, from: data) else {
-            throw ToolrollClientError.refused("Couldn’t confirm the saved move. Review the original chat again.")
-        }
-        return reply.data
-    }
-}

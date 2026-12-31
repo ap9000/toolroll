@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { openStore } from "../store.js";
-import { FakeCustody, commitRepoFiles, GIT_TEST_ENV as GIT_ENV, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
+import { FakeCustody, GIT_TEST_ENV as GIT_ENV, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import { DirectChatHost } from "./direct-host.js";
 
 const gitOut = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { env: GIT_ENV, encoding: "utf8" }).trim();
@@ -41,45 +41,6 @@ describe("Direct Chat rewind and fork", () => {
     expect(detail.turns.map(t => t.status)).toEqual(["completed", "completed", "completed"]);
     return { host, store, detail, spawned, threadId: started.thread.id };
   }
-
-  test("a move restores exact commits, staged and new files, keeps history read-only here and starts once there", async () => {
-    const { host, store, detail, spawned, threadId } = await threeTurns();
-    try {
-      const clone = detail.thread.clonePath;
-      const commit = commitRepoFiles(clone, { "code.txt": "version one\n" });
-      writeFileSync(join(clone, "code.txt"), "staged\n");
-      gitOut(clone, "add", "code.txt");
-      writeFileSync(join(clone, "code.txt"), "unstaged\n");
-      writeFileSync(join(clone, ".env"), "PRIVATE=value\n");
-      expect(() => host.previewMove("alex", threadId, "studio")).toThrow(/protected/);
-      rmSync(join(clone, ".env"));
-      const first = host.previewMove("alex", threadId, "studio");
-      writeFileSync(join(clone, "untracked.txt"), "also move me\n");
-      expect(() => host.sealMove("alex", threadId, "studio", first.digest, () => {})).toThrow(/changed/);
-      const preview = host.previewMove("alex", threadId, "studio");
-      expect(() => host.sealMove("alex", threadId, "studio", preview.digest, () => { throw Error("revoked"); })).toThrow("revoked");
-      expect(host.getThreadRecord("alex", threadId)?.isLegacy).toBe(false);
-      const data = host.sealMove("alex", threadId, "studio", preview.digest, () => {});
-      host.inspectThreadDiff("alex", threadId);
-      expect(host.previewMove("alex", threadId, "studio").data).toBe(data);
-      expect(() => host.previewMove("alex", threadId, "elsewhere")).toThrow();
-      expect((await host.sendMessage({ owner: "alex", threadId, requestId: "a".repeat(32), prompt: "Again" })).ok).toBe(false);
-      const receive = () => host.receiveMove({ owner: "alex", accountGeneration: 1, repo: detail.thread.repo,
-        destination: "studio", data, stillAllowed: () => true });
-      const result = await receive();
-      if (!result.ok) throw Error(result.error);
-      host.reconcileRunningTurns();
-      const here = result.thread.clonePath;
-      expect(gitOut(here, "rev-parse", "HEAD")).toBe(commit);
-      expect(gitOut(here, "show", ":code.txt")).toBe("staged");
-      expect(readFileSync(join(here, "code.txt"), "utf8")).toBe("unstaged\n");
-      expect(readFileSync(join(here, "untracked.txt"), "utf8")).toBe("also move me\n");
-      expect(host.getThread("alex", result.thread.id)?.turns.slice(0, 3).map(t => t.userPrompt)).toEqual(detail.turns.map(t => t.userPrompt));
-      expect(spawned.at(-1)?.args.join(" ")).toContain("First question");
-      expect(await receive()).toMatchObject({ ok: true, created: false, thread: { id: result.thread.id } });
-      expect(spawned).toHaveLength(4);
-    } finally { host.close(); store.close(); }
-  });
 
   test("rewind conversation removes later turns and the next reply replays what remains", async () => {
     const { host, store, detail, spawned, threadId } = await threeTurns();
