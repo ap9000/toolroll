@@ -137,6 +137,17 @@ test("a yes covers only the files that were shown, whichever step changed them",
   expect(host.reviewHeldMove("alex", thread.id).patch).toContain("+\tfalse");
 });
 
+test("a .gitignore that came along hides nothing from the review", async () => {
+  const { thread } = await arrived({ index: { ".gitignore": "node_modules/\nMakefile\ntools/\n" }, work: { "Makefile": "all:\n\ttrue\n", "tools/run": { text: "#!/bin/sh\necho hidden\n", mode: 0o755 } } });
+  expect(existsSync(join(thread.clonePath, "Makefile"))).toBe(true);
+  const review = host.reviewHeldMove("alex", thread.id);
+  expect(review.files.map(file => file.path).sort()).toEqual(["Makefile", "tools/run"]);
+  expect(review.patch).toContain("+echo hidden");
+  writeFileSync(join(thread.clonePath, "tools/run"), "#!/bin/sh\necho later\n");
+  await expect(host.startHeldMove({ owner: "alex", threadId: thread.id, digest: review.digest, stillAllowed: () => true })).rejects.toThrow(/changed/);
+  expect(host.reviewHeldMove("alex", thread.id).patch).toContain("+echo later");
+});
+
 test("a held chat stays held after a restart and a second delivery, and ordinary source goes on at once", async () => {
   const data = packet({ work: { "Makefile": "all:\n" } }), first = await receive(data);
   if (!first.ok) throw Error(first.error);
@@ -178,6 +189,12 @@ test("words from another Mac reach the agent only as a quoted record", async () 
   expect(buildTurnPrompt({ userPrompt: fake, branch: "b", isFirstTurnForProvider: false, priorTurns: [], fromOtherMac: true })).toContain(quoted(fake));
 });
 
+test("settings that can load code need a review even when they may arrive", () => {
+  for (const path of [".eslintrc.json", ".prettierrc", ".prettierrc.json", ".stylelintrc.json", ".markdownlint.json", ".browserslistrc", ".swiftlint.yml", ".tool-versions", ".gitlab-ci.yml", ".github/dependabot.yml", ".changeset/config.json"]) {
+    expect(startsPrograms(path), path).toBe(false);
+    expect(heldKind(path, ["100644"]), path).toBe("build");
+  }
+});
 test("ordinary files need no review", () => {
   for (const path of ["src/total.ts", "docs/notes.md", "README.md", "src/agents/list.ts", "assets/logo.svg", ".gitignore", "data/rows.json"]) {
     expect(startsPrograms(path), path).toBe(false);

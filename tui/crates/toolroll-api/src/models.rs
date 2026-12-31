@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "83adbb215d8ce56501972865a0599403f9b4246a5ec483953ee470b4bd2036f7";
+    "4af3125f1958974d200ecbb993fdff6ac5bacab189b7ae144c60cfc74b4ad4aa";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -2736,6 +2736,8 @@ pub struct DirectChatUsage {
 pub struct DirectChatSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_saved: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_held: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<bool>,
     pub id: String,

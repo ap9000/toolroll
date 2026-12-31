@@ -1,6 +1,6 @@
 import { detachedWork } from "../remote-run.js";
 import { captureGit, decodeMove, encodeMove, fromMovingDevice, moveDigest, movedBy, heldReceipt, MOVE_HELD, moveHeld, moveReceipt, moveRequest, MoveError, quoted, readMoveReview, restoreGit, settledReceipt, type ChatMove, type MoveReview } from "./chat-move.js";
-import { livePairedDevices } from "../companion/store.js";
+import { livePairedDevices, movedFrom } from "../companion/store.js";
 import { atomicWriteFileDurable } from "../handoff-relay.js";
 import { secretScrubber } from "./secret-request.js";
 import { programEnv } from "../program-folders.js";
@@ -857,6 +857,11 @@ export class DirectChatHost {
   /** Whether this chat waits for the person here to look at what came with it (chat-move.ts HELD). */
   moveIsHeld(threadId: string): boolean {
     return moveHeld(this.firstReceipt(threadId));
+  }
+  /** The Mac a held chat came from, by the name it was paired with. Null: nothing waits. */
+  heldMoveFrom(threadId: string): string | null {
+    const receipt = this.firstReceipt(threadId);
+    return moveHeld(receipt) ? movedFrom(this.store, movedBy(receipt)!) : null;
   }
   private firstReceipt = (threadId: string): string | null =>
     this.qGet("SELECT request_id FROM direct_chat_turn WHERE thread_id=? AND seq=1", threadId)?.["request_id"] as string | null | undefined ?? null;

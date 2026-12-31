@@ -3717,6 +3717,30 @@ extension ToolrollClient {
         public let sealed: Bool
     }
 
+    public struct HeldMove: Decodable, Equatable, Sendable {
+        public struct File: Decodable, Equatable, Sendable, Identifiable {
+            public let path, kind: String
+            public var id: String { path }
+            public init(path: String, kind: String) { self.path = path; self.kind = kind }
+        }
+        public let digest, patch: String
+        public let files: [File]
+        public init(digest: String, patch: String, files: [File]) { self.digest = digest; self.patch = patch; self.files = files }
+    }
+
+    public func heldMove(thread: String) async throws -> HeldMove {
+        guard Self.isHex32ThreadId(thread) else { throw ToolrollClientError.refused("Reopen the chat.") }
+        return try await sendDirectChatForm(path: "/engine/direct-chats/\(thread)/handoff", fields: [("macMove", "held")], as: HeldMove.self)
+    }
+
+    public func startHeldMove(thread: String, digest: String) async throws {
+        struct Started: Decodable { let started: Bool }
+        guard Self.isHex32ThreadId(thread) else { throw ToolrollClientError.refused("Reopen the chat.") }
+        let reply = try await sendDirectChatForm(path: "/engine/direct-chats/\(thread)/handoff",
+            fields: [("macMove", "start"), ("digest", digest)], as: Started.self)
+        guard reply.started else { throw ToolrollClientError.refused("The agent didn’t start. Try again.") }
+    }
+
     public func reviewMacMove(thread: String, receiver: String, destination: String) async throws -> MoveReview {
         guard Self.isHex32ThreadId(thread) else { throw ToolrollClientError.refused("Reopen the chat.") }
         return try await sendDirectChatForm(path: "/engine/direct-chats/\(thread)/handoff",

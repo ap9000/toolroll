@@ -103,12 +103,14 @@ const BUILD = new RegExp("^(?:" + [
   "pom\\.xml", "(?:gradle|mvn)w", "gradle(?:-wrapper)?\\.properties", "libs\\.versions\\.toml", "mix\\.(?:exs|lock)", "(?:build|workspace|module)(?:\\.bazel)?", "flake\\.lock", "global\\.json", "(?:lefthook|cloudbuild|buildspec|appveyor|azure-pipelines|bitbucket-pipelines)\\.ya?ml",
 ].join("|") + ")$");
 const BUILD_FOLDER = /^(?:scripts?|bin|hooks|tools?|ci|githooks|husky|buildsrc|patches)$/;
+/** The only dot names that never name code to load. A formatter's, linter's or version manager's settings can. */
+const QUIET_DOT = /^\.(?:gitignore|gitkeep|keep|editorconfig|dockerignore|prettierignore|eslintignore|well-known)$/;
 /** What a changed file can do once an agent works in the chat: run, set how the project builds, or tell agents what to do. */
 export function heldKind(path: string, modes: readonly string[]): HeldKind | null {
   const parts = plainName(path).split("/"), name = parts.at(-1)!;
   if (INSTRUCTIONS.test(name)) return "instructions";
   if (modes.includes("100755") || SCRIPT.test(name)) return "program";
-  return BUILD.test(name) || parts.slice(0, -1).some(part => BUILD_FOLDER.test(part) || (part.startsWith(".") && part !== ".changeset" && part !== ".well-known")) || /^\.(?:gitlab-ci\.yml|tool-versions|nvmrc|node-version|python-version|ruby-version)$/.test(name) ? "build" : null;
+  return BUILD.test(name) || parts.slice(0, -1).some(part => BUILD_FOLDER.test(part)) || parts.some(part => part.startsWith(".") && !QUIET_DOT.test(part)) ? "build" : null;
 }
 
 type Changed = { path: string; kind: HeldKind | null };
@@ -126,7 +128,7 @@ function checkFiles(binding: TrustedCloneBinding, from: string, to: string): Cha
 }
 
 const PATCH = ["diff", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
-/** The tree of the files as they are on disk, without touching the chat's own index. */
+/** The tree of the files as they are on disk, without touching the chat's own index. Files in `index` count even when ignored. */
 function workTree(binding: TrustedCloneBinding, index: string): string {
   const scratch = mkdtempSync(join(tmpdir(), "toolroll-move-"));
   try {
@@ -139,15 +141,17 @@ function workTree(binding: TrustedCloneBinding, index: string): string {
 }
 
 export type MoveReview = { digest: string; files: { path: string; kind: HeldKind }[]; patch: string };
-/** The files a moved chat waits on, read from its checkout as it is now: every commit, what is staged and what is on disk,
- * with each change whole. The digest names exactly those trees, so a yes to one state never covers another. */
+/** The files exactly as they arrived. Kept because a .gitignore that came along can hide a file on disk from Git. */
+const ARRIVED = "refs/toolroll/moved";
+/** The files a moved chat waits on: every commit, what is staged, what arrived on disk and any edit since, with each change whole. The digest names exactly those trees, so a yes to one state never covers another. */
 export function readMoveReview(binding: TrustedCloneBinding, base: string): MoveReview {
   oid.parse(base);
   const git = (...args: string[]) => runTrustedCloneGit(binding, args);
   const commits = git("rev-list", "--reverse", "--max-count=33", base + "..HEAD").trim().split("\n").filter(Boolean);
   if (commits.length > 32) throw mismatch();
   const index = oid.parse(git("write-tree").trim());
-  const trees = [...commits.map(id => oid.parse(git("rev-parse", oid.parse(id) + "^{tree}").trim())), index, workTree(binding, index)];
+  const arrived = oid.parse(git("rev-parse", "--verify", ARRIVED + "^{tree}").trim());
+  const trees = [...commits.map(id => oid.parse(git("rev-parse", oid.parse(id) + "^{tree}").trim())), index, arrived, workTree(binding, arrived)];
   const files = new Map<string, HeldKind>(), patches: string[] = [];
   let from = base;
   for (const tree of trees) {
@@ -225,6 +229,7 @@ export function restoreGit(binding: TrustedCloneBinding, base: string, move: Cha
     apply(move.work);
     runTrustedCloneGit(binding, ["read-tree", "-u", "--reset", move.work.tree]);
     runTrustedCloneGit(binding, ["read-tree", move.index.tree]);
+    runTrustedCloneGit(binding, ["update-ref", ARRIVED, move.work.tree]);
     runTrustedCloneGit(binding, ["update-ref", "HEAD", parent, base]);
     return held;
   } finally { rmSync(scratch, { recursive: true, force: true }); }

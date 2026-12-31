@@ -262,7 +262,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
 
   const toSummary = (row: DirectChatThreadRow & { running: boolean; lastStatus: string | null; changedFilesCount: number }, sessionView?: SessionViewState | null) => ({
     ...(row.isLegacy && store.handle.prepare("SELECT 1 FROM direct_chat_thread WHERE id=? AND json_extract(diff_cache_json, '$.move') IS NOT NULL").get(row.id) ? { moveSaved: true } : {}),
-    ...(host.moveIsHeld(row.id) ? { moveHeld: true } : {}),
+    ...((from => from === null ? {} : { moveHeld: from })(host.heldMoveFrom(row.id))),
     seen: openedSince(store, row.owner, "direct:" + row.id, row.updatedAt),
     id: row.id, title: row.title, project: row.project, branch: row.branch, provider: row.provider, modelId: row.modelId, effort: row.effort,
     providerLabel: directChatProviderLabel(row.provider), pickerProvider: directChatPickerProvider(row.provider),

@@ -65,6 +65,7 @@ public struct AgentChatView: View {
     let thread: AgentChatThread
 
     @State private var showMovedChat = false
+    @State private var showHeldFiles = false
     @State private var isComposerDropTargeted: Bool = false
     @State private var expandedToolMessageIds: Set<String> = []
     @State private var selectedDiffFileFilter: String? = nil
@@ -519,6 +520,11 @@ public struct AgentChatView: View {
                     }
                     .padding()
                     .sheet(isPresented: $showMovedChat) { MacDevicesSheet(store: store, thread: thread.id) }
+                } else if let from = thread.moveHeld {
+                    HeldMoveBar(from: from) { showHeldFiles = true }
+                        .pageColumn()
+                        .padding(.bottom, 12)
+                        .sheet(isPresented: $showHeldFiles) { HeldMoveSheet(store: store, thread: thread.id, from: from) }
                 } else {
                     composerFooter
                 }

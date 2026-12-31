@@ -92,13 +92,13 @@ struct MacDevicesSheet: View {
     private struct RemoteChat: Decodable {
         let arrived: Bool
         let turns: [DirectTurn]?
-        let running, earlier, readOnly: Bool?
+        let running, earlier, readOnly, held: Bool?
     }
     @State private var removing: PairedMac?
 
     private struct Route: Decodable { let destination: String }
     private struct Ready: Decodable { let ready: Bool }
-    private struct Receipt: Decodable { let threadId: String; let started: Bool }
+    private struct Receipt: Decodable { let threadId: String; let started: Bool; let held: Bool? }
     private struct Review {
         let source: ToolrollClient
         let target: PairedMac
@@ -267,7 +267,9 @@ struct MacDevicesSheet: View {
                 }
             }.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
         }.frame(height: 280).defaultScrollAnchor(.bottom)
-        if chat.readOnly == true {
+        if chat.held == true {
+            Label("Waiting for a file review on \(r.target.displayLabel).", systemImage: "doc.text.magnifyingglass")
+        } else if chat.readOnly == true {
             Text("This chat is read-only.")
         } else {
             HStack {
@@ -369,7 +371,7 @@ struct MacDevicesSheet: View {
         }
         let received: Receipt = try await remote.call("chat.direct.move.receive",
             params: ["digest": r.info.digest, "data": data], timeout: .seconds(90))
-        outcome = received.started ? "Moved to \(r.target.displayLabel)." : "Chat restored. Open it on \(r.target.displayLabel) to retry the agent."
+        outcome = received.held == true ? "Moved. Review its files in Toolroll on \(r.target.displayLabel) to start the agent." : received.started ? "Moved to \(r.target.displayLabel)." : "Chat restored. Open it on \(r.target.displayLabel) to retry the agent."
         try await load(remote, r)
     }
 }
