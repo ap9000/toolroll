@@ -125,8 +125,8 @@ struct CanvasPageCards: View {
             }
             CanvasPageOptions(pages: pages, name: card.slug, options: card.options, chosen: card.chosenOption)
             VStack(alignment: .leading, spacing: 4) {
-                if let selected, !selected.title.isEmpty {
-                    Text(verbatim: selected.title).fontWeight(.medium).lineLimit(2)
+                if let selected, !selected.displayTitle.isEmpty {
+                    Text(verbatim: selected.displayTitle).fontWeight(.medium).lineLimit(2)
                 }
                 if !preview.isEmpty {
                     Text(verbatim: preview).lineLimit(3)
@@ -134,7 +134,7 @@ struct CanvasPageCards: View {
                     Text("Nothing written yet.").foregroundStyle(.secondary)
                 }
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button("Open in Canvas") { pages.show(card.slug) }
                     .buttonStyle(.borderedProminent)
                     .focused($focused, equals: card.slug)
@@ -143,7 +143,7 @@ struct CanvasPageCards: View {
                     Button("Apply \(selected.key) to \(destination)") {
                         Task { await pages.apply(store: store, card: card, to: pages.scope) }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
                 }
             }
             .lineLimit(1)
@@ -156,12 +156,16 @@ struct CanvasPageCards: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion || (pages.open && pages.opener == card.slug) {
-                RoundedRectangle(cornerRadius: DesignTokens.radiusCard).fill(ToolrollPalette.field)
+                RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous).fill(ToolrollPalette.field)
             } else {
-                RoundedRectangle(cornerRadius: DesignTokens.radiusCard).fill(ToolrollPalette.field)
+                RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous).fill(ToolrollPalette.field)
                     .matchedGeometryEffect(id: card.slug, in: namespace, properties: .position)
             }
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
+                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
+        )
     }
 }
 
@@ -172,21 +176,14 @@ struct CanvasPageOptions: View {
     let chosen: String?
 
     var body: some View {
-        if options.count >= 2 {
-            let selected = pages.selection(name, options, chosen)
-            let picker = Picker("Option", selection: Binding(
-                get: { selected?.key ?? "" }, set: { pages.select($0, for: name) }
-            )) {
-                ForEach(options) { option in
-                    Text(verbatim: option.key).tag(option.key)
-                        .accessibilityLabel(Text(verbatim: "Option \(option.key) \(option.title)"))
-                }
-            }.labelsHidden().disabled(pages.applying)
-            if options.count <= 5 {
-                picker.pickerStyle(.segmented).fixedSize()
-            } else {
-                picker.pickerStyle(.menu).fixedSize()
-            }
+        let selected = pages.selection(name, options, chosen)
+        CanvasOptionButtons(
+            options: options,
+            selectedKey: selected?.key,
+            chosenKey: chosen,
+            disabled: pages.applying
+        ) {
+            pages.select($0, for: name)
         }
     }
 }

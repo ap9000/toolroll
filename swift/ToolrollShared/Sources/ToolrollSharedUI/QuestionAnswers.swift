@@ -124,37 +124,10 @@ public struct QuestionAnswers: View {
                 if direct {
                     answerButton(option)
                 } else {
-                    Button {
+                    QuestionChoiceRow(index: index, option: option, isSelected: option.id == selected) {
                         selected = option.id
                         focused = true
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(verbatim: option.label).font(.headline)
-                                    if option.recommended {
-                                        Text("Recommended")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(DesignTokens.textDone)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(DesignTokens.statusDone.opacity(0.14), in: Capsule())
-                                    }
-                                }
-                                if !option.detail.isEmpty { Text(verbatim: option.detail).font(.callout).foregroundStyle(.secondary) }
-                                if option.irreversible { Text("Can’t be undone").font(.callout.bold()) }
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            if option.id == selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
-                        }
-                        .multilineTextAlignment(.leading)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(option.id == selected ? .isSelected : [])
                 }
             }
         }
@@ -164,6 +137,74 @@ public struct QuestionAnswers: View {
     private func answerButton(_ option: Option) -> some View {
         let primary = options.first(where: \.recommended)?.id ?? options.first?.id
         return QuestionAnswerButton(option: option, primary: primary, selected: selected, compact: compact, save: QuestionSaveBox(save))
+    }
+}
+
+private struct QuestionChoiceRow: View {
+    let index: Int
+    let option: QuestionAnswers.Option
+    let isSelected: Bool
+    let select: () -> Void
+    @Environment(\.self) private var env
+
+    var body: some View {
+        let colors = env.toolrollThemeColors
+        let accent = env.colorScheme == .dark && env.toolrollButtonAccent == DesignTokens.tintAction
+            ? ToolrollColor.mix(DesignTokens.tintAction, .white, 0.5, in: env) : env.toolrollButtonAccent
+        Button(action: select) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("\(index + 1)")
+                    .font(.caption.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? DesignTokens.statusOnFill : (option.recommended ? DesignTokens.textDone : .primary))
+                    .frame(width: 24, height: 24)
+                    .background(
+                        isSelected ? DesignTokens.tintAction : (option.recommended ? DesignTokens.statusDone.opacity(0.16) : Color.primary.opacity(0.08)),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(verbatim: option.label).font(.subheadline.weight(.semibold))
+                        if option.recommended {
+                            Text("Recommended")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(DesignTokens.textDone)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(DesignTokens.statusDone.opacity(0.14), in: Capsule())
+                                .fixedSize()
+                        }
+                    }
+                    if !option.detail.isEmpty { Text(verbatim: option.detail).font(.caption).foregroundStyle(.secondary) }
+                    if option.irreversible { Text("Can’t be undone").font(.caption.bold()).foregroundStyle(DesignTokens.textNeeds) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? accent : Color.primary.opacity(0.24))
+                    .accessibilityHidden(true)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                isSelected ? accent.opacity(0.11) : colors.surfaceCell,
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? accent.opacity(0.55) : (option.recommended ? DesignTokens.statusDone.opacity(0.35) : Color.primary.opacity(0.09)),
+                        lineWidth: isSelected ? 1.25 : 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -226,8 +267,15 @@ private struct QuestionAnswerButton: View {
             .padding(.vertical, compact ? DesignTokens.spaceSm : 14)
             .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? homeTarget : DesignTokens.targetTouch, alignment: .leading)
             .foregroundStyle(filled || compact ? pair.text : Color.primary)
-            .background(filled || compact ? pair.fill : env.colorScheme == .dark ? Color.white.opacity(0.1) : DesignTokens.surfaceCell,
-                        in: RoundedRectangle(cornerRadius: compact ? DesignTokens.Radius.field : DesignTokens.radiusXl))
+            .background(filled || compact ? pair.fill : env.colorScheme == .dark ? Color.white.opacity(0.1) : colors.surfaceCell,
+                        in: RoundedRectangle(cornerRadius: compact ? DesignTokens.Radius.field : DesignTokens.radiusXl, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: compact ? DesignTokens.Radius.field : DesignTokens.radiusXl, style: .continuous)
+                    .strokeBorder(
+                        filled ? Color.clear : (option.recommended ? DesignTokens.statusDone.opacity(0.35) : Color.primary.opacity(0.10)),
+                        lineWidth: 1
+                    )
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

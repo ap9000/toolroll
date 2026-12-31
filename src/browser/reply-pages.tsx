@@ -123,7 +123,7 @@ export function ReplyPageBatch({ items, offline, edit, children }: {
     const { title, slug, project, digest, at, options, chosenOption, genre, status } = page;
     const list: PageList = { ok: true, project: { id: project, name: "" }, repo: "", canEdit: writable, total: 1, invalid: [],
       pages: [{ slug, title, digest, updatedAt: at, genre, status, chosenOption, path: "", preview: "", threadIds: [], taskIds: [],
-        options: options.map(o => ({ ...o, preview: "" })) }] };
+        options: options.map(o => ({ ...o, preview: o.preview ?? "" })) }] };
     return <Cards key={page.id} list={list} place={{ kind: "chat", id: String(page.id), competing: false, edit,
       onOpen() {}, refresh: () => { select(undefined); refresh(); }, reply: selected.trigger, resume: !!selected.resume }} />;
   };
@@ -155,7 +155,7 @@ export function ReplyPages({ refs }: { refs: LeadPageRef[] }) {
         {page.latest && <>
           <small>{page.action} · {page.actor} · {new Date(page.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</small>
           {!!page.options.length && <span>{page.options.map(o => <span key={o.key} aria-current={page.chosenOption === o.key}>
-            {o.key} {o.title}{page.chosenOption === o.key && " ✓"}</span>)}</span>}
+            {o.key} {o.title}{o.recommended && " · Recommended"}{page.chosenOption === o.key && " ✓"}</span>)}</span>}
         </>}
       </ReplyLabel>}
       {action && batch && page?.title && <batch.UndoPage key={page.undo ?? "done"} card={page} disabled={!data.writable} refresh={data.refresh} />}
