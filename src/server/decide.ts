@@ -1,3 +1,4 @@
+import { askingFirst } from "../asked-first.js";
 /**
  * HTTP + Engine API handlers for "Swipe to decide" and the Needs-you tray:
  *   GET /engine/decide/deck
@@ -192,10 +193,10 @@ export function createDecideHandlers(runtime: ServerRuntime) {
     const now = ctx.now;
     const account = store.accountOf(viewer.name);
     if (account === null || account.revokedAt !== null || account.role !== "approver") return said(403, "Sign in as an approver to save an answer.");
-    const saved = store.transact(() => {
+    const saved = askingFirst(store.handle, () => deckNow(ctx, viewer, now), () => store.transact(() => {
       const tray = trayOf({ store, now, deck: deckNow(ctx, viewer, now), project: null, viewer: trayViewer(viewer, account.projects) });
       return saveTrayDraft(store, tray, viewer.name, need, raw.data["payload"], now);
-    });
+    }));
     if (!saved.ok) return said(saved.status, saved.said);
     respond(ctx.response, 200, "application/json", JSON.stringify({ ok: true }));
   };

@@ -1,3 +1,4 @@
+import { requireAnswers } from "./asked-first.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 /** Read-only work context shared by console, CLI, and agent adapters.
  * State, decisions, approval, process custody and proof still belong to
@@ -247,7 +248,7 @@ export function completionStands(store: Store, taskId: string, now: Date, result
       return one("SELECT 1 AS hit FROM proof_verdict WHERE run = ? AND decided_at > ?", result.id, at) === undefined
         && one("SELECT 1 AS hit FROM proof_acceptance WHERE run = ? AND accepted_at > ?", result.id, at) === undefined;
     });
-  } catch { return false; }
+  } catch { requireAnswers(); return false; }
 }
 
 /** An unanswered question on any run of this task version (work-index.ts `questions`). */

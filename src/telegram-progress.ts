@@ -1,3 +1,4 @@
+import { requireAnswers } from "./asked-first.js";
 /** A compact projection of saved work, never a percentage or an ETA. The
  * headline, sentence and detail rows come from the shared task status
  * (task-status.ts), read from the same assignment record the console and the
@@ -28,6 +29,7 @@ function assignmentFor(store: Store, run: Run, taskId: string, project: string, 
     const assignment = assignmentOf(store, taskId, now, { principal: "operator", repos: [project] }, root);
     return assignment !== null && assignment.receipt?.runId === run.id ? assignment : null;
   } catch {
+    requireAnswers();
     return null;
   }
 }

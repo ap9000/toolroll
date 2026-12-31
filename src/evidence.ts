@@ -14,13 +14,13 @@
  * store holds keys relative to that root, never absolute paths.
  */
 
+import { createdInSave, makeSaveFolder } from "./save-files.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
   constants,
   fstatSync,
-  mkdirSync,
   openSync,
   readdirSync,
   readSync,
@@ -736,8 +736,13 @@ function readAndHash(fd: number, stat: BigIntStats, memoKey: string, artifact: A
 /** The file alone, no row — quarantines use this; they belong to no live run. */
 export function writeEvidenceFile(root: string, runId: number, name: string, content: Buffer): string {
   const dir = join(root, String(runId));
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, name), content, { flag: "wx", mode: 0o600 });
+  makeSaveFolder(dir);
+  const path = join(dir, name);
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    createdInSave(path, fd);
+    writeFileSync(fd, content);
+  } finally { closeSync(fd); }
   return `${runId}/${name}`;
 }
 

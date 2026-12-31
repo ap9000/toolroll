@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assignmentOf } from "../assignment.js";
-import { landingOf } from "../local-landing.js";
+import { LAND_INTENT, LAND_SETTLED, landingOf } from "../local-landing.js";
 import { MERGE_PROVED_ACTION, MERGED_ACTION, MERGED_ELSEWHERE_ACTION, pullRequestViewOf } from "../pull-request-flow.js";
 import { addApprover } from "../scope.js";
 import { createCompanionActions, PHONE_MERGE_OFF } from "./actions.js";
@@ -73,6 +73,17 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
         const restore = changeCheckoutOnWrite(store, land.runId, evidenceRoot);
         try { await expect(actions.taskLand(principal, request)).rejects.toThrow(/try again/i); }
         finally { restore(); }
+        let stop: (() => void) | undefined;
+        const unsubscribe = store.onCommit(() => {
+          if (!stop && store.handle.prepare("SELECT id FROM action_ledger WHERE action=? AND run_id=?").get(LAND_INTENT, land.runId)) {
+            stop = changeCheckoutOnWrite(store, land.runId, evidenceRoot);
+          }
+        });
+        try { await expect(actions.taskLand(principal, request)).rejects.toThrow(/try again/i); }
+        finally { unsubscribe(); stop?.(); }
+        expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action=? AND run_id=? ORDER BY id DESC LIMIT 1").get(LAND_SETTLED, land.runId)?.["outcome"]).toMatch(/:refused$/);
+        const fresh = await actions.approvalChallenge(principal, { verb: "land", task, undo, into: "main" }) as { challenge: string; binding: { planKey: string } };
+        Object.assign(request, { key: fresh.binding.planKey }, proof(fresh.challenge));
       }
       expect(await actions.taskLand(principal, request)).toMatchObject({ landed: true });
     }

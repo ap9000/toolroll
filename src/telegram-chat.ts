@@ -44,7 +44,7 @@ import { flowDoneCard } from "./flow-result-card.js";
 import { cleanFlowMessage, fitFlowMessage } from "./flow-items.js";
 import { FLOW_CHOOSE_KEY, FLOW_SEND_KEY, flowChoiceAt, flowSendTail } from "./flow-send.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
-import { SaveChanged } from "./asked-first.js";
+import { requireAnswers, SaveChanged } from "./asked-first.js";
 import { isDatabaseBusy } from "./db-tuning.js";
 import { writerFree } from "./loop-yield.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "./lead.js";
@@ -1483,6 +1483,7 @@ function applyPhoneRead(context: Context, update: Update, effects: Effect[]): bo
           }
         }
       } catch {
+        requireAnswers();
         response = "I couldn't read the current project status. No tasks were changed. Try /status again; if it persists, check Toolroll on the computer.";
         report.problems.push("phone status could not read the current project records");
       }

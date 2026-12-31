@@ -126,7 +126,7 @@ class SaveBusy extends WriterBusy {
 /** A save that gave up, for any of its reasons, or another write that met the lock. Its caller writes nothing more about
  * the attempt and makes no result of its own out of it: the error goes on to the one that hands the attempt back. */
 export function saveGaveUp(error: unknown): boolean {
-  return error instanceof AttemptLost || error instanceof AttemptOver || isDatabaseBusy(error);
+  return error instanceof AttemptLost || error instanceof AttemptOver || error instanceof SaveChanged || isDatabaseBusy(error);
 }
 
 /** How long a save goes on trying once its worker is stopping: well inside the time a stop has. */
@@ -234,6 +234,7 @@ export async function saveAttempt<T>(store: Store, runId: number, what: string, 
     const ended = over();
     if (ended !== null) throw ended;
   }
+  if (saved.error instanceof SaveChanged) throw saved.error;
   throw new SaveBusy(what, performance.now() - began);
 }
 

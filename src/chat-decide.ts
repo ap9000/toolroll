@@ -1,3 +1,4 @@
+import { requireAnswers } from "./asked-first.js";
 import { approvePlan, planApprovalFor, currentDocument, PLAN_UNAVAILABLE } from "./plan-approval.js";
 /** Decisions finish in the chat app. A pushed card about a result, a failed task, a plan waiting for approval or a
  * pull request ready to merge carries buttons that act in place: Accept and finish, Request changes, Retry,
@@ -429,7 +430,7 @@ function decideOfferUnchecked(store: Store, target: DecideTarget, who: VerifiedA
         let head: string[];
         try { head = release ? releaseCardOf(store, plan.scope, plan.digest, { profile: permissionPlainWords, chat: true }).short.split("\n").slice(0, 3)
           : planCardText(store, target.taskId, plan.scope, root, channel).split("\n").slice(0, 1); }
-        catch { head = [title(store, target.taskId)]; }
+        catch { requireAnswers(); head = [title(store, target.taskId)]; }
         return { text: [...head, "", needsFullCard(plan.scope)].join("\n"), rows: [[{ label: "Approve in Toolroll", path: chatControlHref("approval", target.taskId) }]] };
       }
       // Releases require a live exact-action passkey on Toolroll or a paired iPhone — never a chat tap (plan-v2 §Slice B #4).
@@ -443,7 +444,7 @@ function decideOfferUnchecked(store: Store, target: DecideTarget, who: VerifiedA
             return { text: `${title(store, target.taskId)}\n\n${PRIVATE_CARD}`, rows: link === null ? [] : [[link]] };
           }
           head = card.short.split("\n").slice(0, 3);
-        } catch { head = [title(store, target.taskId)]; }
+        } catch { requireAnswers(); head = [title(store, target.taskId)]; }
         return { text: [...head, "", RELEASE_PASSKEY_REQUIRED].join("\n"), rows: [[{ label: "Approve in Toolroll", path: releaseSheetHref(target.taskId) }]] };
       }
       // A deploy gate is approved from chat only through its release card (chat-management.md §0a.5).
@@ -628,7 +629,7 @@ function releaseInChat(store: Store, taskId: string, approver: string, now: Date
   if (seat !== "offer" && (seat.channel !== channel || !privateReleaseChat(store, seat))) return { ok: false, why: "A release is approved only in your private chat with Toolroll." };
   let card: ReleaseCard;
   try { card = releaseCardOf(store, plan.scope, plan.digest, { profile: permissionPlainWords, chat: true }); }
-  catch { return { ok: false, why: "This release's terms can't be shown here, so you approve it in Toolroll." }; }
+  catch { requireAnswers(); return { ok: false, why: "This release's terms can't be shown here, so you approve it in Toolroll." }; }
   // What changed is part of what's approved: a list that couldn't be read (or was refused as rewritten history) is no card.
   if (plan.scope.releaseTerms != null && card.changes.commits === null) return { ok: false, why: "This release's list of changes couldn't be read, so you approve it in Toolroll." };
   return { ok: true, card, modeDigest: plan.modeDigest, source: plan.source, scope: plan.scope };

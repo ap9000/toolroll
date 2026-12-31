@@ -208,6 +208,27 @@ function revise(id: string, kind: "automatic-review" | "person" | "flow" | "lead
 
 const receive = (id: string) => learningContext(store, root, start(id), "build", at);
 
+test("eviction leaves the prepared matches intact for a second save", () => {
+  observed("old", fresh());
+  const oldest = lessons()[0]!.id;
+  const taskId = "new";
+  file(taskId);
+  const run = start(taskId);
+  const sent = sendFinding(store, { taskId, source: "person", by: "alex", summary: FINDING.scenario, file: FINDING.file, line: FINDING.line }, at);
+  if (!sent.ok) throw Error(sent.message);
+  const input = { repo, ...access(), taskId, run, reviewer: run, findingOf: () => sent.id,
+    lessons: [...fresh("Check that a missing header denies access."), ...same(oldest)].map(one => ({ ...FINDING, ...one, shown: [oldest] })) };
+  const prepared = prepareReviewLessons(store, input);
+  if (!prepared.work || !prepared.matches.has(oldest)) throw Error("missing observation");
+  const first = prepared.all[0]!;
+  while (prepared.all.length < REVIEW_LESSON_LIMITS.seenOnce) prepared.all.unshift({ ...first, id: -prepared.all.length });
+  expect(() => store.transact(() => {
+    recordReviewLessons(store, input, at, prepared);
+    throw Error("abandon");
+  })).toThrow("abandon");
+  expect(prepared.matches.has(oldest)).toBe(true);
+});
+
 test("the hands-off signer never acquires another person's automatic revisions", () => {
   const bob = inviteBob();
   const terms = presetTerms("hands-off", new Date(at.getTime() + DAY).toISOString());

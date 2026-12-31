@@ -1,3 +1,4 @@
+import { requireAnswers } from "./asked-first.js";
 import { fitsPlan, planBriefSchema } from "./contracts/plan-brief.js";
 import { currentDocument, PLAN_UNAVAILABLE, verifiedPlanArtifact } from "./plan-approval.js";
 import { broadFiles, protectedChanges } from "./approval-policy.js";
@@ -18,6 +19,7 @@ export function savePlanBrief(store: Store, root: string, task: string, run: num
     const bytes = Buffer.from(JSON.stringify({ sha, scopeDigest: scope.digest, terms: terms.key, brief: plan.brief }));
     storeEvidence(store, root, run, "plan-contract", "plan-brief.json", bytes, "Planner’s summary", now);
   } catch {
+    requireAnswers();
     // A missing summary must never cost another planning turn.
   }
 }

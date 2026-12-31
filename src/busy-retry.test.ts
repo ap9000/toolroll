@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { AttemptLost, attemptOpened, attemptOpenedWithin, nameBusyWrite, retryWriteOnBusy, saveAttempt, writeOrWait } from "./busy-retry.js";
+import { SaveChanged } from "./asked-first.js";
+import { saveGaveUp, AttemptLost, attemptOpened, attemptOpenedWithin, nameBusyWrite, retryWriteOnBusy, saveAttempt, writeOrWait } from "./busy-retry.js";
 import { markWriterBusy, WRITER_WAIT_MS, writerRecentlyBusy } from "./loop-yield.js";
 import { CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, openStore, shortWriterWait, type Store } from "./store.js";
 import { playsAnotherProcess } from "../test/no-programs-in-saves.js";
@@ -111,6 +112,12 @@ const OVER = {
   "its claim is gone": "DELETE FROM claim",
   "its claim expires": "UPDATE claim SET expires_at = '2026-12-29T12:00:00.000Z'",
 };
+
+test("a changed save of an attempt stays retryable and keeps its reason", async () => {
+  const run = attempt(), changed = new SaveChanged();
+  await expect(saveAttempt(store, run, "a result", () => NOW, () => { throw changed; })).rejects.toBe(changed);
+  expect(saveGaveUp(changed)).toBe(true);
+});
 
 test("a save of an attempt survives three lock refusals and is made once", async () => {
   shortWriterWait(store, 1);

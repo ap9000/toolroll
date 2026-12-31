@@ -386,7 +386,7 @@ function releaseChangeList(store: Store, terms: Pick<ReleaseTerms, "repo" | "app
   let why: string | undefined;
   if (baseline !== null) {
     const read = answerTo(() => ["release list", terms.repo, baseline, terms.approvedSha],
-      () => readCommitsBetween(terms.repo, baseline, terms.approvedSha));
+      () => readCommitsBetween(terms.repo, baseline, terms.approvedSha), ["release list", terms.repo, terms.approvedSha]);
     commits = read.ok ? read.commits : null;
     if (!read.ok) why = read.why;
     source = commits === null ? "unread" : "recorded";
@@ -395,7 +395,7 @@ function releaseChangeList(store: Store, terms: Pick<ReleaseTerms, "repo" | "app
     const parsed = remote === null ? null : releaseRemote(remote);
     const listed = parsed === null ? { ok: false as const, why: "the project has no GitHub remote on record" } :
       answerTo(() => ["release PR", terms.repo, parsed.slug, terms.pr, terms.approvedSha],
-        () => pullRequestCommits(parsed.slug, terms.pr, terms.approvedSha, read));
+        () => pullRequestCommits(parsed.slug, terms.pr, terms.approvedSha, read), ["release PR", terms.repo, terms.pr]);
     commits = listed.ok ? listed.commits : null;
     if (!listed.ok) why = listed.why;
     source = commits === null ? "unread" : "pull-request";

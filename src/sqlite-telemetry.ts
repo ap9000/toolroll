@@ -1,3 +1,4 @@
+import { requireAnswers } from "./asked-first.js";
 import type { Database, Statement } from './store.js';
 import type { ServerTelemetry } from './server-telemetry.js';
 import { StatementCache } from './statement-cache.js';
@@ -135,6 +136,7 @@ export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, opt
     if (native.isTransaction === false || (native.isTransaction === undefined && /^(?:COMMIT|END|ROLLBACK(?!\s+TO))\b/i.test(op))) openedAt = null;
   };
   const tracked = <T>(op: string, path: 'exec' | 'run' | 'read', write: boolean, body: () => T): T => {
+    requireAnswers(op);
     try { return counted(counts(op, path, write), body); } finally { settled(op); }
   };
   const methods: Database = {

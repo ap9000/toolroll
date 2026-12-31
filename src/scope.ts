@@ -1,3 +1,4 @@
+import { onRollback } from "./asked-first.js";
 import { approvalFormDigest, type PlanBinding } from "./approval-fingerprint.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 // The rubric's vocabulary loads before anything that reaches the plan contract (see contracts/acceptance-terms.ts).
@@ -1417,7 +1418,10 @@ export function proveAccountNow(store: Store, by: string, token: string, options
     if (options.credential !== true && facts != null && facts.actor === by && facts.live() && transportOk && sessionStandsIn(store) && ownerModeSetting(store).owner === by) return { ok: true, method: "session", at: now };
     if (ssoNowAvailable(by, now)) {
       const at = facts!.ssoNow()!;
-      const refund = facts!.consumeSsoNow();
+      const restore = facts!.consumeSsoNow();
+      let spent = true;
+      const refund = () => { if (spent) { spent = false; restore(); } };
+      onRollback(refund);
       refunds.getStore()?.push(refund);
       return { ok: true, method: "sso-now", at };
     }

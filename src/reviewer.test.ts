@@ -7,7 +7,9 @@ import { liveWitness } from "../test/live-witness.js";
  * Existing database upgrades have separate migration coverage.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { spawnSync } from "node:child_process";
+vi.mock("node:child_process", { spy: true });
+import { vi, describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -984,6 +986,31 @@ describe("the reviewer role in the store", () => {
           store.stampReviewRequestOutcome(asked.id, reason);
           return admitted.reviewerRunId;
         };
+
+        test("a scan of 60 stopped reviewers asks once per checkout over two pages", () => {
+          authorize();
+          const digest = store.getScope("t-1")!.digest;
+          for (let i = 0; i < 60; i++) {
+            if (i) {
+              builtRun = seedBuilt().runId;
+              store.stampRun(builtRun, { scopeDigest: digest });
+            }
+            const first = finishFirst();
+            store.handle.prepare("INSERT INTO run_stop (run, task_ref, requested_by, requested_via, requested_at, settled_at, settlement) VALUES (?, ?, 'alex', 'web', ?, ?, 'finished')").run(first, taskRef, T0.toISOString(), T0.toISOString());
+            const child = store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, role, provider, branch, worktree, started_at, finished_at, outcome, parent_run)
+              SELECT task_ref, lease_id, runner, 'repair', provider, 'fixture', ?, started_at, finished_at, outcome, id FROM run WHERE id = ? RETURNING id`).get(evidenceRoot, first);
+            endedCheckout(store, Number(child!.id), evidenceRoot, i);
+          }
+          const exec = vi.spyOn(store.handle, "exec");
+          vi.mocked(spawnSync).mockClear();
+          store.reconcileAutomaticReviewRetries(T0);
+          expect(store.serviceCursor("review-retry-scan")).toBeGreaterThan(0);
+          store.reconcileAutomaticReviewRetries(T0);
+          expect(store.serviceCursor("review-retry-scan")).toBe(0);
+          expect(exec.mock.calls.filter(([sql]) => sql.startsWith("BEGIN IMMEDIATE"))).toHaveLength(2);
+          expect(vi.mocked(spawnSync).mock.calls.filter(([, args]) => Array.isArray(args) && args[1] === "worktree-occupancy").length).toBe(60);
+          exec.mockRestore();
+        });
 
         test.each(["request", "admit", "raw", "automatic", "reconcile", "unknown checkout"])("a stopped reviewer's old checkout permits a retry through %s", door => {
           authorize();

@@ -1,3 +1,4 @@
+import { requireAnswers } from "./asked-first.js";
 /**
  * The claim, and the fence around it.
  *
@@ -1617,6 +1618,7 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
         return invalidSource("the required plan contract record did not seal completely", "failure");
       }
     } catch {
+      requireAnswers();
       return invalidSource("the required plan contract record could not be saved", "failure");
     }
   }

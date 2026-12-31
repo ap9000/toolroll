@@ -96,20 +96,44 @@ function holding(): boolean {
 }
 
 function install(): void {
-  const effects = new WeakMap<Connection, Found>();
+  const effects = new WeakMap<Connection, (Found & { created?: string })[]>();
+  const exclusive = new Map<number, string>();
+  const open = fs.openSync, close = fs.closeSync;
+  fs.openSync = (path, flags, mode) => {
+    const fd = open(path, flags, mode);
+    if (held.size && holding() && typeof path === "string" && (flags === "wx" || (typeof flags === "number" && (flags & fs.constants.O_EXCL)))) {
+      exclusive.set(fd, path);
+      for (const db of held) {
+        const entries = effects.get(db) ?? [];
+        entries.push({ program: "openSync", ms: 0, ...where(), created: path });
+        effects.set(db, entries);
+      }
+    }
+    return fd;
+  };
+  fs.closeSync = fd => { exclusive.delete(fd); close(fd); };
   channel("toolroll.save.replay").subscribe(() => {
     for (const db of held) {
-      const effect = effects.get(db);
+      const effect = effects.get(db)?.find(one => !one.created || fs.existsSync(one.created));
       if (effect) found.push(effect);
     }
   });
   function watchEffect(target: object, name: string): void {
     const run = Reflect.get(target, name);
     Reflect.set(target, name, function (this: unknown, ...args: unknown[]) {
+      const result = Reflect.apply(run, this, args);
       if (held.size && holding()) {
-        for (const db of held) if (!effects.has(db)) effects.set(db, { program: name, ms: 0, ...where() });
+        if (name === "mkdirSync" && result === undefined && (args[1] as fs.MakeDirectoryOptions)?.recursive) return result;
+        if (name === "writeFileSync" && typeof args[0] === "number" && exclusive.has(args[0])) return result;
+        const created = name === "mkdirSync" && typeof result === "string" ? result : undefined;
+        for (const db of held) {
+          const entries = effects.get(db) ?? [];
+          if (name === "unlinkSync" && entries.some(entry => entry.created === args[0])) continue;
+          if (!entries.some(entry => !entry.created)) entries.push({ program: name, ms: 0, ...where(), ...(created ? { created } : {}) });
+          effects.set(db, entries);
+        }
       }
-      return Reflect.apply(run, this, args);
+      return result;
     });
   }
   for (const name of ["writeFileSync", "appendFileSync", "renameSync", "rmSync", "unlinkSync", "mkdirSync", "copyFileSync", "truncateSync"]) watchEffect(fs, name);

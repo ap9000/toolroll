@@ -334,7 +334,7 @@ export function registerRunnerIfIdle(
   },
 ):
   | (Registration & { ok: true; recoveredRuns: number; signedOff: string | null })
-  | { ok: false; reason: "runner-alive" | "watch-live"; detail: string }
+  | { ok: false; reason: "runner-alive" | "watch-live" | "changed"; detail: string }
   | { ok: false; reason: "runner-draining"; detail: string; until: string } {
   const { name, now, previousGone: proveGone, deferredRepos = [], ...registration } = options;
   type Holder = NonNullable<ReturnType<Store["getRunner"]>>;
@@ -350,7 +350,7 @@ export function registerRunnerIfIdle(
     return JSON.stringify([database, hostname(), file, record, watches, drainOf(store, holder.runner, now)]);
   };
   const proofFor = (holder: Holder, record: string) =>
-    answerTo(() => ["runner gone", holder, record], () => proveGone!(holder));
+    answerTo(() => ["runner gone", holder, record], () => proveGone!(holder), ["runner gone", name]);
   let checked: string | undefined;
   const blocks = (one: Holder): boolean => (one.runner.retiredAt === null && isAlive(one.runner, now)) || store.liveWatchLeaseOf(name, now) !== null;
   let recovering = false;
@@ -413,7 +413,11 @@ export function registerRunnerIfIdle(
     const registered = registerWithDeferredRepos(store, { ...registration, name, now, capacity: options.capacity ?? existing?.runner.capacity ?? 1 }, deferredRepos);
     return { ok: true as const, ...registered, recoveredRuns, signedOff };
   }, { allStops: recovering, retries: () => recovering ? store.recoveryTasks(name, "both") : [] }));
-  return save();
+  try { return save(); }
+  catch (error) {
+    if (error instanceof SaveChanged) return { ok: false, reason: "changed", detail: error.message };
+    throw error;
+  }
 }
 
 /**

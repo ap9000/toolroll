@@ -9889,6 +9889,7 @@ async function upCommand(
         doorAnswer = answer;
         break;
       }
+      if (answer.reason === "changed") return fail(write, json, "up", "changed", answer.detail, EXIT.refused);
       doorAnswer = answer;
       if (runnerFlag !== undefined) break; // an explicit name is never suffixed around
       if (answer.reason === "runner-draining") break; // a restart under way keeps its name

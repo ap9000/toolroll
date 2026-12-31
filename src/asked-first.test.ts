@@ -2,11 +2,13 @@
  * What a save needs a program for is asked before it (asked-first.ts). test/no-programs-in-saves.ts fails any test here
  * in which one is started while the database is held, so each of these also proves that.
  */
+import { writeEvidenceFile } from "./evidence.js";
 import { changeCheckoutOnWrite } from "../test/ended-checkout.js";
 import { InputsChanged } from "./prepared-reads.js";
 import { asLocalOwner } from "./local-owner.js";
 import { localOwnerChangeAgents, applyPendingAgentChanges } from "./local-owner-acts.js";
-import { initLocalMode, recordTrustedMain, reserveRelease, takeReleaseLease } from "./store.js";
+import { launchStreakOf } from "./launch-failures.js";
+import { briefly, initLocalMode, recordTrustedMain, reserveRelease, takeReleaseLease } from "./store.js";
 import { gitIsAncestor, releaseCoverageOf } from "./release-coverage.js";
 import { settleReleaseChecks } from "./nightly-check.js";
 import { releaseFixture, sealedCheck, reportOf, EVIDENCE, FIXTURE_REMOTE, RELEASE_NOW } from "../test/release-fixture.js";
@@ -105,6 +107,69 @@ describe("asked first", () => {
     expect(committed).toEqual([1, 2]);
   });
 
+  test("a replay shares the first lock wait budget", () => {
+    const db = store.handle, exec = db.exec.bind(db);
+    const waits: number[] = [];
+    let elapsed = 0, wait = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const spy = vi.spyOn(db, "exec").mockImplementation(sql => {
+      if (sql.startsWith("PRAGMA busy_timeout = ")) wait = Number(sql.split(" = ")[1]);
+      if (sql === "BEGIN IMMEDIATE") { waits.push(wait); elapsed += 6; }
+      exec(sql);
+    });
+    try { briefly(store, () => store.transact(() => answerTo(() => ["late"], () => true)), 10); }
+    finally { clock.mockRestore(); spy.mockRestore(); }
+    expect(waits).toEqual([10, 4]);
+  });
+
+  test("one save cannot borrow another store's answers", () => {
+    const other = openStore(":memory:");
+    try {
+      expect(() => store.transact(() => other.transact(() => other.setServiceCursor("other", 1, T0)))).toThrow(/second store/i);
+      expect(other.serviceCursor("other")).toBe(0);
+    } finally { other.close(); }
+  });
+
+  test("a phone handler can report an exhausted save as changed", () => {
+    expect(new SaveChanged()).toMatchObject({ code: "changed", message: expect.stringMatching(/try again/i) });
+  });
+
+  test("each new subject advances the save", () => {
+    let asked = 0;
+    const rows = store.transact(() => Array.from({ length: 60 }, (_, i) => answerTo(() => ["row", i], () => ++asked)));
+    expect(rows.at(-1)).toBe(60);
+    expect(asked).toBe(60);
+  });
+
+  test("a caught question stops subsequent writes, effects and questions", () => {
+    const blocked: string[] = [];
+    const write = store.handle.prepare("DELETE FROM service_cursor WHERE key = 'miss'");
+    store.transact(() => {
+      try { answerTo(() => ["first"], () => true); }
+      catch (miss) {
+        for (const act of [
+          () => write.run(),
+          () => store.setServiceCursor("miss", 1, T0),
+          () => store.afterCommit("miss", () => {}),
+          () => writeEvidenceFile(dir, 10, "unexpected", Buffer.from("no")),
+          () => answerTo(() => ["later"], () => true),
+        ]) {
+          try { act(); } catch (error) { if (error === miss) blocked.push((error as Error).name); }
+        }
+      }
+    });
+    expect(blocked).toEqual(Array(5).fill("MissingAnswer"));
+    expect(existsSync(join(dir, "10", "unexpected"))).toBe(false);
+  });
+
+  test("a plan brief created before a question can be sealed on replay", () => {
+    store.transact(() => {
+      writeEvidenceFile(dir, 42, "plan-brief.json", Buffer.from("{}"));
+      answerTo(() => ["late"], () => true);
+    });
+    expect(existsSync(join(dir, "42", "plan-brief.json"))).toBe(true);
+  });
+
   test("a replay reports files left by an abandoned attempt", () => {
     store.transact(() => {
       writeFileSync(join(dir, "effect"), "written");
@@ -131,6 +196,13 @@ describe("asked first", () => {
     const head = git(dir, "rev-parse", "HEAD");
     const read = () => gitIsAncestor(dir, base, head);
     expect(store.transact(read)).toBe(true);
+    const render = () => releaseCoverageOf(store, dir, dir, base, { memo: new Map([[dir, [{ run: 1, head }]]]) });
+    expect(render()).toEqual({ run: 1, head });
+    expect(gitIsAncestor(dir, head, base)).toBe(false);
+    vi.mocked(spawnSync).mockClear();
+    expect(store.transact(render)).toEqual({ run: 1, head });
+    expect(gitIsAncestor(dir, head, base)).toBe(false);
+    expect(vi.mocked(spawnSync).mock.calls.filter(([name]) => name.endsWith("git"))).toHaveLength(0);
     const releases = Array.from({ length: 12 }, (_, index) => ({ run: 100 + index, head: String(index + 1).padStart(40, "0") }));
     releases.push({ run: 1, head });
     const memo = new Map([[dir, releases]]);
@@ -225,6 +297,27 @@ describe("settling a stopped run asks about its folder before the save", () => {
     note(one.worktree, process.ppid);
     expect(recoverDead(store, later(61_000), 60_000)).toHaveLength(2);
     expect(engineAsked("worktree-occupancy")).toBe(2);
+  });
+
+  test("a second checkout reading after release counts the claim only once", async () => {
+    register(store, { name: "worker", host: "here", now: T0 });
+    const one = attempt("released");
+    askToStop(one);
+    store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'worker', ?, ?, ?)")
+      .run(one.leaseId, one.taskRef, T0.toISOString(), later(60_000).toISOString(), T0.toISOString());
+    const file = join(one.worktree, MARKER), original = lstatSync(file, { bigint: true });
+    const inspect = vi.mocked(lstatSync), real = (await vi.importActual<typeof import("node:fs")>("node:fs")).lstatSync;
+    const released = store.handle.prepare("SELECT released_at FROM claim WHERE lease_id = ?");
+    inspect.mockImplementation((...args) => {
+      if (args[0] === file && typeof args[1] === "object" && args[1]?.bigint && released.get(one.leaseId)?.["released_at"]) {
+        return Object.assign(Object.create(original), { ctimeNs: original.ctimeNs + 1n });
+      }
+      return real(...args);
+    });
+    try {
+      expect(settleProcesslessClaims(store, later(2_000))).toEqual({ releasedClaims: 1, settledRuns: 1, settledStops: 1 });
+      expect(engineAsked("worktree-occupancy")).toBe(2);
+    } finally { inspect.mockReset(); }
   });
 
   test("reconciling pending stops asks once per checkout", () => {
@@ -329,6 +422,9 @@ describe("settling a stopped run asks about its folder before the save", () => {
       act: "change-task-agents", sessionHash: null, request: null }, () => localOwnerChangeAgents(store, taskId, pick, "restart", T0))).toMatchObject({ ok: true });
     finalize(store, leaseId, { kind: "interrupted", runId, taskId, stopRun: runId, now: T0 });
     note(dir, endedPid());
+    const restore = changeCheckoutOnWrite(store, runId, dir);
+    try { expect(applyPendingAgentChanges(store, T0)).toBe(0); }
+    finally { restore(); }
     expect(applyPendingAgentChanges(store, T0)).toBe(1);
     expect(store.stopOf(runId)?.resumedAt).toBe(T0.toISOString());
   });
@@ -438,6 +534,17 @@ describe("a worker's name, taken from a holder that is gone", () => {
     const changed = justBeforeTheSave(() => chmodSync(dirname(file), 0o755));
     expect(take(() => gone).ok).toBe(false);
     expect(changed()).toBe(true);
+  });
+
+  test("registration can be retried after a stop changes throughout takeover", () => {
+    const one = attempt("takeover");
+    askToStop(one);
+    register(store, { name: "w-1", host: "here", now: T0 });
+    store.handle.prepare("UPDATE run SET outcome='failed',finished_at=? WHERE id=?").run(T0.toISOString(), one.runId);
+    const restore = changeCheckoutOnWrite(store, one.runId, dir);
+    try { expect(take(() => gone)).toMatchObject({ ok: false, reason: "changed" }); }
+    finally { restore(); }
+    expect(take(() => gone).ok).toBe(true);
   });
 
   test("a new holder arrives while taking the name", () => {
@@ -676,6 +783,17 @@ describe("a host that ended, before anyone saw that its folder is free", () => {
     expect(result).toMatchObject({ taken: { lease: "next" } });
   });
 
+  test("an exhausted save hands the task back without a launch failure", async () => {
+    const one = endedHost("retry-launch");
+    store.handle.prepare("DELETE FROM housekeeping_cursor WHERE key = ?").run(`run_launch:${one.runId}`);
+    store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(`host-reserved:${one.runId}`);
+    await returnClaim(store, { taskRef: one.taskRef, taskId: one.id, lease: one.leaseId, runner: "worker", incarnation: null, run: one.runId,
+      checkout: null, refund: () => {}, settleTrial: null }, new SaveChanged(), () => later(2_000));
+    expect(store.handle.prepare("SELECT state FROM task WHERE id=?").get(one.id)?.["state"]).toBe("queued");
+    expect(one.released()).toBe("interrupted");
+    expect(launchStreakOf(store, one.taskRef)).toBeNull();
+  });
+
   test("a failed launch hands back a stopped attempt", async () => {
     const one = endedHost("failed-launch");
     store.handle.prepare("DELETE FROM housekeeping_cursor WHERE key = ?").run(`run_launch:${one.runId}`);
@@ -764,6 +882,26 @@ describe("a host that ended, before anyone saw that its folder is free", () => {
     expect(reaped).toEqual([]);
     expect(one.released()).toBeNull();
   });
+});
+
+test("a file goes with a save that was undone, and stays once its commit went through", () => {
+  const exec = store.handle.exec.bind(store.handle);
+  const failing = (committed: boolean) => {
+    const spy = vi.spyOn(store.handle, "exec").mockImplementation(sql => {
+      if (sql === "COMMIT") { if (committed) exec(sql); throw new Error("The log is full."); }
+      exec(sql);
+    });
+    let key = "";
+    expect(() => store.transact(() => {
+      store.createTask({ id: `saved-${committed}`, title: "A task" }, T0);
+      key = writeEvidenceFile(dir, 7, `${committed}.json`, Buffer.from("{}"));
+    })).toThrow("The log is full.");
+    spy.mockRestore();
+    expect(store.getTask(`saved-${committed}`) !== null).toBe(committed);
+    expect(existsSync(join(dir, key))).toBe(committed);
+  };
+  failing(false);
+  failing(true);
 });
 
 test("release inputs change before the lease and the nightly settlement", () => {

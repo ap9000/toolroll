@@ -153,7 +153,7 @@ import { hostname } from "node:os";
 import { ownedProcessCount, runOwnerTag } from "./exec.js";
 import { worktreeProcessOccupancy } from "./worktree.js";
 import { processMayBeAlive } from "./process-liveness.js";
-import { answerTo, askingFirst, saving } from "./asked-first.js";
+import { onRollback, rollbackMark, undoSince, requireAnswers, answerTo, askingFirst, saving } from "./asked-first.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
 import { currentMachineId, prepareMachineIdentity, isThisMachine, liveHostAliases, rememberHostAliases, thisMachine, type ThisMachine } from "./machine-identity.js";
 import { containerEmptiness } from "./container-state.js";
@@ -3041,29 +3041,41 @@ export class Store {
    * themselves when called alone.
    */
   transact<T>(body: () => T): T {
-    if (this.transacting) return body();
+    if (this.transacting) {
+      requireAnswers();
+      try { return body(); }
+      finally { requireAnswers(); }
+    }
     currentBootId();
     prepareMachineIdentity();
-    return saving(attempt => this.writeAttempt(attempt), body);
+    const budget = briefBudgets.get(this.db) ?? ownWait(this.db);
+    let remaining = backgroundWriter.getStore() === this.db ? Math.min(budget, BACKGROUND_WRITE_MS) : budget;
+    return saving(this.db, (attempt, keep) => {
+      this.assertWriteAllowed();
+      const start = performance.now();
+      beginWriteWithin(this.db, remaining, budget);
+      remaining = Math.max(0, remaining - (performance.now() - start));
+      return this.writeAttempt(attempt, keep);
+    }, body);
   }
 
-  private writeAttempt<T>(body: () => T): T {
-    this.assertWriteAllowed();
-    // briefly(): a timer-driven write gives up after its short budget, and the connection keeps that wait inside.
-    const budget = briefBudgets.get(this.db) ?? ownWait(this.db);
-    beginWriteWithin(this.db, backgroundWriter.getStore() === this.db ? Math.min(budget, BACKGROUND_WRITE_MS) : budget, budget);
+  private writeAttempt<T>(body: () => T, keep: () => void): T {
     this.transacting = true;
     let deferred: Map<string, () => void> | undefined;
     let result: T;
+    let committing = false;
     try {
       // Easy-start C1, the write-time re-check: a local owner's chain writes only while it still stands (local mode on
       // at its generation, the owner active, its session saved), read inside this same transaction.
       const local = currentLocalOwner();
       if (local !== null && localOwnerInFlight(local) && !localOwnerStandsNow(this, local)) throw new Error(LOCAL_OWNER_LAPSED);
       result = body();
+      committing = true;
       this.db.exec("COMMIT");
       deferred = this.deferredReads;
     } catch (error) {
+      // The commit closed the transaction before something failed: its rows may stand, so what they name stays.
+      if (committing && (this.db as { isTransaction?: boolean }).isTransaction === false) { keep(); throw error; }
       this.db.exec("ROLLBACK");
       throw error;
     } finally {
@@ -3080,6 +3092,7 @@ export class Store {
 
   /** Coalesce a projection within this outer transaction only. Drop it on rollback. */
   afterCommit(key: string, read: () => void): void {
+    requireAnswers();
     if (this.transacting) (this.deferredReads ??= new Map()).set(key, read);
     else read();
   }
@@ -3108,15 +3121,19 @@ export class Store {
     if (!this.transacting) this.walCheckpointer?.clearIfBlocked();
     const name = `sp_${this.savepointCounter++}`;
     this.db.exec(`SAVEPOINT ${name}`);
+    const mark = rollbackMark();
     const pending = this.deferredReads && new Map(this.deferredReads);
     try {
       const result = body();
+      requireAnswers();
       this.db.exec(`RELEASE ${name}`);
       return result;
     } catch (error) {
       this.deferredReads = pending;
       this.db.exec(`ROLLBACK TO ${name}`);
       this.db.exec(`RELEASE ${name}`);
+      undoSince(mark);
+      requireAnswers();
       throw error;
     }
   }
@@ -6652,16 +6669,21 @@ export class Store {
    * One durable keyset page per ordinary pass, wrapping after exhaustion;
    * one-shot workers reopening the store make the same bounded progress. */
   reconcileAutomaticReviewRetries(now: Date): void {
-    this.transact(() => {
+    const page = () => this.getAll("SELECT id, run AS source, reviewer_run FROM review_request WHERE id > ? ORDER BY id LIMIT 50", this.serviceCursor("review-retry-scan"));
+    askingFirst(this.db, () => {
+      for (const candidate of page()) {
+        if (candidate["reviewer_run"] !== null) this.automaticReviewRetryAuthority(Number(candidate["source"]), now);
+      }
+    }, () => this.transact(() => {
       // Page the request primary key BEFORE eligibility checks: even a ledger
       // full of successes/withdrawn requests reads at most fifty rows, rather
       // than scanning all history to find fifty eligible failures.
-      const candidates = this.getAll("SELECT id, run AS source, reviewer_run FROM review_request WHERE id > ? ORDER BY id LIMIT 50", this.serviceCursor("review-retry-scan"));
+      const candidates = page();
       for (const candidate of candidates) {
         if (candidate["reviewer_run"] !== null) this.requestAutomaticReviewRetry(Number(candidate["source"]), now);
       }
       this.setServiceCursor("review-retry-scan", candidates.length < 50 ? 0 : Number(candidates[candidates.length - 1]!["id"]), now);
-    });
+    }));
   }
 
   /** Live permission and failure classification, re-proved at queue, admit,
@@ -8953,7 +8975,7 @@ export class Store {
     const repoIndex = new Map(admittedRepos.map((repo, index) => [repo, index]));
     const indexOf = (repo: unknown): number => repoIndex.get(String(repo)) ?? -1;
     const hours = (iso: unknown): number => Math.max(0, Math.round((now.getTime() - Date.parse(String(iso))) / 3_600_000));
-    return this.transact(() => {
+    return this.savepoint(() => {
       const families = this.taskFamiliesAdmitted(admittedRepos, false, { limit: 61 });
       // Each shown family's ref, newest finished build or report, its verdict and whether it was accepted, read for all of
       // them at once (fast reads: four reads per family before).
@@ -14776,6 +14798,7 @@ export class Store {
           const occupied = worktreeProcessOccupancy(run.worktree);
           if (occupied.held) return fact(id, "alive", `run #${id}'s workspace is still held by process ${occupied.by}`);
         } catch {
+          requireAnswers();
           // An unreadable workspace note is no proof either way; Toolroll's own look at this computer's processes settles
           // it (stop-proof.ts), as an approver's recorded word did before.
           if (!this.workspaceConfirmedByApprover(id)) {
@@ -16438,7 +16461,7 @@ export class Store {
         if (row["container_empty_at"] == null) containerEmptiness(String(row["containment"]), String(row["container"]), process.platform, optStr(row["container_identity"]));
       } else if (row["pid"] != null) processMayBeAlive(Number(row["pid"]), row["process_group"] === 1, { observedAt: row["observed_at"], finishedAt, exitedAt: row["exited_at"] });
     }
-    if (folder && run.worktree !== null) try { worktreeProcessOccupancy(run.worktree); } catch { /* unreadable: that is the answer */ }
+    if (folder && run.worktree !== null) try { worktreeProcessOccupancy(run.worktree); } catch { requireAnswers(); /* unreadable: that is the answer */ }
   }
 }
 
@@ -17376,7 +17399,7 @@ export function takeReleaseLease(store: Store, id: number, owner: string, now: D
   const heldByAnother = (authority: NonNullable<ReturnType<typeof releaseAuthority>>) =>
     authority.leaseOwner !== null && authority.leaseOwner !== owner && authority.leaseExpires !== null && authority.leaseExpires > now.toISOString();
   const runningDeploy = () => outstandingReleaseOperations(store, id).find(op =>
-    op.direct && !answerTo(() => ["release issuer gone", id, op], () => releaseIssuerGone(op)));
+    op.direct && !answerTo(() => ["release issuer gone", id, op], () => releaseIssuerGone(op), ["release issuer gone", id]));
   return askingFirst(store.handle, () => {
     const authority = releaseAuthority(store, id);
     if (authority && !heldByAnother(authority)) runningDeploy();
@@ -19685,6 +19708,7 @@ export function settleProcesslessClaims(
         try {
           if (worktreeProcessOccupancy(r.worktree).held) return false;
         } catch {
+          requireAnswers();
           // Fail closed: an unreadable worktree occupancy note never proves the process is absent.
           return false;
         }
@@ -19702,13 +19726,18 @@ export function settleProcesslessClaims(
     return true;
   };
   const ifProcessless = (runs: number[], save: () => void): void => {
-    if (!runs.length) return store.transact(save);
+    const settle = () => {
+      const counts = [releasedClaims, settledRuns, settledStops] as const;
+      onRollback(() => { [releasedClaims, settledRuns, settledStops] = counts; });
+      save();
+    };
+    if (!runs.length) return store.transact(settle);
     const stops = runs.flatMap(id => {
       const stop = store.applicableStopFor(id);
       return stop?.settledAt === null ? [stop.run] : [];
     });
     store.askedBefore(now, () => {
-      if (runs.every(runIsProcessless)) store.transact(save);
+      if (runs.every(runIsProcessless)) store.transact(settle);
     }, { runs: stops });
   };
   const requeueIfRunning = (taskRef: number): string | null => {

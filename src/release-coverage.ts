@@ -16,13 +16,26 @@ export type ReleaseCoverage = { run: number; head: string };
 const RELEASE_SCAN_LIMIT = 20;
 const SHA = /^[a-f0-9]{40}$/;
 
+// Only two fixed commit ids have an immutable answer. An unreadable object may become available later.
+const ancestry = new Map<string, boolean>();
+const ANCESTRY_LIMIT = 4096;
+const ancestryKey = (repo: string, from: string, to: string) => JSON.stringify([repo, from, to]);
+
 export type IsAncestor = (repo: string, ancestor: string, descendant: string) => boolean | null;
 
 /** `git merge-base --is-ancestor`: true, false, or null when Git couldn't say. */
 export const gitIsAncestor: IsAncestor = (repo, ancestor, descendant) => {
   if (!SHA.test(ancestor) || !SHA.test(descendant)) return null;
   if (ancestor === descendant) return true;
-  return answerTo(() => ["release ancestry", repo, ancestor, descendant], () => readAncestry(repo, ancestor, descendant));
+  const key = ancestryKey(repo, ancestor, descendant);
+  return ancestry.get(key) ?? answerTo(() => ["release ancestry", repo, ancestor, descendant], () => {
+    const answer = readAncestry(repo, ancestor, descendant);
+    if (answer !== null) {
+      if (ancestry.size >= ANCESTRY_LIMIT) ancestry.delete(ancestry.keys().next().value!);
+      ancestry.set(key, answer);
+    }
+    return answer;
+  });
 };
 
 function readAncestry(repo: string, ancestor: string, descendant: string): boolean | null {
@@ -78,10 +91,17 @@ export function releaseCoverageOf(store: Store, root: string | undefined, repo: 
   const memo = options.memo ?? new Map<string, ReleaseCoverage[]>();
   let releases = memo.get(repo);
   if (releases === undefined) { releases = passingReleases(store, root, repo); memo.set(repo, releases); }
-  // One page can hold more unrelated commits than the save has attempts.
   const heads = releases.map(one => one.head);
-  const find = (ancestor: IsAncestor) => heads.findIndex(tip => ancestor(repo, head, tip) === true);
-  const index = options.isAncestor ? find(options.isAncestor) : heads.length === 0 ? -1 :
-    answerTo(() => ["release coverage", repo, head, heads], () => find(gitIsAncestor));
-  return releases[index] ?? null;
+  for (const [index, tip] of heads.entries()) {
+    const known = options.isAncestor ? options.isAncestor(repo, head, tip)
+      : head === tip ? true : ancestry.get(ancestryKey(repo, head, tip));
+    if (known) return releases[index]!;
+    if (known === undefined) {
+      // Ask for the rest together, preserving the order of the sealed checks.
+      const found = answerTo(() => ["release coverage", repo, head, heads],
+        () => heads.findIndex(candidate => gitIsAncestor(repo, head, candidate) === true), ["release coverage", repo, head]);
+      return releases[found] ?? null;
+    }
+  }
+  return null;
 }

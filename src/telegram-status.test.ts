@@ -1,5 +1,13 @@
+import { spawnSync } from "node:child_process";
+import { endedCheckout } from "../test/ended-checkout.js";
+import { applyTidy, tidyDigest, tidyPreview } from "./tidy.js";
+import { serverRequest } from "../test/server-request.js";
+import { createDecisionServer } from "./serve.js";
+import { mintApiToken } from "./api-tokens.js";
+import { credentialKeyOf } from "./converse.js";
+import { verifyApproverStanding } from "./principal.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openStore, type Store } from "./store.js";
@@ -11,6 +19,7 @@ import { workIndexPage } from "./work-index.js";
 import { runOperate, EXIT } from "./operate.js";
 import { saveRepos } from "./repos.js";
 
+vi.mock("node:child_process", { spy: true });
 const NOW = new Date("2026-09-13T06:00:00Z");
 const REPO = "/private/projects/standing-orders";
 const FOREIGN = "/private/projects/secret-project";
@@ -54,8 +63,55 @@ describe("read-only phone status", () => {
     return ref;
   }
 
-  function result(id: string, verdict: "verified" | "attested" | "short" | "refuted" | null = "verified") {
-    const ref = task(id);
+  test.each(["/tasks", "/status", "Save & next", "tidy"])("a full page of 60 retained checkouts in %s", async door => {
+    const repo = realpathSync(dir);
+    for (let i = 0; i < 60; i++) {
+      const one = result("ready-" + i, "verified", repo);
+      endedCheckout(store, one.run, dir, i);
+    }
+    const now = new Date(NOW.getTime() + 40 * 86_400_000);
+    const releases = { facts: [], problem: null };
+    const items = door === "tidy" ? tidyPreview(store, now, { releases, days: 30 }) : [];
+    const exec = vi.spyOn(store.handle, "exec");
+    vi.mocked(spawnSync).mockClear();
+    if (door === "/tasks") expect(phoneTaskChoices(store, [repo], NOW, null, 60, dir)).toHaveLength(60);
+    if (door === "/status") expect(phoneStatus(store, [repo], NOW, null, dir)).toContain("60");
+    if (door === "tidy") {
+      expect(items).toHaveLength(60);
+      const saved = applyTidy(store, now, { releases, days: 30, by: "operator", digest: tidyDigest(items, 30), only: null });
+      expect(saved.ok && saved.archived).toHaveLength(60);
+    }
+    if (door === "Save & next") {
+      const account = "operator", host = "127.0.0.1:7601";
+      const verified = verifyApproverStanding(store, account, 1, [repo]);
+      if (!verified.ok) throw Error("verify");
+      const ceilingDigest = verified.who.ceilingDigest;
+      const session = store.mintLeadSession({ approver: account, approverGeneration: 1, credentialKey: credentialKeyOf("anthropic-api", "sk-ant-test-key"), ceilingMicrousd: 10_000_000, ceilingDigest, termsDigest: "t".repeat(64) }, NOW);
+      const thread = store.openLeadThread(account, ceilingDigest, NOW, { kind: "project", key: repo }).thread.id;
+      const opened = store.openLeadTurn({ approver: account, session, thread, credentialKey: credentialKeyOf("anthropic-api", "sk-ant-test-key"), provider: "anthropic-api", reservedMicrousd: 500, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000 }, NOW);
+      if (!opened.ok) throw Error(opened.reason);
+      const begun = store.startLeadTurn(opened.id, NOW);
+      if (!begun.ok) throw Error("turn");
+      store.appendLeadMessage({ thread, turn: opened.id, role: "assistant", text: "When?" }, NOW);
+      store.recordLeadAsk({ turn: opened.id, thread, question: "When?", options: ["Now", "Later"] }, NOW);
+      store.finalizeLeadTurn(opened.id, begun.generation, { state: "answered", settledMicrousd: 400, unknownSpend: false, tokensIn: 900, tokensOut: 120 }, NOW);
+      const minted = mintApiToken();
+      store.createApiToken({ id: minted.id, account, name: "tray", secretHash: minted.hash, access: "act", expiresAt: now.toISOString(), by: account }, NOW);
+      const server = createDecisionServer({ store, evidenceRoot: dir, configDir: dir, repos: [repo], terminalHost: null, allowedHosts: [host], clock: () => NOW } as Parameters<typeof createDecisionServer>[0]);
+      try {
+        exec.mockClear();
+        const saved = await serverRequest(server, "/engine/chat/tray/draft", { host, authorization: "Bearer " + minted.token, "content-type": "application/json", accept: "application/json" },
+          { method: "POST", body: JSON.stringify({ need: "ask:" + opened.id, payload: { option: 0 } }) });
+        expect(saved.status, saved.body.slice(0, 100)).toBe(200);
+      } finally { server.close(); }
+    }
+    const runs = exec.mock.calls.filter(([sql]) => sql.startsWith("BEGIN IMMEDIATE")).length;
+    const questions = vi.mocked(spawnSync).mock.calls.filter(([, args]) => Array.isArray(args) && args[1] === "worktree-occupancy").length;
+    expect({ runs, questions }).toEqual({ runs: door.startsWith("/") ? 0 : 1, questions: 60 });
+  });
+
+  function result(id: string, verdict: "verified" | "attested" | "short" | "refuted" | null = "verified", repo = REPO) {
+    const ref = task(id, repo);
     const run = store.startRun({ taskRef: ref, runner: "worker", leaseId: `lease-${id}`, branch: `standing-orders/${id}`, worktree: REPO,
       route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now: NOW });
     store.setRunPhase(run, "verifying-proof");

@@ -18,7 +18,7 @@ function darwinProvenReused(pid: number, group: boolean, witness: HistoricalWitn
     ...(typeof witness.exitedAt === "string" ? ["--exited", witness.exitedAt] : []),
   ];
   // "Gone" never becomes false for one saved process; "may still run" only makes a save wait for the next look.
-  return answerTo(() => args, () => execEngineLivenessSync<{ reused?: boolean }>(args)?.reused === true);
+  return answerTo(() => args, () => execEngineLivenessSync<{ reused?: boolean }>(args)?.reused === true, ["darwin-reused", pid, group]);
 }
 
 /** Read-only checks of retained process witnesses. Saved PIDs authorize no

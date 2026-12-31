@@ -1,3 +1,4 @@
+import { askingFirst } from "./asked-first.js";
 import { publicChatText } from './chat-display.js';
 import { machineChecked } from "./machine-check.js";
 import { manualReviewOnly } from "./proof.js";
@@ -86,6 +87,11 @@ function headlineFor(store: Store, id: string, d: DispatchDiagnosis, read_: Phon
     checks: read.stage === "failed" && d.code === "proof-refuted" ? { status: "failed", exitCode: null, head: null } : null });
 }
 
+function phoneRead<T>(store: Store, body: () => T): T {
+  // One consistent read, sharing answers between the totals and the individual headlines.
+  return askingFirst(store.handle, () => {}, () => store.savepoint(body));
+}
+
 function phoneSnapshot(store: Store, repos: readonly string[], now: Date) {
   const snapshot = withDispatchDiagnoses(store, store.chatSnapshot(repos, now), now);
   const tasks = snapshot.tasks.flatMap(task => {
@@ -129,7 +135,7 @@ function nextStep(d: DispatchDiagnosis): string {
  * history. This snapshot is intentionally bounded and advertises that bound. */
 export function phoneStatus(store: Store, repos: readonly string[], now: Date, focused: string | null = null, root?: string): string {
   if (repos.length === 0) return "No projects are connected here yet. Add a project in Toolroll, then send /status again.";
-  return store.transact(() => {
+  return phoneRead(store, () => {
     const snapshot = phoneSnapshot(store, repos, now);
     // It opens with Home's figures, from the work index totals over these projects (the Tasks lists' own counts);
     // the groups below are dispatch diagnoses, which are not the work index's families, so they keep their headings.
@@ -162,7 +168,7 @@ const PICK_GROUPS = ["Needs attention", "Working", "Waiting / next up", "Complet
  * title. Bounded, within the chat's own project ceiling. */
 export function phoneTaskChoices(store: Store, repos: readonly string[], now: Date, query: string | null = null, limit = 8, root?: string): PhoneTaskChoice[] {
   if (repos.length === 0) return [];
-  return store.transact(() => {
+  return phoneRead(store, () => {
     const snapshot = phoneSnapshot(store, repos, now);
     const words = query === null ? [] : query.toLowerCase().split(/\s+/).filter(Boolean);
     const rows = snapshot.tasks
@@ -255,7 +261,7 @@ export function phoneTask(store: Store, repos: readonly string[], id: string, no
 /** One task's status for a chat app: the words, its one console link, and
  * the saved result it shows (a reply to it is about that result). */
 export function phoneTaskView(store: Store, repos: readonly string[], id: string, now: Date, root?: string): { text: string; link: PhoneTaskLink | null; run: number | null } {
-  return store.transact(() => {
+  return phoneRead(store, () => {
     const ref = store.lookupRef(id);
     // Check admission before reading a title, run, proof, or diagnosis.
     const task = ref?.repo != null && repos.includes(ref.repo) ? store.getTask(id) : null;

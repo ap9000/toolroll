@@ -33,7 +33,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
 import { execEngineLivenessSync } from "./engine-launch.js";
-import { answerTo, askingFirst } from "./asked-first.js";
+import { requireAnswers, answerTo, askingFirst } from "./asked-first.js";
 import { currentMachineId, isThisMachine, thisMachine } from "./machine-identity.js";
 import { isDatabaseBusy } from "./db-tuning.js";
 import type { Run, Store, WorktreeRow } from "./store.js";
@@ -430,7 +430,7 @@ export function worktreeProcessOccupancy(path: string, requireExisting = false):
   const marker = join(path, MARKER), reservation = reservationPath(path);
   const res = answerTo(() => [...args, note(dirname(path), statSync), note(path, statSync), note(reservation), note(marker),
     contents(reservation, 16 * 1024), contents(marker, 4 * 1024)],
-    () => execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args));
+    () => execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args), ["checkout", path]);
   if (res === null || res.unreadable !== undefined) {
     throw new Error(res?.unreadable ?? `${path}: workspace occupancy could not be verified`);
   }
@@ -541,7 +541,7 @@ export class WorktreePool {
    */
   inUse(path: string): { held: true; by: number } | { held: false } {
     try { return worktreeProcessOccupancy(path); }
-    catch { return { held: true, by: 0 }; }
+    catch { requireAnswers(); return { held: true, by: 0 }; }
   }
 
   /**

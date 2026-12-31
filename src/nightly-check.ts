@@ -330,7 +330,7 @@ export function settleReleaseChecks(store: Store, root: string, now: Date): numb
       const task = store.refById(Number(row["task_ref"]))?.externalId ?? null;
       const main = trustedMainOf(store, repo, now, TRUSTED_MAIN_CLEAR_MS);
       const contains = (from: string, until: string, limit: number) => from === until || answerTo(
-        () => ["release ancestor", runId, repo, gitDir, head, from, until, limit], () => verifiedFirstParentWalk(gitDir, from, until, limit).ok);
+        () => ["release ancestor", runId, repo, gitDir, head, from, until, limit], () => verifiedFirstParentWalk(gitDir, from, until, limit).ok, ["release ancestor", runId, until, limit]);
       const onMain = main !== null && contains(main, head, 5000);
       const release = task === null ? null : liveReleaseOf(store, task, "dispatch", now);
       const candidate = task === null ? null : store.getScope(task)?.candidate ?? null;
@@ -339,14 +339,14 @@ export function settleReleaseChecks(store: Store, root: string, now: Date): numb
       const sameTree = (a: string, b: string) => answerTo(() => ["release trees", runId, repo, gitDir, a, b], () => {
         const x = readVerifiedCommit(gitDir, a), y = readVerifiedCommit(gitDir, b);
         return x.ok && y.ok && x.value.tree === y.value.tree;
-      });
+      }, ["release trees", runId]);
       const releaseTip = release !== null && release.applies && release.ok && candidate !== null && release.authority.tipSha === candidate
         && (head === candidate || sameTree(head, candidate));
       if (!onMain && !releaseTip) return;
       const checked = failures.filter(one => coversItem(report, String(one["item"])));
       const commits = [...new Set(checked.map(one => String(one["sha"])))];
       const coveredCommits = answerTo(() => ["checked ancestors", gitDir, head, commits],
-        () => new Set(commits.filter(sha => contains(head, sha, 2000))));
+        () => new Set(commits.filter(sha => contains(head, sha, 2000))), ["checked ancestors", runId]);
       return { repo, failures: checked.filter(one => coveredCommits.has(String(one["sha"]))) };
     };
     if (store.transact(() => {
