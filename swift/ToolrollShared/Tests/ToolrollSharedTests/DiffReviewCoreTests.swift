@@ -4,6 +4,8 @@ import Testing
 
 @Test("Feedback fits the trimmed UTF-16 note sent to the server", arguments: [
     (" \n\t", 0, false),
+    (String(repeating: "a", count: 3_599), 3_599, true),
+    (String(repeating: "🌱", count: 1_800), 3_600, true),
     ("\u{FEFF}" + String(repeating: "🌱", count: 250) + " ", 500, true),
     (String(repeating: "🌱", count: 250) + "\u{0085}", 501, true),
     ("\u{FEFF}" + String(repeating: "🌱", count: 2_000) + " ", 4_000, true),
@@ -14,6 +16,8 @@ func feedbackBoundary(draft: String, units: Int, allowed: Bool) {
     let feedback = FeedbackNote(draft)
     #expect(feedback.count == units)
     #expect(feedback.text.utf16.count == units)
+    #expect((feedback.status != nil) == (units >= 3_600))
+    if units > 4_000 { #expect(feedback.status?.contains(FeedbackNote.limit.formatted()) == true) }
     #expect(feedback.canSend == allowed)
     #expect(feedback.fitsDecline == (units <= 500))
     #expect(feedback.tooLong == (units > 4_000))

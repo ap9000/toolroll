@@ -367,6 +367,31 @@ test("a subagent whose worker lost the step while it was thinking calls nothing:
   expect(store.getFlowCard(card)!.stage).toBe("done");
 });
 
+test("a turn that meets a busy database as it is saved is kept: the model isn't asked again and the card goes on at once", async () => {
+  setToolRules(store, mate, "shop", { refund_order: { use: "free", limit: { field: "amount", over: 50 } } }, "alex", T0, PROVED);
+  /** SQLite's own SQLITE_BUSY, as node:sqlite throws it, once. */
+  const busy = (name: "addSubagentTurn" | "openSubagentQuestion" | "moveFlowCard") => {
+    const real = (store[name] as (...given: unknown[]) => unknown).bind(store);
+    let left = 1;
+    (store as unknown as Record<string, unknown>)[name] = (...given: unknown[]) => {
+      if (left-- > 0) throw Object.assign(new Error("database is locked"), { errcode: 5 });
+      return real(...given);
+    };
+  };
+  for (const name of ["addSubagentTurn", "openSubagentQuestion", "moveFlowCard"] as const) {
+    const card = cardFor(`Refund my $400 order for ${name}`);
+    const runner = turns({ action: "use_tool", tool: "shop.refund_order", input: '{"order": "1050", "amount": 400}', reason: "Damaged." }, { action: "route", answer: "Refunded", text: "Refunded $400.", reason: "alex approved it." });
+    busy(name);
+    expect(await runFlowSteps(store, repo, at(1), io(runner)), name).toEqual({ ran: 1, problems: [] });
+    expect(answerSubagentQuestion(store, store.openSubagentQuestionOn(card, 1)!.id, { choice: "approve", text: null, by: "alex", via: "web" }, at(1)).ok, name).toBe(true);
+    expect(await runFlowSteps(store, repo, at(1), io(runner)), name).toEqual({ ran: 1, problems: [] });
+    expect(store.getFlowCard(card)?.stage, name).toBe("done");
+    expect(runner.prompts, name).toHaveLength(2);
+  }
+  expect(made()).toHaveLength(3);
+  expect(store.subagentTurnsSince(mate.id, T0.toISOString())).toBe(6);
+});
+
 test("an approved call is made only if its rules still allow it when it's made", async () => {
   const card = cardFor("Refund my $90 order 1048");
   await runFlowSteps(store, repo, at(1), io(turns({ action: "use_tool", tool: "shop.refund_order", input: '{"order": "1048", "amount": 90}', reason: "Late." })));

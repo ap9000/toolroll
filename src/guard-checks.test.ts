@@ -1,5 +1,10 @@
 /** Advisory guard contracts. Each rule has a violating and a repaired candidate, with fixes in its diagnostic. */
+import { createHash } from "node:crypto";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { gitIn, repoWith } from "../test/release-check-fixture.js";
 import { addedLines, checkFiles, FIXES, lex, LINE_MAX, migrationRegistrations, migrationStepDefinitions, printedGuards, readGuardInput, schemaVersionOf } from "../scripts/guard-checks.mjs";
 import { collectSchemaClaims, formatSchemaClaims, readSchemaClaims } from "../scripts/schema-claims.mjs";
 
@@ -16,6 +21,13 @@ const check = (
 const withTrailer = (path: string) => `Explain the change\n\nGate-change: ${path} — intentional budget tradeoff\nCo-Authored-By: Example <example@example.com>`;
 const flaky = "wait on a fact (state, event, file), never a fixed sleep — see AGENTS.md flaky-test rule";
 const rustTest = (body: string) => `#[cfg(test)]\nmod tests {\n#[test]\nfn works() {\n${body}\n}\n}`;
+
+/** A made-up repository's files, as Git lists them and hands out their text: each has an id of its own per commit. */
+const named = new Map<string, [rev: string, path: string]>();
+const idOf = (rev: string, path: string) => { const id = createHash("sha1").update(`${rev}:${path}`).digest("hex"); named.set(id, [rev, path]); return id; };
+const listed = (rev: string, paths: string[]) => paths.map(path => `100644 blob ${idOf(rev, path)}\t${path}\0`).join("");
+const objects = (text: (rev: string, path: string) => string) => (ids: string[]) =>
+  new Map(ids.map(id => [id, { type: "blob", bytes: Buffer.from(text(...named.get(id)!)) }]));
 
 const cases = [
   { rule: 1, path: "src/example.ts", bad: "if (false) work();", good: "if (ready) work();", fix: "restore the real condition" },
@@ -195,20 +207,17 @@ describe("diff, bounded matching, and trusted rule loading", () => {
       calls.push(args);
       if (args[0] === "merge-base") return merge + "\n";
       if (args.includes("--name-status")) return "M\0scripts/guard-checks.mjs\0M\0src/example.ts\0";
-      if (args.includes("ls-tree")) return "src/example.ts\0";
-      if (args[0] === "show") {
-        if (args.at(-1) === `${head}:scripts/guard-checks.mjs`) return 'throw new Error("candidate code must never run");';
-        return args.at(-1) === `${head}:src/example.ts` ? "debugger;" : "work();";
-      }
-      if (args.includes("--unified=0")) return "@@ -1 +1 @@\n-work();\n+debugger;\n";
+      if (args[0] === "ls-tree") return listed(args.at(-1)!, ["scripts/guard-checks.mjs", "src/example.ts"]);
+      if (args.includes("--unified=0")) return `diff --git a/src/example.ts b/src/example.ts\nindex ${idOf(merge, "src/example.ts")}..${idOf(head, "src/example.ts")}\n@@ -1,0 +5 @@\n+debugger;\n`;
       if (args[0] === "log") return "Subject\0";
       throw new Error(`unexpected git read: ${JSON.stringify(args)}`);
     };
-    const input = readGuardInput("/placeholder/checkout", base, head, false, git);
+    const read = { git, objects: objects((rev, path) => rev !== head ? "work();" : path === "src/example.ts" ? "work();\n".repeat(4) + "debugger;" : 'throw new Error("candidate code must never run");') };
+    const input = readGuardInput("/placeholder/checkout", base, head, false, read);
     expect(checkFiles(input).ok).toBe(false);
-    expect(calls.some(args => args.includes(`${merge}:src/example.ts`))).toBe(true);
-    expect(calls.filter(args => args.includes("show")).every(args => args.at(-1)?.startsWith(merge + ":") || args.at(-1)?.startsWith(head + ":"))).toBe(true);
-    expect(() => readGuardInput("/placeholder/checkout", "main", head, false, git)).toThrow("full commit ids");
+    expect(input.files).toMatchObject([{ path: "scripts/guard-checks.mjs", before: "work();" }, { path: "src/example.ts", before: "work();", added: new Set([5]) }]);
+    expect(new Set(calls.filter(args => args[0] === "ls-tree").map(args => args.at(-1)))).toEqual(new Set([head, merge]));
+    expect(() => readGuardInput("/placeholder/checkout", "main", head, false, read)).toThrow("full commit ids");
   });
   test.each(["", "M"])("a branch cannot restore a count that main lowered after the fork (%s)", status => {
     const base = "a".repeat(40), head = "b".repeat(40), merge = "c".repeat(40);
@@ -216,13 +225,34 @@ describe("diff, bounded matching, and trusted rule loading", () => {
     const git = (args: string[]) => {
       if (args[0] === "merge-base") return merge;
       if (args.includes("--name-status")) return status ? `M\0${path}\0` : "";
-      if (args.includes("ls-tree")) return path + "\0";
-      if (args[0] === "show") return JSON.stringify({ clock: { "src/a.ts": args.at(-1) === base + ":" + path ? 1 : 2 }, reads: {} });
-      if (args.includes("--unified=0")) return "@@ -2 +1,0 @@\n-old\n";
+      if (args[0] === "ls-tree") return listed(args.at(-1)!, [path]);
+      if (args.includes("--unified=0")) return "";
       if (args[0] === "log") return "Subject\0";
       throw Error("unexpected read");
     };
-    expect(checkFiles(readGuardInput(".", base, head, false, git)).ok).toBe(false);
+    const read = { git, objects: objects(rev => JSON.stringify({ clock: { "src/a.ts": rev === base ? 1 : 2 }, reads: {} })) };
+    expect(checkFiles(readGuardInput(".", base, head, false, read)).ok).toBe(false);
+  });
+  test("each file's text, added lines and older text come from Git itself, whatever its name and however it changed", () => {
+    const repo = mkdtempSync(join(tmpdir(), "guard-read-"));
+    try {
+      const old = "work();\nold();\n";
+      const base = repoWith(repo, { "src/changed.ts": old, "src/gone.ts": "gone();\n", "src/mode.ts": "mode();\n", "src/to-link.ts": "file();\n", "src/same.ts": "same();\n" }, { "README.md": "New" });
+      writeFileSync(join(repo, "src/changed.ts"), "work();\n++fresh();\ndiff --git a/x b/x\nindex 1..2\n");
+      writeFileSync(join(repo, 'src/a "quoted" é.ts'), "first();\nsecond();\n");
+      writeFileSync(join(repo, "src/empty.ts"), "");
+      chmodSync(join(repo, "src/mode.ts"), 0o755);
+      for (const name of ["gone", "to-link"]) rmSync(join(repo, `src/${name}.ts`));
+      symlinkSync("same.ts", join(repo, "src/to-link.ts"));
+      gitIn(repo, "add", "-A");
+      gitIn(repo, "commit", "-qm", "Change");
+      const head = gitIn(repo, "rev-parse", "HEAD"), { files } = readGuardInput(repo, base, head);
+      expect(Object.fromEntries(files.map(({ path, before, added }: { path: string; before: string; added: Set<number> }) => [path, [before, [...added]]]))).toEqual({
+        'src/a "quoted" é.ts': ["", [1, 2]], "src/changed.ts": [old, [2, 3, 4]], "src/empty.ts": ["", []],
+        "src/mode.ts": ["mode();\n", []], "src/to-link.ts": ["file();\n", [1]],
+      });
+      expect(readGuardInput(repo, base, head, true).files.map((one: { path: string }) => one.path)).toContain("src/same.ts");
+    } finally { rmSync(repo, { recursive: true, force: true }); }
   });
   test("candidate workflow commands stay inside the stop-commands wrapper", () => {
     const result = check(file("src/::error::injected.ts", "debugger;"));
@@ -460,53 +490,19 @@ describe("rule 9 schema version collision guard and open-branch claims", () => {
     return hunks.length ? `${hunks.join("\n")}\n` : "";
   };
 
-  const makeFakeGit = (showCalls: string[] = []) => (args: string[]) => {
-    if (args[0] === "merge-base") {
-      if (args[1] === args[2]) return `${args[1]}\n`;
-      return `${mergeBaseByHead[args[2]!] ?? oldMain}\n`;
-    }
-    if (args.includes("--name-status")) {
-      const from = args[args.indexOf("--") - 2]!;
-      const head = args[args.indexOf("--") - 1]!;
-      if (from === head) return "";
-      const fromFiles = repoBlobs[from] ?? {};
-      const headFiles = repoBlobs[head] ?? {};
-      const entries: string[] = [];
-      for (const [path, text] of Object.entries(headFiles)) {
-        if (!Object.hasOwn(fromFiles, path)) entries.push(`A\0${path}\0`);
-        else if (fromFiles[path] !== text) entries.push(`M\0${path}\0`);
-      }
-      return entries.join("");
-    }
-    if (args.includes("ls-tree")) {
-      const rev = args[args.indexOf("--name-only") + 1]!;
-      const revFiles = repoBlobs[rev] ?? {};
-      if (args.includes("--")) {
-        const path = args.at(-1)!;
-        return Object.hasOwn(revFiles, path) ? `${path}\0` : "";
-      }
-      return Object.keys(revFiles).map(path => `${path}\0`).join("");
-    }
-    if (args[0] === "show") {
-      const spec = args.at(-1)!;
-      showCalls.push(spec);
-      const sep = spec.indexOf(":");
-      const rev = spec.slice(0, sep);
-      const path = spec.slice(sep + 1);
-      const text = repoBlobs[rev]?.[path];
-      if (text == null) throw new Error(`missing blob ${spec}`);
-      return text;
-    }
-    if (args.includes("--unified=0")) {
-      const dash = args.indexOf("--");
-      const from = args[dash - 2]!;
-      const head = args[dash - 1]!;
-      const path = args[dash + 1]!;
-      return unifiedZeroDiff(repoBlobs[from]?.[path] ?? "", repoBlobs[head]?.[path] ?? "");
-    }
-    if (args[0] === "log") return "Add migration\0";
-    throw new Error(`unexpected git read: ${JSON.stringify(args)}`);
-  };
+  const makeFakeGit = (read: string[] = []) => ({
+    git(args: string[]) {
+      if (args[0] === "merge-base") return `${args[1] === args[2] ? args[1] : mergeBaseByHead[args[2]!] ?? oldMain}\n`;
+      if (args[0] === "ls-tree") return listed(args.at(-1)!, Object.keys(repoBlobs[args.at(-1)!] ?? {}));
+      if (args[0] === "log") return "Add migration\0";
+      const from = args.at(-3)!, head = args.at(-2)!, files = Object.entries(repoBlobs[head] ?? {}), had = (path: string) => Object.hasOwn(repoBlobs[from] ?? {}, path);
+      if (args.includes("--name-status")) return files.filter(([path, text]) => repoBlobs[from]?.[path] !== text).map(([path]) => `${had(path) ? "M" : "A"}\0${path}\0`).join("");
+      if (args.includes("--unified=0")) return files.map(([path, text]) =>
+        `diff --git a/${path} b/${path}\nindex ${had(path) ? idOf(from, path) : "0".repeat(40)}..${idOf(head, path)}\n${unifiedZeroDiff(repoBlobs[from]?.[path] ?? "", text)}`).join("");
+      throw new Error(`unexpected git read: ${JSON.stringify(args)}`);
+    },
+    objects: objects((rev, path) => { read.push(`${rev}:${path}`); return repoBlobs[rev]![path]!; }),
+  });
 
   test("two fake branches colliding on v200: non-rebased and rebased B fail after A merges to main, A and renumbered B pass", () => {
     const showCalls: string[] = [];

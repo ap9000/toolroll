@@ -19,6 +19,7 @@
     { "path": "src/heal-stops.ts", "why": "which supervision and deployment stops a person decides and which Toolroll takes again" },
     { "path": "scripts/ci-shards.mjs", "why": "the shard verifier: which files must run and which skips are allowed" },
     { "path": "scripts/ci-budget.mjs", "why": "the CI cost judge and its report" },
+    { "path": "scripts/ci-shadow.mjs", "why": "the advisory test selection experiment" },
     { "path": "scripts/ci-run-metrics.mjs", "why": "the read-only CI reliability and elapsed-time report" },
     { "path": "scripts/ci-budgets.json", "why": "the projected and measured CI cost ceilings and enforcement mode" },
     { "path": "scripts/ci-timings.mjs", "why": "the shard plan and projected worker-cost model" },

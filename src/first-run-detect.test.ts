@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -143,9 +143,11 @@ describe("detectFirstRunAgents", () => {
   });
 
   test("runs probes in parallel and bounds hung probes cleanly by timeoutMs", async () => {
-    const startedAt: number[] = [];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const started: string[] = [];
     const probe: FirstRunProbe = async file => {
-      startedAt.push(Date.now());
+      started.push(file);
       if (file.endsWith("/claude")) {
         // Simulates a hung CLI / network stall.
         return await new Promise<typeof OK_EXEC>(() => {});
@@ -153,8 +155,8 @@ describe("detectFirstRunAgents", () => {
       return { ...OK_EXEC, stdout: "Logged in using ChatGPT\n" };
     };
 
-    const t0 = Date.now();
-    const result = await detectFirstRunAgents({
+    let answered = false;
+    const looking = detectFirstRunAgents({
       home: "/Users/someone",
       env: { PATH: "/usr/bin" },
       timeoutMs: 80,
@@ -163,10 +165,14 @@ describe("detectFirstRunAgents", () => {
       readDir: () => [],
       probe,
     });
-    const elapsed = Date.now() - t0;
-
-    expect(startedAt).toHaveLength(2);
-    expect(elapsed).toBeLessThan(600);
+    void looking.then(() => { answered = true; });
+    await vi.advanceTimersByTimeAsync(79);
+    // Claude never answers, and Codex was asked without waiting for it.
+    expect(started).toEqual(["/opt/homebrew/bin/claude", "/opt/homebrew/bin/codex"]);
+    expect(answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answered).toBe(true);
+    const result = await looking;
     expect(result.agents.find(one => one.id === "claude")?.status).toBe("needs-sign-in");
     expect(result.agents.find(one => one.id === "codex")?.status).toBe("ready");
     expect(result.recommendedDefault).toBe("codex");

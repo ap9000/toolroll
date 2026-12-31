@@ -4,6 +4,7 @@ import { broughtInOnBranch, keptHandoffOf, landingHistoryOf, landingOf, publishe
 import type { TaskLanding } from "../task-projection.js";
 import { requestContext } from "./request-context.js";
 import { heldFindingCount } from "../findings.js";
+import { leadAnswersOf } from "../lead-sent.js";
 import { withoutKeys } from "../secret-shapes.js";
 import { familyInWebReach } from "../findings.js";
 import { existsSync } from "node:fs";
@@ -37,7 +38,7 @@ import { planBackoffFor, planStoppedFor } from "../engine-reads.js";
 import { readKnowledgeSnapshot } from "../project-knowledge.js";
 import { learningView } from "../project-learning.js";
 import { readSkillsSnapshot,skillTestResult } from "../project-skills.js";
-import { newestPullRequestOf,publishingOf,pullRequestBlocker } from '../pull-request-flow.js';
+import { currentPullRequestOf,publishingOf,pullRequestBlocker } from '../pull-request-flow.js';
 import { structuredHandoffView,terminalDiffView } from "../result-evidence-readers.js";
 import { resultCheckLevel } from '../result-follow-ups.js';
 import { projectCheckSet } from '../check-levels.js';
@@ -714,6 +715,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
             const rows = runtime.store.listCoordinatorProposals({ repos: [ref.repo], taskId });
             return { rows, decisions: decisionsFor(runtime.store, rows), now };
           })(),
+          leadAnswers: family === null || family.problem !== null ? [] : leadAnswersOf(runtime.store, family, who.role === "approver" && who.via === "cookie" ? who.name : null),
           steering: ref === null ? [] : runtime.store.listSteerNotes(ref.id),
           base: taskBaseOf(runtime.store, taskId, baseGit),
           steeringLive: ref !== null && runtime.store.steeringLiveBuild(ref.id, now) !== null,
@@ -864,7 +866,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const repo = runtime.store.lookupRef(taskId)?.repo ?? null;
     const publishing = publishingOf(runtime.store, repo);
     const target = publishing.on ? publishing.base : null;
-    const view = newestPullRequestOf(runtime.store, family === null ? [taskId] : family.versions.map(one => one.id));
+    const view = currentPullRequestOf(runtime.store, family);
     if (view !== null) {
       const publication = runtime.store.publicationForRun(view.runId);
       const fact = publication === null ? null : { ...pullRequestFactOf({ ...publication, merged: view.state === "merged" })!,
@@ -874,8 +876,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     if (!publishing.on || who.via !== "cookie" || who.role !== "approver") return null;
     const assignment = assignmentOf(runtime.store, taskId, runtime.clock(), runtime.workAccess(), runtime.evidenceRoot);
     const receipt = assignment?.receipt ?? null;
-    if (assignment?.state !== "complete" || receipt === null || runtime.store.publicationForRun(receipt.runId) !== null || pullRequestBlocker(runtime.store, receipt.runId) !== null) return null;
-    return { taskId: rootId, view: null, offer: { taskId: receipt.taskId, runId: receipt.runId, digest: receipt.digest }, target };
+    if (assignment?.state !== "complete" || receipt === null || receipt.taskId !== family?.current.id || runtime.store.publicationForRun(receipt.runId) !== null || pullRequestBlocker(runtime.store, receipt.runId) !== null) return null;
+    return { taskId: receipt.taskId, view: null, offer: { taskId: receipt.taskId, runId: receipt.runId, digest: receipt.digest }, target };
   }
 
   /** Land on main (everyday-8 #1): for a project with no pull requests, whether this task's accepted work landed on its

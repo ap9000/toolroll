@@ -4,6 +4,9 @@
  * limit or approval: the same work runs once more, and a person hears about it if that fails too.
  */
 
+import { effectiveChatApproval } from "./chat-approval.js";
+import { taskNeedsLive } from "./companion/phone-policy.js";
+import { leadFor, waitsForPerson, workPaused } from "./lead-may.js";
 import { MAX_PLAN_STRIKES, MAX_STRIKES } from "./claim.js";
 import { LEAD_TRY_AGAIN_ACTION } from "./lead-try-again.js";
 import type { VerifiedApprover } from "./principal.js";
@@ -25,6 +28,8 @@ export function tryStuckWorkAgain(store: Store, who: VerifiedApprover, taskId: s
     if (incident["reason"] === "tool-denied") return no("The agent's own settings blocked a tool it needed, so a person changes them or picks another agent. Say which tool.");
     if (incident["reason"] === "environment-blocked") return no("Something on this computer or in the project's setup stopped it, so a person fixes that first. Say what the agent reported.");
     if (store.applicableStopFor(Number(incident["run"])) !== null) return no("A person stopped this work, so a person resumes it.");
+    if (taskNeedsLive(store, taskId, ref.repo) || !effectiveChatApproval(store, ref.repo, who.name).ok
+      || workPaused(store, ref.id, now, Number(incident["id"])) || waitsForPerson(store, taskId, ref.id)) return no("This work is waiting for the person.");
     const scope = store.getScope(taskId);
     if (!planning && (scope === null || scope.approvedDigest !== scope.digest || !store.modeApprovalLive(ref.id, now))) return no("Its approval no longer stands, so a person approves it first.");
     const ended = store.getRun(Number(incident["run"]));
@@ -42,7 +47,7 @@ export function tryStuckWorkAgain(store: Store, who: VerifiedApprover, taskId: s
       if (!again.ok) return no("This task changed. Read it again.");
       for (let strike = 1; strike < MAX_STRIKES; strike++) store.addStrike(ref.id);
     }
-    store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId, runId: Number(incident["run"]), action: LEAD_TRY_AGAIN_ACTION, outcome: round, source: "work", ...(note === null || planning ? {} : { detail: note }) });
+    store.recordAction({ at: now.toISOString(), actor: String(leadFor(who.name)), repo: ref.repo, taskId, runId: Number(incident["run"]), action: LEAD_TRY_AGAIN_ACTION, outcome: round, source: "work", ...(note === null || planning ? {} : { detail: note }) });
     store.addRunNote(Number(incident["run"]), "Toolroll", `The lead is trying this once more.${note === null || planning ? "" : ` Its suggestion: ${note}`} You'll hear about it if that fails too.`, now);
     return { ok: true as const, said: planning ? "Planning starts again, once." : "It's queued for one more try." };
   });

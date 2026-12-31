@@ -301,3 +301,36 @@ describe("F4 & F5 — HTTP/SSE Route Table, Guards & Engine API", () => {
     ])("%s", async (_label, fn) => { await fn(); });
   });
 });
+
+describe("The page key and this computer's tailnet name", () => {
+  // Easy-start C2 (serve.ts protectedHost): only a console no other device can open by name asks a browser for its key.
+  test.each([
+    ["no tailnet: a change with no key is refused", null, 403],
+    ["a tailnet name: no key is given or asked for, and the other guards stand", "box.tail9.ts.net", 303],
+  ] as const)("%s", async (_label, tailnetName, withoutKey) => {
+    const world = createE2EWorld({ tailnetName });
+    try {
+      expect((await world.cli(["approver", "add", "owner", "--password", PASS, "--db", world.db, "--json"])).code).toBe(0);
+      expect((await world.cli(["repos", "add", world.repo, "--json"])).code).toBe(0);
+      const { baseUrl, port } = await world.startServer();
+      const { request } = await import("node:http");
+      const byName = () => new Promise<number>((res, rej) => {
+        const req = request({ host: "127.0.0.1", port, path: "/login", headers: { host: `box.tail9.ts.net:${port}` } }, r => { r.resume(); res(r.statusCode ?? 0); });
+        req.on("error", rej);
+        req.end();
+      });
+      // The name is read just after the start; the console answers to it once it has it.
+      if (tailnetName !== null) await expect.poll(byName, { timeout: 10_000 }).toBe(200);
+      else expect(await byName()).not.toBe(200);
+      const session = new HttpSession(baseUrl);
+      await session.login("owner", PASS);
+      expect(session.key !== "").toBe(tailnetName === null);
+      session.key = "";
+      const add = (title: string, fields: Record<string, string> = {}, headers: Record<string, string> = {}) =>
+        session.postForm("/tasks/add", { title, repo: world.repo, "planning-policy": "choice", "plan-first": "1", ...fields }, headers).then(r => r.status);
+      expect(await add("no key")).toBe(withoutKey);
+      expect(await add("bad csrf", { csrf: "0".repeat(64) })).toBe(403);
+      expect(await add("bad origin", {}, { origin: "https://evil.test" })).toBe(403);
+    } finally { await world.cleanup(); }
+  });
+});

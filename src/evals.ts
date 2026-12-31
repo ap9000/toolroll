@@ -510,13 +510,23 @@ async function runWorldProcess(spec: { file: string; args: string[]; env: Record
   const child: ChildProcess = spawn(spec.file, spec.args, { cwd, env: withoutLeadTokenEnv(spec.env), detached: true, stdio: ["ignore", "pipe", "pipe"] });
   const seen = new Map<number, boolean>();
   let unknownAncestry = false;
+  let observationFailure: string | null = null;
   const pgid = child.pid ?? -1;
   const save = (): void => persist({ state: unknownAncestry ? "unknown" : "watching", witnesses: [...(pgid > 0 ? [[pgid, true] as [number, boolean]] : []), ...seen] });
   // A persistence failure after spawn must still stop the owned child and await its exit.
-  try { if (pgid > 0) onSpawn(pgid); save(); } catch { unknownAncestry = true; child.kill("SIGKILL"); }
+  try { if (pgid > 0) onSpawn(pgid); save(); } catch {
+    unknownAncestry = true;
+    observationFailure = "initial process record failed";
+    child.kill("SIGKILL");
+  }
   observeProcessTree(child, {
     onDescendant: (pid, group) => { seen.set(pid, seen.get(pid) === true || group); save(); },
     onDescendantExit: (pid, group) => { if (seen.get(pid) === group) { seen.delete(pid); save(); } },
+    // Only the first loss of identity explains the refusal. The observer
+    // supplies fixed codes without command output, arguments or private paths.
+    onObservationFailure: ({ identityUnknown, phase, operation, code }) => {
+      if (identityUnknown) observationFailure ??= `${phase} ${operation}: ${code}`;
+    },
     onUnknown: () => { unknownAncestry = true; save(); },
   });
   let stdout = "";
@@ -543,6 +553,7 @@ async function runWorldProcess(spec: { file: string; args: string[]; env: Record
   if ((pgid > 0 && !treeGone(pgid, seen)) || unknownAncestry) {
     lingering = true;
     why = unknownAncestry ? "its world's process tree couldn't be observed whole, so it wasn't graded" : "the world's processes didn't end after its attempt, so it wasn't graded";
+    if (unknownAncestry && observationFailure !== null) why += `. ${observationFailure}`;
     stopWorld(pgid, seen);
     const last = Date.now() + 5_000;
     while (pgid > 0 && !treeGone(pgid, seen) && Date.now() < last) await new Promise(done => setTimeout(done, 50));

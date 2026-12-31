@@ -178,8 +178,11 @@ public struct ReviseComment: Codable, Equatable, Hashable, Sendable {
     public let line: Int
     public let side: String
     public let note: String
+    /// As `TaskSteerRequest.typed`.
+    public let typed: String?
 
-    public init(path: String, line: Int, side: String, note: String) {
+    public init(path: String, line: Int, side: String, note: String, typed: String? = nil) {
+        self.typed = typed
         self.path = path
         self.line = line
         self.side = side
@@ -210,8 +213,11 @@ public struct TaskReviseRequest: Codable, Equatable, Sendable {
     public let idempotencyKey: String
 
     public let decision: FindingPin?
+    /// As `TaskSteerRequest.typed`, for `note`.
+    public let typed: String?
 
-    public init(task: String, run: Int, source: String, comments: [ReviseComment], note: String?, idempotencyKey: String, decision: FindingPin? = nil) {
+    public init(task: String, run: Int, source: String, comments: [ReviseComment], note: String?, idempotencyKey: String, decision: FindingPin? = nil, typed: String? = nil) {
+        self.typed = typed
         self.decision = decision
         self.task = task
         self.run = run
@@ -222,10 +228,27 @@ public struct TaskReviseRequest: Codable, Equatable, Sendable {
     }
 
     public func with(key: String) -> TaskReviseRequest {
-        TaskReviseRequest(task: task, run: run, source: source, comments: comments, note: note, idempotencyKey: key, decision: decision)
+        TaskReviseRequest(task: task, run: run, source: source, comments: comments, note: note, idempotencyKey: key, decision: decision, typed: typed)
     }
 
-    public func sameAsk(_ other: TaskReviseRequest) -> Bool { with(key: "") == other.with(key: "") }
+    /// Marks what the person wrote in this app's own fields. `filledIn`: the app put something in the note, so none of the
+    /// note counts. Only for a Mac that lists `TaskChat.feature`.
+    public func typedHere(filledIn: Bool) -> TaskReviseRequest {
+        TaskReviseRequest(task: task, run: run, source: source,
+                          comments: comments.map { ReviseComment(path: $0.path, line: $0.line, side: $0.side, note: $0.note, typed: $0.note) },
+                          note: note, idempotencyKey: idempotencyKey, decision: decision, typed: filledIn ? nil : note)
+    }
+
+    /// The same words about the same result. How they are marked doesn't count: a send whose outcome isn't known may have
+    /// been made by an app that marked nothing, and sending it again under a new key would file it twice.
+    public func sameAsk(_ other: TaskReviseRequest) -> Bool {
+        func bare(_ one: TaskReviseRequest) -> TaskReviseRequest {
+            TaskReviseRequest(task: one.task, run: one.run, source: one.source,
+                              comments: one.comments.map { ReviseComment(path: $0.path, line: $0.line, side: $0.side, note: $0.note) },
+                              note: one.note, idempotencyKey: "", decision: one.decision)
+        }
+        return bare(self) == bare(other)
+    }
 }
 
 public struct TaskReviseResult: Codable, Equatable, Sendable {
@@ -432,12 +455,16 @@ public struct TaskSteerRequest: Codable, Equatable, Sendable {
     public let run: Int?
     public let note: String
     public let idempotencyKey: String
+    /// The words the person typed or dictated in this app's own field. Nil when anything else may be in them, and for a Mac
+    /// that doesn't list `TaskChat.feature`: it refuses a key it doesn't know.
+    public let typed: String?
 
-    public init(task: String, run: Int? = nil, note: String, idempotencyKey: String) {
+    public init(task: String, run: Int? = nil, note: String, idempotencyKey: String, typed: String? = nil) {
         self.task = task
         self.run = run
         self.note = note
         self.idempotencyKey = idempotencyKey
+        self.typed = typed
     }
 }
 
@@ -557,6 +584,9 @@ public enum WorkAction: Hashable, Sendable {
 @MainActor
 public final class ActionKeyLedger<Action: Hashable & Sendable> {
     private var keys: [Action: String] = [:]
+    private var requests: [Action: Any] = [:]
+    /// Sent, with no clear answer: it may have gone through. Only the Mac's answer to the same key ends that.
+    private var unclear: Set<Action> = []
     private let mint: () -> String
 
     public init(mint: @escaping () -> String = { UUID().uuidString.lowercased() }) {
@@ -573,14 +603,30 @@ public final class ActionKeyLedger<Action: Hashable & Sendable> {
 
     public func pendingKey(for action: Action) -> String? { keys[action] }
 
+    /// The key an act would go with. It isn't kept until the act is sent, so what never left doesn't look unanswered.
+    public func nextKey(for action: Action) -> String { keys[action] ?? mint() }
+
+    fileprivate func request(for action: Action) -> Any? { requests[action] }
+    fileprivate func keep(_ request: Any, for action: Action) { requests[action] = request }
+
     /// Puts back a key a refusal dropped when that refusal wrote nothing (the Mac's "unlock approvals first"): the same
     /// act, sent again after the unlock, keeps its key.
     public func restore(_ action: Action, key: String) { keys[action] = key }
 
-    /// The attempt ended: forget the key unless the outcome is unknown to the phone. A cancel always forgets it.
+    /// The attempt ended: forget the key unless the outcome is unknown to the phone. What ended before anything was sent
+    /// (a cancel, a refusal of the phone's own, "unlock approvals first") forgets a new key, never one kept from an
+    /// unclear try: that one may have gone through, and a new key would do it twice.
     public func settle(_ action: Action, error: Error?) {
-        if let error, !(error is CancellationError), ApprovalKeyLedger.outcomeUnknownToPhone(error) { return }
+        if let error {
+            let cancelled = error is CancellationError
+            if !cancelled, ApprovalKeyLedger.outcomeUnknownToPhone(error) { unclear.insert(action); return }
+            let unsent = cancelled || error is ApprovalLocalRefusal || error is CompanionMacRoutingError
+                || (error as? CompanionRPCError)?.code == ApprovalCopy.stepUpRequired
+            if unsent, unclear.contains(action) { return }
+        }
+        unclear.remove(action)
         keys[action] = nil
+        requests[action] = nil
     }
 }
 
@@ -593,6 +639,24 @@ public extension ActionKeyLedger where Action == WorkAction {
 }
 
 public enum ActionRetry {
+    /// For an act whose request is read from the Mac first. It is read once: a try after an unclear answer sends the same
+    /// request with the same key, so the Mac recognizes it even when the first try changed what it would read now.
+    @MainActor
+    public static func run<Action: Hashable & Sendable, Request: Sendable, T>(
+        _ action: Action, keys: ActionKeyLedger<Action>, attempts: Int = 3, pause: Duration = .seconds(1),
+        prepare: () async throws -> Request, work: (String, Request) async throws -> T
+    ) async throws -> T {
+        let request: Request
+        if let kept = keys.request(for: action) as? Request { request = kept } else {
+            do { request = try await prepare() } catch {
+                guard !(error is CancellationError), ApprovalKeyLedger.outcomeUnknownToPhone(error) else { throw error }
+                throw ApprovalLocalRefusal("Your Mac didn’t answer. Nothing was sent.")
+            }
+            keys.keep(request, for: action)
+        }
+        return try await run(action, keys: keys, attempts: attempts, pause: pause) { key in try await work(key, request) }
+    }
+
     /// Runs `work` with the action's key. An unclear answer is tried again with the same key, up to `attempts` tries in
     /// all; whatever ends it settles the key (kept only if the outcome is still unknown).
     @MainActor
@@ -610,6 +674,7 @@ public enum ActionRetry {
             } catch {
                 let unclear = !(error is CancellationError) && ApprovalKeyLedger.outcomeUnknownToPhone(error)
                 if unclear && tries < attempts {
+                    keys.settle(action, error: error)
                     if pause > .zero { try await Task.sleep(for: pause) }
                     continue
                 }

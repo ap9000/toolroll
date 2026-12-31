@@ -26,7 +26,8 @@ pub struct DirectionsModal {
     pub selected: usize,
     pub adding: bool,
     pub draft: String,
-    pub scope_project: bool,
+    pub scopes: Vec<String>,
+    pub scope_index: usize,
     pub error: Option<String>,
 }
 
@@ -43,10 +44,16 @@ pub fn open(app: &mut App) -> Vec<Effect> {
 /// Apply `GET /engine/directions` response to the modal and cache.
 pub fn on_listed(app: &mut App, result: Result<DirectionsListOutcome, ApiError>) -> Vec<Effect> {
     match result {
-        Ok(DirectionsListOutcome::Listed(list)) => {
+        Ok(DirectionsListOutcome::Listed {
+            directions: list,
+            scopes,
+        }) => {
+            let scopes = scopes.unwrap_or_else(|| legacy_scopes(app));
             app.standing_directions = list.clone();
             if let Mode::Directions(ref mut modal) = app.mode {
                 modal.directions = list;
+                modal.scopes = scopes;
+                modal.scope_index = 0;
                 modal.loading = false;
                 modal.unsupported = false;
                 modal.error = None;
@@ -59,7 +66,10 @@ pub fn on_listed(app: &mut App, result: Result<DirectionsListOutcome, ApiError>)
             vec![]
         }
         Ok(DirectionsListOutcome::Unsupported) => {
+            let scopes = legacy_scopes(app);
             if let Mode::Directions(ref mut modal) = app.mode {
+                modal.scopes = scopes;
+                modal.scope_index = 0;
                 modal.loading = false;
                 modal.unsupported = true;
                 modal.error = None;
@@ -86,6 +96,7 @@ pub fn on_added(
 ) -> Vec<Effect> {
     match result {
         Ok(DirectionAddOutcome::Added(dir)) => {
+            let on = dir.enabled;
             app.standing_directions.push(dir.clone());
             if let Mode::Directions(ref mut modal) = app.mode {
                 modal.submitting = false;
@@ -95,7 +106,14 @@ pub fn on_added(
                 modal.directions.push(dir);
                 modal.selected = modal.directions.len().saturating_sub(1);
             }
-            app.say(Tone::Said, "Standing direction saved.");
+            app.say(
+                Tone::Said,
+                if on {
+                    "Standing direction saved."
+                } else {
+                    "Saved, but off. Press w to turn it on in your browser."
+                },
+            );
             vec![]
         }
         Ok(DirectionAddOutcome::Unsupported) => {
@@ -144,6 +162,12 @@ pub fn on_added(
     }
 }
 
+fn legacy_scopes(app: &App) -> Vec<String> {
+    let mut scopes = vec![String::from("global")];
+    scopes.extend(active_project_scope(app));
+    scopes
+}
+
 fn active_project_scope(app: &App) -> Option<String> {
     if !app.project_name.trim().is_empty() {
         return Some(clean(&app.project_name));
@@ -177,8 +201,8 @@ pub fn key(app: &mut App, mut modal: DirectionsModal, key: KeyEvent) -> Vec<Effe
                 vec![]
             }
             KeyCode::Tab => {
-                if active_project_scope(app).is_some() {
-                    modal.scope_project = !modal.scope_project;
+                if !modal.scopes.is_empty() && !modal.submitting {
+                    modal.scope_index = (modal.scope_index + 1) % modal.scopes.len();
                 }
                 app.mode = Mode::Directions(modal);
                 vec![]
@@ -194,15 +218,14 @@ pub fn key(app: &mut App, mut modal: DirectionsModal, key: KeyEvent) -> Vec<Effe
                     app.mode = Mode::Directions(modal);
                     return vec![];
                 }
-                let scope = if modal.scope_project {
-                    active_project_scope(app)
-                } else {
-                    Some("global".to_string())
+                let Some(scope) = modal.scopes.get(modal.scope_index).cloned() else {
+                    app.mode = Mode::Directions(modal);
+                    return vec![];
                 };
                 if modal.unsupported {
                     let local = StandingDirection {
                         id: format!("local-{}", modal.directions.len() + 1),
-                        scope: scope.unwrap_or_else(|| "global".into()),
+                        scope,
                         text,
                         enabled: true,
                         source: "user".into(),
@@ -225,7 +248,10 @@ pub fn key(app: &mut App, mut modal: DirectionsModal, key: KeyEvent) -> Vec<Effe
                 modal.error = None;
                 app.mode = Mode::Directions(modal);
                 app.say(Tone::Said, "Saving standing direction…");
-                vec![Effect::AddDirection { text, scope }]
+                vec![Effect::AddDirection {
+                    text,
+                    scope: Some(scope),
+                }]
             }
             KeyCode::Char(c) if !ctrl && !alt && !c.is_control() => {
                 if modal.draft.chars().count() < MAX_DIRECTION_CHARS {
@@ -258,10 +284,18 @@ pub fn key(app: &mut App, mut modal: DirectionsModal, key: KeyEvent) -> Vec<Effe
                 vec![]
             }
             KeyCode::Char('a') | KeyCode::Char('i') | KeyCode::Char('+') => {
-                modal.adding = true;
-                modal.error = None;
+                if !modal.loading && !modal.scopes.is_empty() {
+                    modal.adding = true;
+                    modal.scope_index = 0;
+                    modal.error = None;
+                }
                 app.mode = Mode::Directions(modal);
                 vec![]
+            }
+            KeyCode::Char('w') => {
+                app.mode = Mode::Directions(modal);
+                app.say(Tone::Said, "Opening Toolroll in your browser…");
+                vec![Effect::OpenPage("standing-directions")]
             }
             KeyCode::Char('r') => {
                 modal.loading = true;
@@ -278,13 +312,13 @@ pub fn key(app: &mut App, mut modal: DirectionsModal, key: KeyEvent) -> Vec<Effe
 }
 
 /// Render the Standing Directions quick viewer & adder modal.
-pub fn draw(f: &mut Frame, app: &App, modal: &DirectionsModal, area: Rect) {
+pub fn draw(f: &mut Frame, _app: &App, modal: &DirectionsModal, area: Rect) {
     let w = area.width.saturating_sub(4).clamp(40, 86);
     let inner_w = usize::from(w.saturating_sub(4)).max(20);
     let max_h = area.height.saturating_sub(2).max(10);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let count = modal.directions.len();
+    let count = modal.directions.iter().filter(|dir| dir.enabled).count();
     let mut header_spans = vec![Span::styled(
         "Standing Directions",
         ink().add_modifier(Modifier::BOLD),
@@ -323,7 +357,11 @@ pub fn draw(f: &mut Frame, app: &App, modal: &DirectionsModal, area: Rect) {
     let list_budget = usize::from(max_h).saturating_sub(if modal.adding { 12 } else { 8 });
     if modal.directions.is_empty() && !modal.loading {
         lines.push(Line::from(Span::styled(
-            "No standing directions yet. Press a to add one.",
+            if modal.scopes.is_empty() {
+                "No projects available."
+            } else {
+                "No standing directions yet. Press a to add one."
+            },
             dim(),
         )));
     } else {
@@ -348,7 +386,7 @@ pub fn draw(f: &mut Frame, app: &App, modal: &DirectionsModal, area: Rect) {
             };
             let badge = sheet::badge(&scope_label, scope_role);
             let badge_w = width(&badge.content);
-            let status_mark = if dir.enabled { "● " } else { "○ " };
+            let status_mark = if dir.enabled { "On " } else { "Off " };
             let status_style = if dir.enabled { passed() } else { dim() };
             let text_w = inner_w.saturating_sub(badge_w + 5).max(8);
             let text = clean(&dir.text);
@@ -369,23 +407,18 @@ pub fn draw(f: &mut Frame, app: &App, modal: &DirectionsModal, area: Rect) {
 
     if modal.adding {
         lines.push(Line::raw(""));
-        let scope_name = if modal.scope_project {
-            active_project_scope(app).unwrap_or_else(|| "global".into())
-        } else {
-            "global".into()
-        };
-        lines.push(Line::from(vec![
-            Span::styled("Add direction ", ink().add_modifier(Modifier::BOLD)),
-            sheet::badge(&scope_name, Role::Running),
-            Span::styled(
-                if active_project_scope(app).is_some() {
-                    "  (Tab toggles scope)"
-                } else {
-                    ""
-                },
-                dim(),
-            ),
-        ]));
+        let scope = modal
+            .scopes
+            .get(modal.scope_index)
+            .map(|s| clean(s))
+            .unwrap_or_default();
+        lines.push(Line::from(Span::styled(
+            "Add direction",
+            ink().add_modifier(Modifier::BOLD),
+        )));
+        for part in wrap(&scope, inner_w) {
+            lines.push(Line::from(Span::styled(part, running())));
+        }
         let draft_shown = fit(&clean(&modal.draft), inner_w.saturating_sub(4));
         lines.push(Line::from(vec![
             Span::styled("› ", running()),
@@ -405,19 +438,28 @@ pub fn draw(f: &mut Frame, app: &App, modal: &DirectionsModal, area: Rect) {
         ]));
     } else {
         lines.push(Line::raw(""));
-        lines.push(Line::from(vec![
-            sheet::keycap("a"),
-            Span::styled(" add", dim()),
-            Span::raw("   "),
+        let mut keys = Vec::new();
+        if !modal.loading && !modal.scopes.is_empty() {
+            keys.extend([
+                sheet::keycap("a"),
+                Span::styled(" add", dim()),
+                Span::raw("   "),
+            ]);
+        }
+        keys.extend([
             sheet::keycap("j/k"),
             Span::styled(" move", dim()),
+            Span::raw("   "),
+            sheet::keycap("w"),
+            Span::styled(" change in browser", dim()),
             Span::raw("   "),
             sheet::keycap("r"),
             Span::styled(" refresh", dim()),
             Span::raw("   "),
             sheet::keycap("Esc"),
             Span::styled(" close", dim()),
-        ]));
+        ]);
+        lines.push(Line::from(keys));
     }
 
     let h = ((lines.len() as u16) + 2).min(max_h);

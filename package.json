@@ -1,6 +1,6 @@
 {
   "name": "toolroll",
-  "version": "0.9.265",
+  "version": "0.9.266",
   "description": "Your agents build. You decide. A control plane for coding agents — Claude Code, Codex, Gemini: approve the exact scope once, get results back Ready with the diff, the passing check and screenshots. Runs on your machine.",
   "directories": {
     "doc": "docs"
@@ -16,11 +16,14 @@
     "test:attacks": "vitest run --config test/attacks/vitest.config.ts",
     "test:perf:wire": "TZ=UTC vitest run --config test/perf/vitest.config.ts",
     "test:perf:speed": "npm run build && node scripts/speed-budget.mjs",
+    "test:perf:size": "npm run build:dist && node scripts/speed-budget.mjs --sizes-only",
     "test:codex-hook": "vitest run --config test/codex/vitest.config.ts",
     "test:git": "vitest run test/attacks/checkout-git- test/attacks/fence-git-views test/attacks/repository-context-git test/attacks/discover-dirty src/teardown-git.test.ts src/worktree.slow.test.ts",
     "hook:pre-push": "node scripts/install-pre-push.mjs",
     "check:pre-push": "node scripts/pre-push.mjs",
     "check:push": "node --import tsx scripts/check-push.mjs",
+    "ready": "node --import tsx scripts/ready.mjs",
+    "ready:commit": "node scripts/ready-commit.mjs",
     "check:quick": "node scripts/quick-check.mjs",
     "gate:premerge": "node scripts/gate-premerge.mjs",
     "check:clean": "node scripts/review-lint.mjs && node scripts/clean-gates.mjs && node scripts/lint-comments.mjs mac/Sources mac/Tests",
@@ -50,6 +53,7 @@
     "e2e:roadmap": "npm run build && node scripts/roadmap-e2e.mjs",
     "e2e:decide-deck": "npm run build && node scripts/decide-deck-e2e.mjs",
     "e2e:contracts": "vitest run --config test/e2e/vitest.config.ts",
+    "e2e:phone:night": "node --import tsx scripts/phone-journeys.mjs",
     "e2e:app": "npm run build && node scripts/app-e2e.mjs",
     "e2e:app:parallel": "npm run build && node scripts/e2e-parallel.mjs scripts/app-e2e.mjs",
     "e2e": "npm run build && node scripts/flows-e2e.mjs && node scripts/app-e2e.mjs",

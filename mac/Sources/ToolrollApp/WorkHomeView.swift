@@ -66,6 +66,7 @@ struct WorkHomeView: View {
     @State private var editing = false
     @State private var workflows = TaskWorkflowSelection()
     @State private var receipt: String?
+    @State private var crew = CrewChatModel()
     private var workflowProject: String? { store.resolvedProjectPath(for: activeProject) ?? activeProject }
     private var agents: [LiveShelfModel.Lane] { MacLiveShelf(store: store).model.agents }
     @State private var reviews: [String: (key: [String], steps: StepCardsResponse, diff: ResultDiffResponse?, figure: HomeFigure?)] = [:]
@@ -182,13 +183,15 @@ struct WorkHomeView: View {
             HStack {
                 Button { store.openWorkHome() } label: { Label("Work", systemImage: "chevron.left") }
                     .buttonStyle(.plain)
-                Spacer()
+                Spacer(minLength: DesignTokens.spaceSm)
+                Text(store.leadChat.leadName).font(DesignTokens.typeHeadline).lineLimit(1).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: DesignTokens.spaceSm)
+                NewLeadTaskButton(store: store, draft: \.home).labelStyle(.iconOnly)
             }
-            .overlay { Text(store.leadChat.leadName).font(.headline).accessibilityAddTraits(.isHeader) }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 10)
+            .pageColumn()
+            .padding(.vertical, DesignTokens.spaceXs)
 
-            LeadTranscript(store: store, wide: true)
+            LeadTranscript(store: store, crew: crew, wide: true)
 
             composerDock
         }
@@ -227,7 +230,9 @@ struct WorkHomeView: View {
                     }
                 }
             }
-            if store.showLeadConversation { MacLiveShelf(store: store).equatable() }
+            if store.showLeadConversation {
+                if currentGear == .lead { MacShelfRow(store: store, lead: crewBox?.agent == nil) } else { MacLiveShelf(store: store).equatable() }
+            }
             else {
                 HomeAgents(agents, send: agentAction)
                     .id(store.accountMark)
@@ -245,10 +250,8 @@ struct WorkHomeView: View {
             }
             unifiedComposer
         }
-        .padding(.horizontal, 24)
         .padding(.vertical, 12)
-        .frame(maxWidth: 848)
-        .frame(maxWidth: .infinity)
+        .pageColumn()
     }
 
     private var homeCanvas: some View {
@@ -329,10 +332,8 @@ struct WorkHomeView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             .foregroundStyle(ToolrollPalette.ink)
-            .padding(.horizontal, 24)
             .padding(.vertical, 26)
-            .frame(maxWidth: 848, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .pageColumn()
         }
         .background(DesignTokens.surfaceField)
         .homeTracking($interacting)
@@ -485,7 +486,6 @@ struct WorkHomeView: View {
                 )
             }
 
-            if currentGear == .lead, store.showLeadConversation { LeadComposerControls(store: store) }
             VoiceListeningPill(controller: VoiceDictationController.shared)
             if currentGear == .workflow, let project = workflowProject {
                 TaskWorkflowField(workflows, project: project, source: store.taskSource, customize: nil)
@@ -506,65 +506,9 @@ struct WorkHomeView: View {
                 }
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
-                ComposerAttachMenuButton(demoMode: store.activeProfile.isDemo, compact: true) { incoming in
-                    appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
-                }
+            if let crewBox { CrewRecipientLine(crew: crew, box: crewBox) }
 
-                TextField(
-                    currentGear == .lead ? "Ask the Lead…" : "Describe the task…",
-                    text: $store.workDraftText,
-                    axis: .vertical
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 13.5))
-                .foregroundStyle(ToolrollPalette.ink)
-                .lineLimit(1...4)
-                .focused($quickPromptFocused)
-                .accessibilityIdentifier("work.prompt")
-                .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
-                .onSubmit { submitQuickPrompt() }
-                .frame(minWidth: 120, minHeight: 28)
-                .padding(.vertical, 3)
-
-                if store.showLeadConversation { composerSettings }
-                if store.workDraft.isSending { working }
-
-                VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
-
-                if store.showLeadConversation, store.leadIsWorking {
-                    Button {
-                        guard canStopFromKeyboard() else { return }
-                        Task { [sender = store.sender] in await store.stopLeadTurn(from: sender) }
-                    } label: {
-                        Image(systemName: "stop.fill").font(.callout)
-                            .frame(width: 28, height: 28)
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .background(ToolrollPalette.raised, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(store.ownsEscape(store.primaryShelf) && !store.primaryShelf.capturesEscape ? .cancelAction : nil)
-                    .accessibilityLabel("Stop")
-                    .help(store.primaryShelf.capturesEscape ? "Stop" : "Stop (⎋)")
-                    .disabled(!store.leadCanStop)
-                }
-
-                let sendDisabled = (currentGear == .workflow && (!workflows.ready(workflowProject) || workflows.preset == nil))
-                    || store.workDraft.isEmpty || store.workDraft.isSending
-                    || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo)
-                Button { submitQuickPrompt() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 12.5, weight: .bold))
-                        .frame(width: 28, height: 28)
-                        .foregroundStyle(sendDisabled ? ToolrollPalette.muted : ToolrollPalette.onTint)
-                        .background(sendDisabled ? ToolrollPalette.raised : ToolrollPalette.tint, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("home.send")
-                .accessibilityLabel(submitLabel)
-                .help(submitLabel)
-                .sendSetupMenu(currentGear == .chat ? nil : { submitQuickPrompt(setup: $0) })
-                .disabled(sendDisabled)
-            }
+            messageLine
             if !store.showLeadConversation {
                 HStack {
                     HomeModes($store.preferredOrchestrationMode)
@@ -602,6 +546,72 @@ struct WorkHomeView: View {
                     appendUniqueAttachments(incoming, to: &box.wrappedValue.attachments)
                 }
             )
+        }
+    }
+
+    private var messageLine: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            ComposerAttachMenuButton(demoMode: store.activeProfile.isDemo, compact: true) { incoming in
+                appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
+            }
+            .composerLine()
+
+            TextField(
+                currentGear == .lead ? crewBox?.placeholder ?? "Message Lead" : "Describe the task…",
+                text: $store.workDraftText,
+                axis: .vertical
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 13.5))
+            .foregroundStyle(ToolrollPalette.ink)
+            .lineLimit(1...4)
+            .focused($quickPromptFocused)
+            .accessibilityIdentifier("work.prompt")
+            .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
+            .onSubmit { submitQuickPrompt() }
+            .modifier(CrewDraftFollow(crew: crew, text: $store.workDraftText) { quickPromptFocused = true })
+            .frame(minWidth: 120)
+            .composerLine()
+
+            if store.showLeadConversation { composerSettings.composerLine() }
+            if store.workDraft.isSending { working.composerLine() }
+
+            VoiceMicButton(controller: VoiceDictationController.shared, compact: true).composerLine()
+
+            if store.showLeadConversation, store.leadIsWorking {
+                Button {
+                    guard canStopFromKeyboard() else { return }
+                    Task { [sender = store.sender] in await store.stopLeadTurn(from: sender) }
+                } label: {
+                    Image(systemName: "stop.fill").font(.callout)
+                        .frame(width: 28, height: 28)
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .background(ToolrollPalette.raised, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(store.ownsEscape(store.primaryShelf) && !store.primaryShelf.capturesEscape ? .cancelAction : nil)
+                .accessibilityLabel("Stop")
+                .help(store.primaryShelf.capturesEscape ? "Stop" : "Stop (⎋)")
+                .disabled(!store.leadCanStop)
+                .composerLine()
+            }
+
+            let sendDisabled = (currentGear == .workflow && (!workflows.ready(workflowProject) || workflows.preset == nil))
+                || store.workDraft.isEmpty || store.workDraft.isSending
+                || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo) || crewBox?.sends == false
+            Button { submitQuickPrompt() } label: {
+                Image(systemName: "arrow.up").font(.system(size: 12.5, weight: .bold))
+                    .frame(width: 28, height: 28)
+                    .foregroundStyle(sendDisabled ? ToolrollPalette.muted : ToolrollPalette.onTint)
+                    .background(sendDisabled ? ToolrollPalette.raised : ToolrollPalette.tint, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("home.send")
+            .accessibilityLabel(submitLabel)
+            .help(submitLabel)
+            .sendSetupMenu(currentGear == .chat || crewBox?.agent != nil ? nil : { submitQuickPrompt(setup: $0) })
+            .disabled(sendDisabled)
+            .composerLine()
         }
     }
 
@@ -765,6 +775,7 @@ struct WorkHomeView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .accessibilityIdentifier("composer.project")
     }
 
     @ViewBuilder
@@ -995,8 +1006,8 @@ struct WorkHomeView: View {
                                     pr: steps?.finish?.run == run ? steps?.finish?.pr : nil, failures: failures)
         let totals = run.flatMap { details?.diff?.homeChanges(task: row.id, run: $0) }
         let changes = review ? totals : store.liveTile(forTaskId: row.id)?.homeChanges(for: row)
-        let merge = store.isLocalSession && steps?.finish?.canMerge == true && steps?.finish?.step == "merge"
-            && steps?.movedToRoadmap == nil && row.movedToRoadmap == nil && steps?.finish?.pr != nil
+        let snapshot = steps.flatMap { MergeConfirmation(steps: $0, session: store.terminalStore.sessionGeneration, row: row, diff: details?.diff) }
+        let merge = store.isLocalSession && snapshot != nil
         let inline = store.isLocalSession && store.client != nil && (row.need?.ask == "approve" || row.need?.ask == "answer")
         let ready = merge && steps?.finish?.anyway == nil && !failed && row.status != .failed && problem == nil
         let prefix = ready ? "Ready to merge · " : inline && row.need?.ask == "approve" ? "Plan ready · " : ""
@@ -1013,8 +1024,8 @@ struct WorkHomeView: View {
             }
             .buttonStyle(.plain)
             .contextMenu { TaskRowMenuItems(store: store, row: row) }
-            if merge, let finish = steps?.finish, let client = store.client {
-                HomeMerge(store: store, client: client, task: row.id, title: row.title, finish: finish, ready: ready)
+            if merge, let snapshot, let client = store.client {
+                HomeMerge(store: store, client: client, title: row.title, snapshot: snapshot, ready: ready)
                     .id(detailsKey)
                     .padding([.horizontal, .bottom], DesignTokens.spaceLg)
             }
@@ -1216,12 +1227,21 @@ struct WorkHomeView: View {
         }
     }
 
+    private var crewBox: CrewBox? {
+        guard store.showLeadConversation, currentGear == .lead else { return nil }
+        return crew.box(store.workDraftText, files: !store.workDraftAttachments.isEmpty)
+    }
+
     private func submitQuickPrompt(setup: SendSetup? = nil) {
         let project = activeProject
         receipt = nil
         switch currentGear {
         case .lead:
-            store.submitLeadDraft(store.homeDraft, project: project, setup: setup, onSent: { receipt = "" })
+            guard let box = crewBox else {
+                store.submitLeadDraft(store.homeDraft, project: project, setup: setup, onSent: { receipt = "" })
+                return
+            }
+            crew.send(box, setup: setup, draft: store.homeDraft, store: store, project: project) { receipt = "" }
         case .task, .workflow:
             let workflow = currentGear == .workflow
             guard !workflow || (workflows.ready(workflowProject) && workflows.preset != nil) else { return }
@@ -1380,5 +1400,11 @@ struct MacWorkflowSheet: View {
                 }.padding()
             }
         }.onChange(of: store.pageSessionID) { _, _ in finish() }
+    }
+}
+
+private extension View {
+    func composerLine() -> some View {
+        frame(minHeight: DesignTokens.targetDesktop).padding(.vertical, 3)
     }
 }

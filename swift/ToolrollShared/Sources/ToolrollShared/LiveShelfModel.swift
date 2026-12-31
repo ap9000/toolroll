@@ -130,9 +130,12 @@ public struct LiveShelfModel: Equatable, Sendable {
     public let projects: [Project]
     public let agents: [Lane]
     public let hasLive: Bool
-    public let summary: String
-    public let needsYou: Bool
-    public var spokenSummary: String { needsYou ? "\(summary), needs you" : summary }
+    /// "3 live · 2 projects", or what waits in place of the projects: "3 live · 1 needs you".
+    public var summary: String { [live, asks].compactMap { $0 }.joined(separator: " · ") }
+    public let live: String?
+    /// How much waits for the person, in words. Opening it isn't answering it, so it counts until it's answered.
+    public let asks: String?
+    public var needsYou: Bool { asks != nil }
 
     public init(_ tiles: [Lane], fallback: [Lane] = []) {
         var represented = Set<Thread>()
@@ -144,15 +147,15 @@ public struct LiveShelfModel: Equatable, Sendable {
             if $0.name != $1.name { return $0.name < $1.name }
             return $0.id < $1.id
         }
-        needsYou = projects.contains(where: \.unseen)
         let live = lanes.filter { !$0.waiting }
         var runs = Set<String>()
         agents = (tiles + fallback).filter { !$0.waiting && runs.insert($0.id).inserted }
             .sorted { ($0.thread.key, $0.id) < ($1.thread.key, $1.id) }
         let count = Set(live.map(\.project)).count
         hasLive = !live.isEmpty
-        summary = hasLive ? "\(live.count) live · \(count) " + (count == 1 ? "project" : "projects")
-            : "\(lanes.count) waiting"
+        let waiting = lanes.count - live.count
+        asks = waiting == 0 ? nil : "\(waiting) \(waiting == 1 ? "needs" : "need") you"
+        self.live = !hasLive ? nil : asks != nil ? "\(live.count) live" : "\(live.count) live · \(count) " + (count == 1 ? "project" : "projects")
     }
 
     public struct Selection: Equatable, Sendable {
@@ -161,12 +164,9 @@ public struct LiveShelfModel: Equatable, Sendable {
         public var project: String?
         public var lane: String?
 
-        private let resting: Bool
-
-        /// `resting` is how the shelf comes back after its work has all finished.
-        public init(expanded: Bool = true, resting: Bool = true) {
+        /// Closed until a person opens it.
+        public init(expanded: Bool = false) {
             self.expanded = expanded
-            self.resting = resting
         }
 
         public mutating func back() {
@@ -183,7 +183,8 @@ public struct LiveShelfModel: Equatable, Sendable {
         }
 
         public mutating func reconcile(_ model: LiveShelfModel) {
-            if model.projects.isEmpty { self = .init(expanded: resting, resting: resting); return }
+            // New and finished work leave it as it was.
+            if model.projects.isEmpty { self = .init(expanded: expanded); return }
             if expanded && Set(order) != Set(model.projects.map(\.id)) {
                 order = model.projects.map(\.id)
             }
@@ -191,5 +192,17 @@ public struct LiveShelfModel: Equatable, Sendable {
             guard let group = model.projects.first(where: { $0.id == project }) else { back(); return }
             lane = group.lane(lane).id
         }
+    }
+}
+
+/// Whether the person left the shelf open, kept on this device.
+public struct ShelfMemory {
+    public static let key = "toolroll.shelf.open"
+    private let defaults: UserDefaults
+    public init(_ defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    public var open: Bool {
+        get { defaults.bool(forKey: Self.key) }
+        nonmutating set { defaults.set(newValue, forKey: Self.key) }
     }
 }

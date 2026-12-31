@@ -10,7 +10,9 @@ import { normalizeStructuredJson } from "./structured-output.js";
 import { parseReviewContext, reviewContextBindingOf, reviewContextCustodyProblem } from "./review-context.js";
 import { canonicalProject } from './project.js';
 import { memoryUseOf, recordLessonUse } from './memory-use.js';
+import { currentLocalOwner, localActNow } from "./local-owner.js";
 import { PreparedReads } from './prepared-reads.js';
+import { adoptionKey, dropCase, learnedLesson, learnedLessons, learningOn, lessonsForRun } from './review-lessons.js';
 
 export type LearningEvidence = { runId?: number; artifactId: number; sha256: string; excerpt: string };
 export type LearningCandidate = { kind: 'project' | 'system'; observation: string; action: string; paths: string[]; phases: ('plan' | 'build' | 'review')[]; evidence: LearningEvidence[] };
@@ -113,6 +115,12 @@ export function acceptedIdentities(store: Store, repo: string, seen?: PreparedRe
   }
   return accepted;
 }
+/** Whose lessons a project's work may read and add to, or null when its folder can't be read. Resolve before writing so identity reconciliation stays outside the lock. */
+export function learningAccess(store: Store, repo: string): { identity: string; accepted: Set<string> } | null {
+  try { return { identity: learningIdentity(repo), accepted: acceptedIdentities(store, repo) }; } catch { return null; }
+}
+/** The number a change to a project's learning is made against. */
+export const learningRevision = (store: Store, repo: string): number => Number(store.handle.prepare('SELECT revision FROM learning_policy WHERE repo=?').get(repo)?.['revision'] ?? 0);
 /** Without a database: the current identity, or the previous formula on this same volume. */
 export function identityMatches(repo: string, identity: string): boolean {
   const { common, st } = identityFacts(repo);
@@ -348,23 +356,47 @@ export function learningView(store: Store, root: string, repo: string, actor: st
   if (!inReadOnlyRequest()) recoverLearning(store, root, repo);
   const identity = learningIdentity(repo), accepted = acceptedIdentities(store, repo);
   const p = store.handle.prepare('SELECT * FROM learning_policy WHERE repo=?').get(repo);
-  const revision = Number(p?.['revision'] ?? 0), enabled = accepted.has(String(p?.['identity'])) && p?.['enabled'] === 1;
+  const revision = Number(p?.['revision'] ?? 0), enabled = learningOn(store, repo, accepted);
   let damaged = false;
-  const lessons = store.handle.prepare('SELECT * FROM project_lesson WHERE repo=? ORDER BY id DESC LIMIT 50').all(repo).flatMap(row => { try { return [lessonOf(row)]; } catch { damaged = true; return []; } });
-  const events = store.handle.prepare('SELECT * FROM learning_event WHERE repo=? AND (?=0 OR id<?) ORDER BY id DESC LIMIT 21').all(repo, before, before).map(row => ({ snapshot: row['action'] === 'reuse' ? String(store.handle.prepare('SELECT payload FROM learning_snapshot WHERE run=?').get(Number(row['run']))?.['payload'] ?? 'Snapshot unavailable') : null, outcome: row['run'] === null ? null : store.getRun(Number(row['run']))?.outcome ?? null, id: Number(row['id']), actor: String(row['actor']), at: String(row['at']), action: String(row['action']), before: String(row['before_state']), after: String(row['after_state']), reason: String(row['reason']), lesson: row['lesson'] === null ? null : Number(row['lesson']), run: row['run'] === null ? null : Number(row['run']), evidence: JSON.parse(String(row['evidence'])) as LearningEvidence[] }));
-  return { repo, identity, revision, enabled, lessons, damaged, use: memoryUseOf(store, repo), events: events.slice(0, 20), next: events.length > 20 ? events[19]!.id : null };
+  const lessons = store.handle.prepare(`SELECT l.* FROM learning_event e CROSS JOIN project_lesson l ON l.id=e.lesson AND l.repo=e.repo
+    WHERE e.repo=? AND e.action='proposal' AND json_extract(l.payload,'$.form') IS NULL ORDER BY e.id DESC LIMIT 50`).all(repo).flatMap(row => { try { return [lessonOf(row)]; } catch { damaged = true; return []; } });
+  const events = store.handle.prepare(`SELECT e.*,s.payload AS snapshot,r.outcome FROM learning_event e
+    LEFT JOIN learning_snapshot s ON s.run=e.run LEFT JOIN run r ON r.id=e.run
+    LEFT JOIN project_lesson l ON l.id=e.lesson
+    WHERE e.repo=? AND e.id<? AND (l.id IS NULL OR json_extract(l.payload,'$.owner') IS NULL OR json_extract(l.payload,'$.owner')=?)
+    ORDER BY e.id DESC LIMIT 21`).all(repo, before || Number.MAX_SAFE_INTEGER, actor).map(row => ({ snapshot: row['action'] === 'reuse' ? String(row['snapshot'] ?? 'Snapshot unavailable') : null, outcome: row['outcome'] == null ? null : String(row['outcome']), id: Number(row['id']), actor: String(row['actor']), at: String(row['at']), action: String(row['action']), before: String(row['before_state']), after: String(row['after_state']), reason: String(row['reason']), lesson: row['lesson'] === null ? null : Number(row['lesson']), run: row['run'] === null ? null : Number(row['run']), evidence: JSON.parse(String(row['evidence'])) as LearningEvidence[] }));
+  return { repo, identity, accepted, revision, enabled, lessons, damaged, use: memoryUseOf(store, repo), events: events.slice(0, 20), next: events.length > 20 ? events[19]!.id : null };
 }
 export type LearningView = ReturnType<typeof learningView>;
-export function changeLearning(store: Store, root: string, args: { repo: string; actor: string; identity: string; revision: number; action: 'adopt' | 'disable' | 'readopt' | 'reset' | 'enable' | 'pause'; lesson?: number; version?: number; sha?: string }, now = new Date()): void {
+export function changeLearning(store: Store, root: string, args: { repo: string; actor: string; identity: string; revision: number; action: 'adopt' | 'disable' | 'readopt' | 'reset' | 'enable' | 'pause' | 'drop-case'; lesson?: number; version?: number; sha?: string; family?: string }, now = new Date()): void {
   const seen = new PreparedReads();
   seen.write(store, writing => {
     admission(store, args.repo, args.actor, true);
+    const local = currentLocalOwner();
+    if (local?.act === 'memory-review' && (!['disable', 'readopt'].includes(args.action) || localActNow(store, 'memory-review')?.account !== args.actor))
+      throw Error('Sign in with your password to do this.');
+    if (local !== null && local.act !== 'memory-review' &&
+        (!['pause', 'disable', 'drop-case'].includes(args.action) || localActNow(store, 'reduce-learning')?.account !== args.actor))
+      throw Error('Sign in with your password to do this.');
     if (learningIdentity(args.repo, seen) !== args.identity) throw new Error('Project identity changed. Reload Learning.');
     const accepted = acceptedIdentities(store, args.repo, seen);
     const p = store.handle.prepare('SELECT * FROM learning_policy WHERE repo=?').get(args.repo);
-    if (Number(p?.['revision'] ?? 0) !== args.revision || (p && !accepted.has(String(p['identity'])) && args.action !== 'reset')) throw new Error('Learning changed. Reload before trying again.');
-    let before = p?.['enabled'] === 1 ? 'enabled' : 'paused', after = before, ev: LearningEvidence[] = [], source: number | null = null;
-    if (args.action === 'adopt' || args.action === 'disable' || args.action === 'readopt') {
+    if (Number(p?.['revision'] ?? 0) !== args.revision || (p && !accepted.has(String(p['identity'])) && args.action !== 'reset' && args.action !== 'enable')) throw new Error('Learning changed. Reload before trying again.');
+    const on = learningOn(store, args.repo, accepted);
+    let before = on ? 'enabled' : 'paused', after = before, ev: LearningEvidence[] = [], source: number | null = null;
+    const learned = args.lesson === undefined ? null : learnedLesson(store, args.repo, accepted, args.lesson, now);
+    if (learned !== null && args.action !== 'reset' && args.action !== 'enable' && args.action !== 'pause') {
+      if (local?.act === 'memory-review' || learned.owner !== args.actor || learned.version !== args.version || learned.sha !== args.sha) throw new Error('Learning changed. Reload before trying again.');
+      const may = { adopt: learned.state === 'waiting', readopt: learned.state === 'off', disable: learned.state !== 'off', 'drop-case': learned.state !== 'off' && learned.cases.some(one => one.family === args.family && (one.state === 'counts' || one.state === 'outside')) };
+      if (!may[args.action]) throw new Error('This lesson cannot take that action.');
+      if (!writing) return;
+      if (args.action === 'drop-case') dropCase(store, { repo: args.repo, lesson: learned.id, actor: args.actor, now }, args.family!);
+      before = learned.state;
+      after = args.action === 'disable' ? 'disabled' : args.action === 'drop-case' || !learned.cases.some(one => one.state === 'outside') ? 'proposed' : 'adopted';
+      source = learned.cases.at(-1)?.run ?? null;
+      store.handle.prepare('UPDATE project_lesson SET status=?,version=version+1,adopted_by=? WHERE id=?').run(after, args.actor, learned.id);
+    } else if (args.action === 'drop-case') throw new Error('That lesson is unavailable.');
+    else if (args.action === 'adopt' || args.action === 'disable' || args.action === 'readopt') {
       const row = store.handle.prepare('SELECT * FROM project_lesson WHERE id=? AND repo=?').get(args.lesson ?? -1, args.repo);
       if (!row) throw new Error('Learning lesson is unavailable.');
       const l = lessonOf(row);
@@ -376,15 +408,21 @@ export function changeLearning(store: Store, root: string, args: { repo: string;
       store.handle.prepare('UPDATE project_lesson SET status=?,version=version+1,adopted_by=? WHERE id=?').run(after, args.actor, l.id);
     } else if (!writing) return;
     else if (args.action === 'reset') {
-      const active = store.handle.prepare("SELECT id,source FROM project_lesson WHERE repo=? AND status='adopted'").all(args.repo);
-      before = `${active.length} adopted; ${before}`;
-      for (const lesson of active) event(store, args.repo, args.actor, 'disable', 'adopted', 'disabled', 'Disabled by project reset; prior usage snapshots retained.', Number(lesson['id']), Number(lesson['source']), [], now);
-      store.handle.prepare("UPDATE project_lesson SET status='disabled',version=version+1 WHERE repo=? AND status='adopted'").run(args.repo);
+      const ids = learnedLessons(store, args.repo, accepted, now, false, args.actor).filter(one => one.state === 'active').map(one => one.id);
+      const targets = `SELECT l.id FROM learning_event e CROSS JOIN project_lesson l ON l.id=e.lesson AND l.repo=e.repo
+        WHERE e.repo=? AND e.action='proposal' AND l.status='adopted' AND json_extract(l.payload,'$.form') IS NULL
+        UNION ALL SELECT value FROM json_each(?)`;
+      const params = [args.repo, JSON.stringify(ids)];
+      const logged = store.handle.prepare(`INSERT INTO learning_event(repo,actor,at,action,before_state,after_state,reason,lesson,run,evidence)
+        SELECT repo,?,?,'disable','adopted','disabled','Disabled by project reset; prior usage snapshots retained.',id,source,'[]'
+        FROM project_lesson WHERE id IN (${targets}) AND status='adopted'`).run(args.actor, now.toISOString(), ...params);
+      before = `${logged.changes} adopted; ${before}`;
+      store.handle.prepare(`UPDATE project_lesson SET status='disabled',version=version+1 WHERE id IN (${targets})`).run(...params);
       after = 'paused';
     } else after = args.action === 'enable' ? 'enabled' : 'paused';
-    const enabled = args.action === 'enable' ? 1 : ['pause', 'reset'].includes(args.action) ? 0 : Number(p?.['enabled'] ?? 0);
+    const enabled = args.action === 'enable' ? 1 : ['pause', 'reset'].includes(args.action) ? 0 : on ? 1 : 0;
     store.handle.prepare('INSERT INTO learning_policy(repo,identity,enabled,revision) VALUES (?,?,?,?) ON CONFLICT(repo) DO UPDATE SET identity=excluded.identity,enabled=excluded.enabled,revision=excluded.revision').run(args.repo, args.identity, enabled, args.revision + 1);
-    event(store, args.repo, args.actor, args.action, before, after, args.action === 'adopt' || args.action === 'readopt' ? 'Adopted as advisory context; quality benefit is unproven.' : args.action === 'reset' ? 'Disabled active lessons and future reuse; history and active run snapshots retained.' : 'Future selection updated; active snapshots, code and approvals unchanged.', ['adopt','disable','readopt'].includes(args.action) ? args.lesson ?? null : null, source, ev, now);
+    if (args.action !== 'drop-case') event(store, args.repo, args.actor, args.action, before, after, args.action === 'adopt' || args.action === 'readopt' ? 'Adopted as advisory context; quality benefit is unproven.' : args.action === 'reset' ? 'Disabled active lessons and future reuse; history and active run snapshots retained.' : 'Future selection updated; active snapshots, code and approvals unchanged.', ['adopt','disable','readopt'].includes(args.action) ? args.lesson ?? null : null, source, ev, now, learned && after === 'adopted' ? adoptionKey(learned.id, learned.version + 1, learned.sha) : null);
   });
   syncProjectMemoryFiles(store, args.repo);
 }
@@ -410,7 +448,7 @@ export function learningContext(store: Store, root: string, runId: number, phase
         const payload = String(existing['payload']);
         return JSON.parse(payload.trim().split('\n').at(-1)!).lessons.length ? payload : '';
       }
-      const policy = store.handle.prepare('SELECT * FROM learning_policy WHERE repo=? AND identity IN (SELECT value FROM json_each(?)) AND enabled=1').get(repo, carried);
+      const policy = learningOn(store, repo, accepted);
       const scope = store.getScope(ref.externalId);
       const source = run.role === 'reviewer' && run.parentRun !== null ? store.getRun(run.parentRun) : run;
       // Prepared coding handoffs defer recording their validated base until
@@ -420,35 +458,47 @@ export function learningContext(store: Store, root: string, runId: number, phase
       // A newly requested planner has no signed file scope yet. Project/phase
       // advice may inform its proposal; only an approval can authorize a build.
       const unscopedPlan = phase === 'plan' && scope === null && !run.scopeDigest;
-      const eligible: Lesson[] = [];
-      // The checkout's status, read once for every lesson (one command on one checkout): a hardened read costs a
-      // private view and several git processes. A failed read fails every lesson that reaches it, as each read alone
-      // would have. A build's checkout: status runs filters, so the hardened read (teardown-git.ts checkoutGitSync).
-      const statusLines = (cwd: string): string[] => seen.read(['status', repo, cwd], () =>
-        checkoutGitSync(cwd, ['status', '--porcelain', '--untracked-files=all'], { timeoutMs: 10_000, maxBuffer: 2 * 1024 * 1024, binding: { repo } }).trimEnd().split('\n'));
-      if (policy && (paths.length > 0 || unscopedPlan)) {
-        for (const row of store.handle.prepare("SELECT * FROM project_lesson WHERE repo=? AND identity IN (SELECT value FROM json_each(?)) AND status='adopted' ORDER BY id DESC LIMIT 100").all(repo, carried)) {
-          try {
-            const l = lessonOf(row);
-            if (!store.handle.prepare("SELECT 1 FROM learning_event WHERE lesson=? AND action IN ('adopt','readopt') AND actor=?").get(l.id, l.adoptedBy ?? '') || l.source === source?.id || l.payload.kind !== 'project' || !l.adoptedBy || !store.accountCanAccess(l.adoptedBy, repo) || store.accountOf(l.adoptedBy)?.role !== 'approver' || !l.payload.phases.includes(phase) || l.payload.platform !== process.platform || (!unscopedPlan && !l.payload.paths.some(p => paths.some(t => p === t || p.startsWith(t.replace(/\/$/, '') + '/'))))) continue;
-            supported(store, root, l, seen);
-            if (l.payload.environment !== environmentFingerprint(store, repo) || learningFingerprint(repo, head, l.payload.paths, seen) !== learningFingerprint(repo, l.payload.head, l.payload.paths, seen)) continue;
-            const cwd = run.worktree ?? repo;
-            const dirty = statusLines(cwd).some(line => { const p = line.slice(3); return l.payload.paths.includes(p); });
-            if (!dirty) eligible.push(l);
-          } catch { /* stale, conflicting source or tampered advice is ineligible */ }
+      // A commit on another connection or a change on this one forces PreparedReads to gather again.
+      const snapshot = [runId, carried, store.handle.prepare("PRAGMA data_version").get()?.['data_version'],
+        store.handle.prepare("SELECT total_changes() AS n").get()?.['n']];
+      const eligible = seen.read(['evidence lessons', ...snapshot], () => {
+        const eligible: Lesson[] = [];
+        // The checkout's status, read once for every lesson (one command on one checkout): a hardened read costs a
+        // private view and several git processes. A failed read fails every lesson that reaches it, as each read alone
+        // would have. A build's checkout: status runs filters, so the hardened read (teardown-git.ts checkoutGitSync).
+        const statusLines = (cwd: string): string[] => seen.read(['status', repo, cwd], () =>
+          checkoutGitSync(cwd, ['status', '--porcelain', '--untracked-files=all'], { timeoutMs: 10_000, maxBuffer: 2 * 1024 * 1024, binding: { repo } }).trimEnd().split('\n'));
+        if (policy && (paths.length > 0 || unscopedPlan)) {
+          for (const row of store.handle.prepare(`SELECT l.* FROM learning_event e CROSS JOIN project_lesson l ON l.id=e.lesson AND l.repo=e.repo
+            WHERE (l.id,l.adopted_by) IN (SELECT lesson,actor FROM learning_event WHERE repo=? AND action IN ('adopt','readopt'))
+              AND e.repo=? AND e.action='proposal' AND l.identity IN (SELECT value FROM json_each(?)) AND l.status='adopted' AND json_extract(l.payload,'$.form') IS NULL ORDER BY e.id DESC LIMIT 100`).all(repo, repo, carried)) {
+            try {
+              const l = lessonOf(row);
+              if (l.source === source?.id || l.payload.kind !== 'project' || !l.adoptedBy || !store.accountCanAccess(l.adoptedBy, repo) || store.accountOf(l.adoptedBy)?.role !== 'approver' || !l.payload.phases.includes(phase) || l.payload.platform !== process.platform || (!unscopedPlan && !l.payload.paths.some(p => paths.some(t => p === t || p.startsWith(t.replace(/\/$/, '') + '/'))))) continue;
+              supported(store, root, l, seen);
+              if (l.payload.environment !== environmentFingerprint(store, repo) || learningFingerprint(repo, head, l.payload.paths, seen) !== learningFingerprint(repo, l.payload.head, l.payload.paths, seen)) continue;
+              const cwd = run.worktree ?? repo;
+              const dirty = statusLines(cwd).some(line => { const p = line.slice(3); return l.payload.paths.includes(p); });
+              if (!dirty) eligible.push(l);
+            } catch { /* stale, conflicting source or tampered advice is ineligible */ }
+          }
         }
-      }
+        return eligible;
+      });
       // Differing advice on an overlapping path is conservatively conflicting; select neither.
-      const selected = eligible.filter(l => !eligible.some(other => other.id !== l.id && other.payload.paths.some(p => l.payload.paths.includes(p)) && other.payload.action !== l.payload.action)).slice(0, 5);
-      const serialize = () => '\n' + ADVICE + '\n' + JSON.stringify({ version: 1, run: runId, phase, head, environment: environmentFingerprint(store, repo), scopeDigest: run.scopeDigest, lessons: selected.map(l => ({ id: l.id, version: l.version, sha256: l.sha, source: l.source, reviewer: l.reviewer, ...l.payload })) }) + '\n';
+      const selected = eligible.filter(l => !eligible.some(other => other.id !== l.id && other.payload.paths.some(p => l.payload.paths.includes(p)) && other.payload.action !== l.payload.action))
+        .slice(0, 5);
+      // Lessons from reviews (review-lessons.ts) reach planning and building only: a review never judges by them.
+      const learned = policy && phase !== 'review' ? seen.read(['review lessons', ...snapshot],
+        () => lessonsForRun(store, repo, accepted, paths, now, ref.externalId)).slice(0, 5 - selected.length) : [];
+      const serialize = () => '\n' + ADVICE + '\n' + JSON.stringify({ version: 1, run: runId, phase, head, environment: environmentFingerprint(store, repo), scopeDigest: run.scopeDigest, lessons: selected.map(l => ({ id: l.id, version: l.version, sha256: l.sha, source: l.source, reviewer: l.reviewer, ...l.payload }) as object).concat(learned.map(l => ({ id: l.id, version: l.version, sha256: l.sha, advice: l.rule, file: l.file, seenInTasks: l.cases.filter(one => one.state === 'counts' || one.state === 'outside').length }))) }) + '\n';
       while (selected.length && Buffer.byteLength(serialize()) > 16000) selected.pop();
-      const payload = serialize();
+      const payload = serialize(), given = selected.length + learned.length;
       if (!writing) return '';
       store.handle.prepare('INSERT INTO learning_snapshot VALUES (?,?,?,?,?,?)').run(runId, repo, identity, payload, learningSha(payload), now.toISOString());
       recordLessonUse(store, { run: runId, repo, payload, at: now.toISOString() });
-      event(store, repo, `${run.role}:${run.provider}`, 'reuse', 'unselected', `${selected.length} lesson${selected.length === 1 ? '' : 's'} selected`, 'Advisory context frozen for this run; usage is not a quality claim.', null, runId, selected.flatMap(l => l.payload.evidence), now, `usage:${runId}`);
-      return selected.length ? payload : '';
+      if (policy) event(store, repo, `${run.role}:${run.provider}`, 'reuse', 'unselected', `${given} lesson${given === 1 ? '' : 's'} selected`, 'Advisory context frozen for this run; usage is not a quality claim.', null, runId, selected.flatMap(l => l.payload.evidence), now, `usage:${runId}`);
+      return given ? payload : '';
     });
   } catch { learningFailure(store, repo, runId, now); return ''; }
 }

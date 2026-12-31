@@ -75,7 +75,7 @@ extension WorkbenchStore {
     func headRow(_ group: ForYouGroup) -> WorkRow {
         workRowsResponse.rows.first { $0.id == group.id }
             ?? WorkRow(id: group.id, title: group.title, href: group.href, project: group.project,
-                       status: group.before != nil ? .queued : group.kind == .failed ? .failed : .needs, word: group.action.label, seen: group.seen)
+                       status: group.before != nil ? .queued : group.kind == .failed ? .failed : .needs, word: group.action.label, seen: group.seen, provider: group.provider)
     }
 
     func heldUpRow(_ id: String) -> WorkRow? {
@@ -119,15 +119,29 @@ extension WorkbenchStore {
         func current() -> Bool {
             !Task.isCancelled && still(owner)?.client === client && notifier.active && notifier.currentTap == tap
         }
+        let previous = taskChat
         isNotificationBellOpen = false
         do {
             switch selection {
             case .home, .requests: openWorkHome()
-            case .task(let id):
+            case .task(let id, let decision):
                 guard ToolrollClient.validFiledTaskId(id) else { openWorkHome(); return true }
                 let steps = try await client.fetchSteps(taskId: id)
                 guard current() else { return false }
-                await selectTask(id, steps: steps)
+                guard taskChat === previous else { return true }
+                guard steps.task.id == id || steps.task.root == id else { openWorkHome(); return true }
+                await selectTask(id, steps: steps, fresh: true)
+                guard current(), selectedTaskId == id, stepCards?.task.id == steps.task.id else { return false }
+                let opened = taskChat
+                if let decision, decision.hasPrefix("question:"), decision != steps.notificationDecision {
+                    for _ in 0..<4 {
+                        guard opened.settlement(decision) == nil, opened.chat.older != nil else { break }
+                        await readOlderChat()
+                        guard current(), selectedTaskId == id, taskChat === opened else { return false }
+                        if opened.problem != nil { break }
+                    }
+                }
+                arriveAtTask(decision)
             case .chat(let id):
                 guard isLocalSession, ToolrollClient.isHex32ThreadId(id) else { openWorkHome(); return true }
                 return try await readDirectChatDetail(threadId: id, openIfCurrent: current)
@@ -163,6 +177,13 @@ extension WorkbenchStore {
             }
         } catch {
             guard current() else { return false }
+            if case .task = selection {
+                guard taskChat === previous else { return true }
+                if case ToolrollClientError.unauthenticated = error {
+                    removeTaskChat(signedOut: true)
+                    return true
+                }
+            }
             switch error {
             case ToolrollClientError.unreachable, ToolrollClientError.unauthenticated, is CancellationError: return false
             case ToolrollClientError.httpStatus(let status, _) where status >= 500: return false

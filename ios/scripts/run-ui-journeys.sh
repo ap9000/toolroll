@@ -36,20 +36,21 @@ started=$(date +%s)
 class="ToolrollCompanionUITests/CompanionJourneyUITests"
 pair="$class/test00PairingAndApprovalsPolicy"
 plan=()
+if [ "$smoke" = 1 ]; then
+  filters+=("$pair" "$class/test07SteerAndStop" "$class/test09ApproveCardWithPasskey" "$class/test09bWorkflowDecisionWithPasskey" "$class/test10ResumeCardWithPasskey")
+fi
 if [ ${#filters[@]} -gt 0 ]; then
   line=""
   for one in "${filters[@]}"; do
     case "$one" in "$class"/*) [[ " $line " == *" $pair "* ]] || line="$pair $line" ;; esac
-    line="$line $one"
+    [[ " $line " == *" $one "* ]] || line="$line $one"
   done
   plan+=("$line")
-elif [ "$smoke" = 1 ]; then
-  plan+=("$pair $class/test07SteerAndStop $class/test09ApproveCardWithPasskey $class/test09bWorkflowDecisionWithPasskey $class/test10ResumeCardWithPasskey")
 else
   # Each shard keeps the suite's own order (a journey may rely on what an earlier one in its shard did).
   all=(
     "test01bOpenAndReadWithoutAPrompt test02ReversibleAnswer test03IrreversibleRefusedThenAllowed test04ReleaseHold test05RetryWithDigestPin test06PlanAgain test11fCancelLeadModelChange test11fLandCheckedOutResult test11gStartWorkflowInThreeTaps test11gSendingTwiceStartsOneTask test11iEditWorkflowSteps test11jSayAWorkflowStep"
-    "test07SteerAndStop test08LeadCardsConfirmDismissStop test09ApproveCardWithPasskey test09bWorkflowDecisionWithPasskey test10ResumeCardWithPasskey test11MessageFromThePhoneGetsACard test11cSlowReplyUpdatesWithoutLeavingTheScreen test11bNewConversationKeepsTheEarlierOne test11dDirectChat test11eDirectChatScrollsAtTheLargestText test12dASessionStillAsksForSecretsAndReleases testDirectSecretCard testDirectSecretEntry testOnePasswordItem"
+    "test07SteerAndStop test07bChatApprovesAPlan test07cChatAnswerDraftSurvivesARefresh test07dChatAcceptsWithIncompleteEvidence test07eChatSettlesAHeldFinding test07fChatReadsEarlierPagesOnTheWayUp test07gChatKeepsAMessageForItsAttempt test07hALongBuildsChatStaysStill test07iALongBuildsChatStaysStillAtTheLargestText test07jChatOutlivesTheConnection test07kABuildsChatReadsBackToItsFirstWords test08LeadCardsConfirmDismissStop test09ApproveCardWithPasskey test09bWorkflowDecisionWithPasskey test10ResumeCardWithPasskey test11MessageFromThePhoneGetsACard test11cSlowReplyUpdatesWithoutLeavingTheScreen test11bNewConversationKeepsTheEarlierOne test11dDirectChat test11eDirectChatScrollsAtTheLargestText test12dASessionStillAsksForSecretsAndReleases testDirectSecretCard testDirectSecretEntry testOnePasswordItem"
     "test12ApprovalsPolicyTightenFreelyLoosenWithPasskey test12bProjectLeadAndReset test12eLinkLeavesTheLeadSettings test12cWhatsNewFromSettings test11lWorkflowIntent test11mWorkflowIntentAtALargeSize test11nAskForAWorkflowChange test17bBeforeAndAfter test17cPicturesThatDoNotLoad test17ResultEvidenceAndDraftSurvivesRestart test18SwipeToDecideJourney test19RoadmapTabBoardQuickAddPromoteAndDraft test21ApproveTheFirstItemAndTheNextOneLeads"
     "test01aThreadAlertsAcrossDevices test13PairASecondMac test14SwitchMidActionNothingCrosses test15SiriDraftGoesToTheChosenMac test15bSiriOverflowKeepsItsMac test16RemoveOneMac test21bArchiveLinkedTasksTogether"
   )
@@ -63,8 +64,21 @@ else
   plan[0]="${plan[0]} ToolrollCompanionUITests/LeadTranscriptJourneyUITests/testLiveShelf"
 fi
 
+# A Live Activity left on the Simulator ends when the next build is installed, and iOS then opens the app before that
+# build's first test does, without its arguments. So the app ends its own and says none are left, then goes.
+end_activities() {
+  local said
+  said="$(perl -e 'alarm 60; exec @ARGV' xcrun simctl launch --console-pty --terminate-running-process "$1" dev.toolroll.ios \
+    --demo --end-live-activities 2>&1)" || true # guard: allow the answer, not the launcher's status, is what counts
+  xcrun simctl uninstall "$1" dev.toolroll.ios 2>/dev/null || true # guard: allow an app that never got installed
+  case "$said" in *"live activities: "*" open, 0 left"*) echo "$said" | grep -o "live activities: .*"; return 0 ;; esac
+  echo "live activities may be left on $1: ${said:-no answer}" >&2
+  return 1
+}
+
 pids=(); clones=()
 stop_all() {
+  trap '' TERM INT HUP
   for pid in "${pids[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null || true; done # guard: allow a launcher that already exited
   for pid in "${pids[@]:-}"; do [ -n "$pid" ] && wait "$pid" 2>/dev/null || true; done # guard: allow a launcher that already exited
   for clone in "${clones[@]:-}"; do
@@ -74,6 +88,9 @@ stop_all() {
   done
 }
 trap stop_all EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 
 # The seeded Macs render their console pages from the web bundle (dist/): a fresh checkout has none, and every page then
 # arrives empty (no pairing code, no CSRF), so build it first.
@@ -108,7 +125,10 @@ for ((s = 0; s < ${#plan[@]}; s++)); do
   xcrun simctl boot "$sim" 2>/dev/null || true # guard: allow an already-booted simulator refuses to boot again
   xcrun simctl uninstall "$sim" dev.toolroll.ios 2>/dev/null || true # guard: allow a fresh simulator has no app to remove
   xcrun simctl keychain "$sim" reset
-  only=(); for t in ${plan[$s]}; do only+=("-only-testing:$t"); done
+  # A new Simulator's keyboard first explains itself, over a Continue button of its own. Most people have seen that once.
+  xcrun simctl spawn "$sim" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+  # The longest journey takes four minutes. One that hangs is stopped here, so the ones after it still run.
+  only=(-test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600); for t in ${plan[$s]}; do only+=("-only-testing:$t"); done
   (TEST_RUNNER_E2E_MACS="$(cat "$dir/macs.json")" TEST_RUNNER_E2E_OUT="$dir/shots" xcodebuild -project ToolrollCompanion.xcodeproj \
     -scheme ToolrollCompanion -destination "platform=iOS Simulator,id=$sim" -derivedDataPath "$dd" \
     -resultBundlePath "$dir/journeys.xcresult" test-without-building "${only[@]}" > "$dir/xcodebuild.log" 2>&1; echo $? > "$dir/status") &
@@ -117,11 +137,16 @@ done
 for run in "${runs[@]}"; do wait "$run" || true; done # guard: allow each shard's status is read from its file below
 
 status=0; passed=0; failed=0
+# A clone goes with everything on it.
+if [ ${#plan[@]} -eq 1 ]; then end_activities "$udid" || status=1; fi
 for ((s = 0; s < ${#plan[@]}; s++)); do
   dir="$out/shard$s"
   [ "$(cat "$dir/status" 2>/dev/null || echo 1)" = 0 ] || status=1
   p=$(grep -cE "Test Case .* passed" "$dir/xcodebuild.log" || true) # guard: allow a shard with no passes
   f=$(grep -cE "Test Case .* failed" "$dir/xcodebuild.log" || true) # guard: allow a shard with no failures
+  # One stopped at its time limit prints neither.
+  hung=$(comm -23 <(sed -nE "s/^Test Case '(.*)' started.*/\1/p" "$dir/xcodebuild.log" | sort -u) <(sed -nE "s/^Test Case '(.*)' (passed|failed|skipped).*/\1/p" "$dir/xcodebuild.log" | sort -u))
+  if [ -n "$hung" ]; then f=$((f + $(wc -l <<< "$hung"))); sed "s/^/shard $s: never ended: /" <<< "$hung"; fi
   passed=$((passed + p)); failed=$((failed + f))
   grep -E "Test Case .* failed|error: -\[" "$dir/xcodebuild.log" | sed "s/^/shard $s: /" || true # guard: allow a shard with nothing to report
 done

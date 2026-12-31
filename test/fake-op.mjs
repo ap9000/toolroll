@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 
 export const VAULT = "v".repeat(26);
@@ -56,7 +56,10 @@ esac
     calls: () => existsSync(at("calls")) ? readFileSync(at("calls"), "utf8").trim().split("\n") : [],
     env: () => readFileSync(at("env"), "utf8"),
     pid: () => Number(readFileSync(at("pid"), "utf8")),
-    // Opening a pipe to write waits for its reader, so this ends once `op` is asking.
-    approve: () => writeFile(at("approval"), ""),
+    // Opening waits for the prompt. Its reader cannot finish until the change is made and the writer closes.
+    approve: async (whileOpen = () => {}) => {
+      const writer = await open(at("approval"), "w");
+      try { whileOpen(); } finally { await writer.close(); }
+    },
   };
 }

@@ -2,6 +2,7 @@ import { readSetup, saveTeamMessageSetup, teamMessageSetup } from "./task-setup.
 import { createHash, randomUUID } from 'node:crypto';
 import { leadFailureText } from './lead.js';
 import type { LeadFailureDetail } from './lead-latency-schema.js';
+import { programSender } from "./remote-run.js";
 import type { Store } from './store.js';
 import { scanForSecrets } from './evidence.js';
 import { conversation, crewPage, type CrewPageOptions } from './crew/conversation.js';
@@ -23,6 +24,20 @@ function refuse(code: string, message: string): never { throw new TeamRefusal(co
 function str(value: unknown, label: string, max = 256): string {
   if (typeof value !== 'string' || value.trim().length === 0 || value.length > max || /[\x00]/.test(value)) refuse('invalid', `${label} is required (up to ${max} characters).`);
   return value.trim();
+}
+function leadSettings(actor: TeamActor, args: Record<string, unknown>, current?: TeamLead) {
+  const name = args.name === undefined ? current?.name : args.name;
+  const instructions = args.instructions === undefined ? current?.instructions ?? "" : args.instructions;
+  if ((actor.principal || actor.via === "bearer") &&
+      (instructions !== (current?.instructions ?? "") || (current && name !== current.name))) {
+    refuse("forbidden", "Sign in to Toolroll and open Chat to change a Lead’s name or instructions.");
+  }
+  if (typeof name === "string" && /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/.test(name)) {
+    refuse("invalid", "Use one line of plain text for the Lead name.");
+  }
+  if (typeof instructions !== "string" || instructions.length > 12000) refuse("invalid", "Lead instructions must be text up to 12,000 characters.");
+  if (scanForSecrets(instructions).length > 0) refuse("secret-in-context", "Remove credentials from the lead instructions.");
+  return { name: str(name, "Lead name", 120), instructions };
 }
 function messageText(value: unknown): string {
   const text = str(value, 'Message', 2000);
@@ -193,7 +208,7 @@ export class TeamLeads {
     }
     return ok({pins:read().pins,replayed:!!seen});
   }
-  execute(actor:TeamActor,request:TeamRequest,now=new Date()):TeamResponse {
+  execute(actor:TeamActor,request:TeamRequest,now=new Date(),automatic=false):TeamResponse {
     try {
       const result=this.store.transact(()=>{
         this.account(actor);
@@ -204,7 +219,7 @@ export class TeamLeads {
         // A token's scope and project limit are part of what was asked: a narrower token never replays a wider one's receipt.
         const digest=hash(stable(actor.principal===undefined?request:{request,scope:actor.principal.scope,projects:actor.principal.projects}));
         if(key){ const seen=this.db.prepare('SELECT payload_hash,response_json FROM team_request WHERE account=? AND generation=? AND request_id=?').get(actor.name,actor.generation,key); if(seen){if(seen['payload_hash']!==digest)refuse('request-conflict','This request ID was already used for different content.');return JSON.parse(String(seen['response_json'])) as TeamResponse;} }
-        const response=this.perform(actor,request,now);
+        const response=this.perform(actor,request,now,automatic);
         if(key)this.db.prepare('INSERT INTO team_request(account,generation,request_id,payload_hash,response_json) VALUES(?,?,?,?,?)').run(actor.name,actor.generation,key,digest,JSON.stringify(response));
         return response;
       });
@@ -225,15 +240,14 @@ export class TeamLeads {
       } catch(e){if(e instanceof TeamRefusal)return result;throw e;}
     }catch(e){if(e instanceof TeamRefusal)return {version:1,ok:false,code:e.code,message:e.message};throw e;}
   }
-  private perform(actor:TeamActor,request:TeamRequest,now:Date):TeamResponse {
+  private perform(actor:TeamActor,request:TeamRequest,now:Date,automatic:boolean):TeamResponse {
     const a=request.args;
     const ok=(message:string,result?:unknown):TeamResponse=>({version:1,ok:true,code:'ok',message,...(result===undefined?{}:{result})});
     if(request.operation==='list'||request.operation==='show'){if(typeof a['conversationId']==='string')this.access(actor,a['conversationId']);if(typeof a['leadId']==='string')this.leadAccess(actor,a['leadId']);return ok('Thread loaded.');}
     if(request.operation==='create-lead'){
       if(this.account(actor).role!=='approver')refuse('read-only','An operator account is needed to create a lead.');
-      const projects=this.projects(actor,a['projects']),id=randomUUID(),name=str(a['name'],'Lead name',120),instructions=typeof a['instructions']==='string'?a['instructions']:'';
-      if(instructions.length>12000)refuse('invalid','Lead instructions must be at most 12,000 characters.');
-      if(scanForSecrets(instructions).length>0)refuse('secret-in-context','Remove credentials from the lead instructions.');
+      const projects=this.projects(actor,a['projects']),id=randomUUID();
+      const { name, instructions } = leadSettings(actor, a);
       this.db.prepare('INSERT INTO team_lead(id,name,instructions,status,created_by,created_at) VALUES(?,?,?,?,?,?)').run(id,name,instructions,'active',actor.name,now.toISOString());
       for(const p of projects)this.db.prepare('INSERT INTO team_lead_project(lead,project) VALUES(?,?)').run(id,p);
       this.db.prepare("INSERT INTO team_lead_member(lead,account,role) VALUES(?,?,'manager')").run(id,actor.name);
@@ -242,10 +256,8 @@ export class TeamLeads {
     if(request.operation==='update-lead'){
       const id=str(a['leadId'],'Lead'),{lead}=this.leadAccess(actor,id,'manager');
       if(lead.revision!==integer(a['expectedRevision']))refuse('conflict','This lead changed. Reload before editing.');
-      const name=a['name']===undefined?lead.name:str(a['name'],'Lead name',120),instructions=a['instructions']===undefined?lead.instructions:String(a['instructions']);
+      const { name, instructions } = leadSettings(actor, a, lead);
       const status=a['status']??lead.status;if(status!=='active'&&status!=='paused')refuse('invalid','Choose Active or Paused.');
-      if(instructions.length>12000)refuse('invalid','Lead instructions must be at most 12,000 characters.');
-      if(scanForSecrets(instructions).length>0)refuse('secret-in-context','Remove credentials from the lead instructions.');
       if(a['projects']!==undefined)refuse('fixed-scope','Create a new lead for a different project scope. Existing thread history keeps its original scope.');
       this.db.prepare('UPDATE team_lead SET name=?,instructions=?,status=?,revision=revision+1 WHERE id=?').run(name,instructions,status,id);
       this.event(id,null,'lead-updated',actor.name,now);return ok('Lead updated.',{leadId:id});
@@ -302,7 +314,7 @@ export class TeamLeads {
       const seen=this.db.prepare('SELECT * FROM team_message WHERE conversation=? AND author=? AND request_id=?').get(conversationId,actor.name,requestId);
       if(seen){if(seen['payload_hash']!==digest)refuse('request-conflict','This request ID already saved a different message.');return ok('Message already saved.',{messageId:Number(seen['message']),status:String(seen['status'])});}
       const revisions=this.memberRevisions(conversationId,actor.name)!;
-      const messageId=this.store.appendLeadMessage({thread:conversation.threadId,turn:null,role:'operator',text,pending:true},now);
+      const messageId=this.store.appendLeadMessage({thread:conversation.threadId,turn:null,role:'operator',text,pending:true,activity:automatic?'Automatic update':null},now);
       if(setup)saveTeamMessageSetup(this.store,messageId,setup);
       this.db.prepare("INSERT INTO team_message(message,conversation,author,author_generation,lead_member_revision,participant_revision,request_id,payload_hash,status) VALUES(?,?,?,?,?,?,?,?,'queued')").run(messageId,conversationId,actor.name,actor.generation,revisions.lead,revisions.participant,requestId,digest);
       this.event(lead.id,conversationId,'message-queued',actor.name,now);return ok('Message saved.',{messageId,status:'queued'});
@@ -332,7 +344,7 @@ export class TeamLeads {
     if(request.operation==='edit'||request.operation==='withdraw'){
       if(message['author']!==actor.name)refuse('forbidden','Only the author can change a queued message.');
       if(Number(message['revision'])!==integer(a['expectedRevision'])||message['status']!=='queued')refuse('conflict','This message changed or has started. Send a follow-up instead.');
-      if(request.operation==='edit'){const text=messageText(a['text']);this.db.prepare('UPDATE lead_message SET text=? WHERE id=?').run(text,id);this.db.prepare('UPDATE team_message SET revision=revision+1 WHERE message=?').run(id);}
+      if(request.operation==='edit'){const text=messageText(a['text']);this.db.prepare('UPDATE lead_message SET text=?, activity=? WHERE id=?').run(text,programSender(),id);this.db.prepare('UPDATE team_message SET revision=revision+1 WHERE message=?').run(id);}
       else this.db.prepare("UPDATE team_message SET status='cancelled',revision=revision+1 WHERE message=?").run(id);
       this.event(lead.id,conversationId,'message-updated',actor.name,now);return ok(request.operation==='edit'?'Message updated.':'Message withdrawn.',{messageId:id});
     }

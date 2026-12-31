@@ -67,7 +67,7 @@ struct DirectChatSessionViewTests {
         let card = ThreadCard(snap.chat)
         #expect(card.status == .asking)
         #expect(card.status.group == .waiting)
-        #expect(card.summary == "Claude · Needs you")
+        #expect(card.summary == "Claude · Needs you" && card.state == "Needs you")
         #expect(card.activity == "Claude is asking for permission")
     }
 

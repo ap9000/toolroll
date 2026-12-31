@@ -2334,6 +2334,8 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
               <p style={{ whiteSpace: "pre-wrap" }}>{c.goal}</p>
               {c.outOfScope !== null && <p className="meta">Not: {c.outOfScope}</p>}
               {c.touches.length > 0 && <p className="meta">Touches: {c.touches.join(", ")}</p>}
+              <p className="meta">Done when:</p>
+              <ul>{c.doneWhen.map((line, at) => <li key={at}>{line}</li>)}</ul>
               <p className="meta">Repo: <span className="mono">{c.repoName}</span></p>
               <PostForm action={`/chat/file/${c.key}`} className="inline">
                 <StepUpField proof="mode-sign" value={fileToken} onChange={setFileToken} label="Your password" />

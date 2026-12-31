@@ -32,7 +32,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, REAL_MODEL, SCRIPTED, Skip, world } from "./e2e-kit.mjs";
+import { createGalleryFlow, assertNoHorizontalOverflow, untilHydrated, watchHydration, checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, REAL_MODEL, SCRIPTED, Skip, world } from "./e2e-kit.mjs";
 
 /** The groups, in the order they're listed, with how many journeys each has (the first-run setup included), how many of
  * those are real-model, and how many scripted ones every group shares (checked at the end of every run). */
@@ -393,8 +393,7 @@ await journey("steps", REAL_MODEL, "Jev sorts real cards through OpenRouter (Exc
   // Flows → New → a template's page: name it, then create what it previews.
   await page.goto(`${base}/flows/new/exception-routing`);
   await page.fill('form[data-gallery-use] input[name="name"]', "Support desk");
-  await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
-  const id = Number(/\/flows\/(\d+)/.exec(page.url())[1]);
+  const id = await createGalleryFlow(page);
   await page.waitForSelector("[data-zone]");
   const tickets = [
     { title: "Please cancel order #4471", details: "I ordered the wrong size by mistake. Can you cancel it before it ships? Thanks, Priya", expect: ["orders"] },
@@ -435,8 +434,7 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
   await page.goto(`${base}/flows/new/blank`);
   const csrf = await page.locator('input[name="csrf"]').first().inputValue();
   await page.fill('form[data-gallery-use] input[name="name"]', "Replies");
-  await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
-  const id = Number(/\/flows\/(\d+)/.exec(page.url())[1]);
+  const id = await createGalleryFlow(page);
   const view = await flowView(id);
   if (view.flow.owner !== "alex") throw new Error(`the flow's owner is ${view.flow.owner}, not whoever made it`);
   const zone = (x, color) => ({ x, y: 0, w: 260, h: 300, color });
@@ -677,8 +675,7 @@ const drawn = async (name, stages) => {
   await page.goto(`${base}/flows/new/blank`);
   const csrf = await page.locator('input[name="csrf"]').first().inputValue();
   await page.fill('form[data-gallery-use] input[name="name"]', name);
-  await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
-  const id = Number(/\/flows\/(\d+)/.exec(page.url())[1]);
+  const id = await createGalleryFlow(page);
   const post = async (path, form) => { const answer = await page.request.post(`${base}/flows/${id}/${path}`, { form: { csrf, ...form }, headers: await keyedHeaders(page, { accept: "application/json", origin: base }) }); if (!answer.ok()) throw Error(`${path}: ${await answer.text()}`); };
   const save = async steps => post("save", { name, owner: "alex", revision: String((await flowView(id)).flow.revision), definition: JSON.stringify({ version: 1, start: steps[0].id, stages: steps }) });
   await save(stages);
@@ -1178,8 +1175,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     // Flows → New → a template's page: name it, then create what it previews.
     await page.goto(`${base}/flows/new/blank`);
     await page.fill('form[data-gallery-use] input[name="name"]', "Intake");
-    await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
-    const id = Number(/\/flows\/(\d+)/.exec(page.url())[1]);
+    const id = await createGalleryFlow(page);
     const view = await flowView(id);
     const zone = x => ({ x, y: 0, w: 260, h: 300, color: "blue" });
     const none = { instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null };
@@ -1218,6 +1214,71 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 });
 
+// A successful worker read says nothing about this browser's ability to write after the crash.
+async function reconnectAfterCrash() {
+  const workflow = "/flows/new/blank";
+  await watchHydration(page);
+  await page.goto(base + workflow);
+  await untilHydrated(page);
+  const form = page.locator("form[data-gallery-use]");
+  const name = form.locator('input[name="name"]');
+  const draft = "Check stock and order paper cups for next week’s delivery to the Seattle office";
+  const send = form.locator("[data-send-result]");
+  const reconnect = form.getByRole("link", { name: "Reconnect", exact: true });
+  const create = page.getByRole("button", { name: "Create workflow", exact: true });
+  const checkDraft = async () => {
+    if (await name.inputValue() !== draft || !await send.isChecked()) throw Error("Reconnecting lost the workflow draft.");
+  };
+
+  if (await create.count()) throw Error("The restarted console still offers to create a workflow before reconnecting.");
+  await name.fill("");
+  await reconnect.waitFor();
+  await name.fill(draft);
+  await send.check();
+  await name.press("Enter");
+  const original = page.viewportSize();
+  try {
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      await reconnect.scrollIntoViewIfNeeded();
+      await assertNoHorizontalOverflow(page, "Reconnect");
+      const box = await reconnect.boundingBox();
+      if (!box || box.height < (size.width === 390 ? 44 : 32)) throw Error("Reconnect is too small to press.");
+      await shot(`workflow-reconnect-${size.width}`);
+    }
+    const [login] = await Promise.all([page.context().waitForEvent("page"), reconnect.click()]);
+    try {
+      await login.waitForURL(url => url.origin === base && url.pathname === "/login/rekey" && url.searchParams.get("return") === workflow);
+      const submit = login.getByRole("button", { name: "Reconnect" });
+      const destination = login.locator('form[action="/login/rekey"] input[name="return"]');
+      if (await destination.inputValue() !== workflow) throw Error("Reconnect lost the workflow address.");
+      await login.fill("#rekey-password", "wrong-fixture-password");
+      await submit.click();
+      await login.locator(".k-refusal [role=alert]").waitFor();
+      if (await destination.inputValue() !== workflow) throw Error("The password error lost the workflow address.");
+      await checkDraft();
+      if (await create.count()) throw Error("A refused reconnect enabled workflow creation.");
+      await login.fill("#rekey-password", alexPassword);
+      await Promise.all([
+        login.waitForURL(base + workflow),
+        submit.click(),
+      ]);
+      await login.getByRole("button", { name: "Create workflow", exact: true }).waitFor();
+      await create.waitFor();
+    } finally {
+      await login.close();
+    }
+    await checkDraft();
+    // Opting in changes the preview. Return to the exact terms shown before reconnecting.
+    await send.uncheck();
+    await shot("workflow-reconnected-phone");
+    const id = await createGalleryFlow(page);
+    if ((await flowView(id)).flow.name !== draft) throw Error("The reconnected tab did not save the draft.");
+  } finally {
+    await page.setViewportSize(original);
+  }
+}
+
 await journey("steps", SCRIPTED, "Toolroll is killed in the middle of a workflow: the step runs again by itself, the card says so, and the workflow finishes", ["Sign in and turn the lead chat on (first-run setup)"], async () => {
   const asked = [];
   const times = method => asked.filter(one => one === method).length;
@@ -1233,8 +1294,7 @@ await journey("steps", SCRIPTED, "Toolroll is killed in the middle of a workflow
   try {
     await page.goto(`${base}/flows/new/blank`);
     await page.fill('form[data-gallery-use] input[name="name"]', "Restock");
-    await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
-    const id = Number(/\/flows\/(\d+)/.exec(page.url())[1]), view = await flowView(id), csrf = await page.locator('input[name="csrf"]').first().inputValue();
+    const id = await createGalleryFlow(page), view = await flowView(id), csrf = await page.locator('input[name="csrf"]').first().inputValue();
     const none = { instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null };
     const call = (method, path) => ({ method, url: `http://127.0.0.1:${web.address().port}/${path}`, headers: {}, body: method === "GET" ? null : '{"order": "{{card.title}}"}' });
     const zone = x => ({ x, y: 0, w: 260, h: 300, color: "blue" });
@@ -1260,6 +1320,7 @@ await journey("steps", SCRIPTED, "Toolroll is killed in the middle of a workflow
     read();
     await until("the workflow to finish", async () => (await flowView(id)).cards.some(one => one.title === "Paper cups" && one.state === "done"), { timeoutMs: 60_000, everyMs: 500, seen });
     if (times("POST") !== 1) throw new Error(`the web server was asked ${asked.join(", ")}`);
+    await reconnectAfterCrash();
     return { asked };
   } finally {
     web.closeAllConnections(); web.close();
@@ -1323,8 +1384,7 @@ await journey("triggers", SCRIPTED, "A failing script sends the card back, and I
   await page.goto(`${base}/flows/new/blank`);
   const csrf = await page.locator('input[name="csrf"]').first().inputValue();
   await page.fill('form[data-gallery-use] input[name="name"]', "Checks");
-  await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
-  checksFlow = Number(/\/flows\/(\d+)/.exec(page.url())[1]);
+  checksFlow = await createGalleryFlow(page);
   await page.waitForSelector("[data-zone]");
   await page.click("[data-open-scripts]");
   if (await page.locator('[data-flow-scripts] button:has-text("New script")').count()) await page.click('[data-flow-scripts] button:has-text("New script")');

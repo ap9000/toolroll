@@ -64,6 +64,7 @@ public struct InspectorView: View {
         HStack(spacing: 4) {
             ForEach(store.visibleInspectorTabs) { tab in
                 let active = store.inspectorTab == tab
+                let name = tab == .diff && store.selectedTaskId != nil ? "Changes" : tab.rawValue
                 Button {
                     if tab == .terminal {
                         if store.inspectorTab != .terminal {
@@ -77,7 +78,7 @@ public struct InspectorView: View {
                         Image(systemName: icon(for: tab))
                             .font(DesignTokens.typeCallout)
                         if showsNames {
-                            Text(tab.rawValue)
+                            Text(name)
                                 .font(DesignTokens.typeCallout.weight(.medium))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -96,8 +97,8 @@ public struct InspectorView: View {
                     .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: active)
                 }
                 .buttonStyle(.plain)
-                .help(tab.rawValue)
-                .accessibilityLabel(tab.rawValue)
+                .help(name)
+                .accessibilityLabel(name)
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
             Spacer(minLength: 0)
@@ -1191,9 +1192,17 @@ private struct DiffInspectorView: View {
                     store.notice = WorkbenchNotice(kind: .info, message: "Select consecutive lines in one change.")
                     return
                 }
-                let draft = store.chats.taskSteerDrafts[id]?.text ?? ""
-                store.chats.taskSteerDrafts[id, default: ComposerDraft()].text = draft.isEmpty ? quote : draft + "\n\n" + quote
-                store.composerFocusTick &+= 1
+                if store.taskChat.loaded, store.chatMessageRun == nil {
+                    if store.stepCards?.review != nil {
+                        let draft = store.chats.taskSendBackNotes[id] ?? ""
+                        store.chats.taskSendBackNotes[id] = draft.isEmpty ? quote : draft + "\n\n" + quote
+                        store.pendingSendBackPrefill = ""
+                    } else if let row = store.selectedRow {
+                        store.askTaskLead(row, quote: quote)
+                    }
+                } else {
+                    store.quoteForSteering(quote, taskId: id)
+                }
                 selection.clearSelection()
             },
             onQueueComment: { text in
@@ -1297,8 +1306,17 @@ private struct DiffInspectorView: View {
 private struct LeadThreadView: View {
     @Bindable var store: WorkbenchStore
     @State private var isDropTargeted: Bool = false
-    @State private var shelf = MacShelfPane()
+    @State private var shelf: MacShelfPane
+
+    init(store: WorkbenchStore) {
+        self.store = store
+        _shelf = State(initialValue: store.makeShelfPane())
+    }
+
+    @State private var crew = CrewChatModel()
     @FocusState private var draftFocused: Bool
+
+    private var box: CrewBox { crew.box(draft.text, files: !draft.attachments.isEmpty) }
 
     private var draft: ComposerDraft {
         get { store.chats.leadTab }
@@ -1306,17 +1324,16 @@ private struct LeadThreadView: View {
     }
 
     private var canSend: Bool {
-        !draft.isSending && !draft.isEmpty && (store.leadChat.canSend || store.activeProfile.isDemo)
+        !draft.isSending && !draft.isEmpty && box.sends && (store.leadChat.canSend || store.activeProfile.isDemo)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            LeadTranscript(store: store, wide: false, shelf: shelf)
+            LeadTranscript(store: store, crew: crew, wide: false, shelf: shelf)
             HairlineDivider()
-            MacLiveShelf(store: store, pane: shelf).equatable().padding(.horizontal, 10)
+            MacShelfRow(store: store, pane: shelf, lead: box.agent == nil).padding(.horizontal, DesignTokens.spaceMd)
 
             VStack(alignment: .leading, spacing: 8) {
-                LeadComposerControls(store: store, draft: \.leadTab)
                 LeadSendRecovery(store: store)
                 if store.leadChat.canSend || store.activeProfile.isDemo, let problem = draft.problem {
                     Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
@@ -1326,6 +1343,8 @@ private struct LeadThreadView: View {
                         draft.attachments.removeAll { $0.id == removedId }
                     }
                 }
+
+                CrewRecipientLine(crew: crew, box: box)
 
                 HStack(spacing: 8) {
                     ComposerAttachMenuButton(
@@ -1339,12 +1358,14 @@ private struct LeadThreadView: View {
                         }
                     )
 
-                    TextField("Ask Lead or paste screenshot…", text: store.leadTabDraft.text)
+                    NewLeadTaskButton(store: store, draft: \.leadTab).labelStyle(.iconOnly)
+                    TextField(box.placeholder ?? "Message Lead", text: store.leadTabDraft.text)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
                         .foregroundStyle(ToolrollPalette.ink)
                         .focused($draftFocused)
                         .draftHistory(store: store, thread: "lead-tab", focused: draftFocused, draft: store.leadTabDraft)
+                        .modifier(CrewDraftFollow(crew: crew, text: store.leadTabDraft.text) { draftFocused = true })
                         .onSubmit { send() }
 
                     if store.leadIsWorking {
@@ -1355,20 +1376,18 @@ private struct LeadThreadView: View {
                     }
                     Button(draft.isSending ? "Sending…" : draft.problem == nil ? "Send" : "Retry") { send() }
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
-                        .sendSetupMenu { store.submitLeadDraft(store.leadTabDraft, setup: $0) }
+                        .sendSetupMenu(box.agent == nil ? { send(setup: $0) } : nil)
                         .disabled(!canSend)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(ToolrollPalette.composer, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(
-                        isDropTargeted ? ToolrollPalette.live : ToolrollPalette.inputLine,
-                        lineWidth: isDropTargeted ? 1.5 : 1
-                    )
-            )
+            .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.field))
+            .overlay {
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.field).strokeBorder(ToolrollPalette.live, lineWidth: 1.5)
+                }
+            }
             .onComposerPaste(isActive: !store.activeProfile.isDemo && draftFocused) { incoming in
                 appendUniqueAttachments(incoming, to: &draft.attachments)
             }
@@ -1378,12 +1397,12 @@ private struct LeadThreadView: View {
                     appendUniqueAttachments(incoming, to: &box.wrappedValue.attachments)
                 }
             }
-            .padding(10)
+            .padding(.horizontal, DesignTokens.spaceMd).padding(.vertical, 10)
         }
         .shelfPane(store, shelf, focused: draftFocused)
     }
 
-    private func send() {
-        store.submitLeadDraft(store.leadTabDraft)
+    private func send(setup: SendSetup? = nil) {
+        crew.send(box, setup: setup, draft: store.leadTabDraft, store: store)
     }
 }

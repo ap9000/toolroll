@@ -39,6 +39,7 @@ import { canvasProjectId } from "../canvas-reads.js";
 import { closedQuestionWords, hasForbiddenControls, validateNote } from "../decision.js";
 import { resultDiffOf, resultRunsOf } from "../engine-reads.js";
 import { ActLimits, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf as keyOf, idOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
+import { SECRET_NOTE_REFUSAL } from "../secret-shapes.js";
 import { readVerifiedArtifact, scanForSecrets } from "../evidence.js";
 import { fileReadGithubItem, parseGithubRef, readGithubItem, type ImportDeps } from "../github-import.js";
 import type { VerifiedApprover } from "../principal.js";
@@ -72,7 +73,7 @@ import type { PairedDevicePrincipal } from "./daemon.js";
 import { canRetryBuildReview, retryBuildReview } from "../build-review.js";
 import { requestFollowUpChecks } from "../result-follow-ups.js";
 import { currentFinding, isTaskChange, taskChangeBinding } from "./task-change.js";
-import { authorizePhoneChange, familyNeedsLive, phoneAct, protectedProject, taskNeedsLive, workflowNeedsLive } from "./phone-policy.js";
+import { authorizePhoneChange, familyNeedsLive, phoneAct, taskNeedsLive, workflowNeedsLive } from "./phone-policy.js";
 import { parseRoadmapPromoteFields } from "./roadmap-promote-input.js";
 import { DURABLE_RECEIPTS_PER_DEVICE } from "./store.js";
 
@@ -119,7 +120,7 @@ const NO_TASK = "No such task.";
 /** Words that look like a password or a key are refused before anything is written, as a phone chat message is. */
 export function noSecrets(...texts: string[]): void {
   if (texts.some(text => scanForSecrets(text).length > 0)) {
-    refuse("secret_in_message", "That looks like it contains a password or key, so it wasn't sent or saved. Remove it and send again.");
+    refuse("secret_in_message", SECRET_NOTE_REFUSAL);
   }
 }
 
@@ -322,7 +323,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       }
       if (preset !== null) {
         // Its own steps file the work, so no task is filed beside it.
-        const started = startTaskWorkflow(store, who, repo, preset, title, description, now, terms => {
+        const started = startTaskWorkflow(store, who, repo, preset, title, description, now, { words: "own" }, terms => {
           const use = authorizePhoneChange(store, principal, "task.create", params, repo, now, workflowNeedsLive(store, repo, terms));
           if (use) defer(() => use.committed(runtime.clock()));
         }, setup);
@@ -1197,8 +1198,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     if (Object.hasOwn(crewRequests, method)) return gate.guarded(principal, () => phoneCrew(store, method as keyof CrewRequest, params, runtime.clock, {
       who: () => approverOf(principal), visible: repo => canSee(principal, repo), runVisible: run => runtime.runVisible(run),
       control: (act, fields, guard) => controls[act]!(principal, fields, guard),
-      authorize: (repo, defer) => {
-        const use = authorizePhoneChange(store, principal, method, params, repo, runtime.clock(), protectedProject(store, repo));
+      authorize: (repo, defer, live) => {
+        const use = authorizePhoneChange(store, principal, method, params, repo, runtime.clock(), live());
         if (use) defer(() => use.committed(runtime.clock()));
       },
       write: (key, hash, act) => {

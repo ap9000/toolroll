@@ -84,7 +84,7 @@ struct FlowDecisionView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 20)
+        .pageGutter()
         .padding(.top, 8)
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -180,7 +180,7 @@ struct FlowDecisionView: View {
             }
         }
         .disabled(appState.actionInFlight || doneText != nil)
-        .padding(.horizontal, 20)
+        .pageGutter()
         .padding(.top, 12)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)

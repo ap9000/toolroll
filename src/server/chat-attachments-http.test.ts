@@ -3,6 +3,8 @@
  * `POST /engine/chat/send` (cookie + bearer), and the idle-turn attachment delivery bug fix (real `<messageId>.<n>`
  * handles, `chat_attachment` rows bound to message+thread, image + DATA passed to Lead, and `get_attachment` tool).
  */
+import { crewSweep } from "../../test/crew.js";
+import { Crew } from "../crew/board.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -12,7 +14,7 @@ import { mintApiToken } from "../api-tokens.js";
 import { credentialKeyOf } from "../converse.js";
 import { verifyApproverStanding } from "../principal.js";
 import { addApprover } from "../scope.js";
-import { crewSweep } from "../../test/crew.js";
+import { leadCrewCall } from "../crew/lead.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 
@@ -183,6 +185,22 @@ test("Mac crew chat requires the signed-in owner and replays a lost send receipt
   expect((await call("post", { ...message, body: "Different" })).ok).toBe(false);
   expect(await (await call("read",{ board })).json()).toMatchObject({ posts:[{ id:sent.id, body:message.body }] });
 
+  // The Lead's own change reads as one line on Mac and web, and turning it off there ends its button.
+  const standing = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo], "personal");
+  if (!standing.ok) throw new Error(standing.reason);
+  const { id: session, credentialKey } = store.activeLeadSession("alex")!;
+  const turn = store.openLeadTurn({ principal: standing.who, approver: "alex", session, thread, credentialKey, reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, new Date());
+  if (!turn.ok) throw new Error(turn.reason);
+  const started = store.startLeadTurn(turn.id, new Date());
+  if (!started.ok) throw new Error("start");
+  const lead = (on: boolean) => leadCrewCall(store, standing.who, thread, turn.id, "key", { change: { job: `sweep:${sweep}`, on } }, new Date(), text => text, { message: on ? "Turn on crew chat" : "Turn off crew chat", own: true, ownWords: true });
+  expect(lead(false)).toMatchObject({ ok: true });
+  store.finalizeLeadTurn(turn.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "Done.", activity: "" } }, new Date());
+  const lines = async () => (await (await fetch(base + "/engine/chat", { headers: { cookie } })).json() as { messages: { cards: { said: string; crew?: object }[] }[] }).messages.flatMap(one => one.cards.map(card => [card.said, card.crew]));
+  expect(await lines()).toEqual([["Turned off crew chat.", { board, on: false }]]);
+  expect((await call("configure", { board, enabled: true, idempotencyKey: "0b1b9b7e-54d8-4f0e-8d8c-4c2f7f3f1a10" })).ok).toBe(true);
+  expect(await lines()).toEqual([["Turned off crew chat.", { board }]]);
+
   // Someone else's crew and one that never existed answer alike, and neither read nor write reaches it.
   const bea = addApprover(store, "bea", new Date(), { name:"alex", token:alexToken });
   if (!bea.ok) throw new Error("bea");
@@ -348,6 +366,21 @@ describe("Idle-turn Lead attachment delivery (POST /chat & POST /engine/chat/sen
     // 3. Call 3 to Lead contained the get_attachment tool result with the actual Markdown content!
     const thirdPayload = JSON.stringify(llmBodies[2]);
     expect(thirdPayload).toContain("Line two: 99");
+  });
+
+  test("a message to everyone runs at once on an idle Lead, reaches the crew with it, and is refused for a program's token", async () => {
+    const { thread, sweep } = crewSweep(store, repo, [], T0), crew = new Crew(store);
+    for (const id of ["ios", "mac"]) { store.createTask({ id, title: id }, T0); store.placeTask(store.lookupRef(id)!.id, repo, {}, T0); }
+    const board = crew.register({ thread, owner: "alex", repo, tasks: ["ios", "mac"], sweep }, T0);
+    crew.configure(board, true, T0);
+    const send = (message: string, headers: Record<string, string>) => fetch(`${base}/engine/chat/send`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ message, crew: String(board) }) });
+    expect((await send("From a program", { authorization: `Bearer ${actToken}` })).status).toBe(403);
+    const sent = await send("Dark mode comes first.", { cookie, origin: base, "x-csrf-token": csrf });
+    expect(sent.status).toBe(202);
+    expect(await sent.json()).not.toHaveProperty("queued");
+    const [message, ...more] = store.listLeadMessages(thread, 10).filter(one => one.role === "operator");
+    expect([message!.text, more]).toEqual(["Dark mode comes first.", []]);
+    expect(store.handle.prepare("SELECT body, json_extract(claim_state,'$.leadMessage') AS message FROM crew_post").all()).toEqual([{ body: "Dark mode comes first.", message: message!.id }]);
   });
 
   test("POST /engine/chat/send accepts JSON { message, attachmentIds } over bearer act (including attachment-only idle send)", async () => {

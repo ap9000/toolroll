@@ -179,6 +179,7 @@ struct AllMacsView: View {
                         appState.switchMac(to: summary.id, then: route)
                         onLeave()
                     }
+                    .environment(\.showsStaleData, summary.id == appState.activeMacID && appState.connection == .connecting)
                 }
             }
             .padding(.horizontal, 20)
@@ -241,7 +242,7 @@ private struct MacSummaryCard: View {
                         Button {
                             open(.task(row.id))
                         } label: {
-                            WorkRowCard(row: row, steps: nil, diff: nil, offline: summary.reach != .reachable && !isActive)
+                            WorkRowCard(row: row, steps: nil, diff: nil, offline: summary.reach != .reachable)
                         }
                         .buttonStyle(.plain)
                         .hoverEffect(.lift)

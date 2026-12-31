@@ -1,3 +1,4 @@
+import { asTokenRequest } from "./remote-run.js";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -300,6 +301,7 @@ describe("joining waiting messages and Stop keeping work", () => {
       histories.push([...req.history]);
       if (histories.length === 1) {
         enqueue(queue, alex, session, thread, "Check beta too", 3);
+        asTokenRequest(() => enqueue(queue, alex, session, thread, "Check gamma", 4), "alex");
         return { ok: true, answer: { text: "Checking alpha.", calls: [{ id: "s1", name: "list_repos", args: {} }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
       }
       return { ok: true, answer: { text: "Checked alpha and beta.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
@@ -310,7 +312,18 @@ describe("joining waiting messages and Stop keeping work", () => {
       message: "Check alpha", subscriptionRunner, clock,
     });
     expect(outcome).toMatchObject({ ok: true, reply: "Checked alpha and beta.", steps: 2 });
-    expect(histories[1]).toEqual(expect.arrayContaining([{ role: "operator", text: "Check beta too" }]));
+    expect(histories[1]).toEqual(expect.arrayContaining([{ role: "operator", text: "Check beta too" }, { role: "operator", text: "From program for alex:\n| Check gamma" }]));
+    const rows = store.listLeadHistory(thread.id, 40);
+    const last = rows.at(-1)!;
+    const joined = rows.find(row => row.text === "Check gamma")!;
+    // Place the final work record beyond the history window without changing its joined message ids.
+    for (let i = 0; i < 41; i++) store.appendLeadMessage({ thread: thread.id, turn: last.turn, role: "operator", text: "More context" }, T0);
+    store.appendLeadMessage({ thread: thread.id, turn: last.turn, role: "assistant", text: last.text, work: last.work ?? null }, T0);
+    expect(store.listLeadHistory(thread.id, 40).some(row => row.id === joined.id)).toBe(false);
+    const gamma = () => historyFor(store, thread.id).filter(row => row.role === "operator").map(row => row.text).filter(text => text.includes("Check gamma"));
+    expect.soft(gamma()).toEqual(["From program for alex:\n| Check gamma"]);
+    store.handle.prepare("UPDATE lead_message SET turn=NULL, pending=1 WHERE id=?").run(joined.id);
+    expect.soft(gamma()).toEqual(["From a program:\n| Check gamma"]);
   });
 
   test("joins on warm Claude stream-json session and delivers joined text in the stdin follow-up frame", async () => {

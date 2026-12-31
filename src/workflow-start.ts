@@ -19,6 +19,7 @@ import type { PasskeyActionProof } from "./companion/passkey-gate.js";
 import { changed, checkWorkflowText, manualStart, onMac, workflowDraftTerms, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
 import { hasDisguisedText } from "./decision.js";
 import { scanForSecrets } from "./evidence.js";
+import { crewSwitchNeedsLive, crewSwitchWouldNeedLive } from "./crew/passkey.js";
 import { addCardToFlow, flowCardText, flowDefinitionOf } from "./flow-engine.js";
 import { EVIDENCE_WORDS } from "./approval-summary.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
@@ -127,6 +128,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
 }
 
 type Draft = { workflowDraft?: ReturnType<typeof withPlanChanges>; dynamic?: WorkflowDraft; repo: string; operation: string; revision: number; title: string; lines: string[]; button: string; exact: unknown;
+  /** The running job whose crew chat this turns on or off. */ chat?: { card: number; enabled: boolean; revision: number };
   proposal?: number; stamp?: string; run?: () => WorkflowResult };
 
 function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, now: Date, phone: boolean, rows?: WorkflowReviewRow[]): Draft {
@@ -135,7 +137,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     const { flow, button, detail, revision, card } = chatSetting(store, who.name, target.chat.card, target.chat.enabled);
     if (revision !== target.chat.revision || !repos.includes(flow.repo)) throw Error(changed);
     return { repo: flow.repo, revision: flow.revision, operation: "workflow-chat", title: flow.name, button,
-      lines: [button + " crew chat", detail], exact: { chat: target.chat, digest: card.outputs["__approved"] },
+      lines: [button + " crew chat", detail], exact: { chat: target.chat, digest: card.outputs["__approved"] }, chat: target.chat,
       run: () => applyChatChange(store, who.name, flow.repo, target.chat, now) };
   }
   if ("proposal" in target) {
@@ -176,7 +178,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     const card = request && workflowCardData(request);
     return { repo: action.repo, operation: action.operation, revision: Number(action.state["revision"]), stamp: action.stamp,
       ...(request && card ? { workflowDraft: request.replan ? withPlanChanges(card, pausedWorkflow(store, who.name, request.replan).draft, request.draft) : card } : {}),
-      ...(request && { dynamic: request.draft }),
+      ...(request && { dynamic: request.draft, ...(request.chatUpdate && { chat: request.chatUpdate }) }),
       title, button, proposal: target.proposal, lines, exact: { action, steps: exact } };
   }
   if ("limits" in target) {
@@ -417,16 +419,20 @@ export function workflowChallenge(store: Store, who: VerifiedApprover, params: R
   const nonce = hash(params["nonce"]);
   if (!store.handle.prepare("SELECT 1 FROM ceremony_nonce WHERE hash=? AND approver=? AND subject='workflow-phone' AND subject_id=? AND digest=? AND consumed_at IS NULL AND expires_at >= ?")
     .get(nonce, who.name, binding.proposal, binding.sawDigest, now.toISOString())) throw Error(changed);
-  eligible?.(!liveReview(store, draft));
+  const { chat } = draft;
+  eligible?.(!liveReview(store, draft) && !(chat && crewSwitchWouldNeedLive(store, draft.repo, chat.card, () => applyChatChange(store, who.name, draft.repo, chat, now))));
   return { ...binding, review: nonce };
 }
 
-export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, root: string, proof?: PasskeyActionProof): WorkflowResult {
+/** `phone` without a proof: only what an iPhone may do without a passkey, which is turning a running job's crew chat off
+ * where no protected project or release is involved. */
+export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, root: string, proof?: PasskeyActionProof, phone = !!proof): WorkflowResult {
   return store.transact(() => {
-    const { draft, binding, display } = review(store, who, params["workflow"], now, !!proof);
+    const { draft, binding, display } = review(store, who, params["workflow"], now, phone);
+    if (phone && !proof && (draft.chat?.enabled !== false || !draft.run)) throw new PhoneProofRequired(false);
     if (proof?.kind === "lease" && liveReview(store, draft)) throw new PhoneProofRequired(true);
     if (store.isDemo() || display.digest !== params["digest"] || typeof params["nonce"] !== "string" ||
-      !store.consumeCeremonyNonce(hash(params["nonce"]), who.name, proof ? "workflow-phone" : "workflow", binding.proposal, display.digest, now)) throw Error(changed);
+      !store.consumeCeremonyNonce(hash(params["nonce"]), who.name, phone ? "workflow-phone" : "workflow", binding.proposal, display.digest, now)) throw Error(changed);
     const execute = (workflowTap?: WorkflowTap) => {
       if (draft.run) return draft.run();
       const result = confirmLeadProposal(store, who, binding.proposal, now, { authority: "full", evidenceRoot: root,
@@ -435,6 +441,8 @@ export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Rec
       if (!result.ok) throw Error(result.said);
       return { said: draft.workflowDraft?.change ? result.said : !draft.dynamic && binding.operation === "flow_create" ? "Workflow created." : "Workflow started.", ...(result.href ? { href: result.href } : {}) };
     };
-    return proof ? withWorkflowTap(store, who, draft.repo, { ...binding, review: hash(params["nonce"]) }, proof, now, execute) : execute();
+    const result = proof ? withWorkflowTap(store, who, draft.repo, { ...binding, review: hash(params["nonce"]) }, proof, now, execute) : execute();
+    if (phone && (!proof || proof.kind === "lease") && draft.chat && crewSwitchNeedsLive(store, draft.repo, draft.chat)) throw new PhoneProofRequired(true);
+    return result;
   });
 }

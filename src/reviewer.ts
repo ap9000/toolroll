@@ -5,7 +5,7 @@ import type { CriterionJudgementWord } from "./proof.js";
 import { citesSuppliedProvenance } from "./review-context.js";
 import { REVIEW_OUTPUT_LIMITS } from "./structured-output.js";
 import { agentValueWithoutKeys, heldInFile, parseAgentJson } from "./structured-json.js";
-import { readBuildFindings, type BuildFinding, type ReviewFindingResolution, type ReviewInvariantJudgement } from "./contracts/review-findings.js";
+import { readBuildFindings, readReviewLessons, type BuildFinding, type ReviewFindingResolution, type ReviewLesson, type ReviewInvariantJudgement } from "./contracts/review-findings.js";
 
 /** The files the pass writes INTO the scratch directory for the agent —
  * the patch always; the rubric, re-serialized proof, check log, and
@@ -255,6 +255,7 @@ export function parseBuildFindings(
   invariants?: ReviewInvariantJudgement[];
   resolutions?: ReviewFindingResolution[];
   harnessProblems?: import("./contracts/harness-problem.js").HarnessProblem[];
+  lessons?: ReviewLesson[];
 } | { ok: false; problem: string } {
   let parsed: unknown;
   try {
@@ -288,9 +289,11 @@ export function parseBuildFindings(
       return { ok: false, problem: `missing required derived invariant judgement(s): ${missing.join(", ")}` };
     }
   }
+  const lessons = readReviewLessons(parsed, read.value.findings);
   return {
     ok: true,
     findings: read.value.findings,
+    ...(lessons.length === 0 ? {} : { lessons }),
     ...(invariants === undefined ? {} : { invariants }),
     ...(resolutions === undefined ? {} : { resolutions }),
     ...(read.value.harnessProblems === undefined || read.value.harnessProblems.length === 0

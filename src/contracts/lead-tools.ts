@@ -139,7 +139,7 @@ export const LEAD_TOOL_INPUTS = {
     finding: id.optional(), summary: text("actionAbout").optional(), file: text("actionName").optional(), line: id.optional(), pointer: z.string().max(40).optional(),
     revision: id.optional(), incident: id.optional(), provider: z.string().max(40).optional(), runner: text("actionName").optional(), persona: note.optional(), proposal: id.optional(), decision: z.enum(["accept", "reject"]).optional(), reason: text("actionAbout").optional(),
   }),
-  try_stuck_again: z.strictObject({ task: taskRef, note: note.optional() }),
+  try_stuck_again: z.strictObject({ task: taskRef, note: z.string().max(1_000).optional().describe("Legacy. Ignored on retry.") }),
   propose_task_action: z.strictObject({ task: taskRef, operation: enumOf(Object.keys(CHAT_TASK_ACTIONS)), dependency: taskRef.optional(), run: id.optional() }),
   get_controls: z.strictObject({}),
   show_control: z.strictObject({ control: enumOf(Object.keys(CHAT_CONTROLS)), task: taskRef.optional(), repo: repoId.optional(), run: id.optional() }),
@@ -179,7 +179,7 @@ export const LEAD_TOOL_INPUTS = {
   get_flow_insights: z.strictObject({ repo: repoId.optional(), flow: id.optional(), days: z.int().min(1).max(90).optional(), card: id.optional(), entry: id.optional() }),
   get_skills: z.strictObject({ repo: repoId, version: z.string().regex(/^[a-f0-9]{20}$/).optional(), offset: offset.optional() }),
   get_project_knowledge: z.strictObject({ repo: repoId, reference: text("knowledgeReference").optional(), decision: id.optional() }),
-  get_flaky_tests: z.strictObject({ repo: repoId, row: text("knowledgeReference").optional() }),
+  get_flaky_tests: z.strictObject({ repo: repoId, timingsOnly: z.boolean().optional(), row: text("knowledgeReference").optional() }),
   get_task_conversation: z.strictObject({ task: taskRef, limit: z.int().min(1).max(30).optional() }),
   commit_to: z.strictObject({
     what: text("promise").min(3), when: z.enum(["task", "run", "check", "time"]), task: taskRef.optional(), run: id.optional(),
@@ -240,7 +240,8 @@ export const LEAD_TOOL_INPUTS = {
   // (a paused build goes on where it stopped, without a note).
   // question: a running agent's open question (Agents board); the note is its reply, sent as an ordinary note.
   propose_steer: z.strictObject({ task: taskRef, note: note.optional(), mode: z.enum(["note", "pause", "pause-and-steer", "resume"]).optional(),
-    question: z.number().int().positive().optional().describe("A running agent's open question (get_task agentQuestions): the note becomes its reply and closes it.") }),
+    question: z.number().int().positive().optional().describe("get_task agentQuestions ID. The note answers and closes it."),
+    why: text("agentWhy").optional().describe("Explain why now in one line.") }),
   propose_dependency_repair: z.strictObject({ task: taskRef, blocker: taskRef, operation: z.enum(["retry", "unlink", "replace"]), replacement: taskRef.optional() }),
   propose_scope: z.strictObject({ task: taskRef, goal: leadText, not: leadText.nullable().optional(), touches: touches.optional(), acceptance }),
   propose_agents: z.strictObject({

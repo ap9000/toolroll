@@ -663,7 +663,7 @@ private struct LiveWatchSession: View {
         steerFeedback = nil
         defer { steerInFlight = false }
         do {
-            _ = try await appState.steerTask(taskId: taskId, run: run, note: note)
+            _ = try await appState.steerTask(taskId: taskId, run: run, note: note, typed: true)
             guard steerDraft.utf8.elementsEqual(original.utf8) else { return }
             steerDraft = ""
             steerFeedback = (appState.usesDemoData ? "Demo note recorded." : "Sent to your Mac", false)

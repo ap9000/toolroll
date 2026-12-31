@@ -126,6 +126,11 @@ export function saveGaveUp(error: unknown): boolean {
   return error instanceof AttemptLost || error instanceof AttemptOver || isDatabaseBusy(error);
 }
 
+/** How long a save goes on trying once its worker is stopping: well inside the time a stop has. */
+const STOPPING_WAIT_MS = 1_000;
+/** How long the hand-back after such a save tries. One look isn't enough: another writer holds the lock for a moment all the time. */
+export const STOPPING_HAND_BACK_MS = 250;
+
 /** `shouldStop`: whether this worker is ending this attempt's project, which is less than its own shutdown. */
 type Owner = { runner: string; incarnation: string | null; shouldStop?: () => boolean };
 /** Whose each attempt is, as its worker opened it or took it over, by that worker's connection. */
@@ -136,6 +141,11 @@ const owners = new WeakMap<Store, Map<number, Owner>>();
 export function attemptOpened(store: Store, runId: number, owner: Owner): void {
   const known = owners.get(store) ?? new Map<number, Owner>();
   owners.set(store, known.set(runId, owner));
+}
+
+/** A hand-back after a failed save shares the worker's stop budget, even for a single project stopping. */
+export function attemptStopping(store: Store, runId: number | null): boolean {
+  return store.workerShutdown !== undefined || (runId !== null && owners.get(store)?.get(runId)?.shouldStop?.() === true);
 }
 
 /** An attempt opened inside another one (a repair, a committee's member) has the same owner. */
@@ -160,28 +170,60 @@ function standing(store: Store, runId: number, owner: Owner, now: Date): "held" 
  * the start of a process, so made again it does nothing twice.
  *
  * Only an attempt this worker registered (attemptOpened) waits for a locked database, off the event loop and for about five
- * and a half seconds. The wait ends at once when the worker or its work on this project stops, a person presses Stop, or the attempt is no longer held. After a wait, the write happens only while it's held and not stopped, both
+ * and a half seconds, or one second once the worker or its work on this project stops. It ends at once when a person
+ * presses Stop meanwhile or the attempt is no longer held. After a wait, the write happens only if neither came true, both
  * read under the lock. Without a wait it happens as any other write of the attempt would, except that another worker's
  * attempt is never written to: AttemptLost.
+ *
+ * What the write needs to know from outside the database (is that process gone?) can take a program, and everyone waits
+ * for the database while one runs under the lock. So `ask` gets it before each try, with no transaction open.
  */
-export async function saveAttempt<T>(store: Store, runId: number, what: string, clock: () => Date, write: () => T): Promise<T> {
+export async function saveAttempt<T>(store: Store, runId: number, what: string, clock: () => Date, write: () => T): Promise<T>;
+export async function saveAttempt<T, A>(store: Store, runId: number, what: string, clock: () => Date, write: (asked: A) => T, ask: () => A): Promise<T>;
+export async function saveAttempt<T>(store: Store, runId: number, what: string, clock: () => Date, write: (asked: unknown) => T, ask?: () => unknown): Promise<T> {
   const owner = owners.get(store)?.get(runId);
-  if (owner === undefined) return store.transact(write);
+  if (owner === undefined) {
+    const asked = ask?.();
+    return store.transact(() => write(asked));
+  }
   const began = performance.now();
   const now = () => standing(store, runId, owner, clock());
-  const over = (): AttemptOver | null => store.applicableStopFor(runId) !== null ? new AttemptOver(what, "the attempt was stopped")
+  // A Stop that stood before the save is why the agent ended, and this save is what settles it.
+  const stoppedBefore = store.applicableStopFor(runId) !== null;
+  const over = (): AttemptOver | null => !stoppedBefore && store.applicableStopFor(runId) !== null ? new AttemptOver(what, "the attempt was stopped")
     : now() === "held" ? null : new AttemptOver(what, "the attempt ended");
   let waited = false;
-  const saved = await retryWriteOnBusy(store, () => store.transact(() => {
+  let stoppingSince: number | null = null;
+  /** A stop of the worker or of its project leaves a short lock time to clear. Given up on the first refusal, the finished
+   * attempt would stay open until the next start. */
+  const stopped = (): boolean => {
+    if (!attemptStopping(store, runId)) return false;
+    return performance.now() - (stoppingSince ??= performance.now()) >= STOPPING_WAIT_MS;
+  };
+  /** Whose attempt it is comes before anything else that can go wrong: read before the look, after one that failed, and under the lock. */
+  const stillOurs = () => {
     if (now() === "taken") throw new AttemptLost();
     const ended = waited ? over() : null;
     if (ended !== null) throw ended;
-    return write();
-  }), {
+  };
+  const saved = await retryWriteOnBusy(store, () => {
+    let asked: unknown;
+    if (ask !== undefined) {
+      stillOurs();
+      try { asked = ask(); } catch (error) {
+        if (!isDatabaseBusy(error)) stillOurs();
+        throw error;
+      }
+    }
+    return store.transact(() => {
+      stillOurs();
+      return write(asked);
+    });
+  }, {
     // The control loop's round, whatever this connection's own wait: a build's thread has fifteen seconds, which would make it 35.
     budgetMs: 2 * CONTROL_WRITER_WAIT_MS + WRITER_WAIT_MS,
     onBusy: () => { waited = true; },
-    shouldStop: () => waited && (store.workerShutdown !== undefined || owner.shouldStop?.() === true || over() !== null),
+    shouldStop: () => waited && (over() !== null || stopped()),
   });
   if (saved.ok) return saved.value;
   if (!store.isClosed) {

@@ -495,7 +495,12 @@ public actor ToolrollClient {
         }
 
         let composer = path == "/tasks/add" || path == "/chat" || path.hasSuffix("/steer")
-        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if path.hasSuffix("/steer"), !taskNote, [400, 404, 409].contains(http.statusCode) {
+            let words = reply?["words"] as? String ?? "The agent can’t take this note. Choose another recipient."
+            throw ToolrollClientError.httpStatus(http.statusCode, words)
+        }
+        if let obj = reply {
             let words = (obj["words"] as? String)
                 ?? (obj["error"] as? String)
                 ?? (obj["said"] as? String)
@@ -564,16 +569,39 @@ public actor ToolrollClient {
         return target.id == id ? target : nil
     }
 
+    public func fetchTaskConversation(taskId: String, before: String? = nil) async throws -> TaskConversation {
+        guard Self.validFiledTaskId(taskId) else { throw ToolrollClientError.refused("Invalid task.") }
+        let query = before.map { "?" + Self.formEncoded([("before", $0)]) } ?? ""
+        let request = try makeRequest(path: "/t/\(taskId)/conversation" + query)
+        return try await send(request, as: TaskConversation.self, allowRedirects: false, preserveForbidden: true)
+    }
+
+    public struct TaskTail: Decodable, Sendable {
+        public let live: Bool
+        public let window: LiveWindow
+    }
+
+    public func fetchTaskTail(run: Int, cursor: String) async throws -> TaskTail {
+        let request = try makeRequest(path: Self.liveRunWindowPath(runId: run, cursor: cursor))
+        return try await send(request, as: TaskTail.self, allowRedirects: false, preserveForbidden: true)
+    }
+
+    private func workRequest(view: String?, order: NeedsOrder, cursor: String?) throws -> URLRequest {
+        var request = try makeRequest(path: Self.workRowsPath(view: view, order: order, cursor: cursor))
+        request.setValue("1", forHTTPHeaderField: "X-Toolroll-Agents")
+        return request
+    }
+
     public func fetchWorkRows(view: String? = nil, order: NeedsOrder = .newest) async throws -> WorkRowsResponse {
         await renewAfterRestart()
-        var request = try makeRequest(path: Self.workRowsPath(view: view, order: order, cursor: nil))
+        var request = try workRequest(view: view, order: order, cursor: nil)
         if view == nil { request.setValue("1", forHTTPHeaderField: "X-Toolroll-Alerts") }
         let first = try await send(request, as: WorkRowsResponse.self)
         guard view == nil, first.next != nil, first.rows.last?.rank == 0 else { return first }
         var waiting: [WorkRow] = []
         var cursor: String? = nil
         repeat {
-            let page = try await send(try makeRequest(path: Self.workRowsPath(view: "needs-you", order: order, cursor: cursor)), as: WorkRowsResponse.self)
+            let page = try await send(try workRequest(view: "needs-you", order: order, cursor: cursor), as: WorkRowsResponse.self)
             waiting += page.rows
             cursor = Self.cursor(of: page)
         } while cursor != nil && waiting.count < Self.waitingMax
@@ -582,7 +610,7 @@ public actor ToolrollClient {
     }
 
     public func fetchQueuedRows(cursor: String? = nil) async throws -> (rows: [WorkRow], next: String?) {
-        let page = try await send(try makeRequest(path: Self.workRowsPath(view: "queued", order: .newest, cursor: cursor)), as: WorkRowsResponse.self)
+        let page = try await send(try workRequest(view: "queued", order: .newest, cursor: cursor), as: WorkRowsResponse.self)
         return (page.rows, Self.cursor(of: page))
     }
 
@@ -606,7 +634,7 @@ public actor ToolrollClient {
     public func fetchSteps(taskId: String, withChoices: Bool = false) async throws -> StepCardsResponse {
         let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
         var request = try makeRequest(path: "/t/\(enc)/steps\(withChoices ? "?choices=1" : "")")
-        request.setValue("task.recovery.v1", forHTTPHeaderField: "x-toolroll-features")
+        request.setValue("task.recovery.v1,task.finish.v1", forHTTPHeaderField: "x-toolroll-features")
         return try await send(request, as: StepCardsResponse.self)
     }
 
@@ -750,7 +778,13 @@ public actor ToolrollClient {
         guard transport.isLocalSession else { throw ToolrollClientError.unauthenticated }
         if let task = fields.task, let run = fields.run {
             if let note = fields.note, let key = fields.idempotencyKey {
-                _ = try await steerTask(taskId: task, note: note, liveRun: run, key: key.replacingOccurrences(of: "-", with: ""))
+                if SecretText.mayHoldKey(note) { result.said = Self.secretNote; return result }
+                do {
+                    _ = try await steerTask(taskId: task, note: note, liveRun: run, key: key.replacingOccurrences(of: "-", with: ""))
+                } catch ToolrollClientError.httpStatus(let code, let words) where [400, 404, 409].contains(code) {
+                    result.said = words
+                    return result
+                }
             } else if call.method == "crew.board.stop" {
                 _ = try await stopTask(taskId: task, runId: run)
                 result.stopping = true
@@ -760,7 +794,12 @@ public actor ToolrollClient {
         }
         let request = try makeRequest(path: "/engine/chat/crew", method: "POST", body: JSONEncoder().encode(call),
                                       contentType: "application/json", includeMutationKey: true)
-        return try await send(request, as: CrewResult.self, allowRedirects: false)
+        do {
+            return try await send(request, as: CrewResult.self, allowRedirects: false)
+        } catch ToolrollClientError.refused(let words) where fields.idempotencyKey != nil {
+            result.said = words
+            return result
+        }
     }
 
     public func taskWorkflowCards(_ task: String) async throws -> [LeadChatCard] {
@@ -1307,7 +1346,7 @@ public actor ToolrollClient {
     }
 
     public func fetchModels() async throws -> ModelsReadResponse {
-        try await send(try makeRequest(path: "/engine/models?reviewSuggestion=1"), as: ModelsReadResponse.self)
+        try await send(try makeRequest(path: "/engine/models?reviewSuggestion=1&names=1"), as: ModelsReadResponse.self)
     }
 
     public func dismissReviewSuggestion() async throws {
@@ -1554,6 +1593,10 @@ public actor ToolrollClient {
         public let text: String
         public let enabled: Bool
         public let source: String
+        /// Who wrote it: "person", "lead" or "program" (a token). Missing on one saved before this was kept.
+        public let by: String?
+        /// Stands for the words and scope shown here. Sent back with a change, so the change is about these words.
+        public let digest: String?
         public let createdAt: String
         public let updatedAt: String
 
@@ -1563,6 +1606,8 @@ public actor ToolrollClient {
             text: String,
             enabled: Bool,
             source: String,
+            by: String? = nil,
+            digest: String? = nil,
             createdAt: String,
             updatedAt: String
         ) {
@@ -1571,6 +1616,8 @@ public actor ToolrollClient {
             self.text = text
             self.enabled = enabled
             self.source = source
+            self.by = by
+            self.digest = digest
             self.createdAt = createdAt
             self.updatedAt = updatedAt
         }
@@ -1578,6 +1625,13 @@ public actor ToolrollClient {
 
     private struct StandingDirectionsListResponse: Decodable {
         let directions: [StandingDirectionDTO]
+        let scopes: [String]?
+    }
+
+    public func directionSettings() async throws -> (directions: [StandingDirectionDTO], scopes: [String]?) {
+        let request = try makeRequest(path: "/engine/directions?options=1")
+        let response = try await send(request, as: StandingDirectionsListResponse.self)
+        return (response.directions, response.scopes)
     }
 
     private struct StandingDirectionSingleResponse: Decodable {
@@ -1619,12 +1673,14 @@ public actor ToolrollClient {
         return resp.direction
     }
 
-    public func updateStandingDirection(id: String, enabled: Bool? = nil, text: String? = nil, scope: String? = nil) async throws -> StandingDirectionDTO {
+    public func updateStandingDirection(id: String, enabled: Bool? = nil, text: String? = nil, scope: String? = nil, keep: Bool = false, saw: String? = nil) async throws -> StandingDirectionDTO {
         let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         var payload: [String: Any] = [:]
         if let enabled { payload["enabled"] = enabled }
         if let text { payload["text"] = text }
         if let scope { payload["scope"] = scope }
+        if keep { payload["keep"] = true }
+        if let saw { payload["saw"] = saw }
         if case .localSession(let s) = transport {
             payload["csrf"] = s.csrf
         }
@@ -2186,6 +2242,7 @@ public actor ToolrollClient {
         session: Int? = nil,
         images: [LeadImageUpload] = [],
         attachmentIds: [String] = [],
+        crew: Int? = nil,
         requestId: String = DirectChatDateParser.makeHex32RequestId()
     ) async throws -> String {
         let imagesJson: String? = {
@@ -2204,6 +2261,7 @@ public actor ToolrollClient {
             ]
             if let setup { fields += [("planning", setup.planning), ("communication", setup.communication)] }
             if let session { fields.append(("request-session", String(session))) }
+            if let crew { fields.append(("crew", String(crew))) }
             if let project, !project.isEmpty { fields.append(("project", project)) }
             if let imagesJson { fields.append(("images", imagesJson)) }
             if let attachmentIdsJson { fields.append(("attachmentIds", attachmentIdsJson)) }
@@ -2211,6 +2269,7 @@ public actor ToolrollClient {
             return try await sendFormAct(path: "/chat", fields: fields, defaultDone: "Sent to Lead.")
         }
         guard setup == nil else { throw ToolrollClientError.refused("Sign in locally to choose a setup.") }
+        guard crew == nil else { throw ToolrollClientError.refused("Sign in locally to message everyone.") }
         struct ChatReply: Codable { let ok: Bool?; let message: String?; let problem: String?; let error: String? }
         var items = [
             URLQueryItem(name: "message", value: message),
@@ -2707,7 +2766,10 @@ public actor ToolrollClient {
                 flowCardRef(href: path) == nil ? nil : path, lead)
     }
 
+    private static let secretNote = "That looks like it contains a password or key, so it wasn't sent or saved. Remove it and send again."
+
     public func steerTask(taskId: String, note: String, liveRun: Int? = nil, key: String = DirectChatDateParser.makeHex32RequestId()) async throws -> String {
+        guard !SecretText.mayHoldKey(note) else { throw ToolrollClientError.refused(Self.secretNote) }
         if transport.isLocalSession {
             let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
             guard let runId = liveRun else {

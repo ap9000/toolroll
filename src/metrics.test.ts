@@ -2,6 +2,10 @@ import { EventEmitter } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { expect, test } from 'vitest';
 import { performanceMetrics } from './metrics.js';
+import { DatabaseSync } from 'node:sqlite';
+import { healthSnapshotSchema } from './contracts/health.js';
+import { instrumentDatabase } from './sqlite-telemetry.js';
+import type { Database } from './store.js';
 import { ServerTelemetry, TimingHistogram, routeFamily, healthWords, ROUTE_FAMILIES } from './server-telemetry.js';
 
 test('performance metric names, types and bounded labels contain no request paths or identities', () => {
@@ -50,3 +54,28 @@ test('recent measurements expire without resetting cumulative histograms; idle h
   expect(healthWords(telemetry.snapshot())).toContain('Live streams: 0 open');
 });
 
+test('the longest save of the last five minutes is named by the function that made it, and by nothing it saved', () => {
+  let now = 0;
+  const telemetry = new ServerTelemetry(() => now), db = instrumentDatabase(new DatabaseSync(':memory:') as unknown as Database, telemetry);
+  db.exec('CREATE TABLE note (words TEXT)');
+  const save = (ms: number) => { db.exec('BEGIN IMMEDIATE'); db.prepare("INSERT INTO note VALUES ('private words')").run(); now += ms; db.exec('COMMIT'); };
+  function quickSave(): void { save(20); }
+  function slowSave(): void { save(400); }
+  quickSave();
+  expect(telemetry.snapshot().writes.longestHold).toBeNull();
+  slowSave(); quickSave();
+  const health = telemetry.snapshot();
+  expect(health.writes.longestHold).toEqual({ ms: 400, save: 'save (metrics.test)' });
+  expect(healthSnapshotSchema.parse(health).writes.longestHold).toEqual({ ms: 400, save: 'save (metrics.test)' });
+  expect(healthWords(health)).toContain('  longest: 400.00 ms, save (metrics.test).');
+  expect(JSON.stringify(health)).not.toMatch(/private|INSERT|note|\//);
+  now += 300_000;
+  expect(telemetry.snapshot().writes.longestHold).toBeNull();
+  db.close();
+});
+
+test('a server from before the longest save was kept still reads as healthy', () => {
+  const { longestHold: _, ...writes } = new ServerTelemetry(() => 0).snapshot().writes;
+  const health = healthSnapshotSchema.parse({ ...new ServerTelemetry(() => 0).snapshot(), writes });
+  expect(healthWords({ ...health, routes: {} })).not.toContain('longest');
+});

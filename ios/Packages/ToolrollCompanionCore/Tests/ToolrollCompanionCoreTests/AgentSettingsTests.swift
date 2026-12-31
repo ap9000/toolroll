@@ -102,6 +102,16 @@ func demoAgentSettings() async throws {
     #expect(settings.projects.map(\.id) == work.projects.map(\.id))
     #expect(!settings.canChange)
     #expect(settings.roles.map(\.role) == ["plan", "build", "review", "lead"])
+    let groups = settings.groups(for: "lead", search: "")
+    #expect(Set(groups.map(\.logo)) == ["claude", "codex", "gemini", "grok", "openrouter"])
+    let current = try #require(settings.roles.first { $0.role == "lead" }).selection
+    let catalog = groups.map { LeadModelGroup($0.provider, $0.label, $0.options) }
+    let list = LeadModelList(catalog, current: current)
+    #expect(list.rows.count == 8)
+    #expect(list.more)
+    let all = LeadModelList(catalog, current: current, expanded: true)
+    #expect(all.rows.contains { $0.model.earlier == true && $0.model.label.contains("$") })
+    #expect(!all.rows.contains { $0.model.title.contains("$") })
     await #expect(throws: CompanionRPCError.self) { try await source.agentSettings(project: "missing", check: false) }
     await #expect(throws: CompanionRPCError.self) { try await source.agentSettings(project: "all", check: true) }
 }

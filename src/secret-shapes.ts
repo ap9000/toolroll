@@ -115,6 +115,8 @@ export function* matchesOf(name: string, text: string): Generator<RegExpExecArra
 
 export type SecretHit = { name: string; line: number };
 
+export const SECRET_NOTE_REFUSAL = "That looks like it contains a password or key, so it wasn't sent or saved. Remove it and send again.";
+
 /** Scan text line by line; every hit names its pattern and line. */
 export function scanForSecrets(text: string): SecretHit[] {
   const hits: SecretHit[] = [];

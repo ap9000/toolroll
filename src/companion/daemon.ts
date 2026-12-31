@@ -258,6 +258,8 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
 export const WORK_FEATURE = "work.v1";
 const WORK_V2_FEATURE = "work.v2";
 const DECIDE_FEATURE = "decide.v1";
+/** `decide.deck` takes a project's id, an order and a cursor, and carries chat steps and ready merges. */
+const DECIDE_LIST_FEATURE = "decide.v2";
 export const ROADMAP_FEATURE = "roadmap.v1";
 const PAIRED_DEVICE_ROADMAP_READ_ROUTES = new Set<string>([
   "roadmap.board",
@@ -321,7 +323,7 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "lead.pins.read", "lead.pins.set", "lead.pins.reorder", "lead.crew.read",
   "crew.board.list", "crew.board.read", "crew.board.thread", "crew.board.spend",
   "crew.board.configure", "crew.board.post", "crew.board.reply", "crew.board.resolve",
-  "crew.board.redirect", "crew.board.stop",
+  "crew.board.redirect", "crew.board.stop", "crew.note.again", "crew.answer.change",
   "task.steer",
   "task.stop",
   "task.pause",
@@ -1894,7 +1896,7 @@ export class CompanionDaemonEngine {
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     if (this.work !== null && !features.includes("new-task.v1")) features.push("new-task.v1");
     if (this.work !== null && !features.includes("lists.v1")) features.push("lists.v1");
-    if (this.handlers.decideDeck !== undefined && !features.includes(DECIDE_FEATURE)) features.push(DECIDE_FEATURE);
+    if (this.handlers.decideDeck !== undefined && !features.includes(DECIDE_FEATURE)) features.push(DECIDE_FEATURE, DECIDE_LIST_FEATURE);
     if ((this.roadmap !== null || this.work !== null) && !features.includes(ROADMAP_FEATURE)) features.push(ROADMAP_FEATURE);
     if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
     if (this.push !== null && !features.includes(PUSH_REGISTER_FEATURE)) features.push(PUSH_REGISTER_FEATURE);

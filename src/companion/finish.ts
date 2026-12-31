@@ -9,7 +9,7 @@
 import type { AssignmentAccess } from "../assignment.js";
 import { assignmentOf } from "../assignment.js";
 import { broughtInOnBranch, keptHandoffOf, landingBranchOf, landingHistoryOf, landingOf, needsLandingReview, publishesThroughPullRequests } from "../local-landing.js";
-import { newestPullRequestOf, publishingOf, pullRequestBlocker, type PullRequestView } from "../pull-request-flow.js";
+import { currentPullRequestOf, publishingOf, pullRequestBlocker, type PullRequestView } from "../pull-request-flow.js";
 import type { Store, TaskFamily } from "../store.js";
 
 type GitLook = (cwd: string, args: readonly string[]) => string | null;
@@ -37,8 +37,7 @@ export function phoneFinishOf(store: Store, family: TaskFamily, viewer: string, 
   const canAct = account !== null && account.revokedAt === null && account.role === "approver" && store.accountCanAccess(viewer, repo);
   const publishing = publishingOf(store, repo);
 
-  // A pull request any version opened: its state, and Merge when the console offers it (taskPullRequestOf).
-  const view = newestPullRequestOf(store, family.versions.map(one => one.id));
+  const view = currentPullRequestOf(store, family);
   if (view !== null) {
     return { step: "merge", run: view.runId, pr: view.prNumber, url: view.prUrl, state: view.state, label: view.label, detail: view.detail,
       // The base the pull request was opened on (the sheet reads GitHub's current one before anything is signed).
@@ -49,12 +48,12 @@ export function phoneFinishOf(store: Store, family: TaskFamily, viewer: string, 
   const assignment = assignmentOf(store, taskId, input.now, input.access, input.evidenceRoot);
   const receipt = assignment?.receipt ?? null;
   if (publishing.on) {
-    if (assignment === null || receipt === null || store.publicationForRun(receipt.runId) !== null || pullRequestBlocker(store, receipt.runId) !== null) return null;
+    if (assignment === null || receipt === null || receipt.taskId !== taskId || store.publicationForRun(receipt.runId) !== null || pullRequestBlocker(store, receipt.runId) !== null) return null;
     const target = `${publishing.githubRepo} into ${publishing.base}`;
     // Accepted without one: Open a pull request (taskPullRequestOf's offer).
     if (assignment.state === "complete") return { step: "open-pr", accepted: true, run: receipt.runId, receipt: receipt.digest, target, canAct };
     // Waiting on review: Accept and open a pull request (task-views.ts pullRequestTargetOf).
-    if (assignment.state === "ready-to-check" && !publishing.legacy && receipt.taskId === taskId) {
+    if (assignment.state === "ready-to-check" && !publishing.legacy) {
       return { step: "open-pr", accepted: false, run: receipt.runId, receipt: receipt.digest, target, canAct };
     }
     return null;

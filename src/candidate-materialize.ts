@@ -13,6 +13,8 @@
  * - Immediately queues central verification via `requestFollowUpChecks` when
  *   the Project has an approved check command configured.
  */
+import { fence } from "./brief-fence.js";
+import { steeringAuthor } from "./remote-run.js";
 import { cleanupTemporaryCheckout } from "./checkout-hold.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,7 +41,6 @@ export type MaterializeCandidateInput = {
   baseCommit: string;
   patch: string;
   patchSha256: string;
-  note: string;
   now: Date;
 };
 
@@ -63,7 +64,7 @@ export type MaterializeCandidateResult =
 export async function materializePromotedCandidate(
   input: MaterializeCandidateInput,
 ): Promise<MaterializeCandidateResult> {
-  const { store, evidenceRoot, repo, taskRef, taskId, candidateId, author, promoter, baseCommit, patch, patchSha256, note, now } = input;
+  const { store, evidenceRoot, repo, taskRef, taskId, candidateId, author, promoter, baseCommit, patch, patchSha256, now } = input;
   if (!COMMIT_SHA.test(baseCommit)) {
     return { ok: false, error: "invalid_base", message: "Candidate base commit is missing or not a valid Git commit SHA." };
   }
@@ -101,16 +102,16 @@ export async function materializePromotedCandidate(
       };
     }
 
-    const summary = note.trim() === ""
-      ? `Promote candidate ${candidateId} for ${taskId}`
-      : `Promote candidate ${candidateId} for ${taskId}: ${note.trim().slice(0, 120)}`;
+    const promotedBy = fence(steeringAuthor(promoter)).slice(2);
+    const uploadedBy = fence(author).slice(2);
+    const summary = `Promote candidate ${candidateId} for ${taskId}`;
     const body = [
       summary,
       "",
       `Task: ${taskId}`,
       `Candidate: ${candidateId}`,
-      `Author: ${author}`,
-      `Promoted-by: ${promoter}`,
+      `Author: ${uploadedBy}`,
+      `Promoted-by: ${promotedBy}`,
       `Patch-SHA256: ${patchSha256}`,
     ].join("\n");
 
@@ -157,7 +158,7 @@ export async function materializePromotedCandidate(
         headCommit,
         branch,
         repo,
-        `Promoted local candidate ${candidateId} by ${promoter} (author: ${author})`,
+        `Promoted local candidate ${candidateId} by ${promotedBy} (author: ${uploadedBy})`,
         stamp,
         stamp,
       );

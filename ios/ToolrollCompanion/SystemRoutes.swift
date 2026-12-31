@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import struct ToolrollShared.AlertTarget
 import ToolrollCompanionCore
 
 // Where a widget, the Live Activity, a control, Siri or a deep link lands. The tabs only exist once the unlock cover is
@@ -102,7 +103,7 @@ private struct RootSystemRoutes: ViewModifier {
     }
 
     private var alertAttempt: AlertAttempt? {
-        guard case .alert = router.latest, let action = router.pending.alertAction(
+        guard let action = router.pending.alertAction(
             active: scenePhase == .active && app.isActive, unlocked: app.lockState == .open,
             protectedData: app.protectedData.available, connected: app.canRunActions || app.isTerminal,
             demo: app.isDemoMode, macs: app.macs, activeMac: app.activeMacID
@@ -116,6 +117,7 @@ private struct RootSystemRoutes: ViewModifier {
         }
         guard current() else { return }
         let id: Int
+        let legacy: String?
         switch attempt.action {
         case .discard: router.cancelAlert(); return
         case .unavailable: router.route(.needsYou); return
@@ -123,12 +125,37 @@ private struct RootSystemRoutes: ViewModifier {
             router.markAlertSwitched()
             app.switchMac(to: mac, forAlert: true)
             return
-        case .open(let alert): id = alert
+        case .ambiguous(let task, let number):
+            router.route(.needsYou)
+            let label = number > 0 ? "Alert #\(number)" : "The alert"
+            app.notice = "\(label) for \(task) didn’t name a Mac. Choose the Mac in For you."
+            return
+        case .task(let task, let notification): (id, legacy) = (notification, task)
+        case .open(let alert): (id, legacy) = (alert, nil)
         }
+        let scope = app.chatScope
         do {
-            let target = try await app.chatFetch { try await $0.alertTarget(id) }
-            guard current() else { return }
-            guard let target else {
+            let reply = id == 0 ? nil : try await lookUp(id, scope: scope)
+            guard current(), app.chatScope == scope else { return }
+            if let task = legacy ?? reply?.task {
+                let destination = reply?.task == task ? reply?.destination : nil
+                if destination != nil, app.steps(task).value != nil {
+                    await app.loadSteps(task, quiet: true)
+                    guard current(), app.chatScope == scope else { return }
+                }
+                dismissKeyboard()
+                app.taskArrival = destination.map { target in
+                    let about: TaskArrival.About = switch target.about {
+                    case .question: .question(String(target.target))
+                    case .note: .note(String(target.target))
+                    case .plan: .plan
+                    }
+                    return TaskArrival(task: task, about: about, settled: target.settled)
+                }
+                router.route(.task(task))
+                return
+            }
+            guard let target = reply?.place else {
                 router.route(.needsYou)
                 return
             }
@@ -161,10 +188,26 @@ private struct RootSystemRoutes: ViewModifier {
                 if !app.isTerminal { return }
             default: break
             }
+            if let legacy, scope == app.chatScope {
+                app.taskArrival = nil
+                router.route(.task(legacy))
+                return
+            }
             router.route(.needsYou)
             if let rpc = error as? CompanionRPCError { app.notice = rpc.message }
         }
         router.cancelAlert()
+    }
+
+    /// A Mac that is busy as the app wakes can refuse the first question. Without its answer the task opens at no
+    /// particular place, and nothing says that it was already settled.
+    private func lookUp(_ id: Int, scope: String?) async throws -> CompanionAlert? {
+        do {
+            return try await app.chatFetch(scope: scope) { try await $0.lookupAlert(id) }
+        } catch is CompanionRPCError {
+            try await Task.sleep(for: .milliseconds(400))
+            return try await app.chatFetch(scope: scope) { try await $0.lookupAlert(id) }
+        }
     }
 
     private func handle() {
@@ -239,7 +282,7 @@ private struct RootSystemRoutes: ViewModifier {
             }
         }
         switch latest {
-        case .alert: break
+        case .alert, .taskAlert: break
         case .lead: chat.tab = .lead
         case .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem: chat.tab = .roadmap
         case .updates, .macUpdates: break
@@ -354,7 +397,7 @@ private struct InboxSystemRoutes: ViewModifier {
         let route = router.take {
             switch $0 {
             case .needsYou, .running: return true
-            case .alert, .direct, .threads, .task: return false
+            case .alert, .taskAlert, .direct, .threads, .task: return false
             case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
@@ -365,7 +408,7 @@ private struct InboxSystemRoutes: ViewModifier {
         case .running:
             filter = .running
             path = []
-        case .alert, .direct, .threads, .task: break
+        case .alert, .taskAlert, .direct, .threads, .task: break
         case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates, .none:
             break
         }

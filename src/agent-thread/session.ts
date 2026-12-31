@@ -1,4 +1,5 @@
 /** Unified Flexible thread session, conversation & start-card engine (`flexible-session.ts` + `flexible-conversation.ts` + `flexible-start.ts`). */
+import { detachedWork } from "../remote-run.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -476,7 +477,8 @@ export function attachFlexibleAgent(store: Store, sessions: FlexibleSessions, in
       const failed = raw["is_error"] === true, said = sayTextOf(shown.get(link.turn) ?? []), reply = said.trim() !== "" ? said : typeof raw["result"] === "string" ? raw["result"] : null;
       if (!failed && reply !== null) { try { recordFlexibleReply(store, { turn: link.turn, reply }); } catch {} }
       keepShown(link.turn);
-      void endFlexibleThreadTurn(store, sessions, { thread: input.thread, turn: link.turn, outcome: failed ? "unknown" : "finished", ...(failed ? { detail: "The agent stopped with an error." } : {}), ...clocked });
+      const turn = link.turn;
+      void detachedWork(() => endFlexibleThreadTurn(store, sessions, { thread: input.thread, turn, outcome: failed ? "unknown" : "finished", ...(failed ? { detail: "The agent stopped with an error." } : {}), ...clocked }));
     }
   };
   const decoder = new StringDecoder("utf8"); let carry = "", skipping = false;

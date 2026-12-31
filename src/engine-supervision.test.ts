@@ -211,7 +211,12 @@ async function startDualRoleEngine(stateDir: string) {
   return { dbPath, engine, consoleClient, executorClient };
 }
 
-function makeRecord(stateDir: string, runId: number, hostDir: string, spawned: ReturnType<typeof spawnRunHost>): RunHostRecord {
+function makeRecord(
+  stateDir: string,
+  runId: number,
+  hostDir: string,
+  spawned: Pick<ReturnType<typeof spawnRunHost>, "pid" | "started" | "specPath" | "specDigest">,
+): RunHostRecord {
   return {
     v: RUN_HOST_PROTOCOL_VERSION,
     runId,
@@ -793,6 +798,151 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     expect(outcome2.kind).toBe("exited");
     expect(launchCalls).toBe(0);
   });
+
+  test.each(["registering", "waiting", "registered", "resuming", "refused", "overlap"] as const)(
+    "a delayed first replay cannot hide committed events or bypass launch and cursor checks (%s)", async phase => {
+      const stateDir = scratch();
+      const runId = 501;
+      const hostDir = createRunHostDir(stateDir, runId);
+      const record = makeRecord(stateDir, runId, hostDir, {
+        pid: fakePid(501), started: "2026-12-08T12:00:00.000Z",
+        specDigest: "b".repeat(64), specPath: runHostSpecPath(hostDir),
+      });
+      const launchKey = `run_host_cursor:${runId}:${hostIdentityKey(record)}`;
+      const identity = { hostPid: record.pid, hostStarted: record.started };
+      const at = record.createdAt;
+      const result = { code: 0, stopped: false, stoppedByPlane: false, timedOut: false, notFound: false };
+      const events: RunHostEvent[] = [
+        { v: 1, seq: 1, at, kind: "host-started", ...identity },
+        { v: 1, seq: 2, at, kind: "stdout", data: "fixture" },
+        { v: 1, seq: 3, at, kind: "exited", ...result },
+      ];
+      const exit = {
+        v: 1, runId, ...identity, specDigest: record.specDigest, ...result, lastSeq: 3,
+        stdout: "fixture", stderr: "", sessionId: null, egressCounts: null, finishedAt: at, error: null,
+      };
+      const registration = Promise.withResolvers<number>();
+      const reading = Promise.withResolvers<void>();
+      const replay = Promise.withResolvers<void>();
+      const replaySent = Promise.withResolvers<void>();
+      const exitAvailable = Promise.withResolvers<void>();
+      const applied: RunHostEvent[] = [];
+      const acknowledged: number[] = [];
+      const sealed: number[] = [];
+      const stops: unknown[] = [];
+      let stop = phase !== "registered" && phase !== "overlap";
+      let exitRequested = false;
+      let push!: (ev: RolePushEvent) => void;
+      const engine: EngineChannel = {
+        onEvent(handler) {
+          push = handler;
+          return () => { push = () => {}; };
+        },
+        async request<T>(method: string, path: string, body: unknown) {
+          if (method === "POST" && path.endsWith("/launch")) {
+            return { status: await registration.promise, body: {} as T };
+          }
+          if (method === "POST" && path.endsWith("/stop")) {
+            stops.push({ path, body });
+            return { status: 200, body: {} as T };
+          }
+          if (method === "GET" && path.includes("/events?")) {
+            reading.resolve();
+            await replay.promise;
+            replaySent.resolve();
+            const after = Number(path.split("afterSeq=")[1]);
+            return { status: 200, body: {
+              runId, appliedSeq: phase === "resuming" ? 1 : 0,
+              summary: { runId, lastSeq: 3, status: "exited" },
+              events: events.filter(e => e.seq > after).map(event => ({ seq: event.seq, event })),
+            } as T };
+          }
+          if (method === "POST" && path.endsWith("/ack")) {
+            acknowledged.push((body as { seq: number }).seq);
+            return { status: 200, body: {} as T };
+          }
+          if (method === "GET" && path.endsWith("/exit")) {
+            exitRequested = true;
+            await exitAvailable.promise;
+            return { status: 200, body: exit as T };
+          }
+          return { status: 404, body: {} as T };
+        },
+      };
+      const abort = new AbortController();
+      const outcome = superviseRunHost(stateDir, record, {
+        engine, signal: abort.signal, alreadyRegistered: phase === "registered" || phase === "resuming",
+        resumeFromCursor: phase === "resuming", onEvent: event => applied.push(event),
+        shouldStopRun: () => stop ? "stopped by alex" : null,
+        sealExit: seq => sealed.push(seq),
+      });
+      const send = (event: RunHostEvent, key: string | null = launchKey) => push({
+        event: "run_host.event", payload: { runId, seq: event.seq, event, ...(key && { launchKey: key }) },
+      });
+      try {
+        if (phase === "registered") {
+          send(events[0]!, "other-launch");
+          send(events[0]!, null);
+          send(events[1]!);
+          push({ event: "run_host.exited", payload: { runId, launchKey: "other-launch", lastSeq: 3 } });
+          expect(applied).toEqual([]);
+          expect(exitRequested).toBe(false);
+        }
+        if (phase !== "waiting") send(events[0]!);
+        if (phase !== "resuming") expect(stops).toEqual([]);
+        if (phase !== "registered") {
+          expect(applied).toEqual([]);
+          expect(acknowledged).toEqual([]);
+        }
+        if (phase === "refused") {
+          registration.resolve(409);
+          await expect(outcome).rejects.toThrow(/register durable launch/);
+          expect(stops).toEqual([]);
+          expect(applied).toEqual([]);
+          expect(acknowledged).toEqual([]);
+          return;
+        }
+        registration.resolve(200);
+        await reading.promise;
+        const expectedStop = {
+          path: `/v1/supervise/runs/${runId}/stop`,
+          body: { launchKey, reason: "stopped by alex", mode: "safe-point" },
+        };
+        expect(stops).toEqual(stop ? [expectedStop] : []);
+        if (phase === "waiting") send(events[0]!);
+        if (phase !== "resuming") expect(applied).toEqual([events[0]]);
+        if (phase === "registered") stop = true;
+        send(events[1]!);
+        expect(stops).toEqual(stop ? [expectedStop] : []);
+        send(events[2]!);
+        if (phase === "overlap") {
+          replay.resolve();
+          await replaySent.promise;
+        }
+        push({ event: "run_host.exited", payload: { runId, launchKey, lastSeq: 3 } });
+        exitAvailable.resolve();
+        if (phase === "resuming") {
+          expect(applied).toEqual([]);
+          expect(acknowledged).toEqual([]);
+          expect(exitRequested).toBe(false);
+          replay.resolve();
+        } else {
+          expect(applied).toEqual(events);
+          expect(exitRequested).toBe(true);
+        }
+        await expect(outcome).resolves.toEqual({ kind: "exited", exit, lastSeq: 3 });
+        expect(applied).toEqual(events.slice(phase === "resuming" ? 1 : 0));
+        expect(acknowledged.at(-1)).toBe(3);
+        expect(sealed).toEqual([3]);
+        expect(stops).toEqual(stop ? [expectedStop] : []);
+      } finally {
+        abort.abort();
+        exitAvailable.resolve();
+        replay.resolve();
+        await outcome.catch(() => {});
+      }
+    },
+  );
 
   test("Finding 3b: standalone OwnEngine automatically restarts and reconnects supervision after engine SIGKILL", async () => {
     const stateDir = scratch();
@@ -1538,7 +1688,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
             requests++;
             const ready = { ...launch, status: "alive" };
             const body = requests === 1 ? { runs: [] }
-              : requests === 2 || exits ? { runs: [{ ...ready, pid: fakePid(70), status: "exited" }], failed: [{ runId, reason: "adoption busy", transient: true }] }
+              : requests === 2 || exits ? { runs: [{ ...ready, pid: fakePid(70), status: "exited" }], failed: [{ runId, reason: "adoption busy\nprivate agent output", transient: true }] }
               : { runs: [ending === "unknown" ? { ...ready, started: "different" } : ready] };
             return { status: 200, body: body as T };
           },
@@ -1566,8 +1716,13 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect(existsSync(runHostPointerPath(repo, runId))).toBe(ending === "unknown");
         expect([opened, aborted]).toEqual([0, 1]);
         if (ending === "restarting") store.workerShutdown = { handoff: false };
-        await recoverFailedTurn({ store, databaseFile, clock, evidenceRoot: repo, json: true, write: () => {},
+        const log: string[] = [], replies: string[] = [];
+        await recoverFailedTurn({ store, databaseFile, clock, evidenceRoot: repo, json: true,
+          write: line => replies.push(line), workerLog: line => log.push(line),
           shouldStop: () => ending === "unknown", shouldHandoff: () => ending === "updating" }, runId, error, { repo, runner, token, pool: repo, incarnation: "worker" });
+        expect(replies).toEqual([]);
+        expect(log).toEqual([expect.stringMatching(new RegExp(`run #${runId} was interrupted.*supervision`))]);
+        expect(log.join("")).not.toContain("private agent output");
         if (ending === "unknown") {
           expect(requests).toBe(3);
           expect(store.serviceCursor(`host-reserved:${runId}`)).toBe(1);

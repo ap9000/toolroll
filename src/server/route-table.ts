@@ -333,6 +333,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "settings.models-suggest-off": "dismiss-suggestion",
   "settings.models-stop": "trial-stop",
   // Learning loops (D3): a person at the laptop decides lesson notes and clean-ups of project memory.
+  "settings.learning-change": "reduce-learning",
   "settings.knowledge-note": "memory-review",
   "settings.knowledge-tidy": "memory-review",
   // Settings → Advanced: the person's own view switch (advanced.ts re-checks this exact act at the write).

@@ -44,6 +44,10 @@ public enum DesignTokens {
     #else
     public static let textTertiary = Color(uiColor: .tertiaryLabel)
     #endif
+    public static let textNeeds = asset("textNeeds", light: 0x805300, dark: 0xffd60a)
+    public static let textWorking = asset("textWorking", light: 0x0058bd, dark: 0x83c2ff)
+    public static let textDone = asset("textDone", light: 0x1c6b34, dark: 0x5fd47c)
+    public static let textFailed = asset("textFailed", light: 0xa42b0c, dark: 0xffb4a8)
     #if os(macOS)
     public static let separator = Color(nsColor: .separatorColor)
     #else
@@ -125,6 +129,7 @@ public enum DesignTokens {
     public static let presence7 = Color.mint
     public static let presence8 = Color.brown
     public static let textSecondaryOpaque = ToolrollColor.dynamic(light: 5789791, dark: 12369092)
+    public static let brands: [String: Color] = ["claude": ToolrollColor.dynamic(light: 0xd97757, dark: 0xd97757), "gemini": ToolrollColor.dynamic(light: 0x4285f4, dark: 0x4285f4), "qwen": ToolrollColor.dynamic(light: 0x615ced, dark: 0x615ced), "amp": ToolrollColor.dynamic(light: 0xf34e3f, dark: 0xf34e3f), "kiro": ToolrollColor.dynamic(light: 0x9046ff, dark: 0x9046ff)]
     public static let typeLargeTitle = Font.largeTitle.bold()
     public static let typeTitle2 = Font.title2.weight(.semibold)
     public static let typeHeadline = Font.headline.weight(.semibold)

@@ -69,6 +69,8 @@ final class AccountChats {
     var newWork = ComposerDraft()
     var leadTab = ComposerDraft() { didSet { unshare(leadTab, with: \.home, was: \.leadTab) } }
     var drafts: [String: ComposerDraft] = [:]
+    var restoredSteer = Set<String>()
+    var taskSteerRuns: [String: Int] = [:]
     var taskSteerDrafts: [String: ComposerDraft] = [:]
     var fleetNotes: [String: String] = [:]
     var pendingChatReviewComments: [String: [InlineDiffComment]] = [:]
@@ -87,7 +89,12 @@ final class AccountChats {
     var taskApprovalNotes: [String: String] = [:]
     var taskQuestionNotes: [String: String] = [:]
     var queuedTerminalMessagesByThread: [String: String] = [:]
-    var leadChat = LeadChatResponse()
+    let menuBarTranscript = LeadMenuBarTranscript()
+    var leadChat = LeadChatResponse() {
+        didSet {
+            if oldValue.messages != leadChat.messages { menuBarTranscript.update(leadChat.messages) }
+        }
+    }
     var pastLeadChat: LeadChatResponse?
     var sendingLeadMessage: LeadMessage?
     var pendingWaitingLeadMessages: [LeadPendingMessage] = []

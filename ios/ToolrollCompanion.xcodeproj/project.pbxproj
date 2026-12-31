@@ -19,8 +19,11 @@
 		AARM00020000000000000001 /* RoadmapDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBRM00020000000000000001 /* RoadmapDetailView.swift */; };
 		AA0000060000000000000001 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000001 /* TaskDetailView.swift */; };
 		AADECA280000000000000001 /* TaskPlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDECA280000000000000001 /* TaskPlanView.swift */; };
+		0C5CC67EEA335793F39204CA /* TaskArrival.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64463D5D0E65FA32FD9C08AF /* TaskArrival.swift */; };
+		AADC4A700000000000000001 /* TaskChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC4A700000000000000001 /* TaskChatView.swift */; };
 		AA0000070000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000001 /* SettingsView.swift */; };
 		AA00C1070000000000000001 /* AgentsModelsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00C1070000000000000001 /* AgentsModelsView.swift */; };
+		AA00CA170000000000000001 /* AgentMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00CA170000000000000001 /* AgentMark.swift */; };
 		AA00C1080000000000000001 /* AgentSignInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00C1080000000000000001 /* AgentSignInView.swift */; };
 		AA00000B0000000000000001 /* Presentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000B0000000000000001 /* Presentation.swift */; };
 		AA00000C0000000000000001 /* DiffFileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000C0000000000000001 /* DiffFileView.swift */; };
@@ -95,6 +98,7 @@
 		AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */; };
 		AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */; };
 		AAUI00980000000000000001 /* CrewChatJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00980000000000000001 /* CrewChatJourneyUITests.swift */; };
+		AAUI00990000000000000001 /* PageEdgesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00990000000000000001 /* PageEdgesUITests.swift */; };
 		C417A900BEBB4813983A0FA1 /* WorkflowProposalJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C417A900BEBB4813983A0FA2 /* WorkflowProposalJourneyUITests.swift */; };
 		AAUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */; };
 		AAUI00110000000000000002 /* TurboModeJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */; };
@@ -152,8 +156,11 @@
 		BBRM00020000000000000001 /* RoadmapDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoadmapDetailView.swift; sourceTree = "<group>"; };
 		BB0000060000000000000001 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
 		BBDECA280000000000000001 /* TaskPlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskPlanView.swift; sourceTree = "<group>"; };
+		64463D5D0E65FA32FD9C08AF /* TaskArrival.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskArrival.swift; sourceTree = "<group>"; };
+		BBDC4A700000000000000001 /* TaskChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskChatView.swift; sourceTree = "<group>"; };
 		BB0000070000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		BB00C1070000000000000001 /* AgentsModelsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsModelsView.swift; sourceTree = "<group>"; };
+		BB00CA170000000000000001 /* AgentMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentMark.swift; sourceTree = "<group>"; };
 		BB00C1080000000000000001 /* AgentSignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSignInView.swift; sourceTree = "<group>"; };
 		BB00000B0000000000000001 /* Presentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presentation.swift; sourceTree = "<group>"; };
 		BB00000C0000000000000001 /* DiffFileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffFileView.swift; sourceTree = "<group>"; };
@@ -227,6 +234,7 @@
 		BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeSurfacesUITests.swift; sourceTree = "<group>"; };
 		BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadTranscriptJourneyUITests.swift; sourceTree = "<group>"; };
 		BBUI00980000000000000001 /* CrewChatJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewChatJourneyUITests.swift; sourceTree = "<group>"; };
+		BBUI00990000000000000001 /* PageEdgesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageEdgesUITests.swift; sourceTree = "<group>"; };
 		C417A900BEBB4813983A0FA2 /* WorkflowProposalJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowProposalJourneyUITests.swift; sourceTree = "<group>"; };
 		BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectChatTerminalJourneyUITests.swift; sourceTree = "<group>"; };
 		BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurboModeJourneyUITests.swift; sourceTree = "<group>"; };
@@ -300,8 +308,11 @@
 				BBRM00020000000000000001 /* RoadmapDetailView.swift */,
 				BB0000060000000000000001 /* TaskDetailView.swift */,
 				BBDECA280000000000000001 /* TaskPlanView.swift */,
+				64463D5D0E65FA32FD9C08AF /* TaskArrival.swift */,
+				BBDC4A700000000000000001 /* TaskChatView.swift */,
 				BB0000070000000000000001 /* SettingsView.swift */,
 				BB00C1070000000000000001 /* AgentsModelsView.swift */,
+				BB00CA170000000000000001 /* AgentMark.swift */,
 				BB00C1080000000000000001 /* AgentSignInView.swift */,
 				BB00000B0000000000000001 /* Presentation.swift */,
 				BB00000C0000000000000001 /* DiffFileView.swift */,
@@ -405,6 +416,7 @@
 				BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */,
 				BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */,
 				BBUI00980000000000000001 /* CrewChatJourneyUITests.swift */,
+				BBUI00990000000000000001 /* PageEdgesUITests.swift */,
 				C417A900BEBB4813983A0FA2 /* WorkflowProposalJourneyUITests.swift */,
 				BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */,
 				BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */,
@@ -599,8 +611,11 @@
 				AARM00020000000000000001 /* RoadmapDetailView.swift in Sources */,
 				AA0000060000000000000001 /* TaskDetailView.swift in Sources */,
 				AADECA280000000000000001 /* TaskPlanView.swift in Sources */,
+				0C5CC67EEA335793F39204CA /* TaskArrival.swift in Sources */,
+				AADC4A700000000000000001 /* TaskChatView.swift in Sources */,
 				AA0000070000000000000001 /* SettingsView.swift in Sources */,
 				AA00C1070000000000000001 /* AgentsModelsView.swift in Sources */,
+				AA00CA170000000000000001 /* AgentMark.swift in Sources */,
 				AA00C1080000000000000001 /* AgentSignInView.swift in Sources */,
 				AA00000B0000000000000001 /* Presentation.swift in Sources */,
 				AA00000C0000000000000001 /* DiffFileView.swift in Sources */,
@@ -679,6 +694,7 @@
 				AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */,
 				AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */,
 				AAUI00980000000000000001 /* CrewChatJourneyUITests.swift in Sources */,
+				AAUI00990000000000000001 /* PageEdgesUITests.swift in Sources */,
 				C417A900BEBB4813983A0FA1 /* WorkflowProposalJourneyUITests.swift in Sources */,
 				AAUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift in Sources */,
 				AAUI00110000000000000002 /* TurboModeJourneyUITests.swift in Sources */,

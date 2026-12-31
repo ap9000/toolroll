@@ -554,6 +554,31 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 /* A card in the thread (direction A): one quiet outline; a decision still waiting carries the black "Needs you" chip. */
 /* Containers carry no outline (DESIGN.md principle 2): the card is a filled cell with the card radius. */
 .so-chat-card { border: 0; border-radius: var(--tr-radius-group); background: var(--tr-surface-cell); color: var(--tr-text-primary); }
+/* What the Lead changed in a crew: a line of the chat, its undo beside it. */
+.so-crew-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--tr-space-sm); font-size: 13px; line-height: 1.5; color: var(--tr-text-muted); }
+.so-crew-line :is(button, a) { min-height: 28px; padding: 0; border: 0; background: none; font: inherit; font-weight: 600; color: var(--tr-text-primary); text-decoration: none; cursor: pointer; display: inline-flex; align-items: center; }
+.so-crew-line :is(button, a):hover { text-decoration: underline; }
+.so-crew-line button:disabled { color: var(--tr-text-muted); cursor: default; }
+@media (pointer: coarse) { .so-crew-line :is(button, a) { min-height: 44px; } }
+.so-sent { padding: var(--tr-space-sm) var(--tr-space-md); border-radius: var(--tr-radius-card); background: var(--tr-surface-field); font-size: 13px; line-height: 1.5; }
+.so-sent + .so-sent { margin-top: var(--tr-space-sm); }
+.so-sent-row { display: block; width: 100%; min-height: 44px; padding: 0; border: 0; background: none; font: inherit; color: var(--tr-text-primary); text-align: start; cursor: pointer; }
+.so-sent-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--tr-space-sm); }
+.so-sent-head strong { font-weight: 600; }
+.so-sent-state { margin-inline-start: auto; color: var(--tr-text-muted); }
+.so-sent-state.is-alert { color: var(--tr-text-primary); }
+.so-sent-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tr-text-muted); }
+.so-sent-text.is-open { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+.so-sent-answer { color: var(--tr-text-primary); }
+.so-sent-from { margin: var(--tr-space-xs) 0 0; color: var(--tr-text-muted); overflow-wrap: anywhere; }
+.so-sent-edit { display: block; margin-top: var(--tr-space-sm); }
+.so-sent-edit textarea { display: block; width: 100%; margin-top: var(--tr-space-xs); }
+.so-sent-more dl { margin: var(--tr-space-sm) 0 0; }
+.so-sent-more dl > div { display: flex; justify-content: space-between; gap: var(--tr-space-md); }
+.so-sent-more dt { color: var(--tr-text-muted); }
+.so-sent-more dd { margin: 0; }
+.so-sent-more dl p { margin: 0; color: var(--tr-text-muted); }
+.so-sent-acts { display: flex; flex-wrap: wrap; gap: var(--tr-space-sm); margin-top: var(--tr-space-sm); }
 .so-chat-card-title { font-size: 14px; color: var(--tr-text-primary); }
 .so-needs-you { flex: none; padding: 1px 7px; border-radius: var(--tr-radius-badge); background: var(--tr-tint-action); color: var(--tr-tint-on-action); font: var(--tr-typography-badge); }
 

@@ -5,6 +5,7 @@
  * `engine-chat.ts` agree.
  */
 import { Buffer } from "node:buffer";
+import { fence } from "./brief-fence.js";
 import { phoneOriginStands } from "./companion/chat-origin.js";
 import { scanForSecrets } from "./evidence.js";
 import { queueSlot } from "./lead-queue-order.js";
@@ -43,6 +44,10 @@ export type JoinableContext = {
   model?: string;
   provider?: string;
   channel?: string;
+  /** The board whose agents have this message too (crew/everyone.ts). */
+  crew?: number;
+  /** Sent with an access token, so no signed-in person stands behind the words. */
+  token?: true;
 };
 
 /** What the currently running turn is doing, used to judge whether a waiting message can join it. */
@@ -67,7 +72,15 @@ export type RunningTurnJoinMeta = {
   checkpoint?: (nowMs: number) => LeadWork | null;
 };
 
+// A queue can drain under another request. Read authorship from the saved message, never the draining request.
+export function savedProgram(activity: unknown): string | null {
+  return typeof activity === "string" && activity.startsWith("program for ") ? activity : null;
+}
+
+export const programMessage = (sender: string, text: string): string => `From ${fence(sender).slice(2)}:\n${fence(text)}`;
+
 export type JoinedQueueMessage = {
+  programText?: string;
   message: number;
   text: string;
   origin: "console" | "phone";
@@ -313,7 +326,8 @@ function checkJoinEligibility(
   }
   const candCtx = candidate.context ?? null;
   const runCtx = running.context ?? null;
-  if (candCtx?.setup || runCtx?.setup) return { joinable: false, reason: "mode", detail: "Waiting for its own turn" };
+  // The Lead has to know who else has the words, so they get a reply of their own.
+  if (candCtx?.setup || runCtx?.setup || candCtx?.crew || candCtx?.imported || runCtx?.imported) return { joinable: false, reason: "mode", detail: "Waiting for its own turn" };
   const candChannel = candCtx?.channel ?? "console";
   const runChannel = running.channel || "console";
   if (candChannel !== runChannel) {
@@ -457,7 +471,7 @@ export function takeJoinableMessages(
     const liveConfig = leadConfigFor(store, repo);
 
     // 3. Waiting messages in the SAME thread from the SAME person, oldest first.
-    const rows = db.prepare(`SELECT q.*, m.text, m.pending, m.turn AS msg_turn, m.role AS msg_role
+    const rows = db.prepare(`SELECT q.*, m.text, m.activity, m.pending, m.turn AS msg_turn, m.role AS msg_role
       FROM lead_queue q
       JOIN lead_message m ON m.id = q.message
       WHERE q.thread = ? AND q.approver = ? AND q.status = 'queued'
@@ -496,7 +510,9 @@ export function takeJoinableMessages(
         break;
       }
       const trimmed = text.trim();
-      if (args.canAfford !== undefined && !args.canAfford(trimmed)) {
+      const sender = savedProgram(row["activity"]);
+      const programText = sender === null ? null : programMessage(sender, trimmed);
+      if (args.canAfford !== undefined && !args.canAfford(programText ?? trimmed)) {
         const nextError = "Waiting: Answer is at its spending limit";
         if (row["error"] !== nextError) {
           db.prepare("UPDATE lead_queue SET error = ?, revision = revision + 1 WHERE message = ? AND status = 'queued'").run(nextError, messageId);
@@ -505,7 +521,7 @@ export function takeJoinableMessages(
       }
       // Bind lead_message and claim lead_queue row atomically inside this same transaction.
       const boundMsg = db.prepare(
-        "UPDATE lead_message SET turn = ?, pending = 0, activity = CASE WHEN text = ? THEN 'Person' ELSE activity END WHERE id = ? AND thread = ? AND role = 'operator' AND turn IS NULL AND pending = 1 AND text = ?",
+        "UPDATE lead_message SET turn = ?, pending = 0, activity = CASE WHEN activity IS NULL AND text = ? THEN 'Person' ELSE activity END WHERE id = ? AND thread = ? AND role = 'operator' AND turn IS NULL AND pending = 1 AND text = ?",
       ).run(meta.turnId, LEAD_FOLLOW_MESSAGE, messageId, meta.thread, text);
       if (Number(boundMsg.changes) !== 1) break;
 
@@ -515,7 +531,7 @@ export function takeJoinableMessages(
       if (Number(boundQueue.changes) !== 1) {
         throw new Error("lead_queue row changed while joining");
       }
-      taken.push({ message: messageId, text: trimmed, origin, context });
+      taken.push({ message: messageId, text: trimmed, origin, context, ...(programText ? { programText } : {}) });
     }
     return taken;
   });

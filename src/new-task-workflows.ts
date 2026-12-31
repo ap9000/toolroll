@@ -172,8 +172,8 @@ export function taskSetupSelection(store: Store, who: VerifiedApprover, repo: st
 }
 
 export function startTaskWorkflow(store: Store, who: VerifiedApprover, repo: string, pick: NonNullable<ReturnType<typeof taskPreset>>,
-  title: string, description: string, now: Date, authorize?: (terms: unknown) => void, setup?: TaskSetup) {
-  const input = { repo, title, description };
+  title: string, description: string, now: Date, words: { words?: "own" }, authorize?: (terms: unknown) => void, setup?: TaskSetup) {
+  const input = { repo, title, description, ...words };
   access(store, who, repo);
   const resolved: Resolved = { flow: null };
   const prior = pick.legacy && recentPresetFlow(store, repo, pick.legacy);

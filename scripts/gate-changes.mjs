@@ -85,9 +85,10 @@ const TRAILER_LINE = /^[A-Za-z0-9][A-Za-z0-9-]*:[ \t]*\S/;
 /** A Gate-change trailer's value: a pattern with no spaces, a dash (— – -- -) between spaces, and a reason. */
 const GATE_CHANGE = /^gate-change:[ \t]*(\S+)[ \t]+(?:—|–|--|-)[ \t]+([^\n]*\S[^\n]*)$/i;
 
-/** A commit message's trailer block, as git reads one: its last paragraph, when every line of it is `Key: value`. */
+/** A commit message's trailer block, as git reads one: its last paragraph, when every line of it is `Key: value`.
+ * Any number of blank lines may come before it. */
 export function trailerBlock(message) {
-  const paragraphs = String(message).replace(/\r\n?/g, "\n").trim().split(/\n[ \t]*\n/);
+  const paragraphs = String(message).replace(/\r\n?/g, "\n").trim().split(/\n(?:[ \t]*\n)+/);
   const last = paragraphs.length > 1 ? paragraphs.at(-1).split("\n") : [];
   return last.length > 0 && last.every(line => TRAILER_LINE.test(line)) ? last : [];
 }

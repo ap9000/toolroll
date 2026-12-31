@@ -97,6 +97,14 @@ export function firstHourWordsIn(text: string): string[] {
   return FIRST_HOUR_WORDS.filter(one => one.pattern.test(text)).map(one => one.never);
 }
 
+/** Someone else's words, shown so nothing in them hides or turns the line around: each such character is named, as in
+ * ⟦U+202E⟧. Line breaks stay only with `lines`. Emoji keep the marks that join them. */
+export function visibleWords(text: string, lines = false): string {
+  const flat = lines ? text.replace(/\r\n/g, "\n") : text.replace(/[ \t\r\n\v\f\u00a0]+/g, " ").trim();
+  return flat.replace(/(?<=\p{Extended_Pictographic}\p{Emoji_Modifier}?\ufe0f?)\u200d(?=\p{Extended_Pictographic})|(?<=\p{Emoji})[\ufe0e\ufe0f]|[\n\t]|([\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}])/gu,
+    (all, hidden: string | undefined) => hidden === undefined ? all : `⟦U+${hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`);
+}
+
 /** One display line, bounded — turn text is data, never layout. */
 export function oneLineOf(text: string, cap: number): string {
   const flat = text.replace(/\s+/g, " ").trim();

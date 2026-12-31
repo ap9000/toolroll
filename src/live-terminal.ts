@@ -1471,7 +1471,8 @@ export class TerminalHost {
         await pause(100);
         own = members();
       }
-      for (const deadline = Date.now() + grace; Date.now() < deadline;) {
+      // Not the wall clock: one that is set meanwhile would cut the grace short, or stretch it.
+      for (const deadline = performance.now() + grace; performance.now() < deadline;) {
         await pause(100);
         if (leaderGone() && members().size === 0 && readable && !unseen) { cleanup = "clean"; return; }
       }
@@ -1504,7 +1505,7 @@ export class TerminalHost {
       await Promise.race([session.exited, pause(1_000)]);
       // Proven members gone is not enough to free the worktree: nothing of this user may still be working in it.
       if (cleanup === "clean") {
-        const { table, residents } = await this.residentsOf(session);
+        const { table, residents } = await this.stayingIn(session);
         if (residents === null) readable = false;
         if (residents === null || residents.size > 0) {
           cleanup = "uncertain";
@@ -1536,6 +1537,16 @@ export class TerminalHost {
     }
   }
 
+  /** Who still works in its worktree after up to a second: a program that is ending still shows, and one that just
+   * started may not be told apart yet. */
+  private async stayingIn(session: Session): Promise<{ table: ProcessTable | null; residents: Set<number> | null }> {
+    for (let again = 0; ; again += 1) {
+      const seen = await this.residentsOf(session);
+      if (seen.residents === null || seen.residents.size === 0 || again === 10) return seen;
+      await sleep(100);
+    }
+  }
+
   /** Drop an ended session and its worktree (the branch stays: the work is there). Only after a clean sweep. */
   async remove(id: string): Promise<void> {
     const session = this.sessions.get(id);
@@ -1546,12 +1557,7 @@ export class TerminalHost {
     // Uncertain only because someone else was working in the worktree: it may go once they have left (checked below).
     if (session.cleanup !== "clean" && !session.residentsOnly) throw busyWith(session.unsure);
     // Checked again now: a shell or server may have moved into the worktree since the sweep.
-    // For up to a second: a program that is ending still shows, and one that just started may not be told apart yet.
-    let { table, residents } = await this.residentsOf(session);
-    for (let again = 0; residents !== null && residents.size > 0 && again < 10; again += 1) {
-      await sleep(100);
-      ({ table, residents } = await this.residentsOf(session));
-    }
+    const { table, residents } = await this.stayingIn(session);
     // Removed meanwhile by another press.
     if (this.sessions.get(id) !== session) return;
     if (residents === null) throw busyWith("the list of running programs couldn't be read");
@@ -1790,6 +1796,9 @@ function provenElsewhere(pid: number, table: ProcessTable, terminal: number | un
       const leader = kinOf(one.session);
       if (leader !== null && leader !== "gone" && !leader.ended && leader.session === one.session && leader.started < terminal) return true;
     }
+    // A session led from outside this pid namespace reads as 0: this console's own, when `docker exec` started it. The
+    // terminal's sessions all begin in here, so what this console's line started in that one is not the terminal's.
+    if (one.session === 0 && own.session === 0 && above.has(one.parent)) return true;
     if (one.parent <= 1 || above.has(one.parent) || firstOfNamespace(one.parent)) return false;
     const parent = kinOf(one.parent);
     if (parent === null || parent === "gone" || !(parent.started <= one.started)) return false;

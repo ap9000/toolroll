@@ -279,7 +279,8 @@ public struct LiveEventsLoop: Sendable {
         var attempt = 0
         let rooms = RoomSet(self.rooms)
         // Each room's first `change` on a stream says where it stands. On the loop's first stream the screens have just
-        // read for themselves, so it reads nothing; after a reconnect it is how what changed meanwhile gets read.
+        // read for themselves, so it reads nothing; after a reconnect, or when the first open failed, it is how what
+        // changed meanwhile gets read.
         var firstStream = true
         while !Task.isCancelled {
             var opened = false
@@ -291,7 +292,6 @@ public struct LiveEventsLoop: Sendable {
                 let heard = Heard(now)
                 let (timeout, sleep, onRefresh, skipJoin) = (tickTimeout, sleep, onRefresh, firstStream)
                 let kept = rooms
-                firstStream = false
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     group.addTask {
                         var joined = Set<String>()
@@ -331,6 +331,7 @@ public struct LiveEventsLoop: Sendable {
             }
             if Task.isCancelled { return }
             await onState(false)
+            firstStream = false
             // Whatever changed while the stream was down is read once it is back (its first events say where each
             // room stands); a stream that ended on its own reopens at once the first time.
             let wait = delay(opened ? 0 : attempt)

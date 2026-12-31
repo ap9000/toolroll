@@ -119,18 +119,25 @@ public enum CompanionPushWithdrawal {
 
     /// Where tapping an APNs alert should land inside the app.
     public static func route(from userInfo: [AnyHashable: Any]) -> CompanionSystemRoute {
-        if let scope = userInfo["alertScope"] as? String {
-            guard let raw = notificationId(from: userInfo), let id = Int(raw), raw == String(id),
-                  id > 0, raw.count <= 15, scope.utf8.count == 24,
+        let number = notificationId(from: userInfo).flatMap { raw -> Int? in
+            guard let id = Int(raw), raw == String(id), id > 0, raw.count <= 15 else { return nil }
+            return id
+        }
+        if let supplied = userInfo["taskScope"] ?? userInfo["alertScope"] {
+            guard let scope = supplied as? String, let id = number, scope.utf8.count == 24,
                   scope.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
             else { return .needsYou }
+            if userInfo["taskScope"] != nil {
+                guard userInfo["alertScope"] == nil, let task = CompanionTaskId.valid(userInfo["taskId"] as? String) else { return .needsYou }
+                return .taskAlert(task: task, id: id, scope: scope)
+            }
             return .alert(id: id, scope: scope)
         }
         if let rawTask = userInfo["taskId"] as? String, let taskId = CompanionTaskId.valid(rawTask) {
-            return .task(taskId)
+            return .taskAlert(task: taskId, id: number ?? 0)
         }
         if let rawUrl = userInfo["url"] as? String, let taskId = CompanionTaskId.fromHref(rawUrl), rawUrl == "/t/" + taskId {
-            return .task(taskId)
+            return .taskAlert(task: taskId, id: number ?? 0)
         }
         if let raw = userInfo["url"] as? String {
             let prefix = "/direct-chats/"
@@ -139,7 +146,8 @@ public enum CompanionPushWithdrawal {
                 if CompanionSystemRoute.validChat(id) { return .direct(id) }
             } else if let url = URL(string: raw), let route = CompanionSystemRoute(url: url) {
                 switch route {
-                case .threads, .direct, .task: return route
+                case .threads, .direct: return route
+                case .task(let task): return .taskAlert(task: task, id: number ?? 0)
                 default: break
                 }
             }

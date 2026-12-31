@@ -82,7 +82,13 @@ const offer = { http: [], stdio: [{ name: "notes", command: "/bin/false", args: 
 async function inventory(w: Wire, prove: Proof) {
   const { provider, env, home, bin, acp } = w;
   const check = createConnectionChecker({ env, home, clock: now, verify: async () => { throw Error("Unexpected online check"); },
-    probe: (name, args) => run("/bin/sh", [join(bin, name), ...args], w.options()) });
+    probe: (name, args, options) => run("/bin/sh", [join(bin, name), ...args], w.options(options)) });
+  // Concurrent database setup can occupy the event loop past detection's deadline.
+  // Require the real fixture response first, then let detection read the same
+  // checker's result. agent-detect.test.ts covers cold and hung status commands.
+  if (provider === "claude" || provider === "codex") {
+    expect((await check(provider)).state).toBe("connected");
+  }
   const { agents: found } = await detectAgents({ env, home, check, clock: now, acpChecked: id => id === provider });
   expect(found.map(one => one.id).sort()).toEqual([...agents].sort());
   const agent = found.find(a => a.id === provider)!;
@@ -742,8 +748,14 @@ test.each(["provider", "model", "tool", "effort", "launch", "late policy"])("exi
     reason === "model" ? ':' : 'case " $* " in *" --effort low "*) ;; *) exit 72 ;; esac',
     w.program("chat"),
   ].join("\n"));
-  const host = new DirectChatHost(store, {
+  let ended = () => {};
+  const turnEnded = new Promise<void>(resolve => { ended = resolve; });
+  const host: DirectChatHost = new DirectChatHost(store, {
     stateRoot, acpFence, now, testOnlyInProcessLaunch: true, locateBinary: () => agy,
+    onNotify: note => {
+      const status = host.getThread(geminiOwner, note.threadId)?.turns.find(one => one.id === note.turnId)?.status;
+      if (status !== undefined && status !== "running") ended();
+    },
     // Invalid OS launch, after the turn has its spec and charge. No spawn stub.
     acpTurnCommand: () => ({ file: "invalid\0launch", args: [] }),
   });
@@ -770,10 +782,10 @@ test.each(["provider", "model", "tool", "effort", "launch", "late policy"])("exi
       if (reason === "launch") expect(sent).toMatchObject({ ok: false, status: 500 });
       else {
         if (!sent.ok) throw Error("The original conversation did not continue");
-        await expect.poll(() => {
-          host.reconcileRunningTurns();
-          return host.getThread("alex", id)?.turns.at(-1)?.status;
-        }).toBe("completed");
+        // The turn is a real process: a busy computer can take seconds to start it.
+        host.startPolling();
+        await turnEnded;
+        expect(host.getThread("alex", id)?.turns.at(-1)?.status).toBe("completed");
         expect(g.fenced).toHaveLength(0);
       }
     }

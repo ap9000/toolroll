@@ -152,8 +152,24 @@ func workRequests() throws {
     let revise = TaskReviseRequest(task: "t", run: 2, source: "none", comments: [ReviseComment(path: "a.ts", line: 3, side: "new", note: "Name it")], note: nil, idempotencyKey: "k")
     let decoded = try JSONDecoder().decode(TaskReviseRequest.self, from: try JSONEncoder().encode(revise))
     #expect(decoded == revise)
+    // An older Mac refuses a key it doesn't know, so unmarked words send none.
+    #expect(!(try #require(String(data: try JSONEncoder().encode(revise), encoding: .utf8))).contains("typed"))
     let diff = try JSONDecoder().decode(ResultDiff.self, from: Data(#"{"version":1,"task":"t","run":2,"totals":null,"files":[],"patchTruncated":false,"problem":null,"source":"abc","current":true}"#.utf8))
     #expect(diff.source == "abc" && diff.current == true)
+}
+
+@Test("A send back marks only what the person wrote, and marking it never files it twice")
+func reviseMarksTypedWords() {
+    let plain = TaskReviseRequest(task: "t", run: 2, source: "none", comments: [ReviseComment(path: "a.ts", line: 3, side: "new", note: "Name it")], note: "Add a test", idempotencyKey: "k1")
+    let typed = plain.typedHere(filledIn: false)
+    #expect(typed.typed == "Add a test" && typed.comments.map(\.typed) == ["Name it"])
+    // The app wrote part of the note: none of the note counts, the line comments still do.
+    let filled = plain.typedHere(filledIn: true)
+    #expect(filled.typed == nil && filled.note == "Add a test" && filled.comments.map(\.typed) == ["Name it"])
+    #expect(typed.with(key: "k2").typed == "Add a test")
+    // One left waiting by an app that marked nothing is the same ask, so its key is used again.
+    #expect(plain.sameAsk(typed.with(key: "k2")) && filled.sameAsk(typed))
+    #expect(!plain.sameAsk(TaskReviseRequest(task: "t", run: 2, source: "none", comments: plain.comments, note: "Add two tests", idempotencyKey: "k1")))
 }
 
 @Test("A Mac's terminal key hint reads as the phone's words")
@@ -380,6 +396,17 @@ func steeringReceipt() async throws {
     #expect(receipt.noteId == 9)
 }
 
+@Test("typed words travel only when the app says the person typed them")
+func typedWordsOnTheWire() throws {
+    func keys(_ request: some Encodable) throws -> [String: String] {
+        let object = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        return object.compactMapValues { $0 as? String }
+    }
+    // A Mac from before the chat refuses a key it doesn't know, so without proof there is no key at all.
+    #expect(try keys(TaskSteerRequest(task: "tax", run: 4, note: "Round once.", idempotencyKey: "k"))["typed"] == nil)
+    #expect(try keys(TaskSteerRequest(task: "tax", run: 4, note: "Round once.", idempotencyKey: "k", typed: "Round once."))["typed"] == "Round once.")
+}
+
 @Test("Home hands a long or multiline prompt to New task without losing the goal")
 func homeTaskPrompt() {
     let long = String(repeating: "å", count: WorkLimits.titleChars + 8)
@@ -393,27 +420,6 @@ func homeTaskPrompt() {
     #expect(HomeTaskPrompt.left(in: "Fix shipping", sent: "Fix shipping") == "")
     #expect(HomeTaskPrompt.left(in: "Fix shipping and check the total", sent: "Fix shipping") == "and check the total")
     #expect(HomeTaskPrompt.left(in: "Fix late shipping", sent: "Fix shipping") == "Fix late shipping")
-}
-
-@Test("Home never borrows another result's file count for a passed check")
-func homeEvidence() throws {
-    let task = CompanionDemoFixtures.reviewTask
-    let rows = try CompanionDemoFixtures.workRows()
-    let row = try #require(rows.rows.first { $0.id == task })
-    let steps = try CompanionDemoFixtures.steps(task: task)
-    let other = try CompanionDemoFixtures.diff(task: CompanionDemoFixtures.doneTask)
-    let own = try CompanionDemoFixtures.diff(task: task)
-    let old = StepCards(task: steps.task, chain: steps.chain,
-                        review: StepReview(run: 37, receipt: "old", source: "demo"))
-    #expect(row.homeSteps(old) == nil)
-    #expect(row.homeSteps(steps) == steps)
-    #expect(row.homeSteps(try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.decideTask)) == nil)
-    #expect(row.homeChanges(steps: steps, diff: own, tile: nil)?.added == own.totals?.additions)
-    #expect(row.homeChanges(steps: steps, diff: other, tile: nil) == nil)
-    #expect(row.homeChanges(steps: nil, diff: own, tile: nil) == nil)
-    let running = try #require(rows.rows.first { $0.id == CompanionDemoFixtures.runningTask })
-    #expect(running.homeChanges(steps: steps, diff: own, tile: nil) == nil)
-    #expect(row.workSummary(steps: steps, diff: other) == row.workSummary(steps: steps, diff: nil))
 }
 
 @Test("List preferences keep task, ask and chat identities separate and preserve order across pins and restore")

@@ -139,7 +139,7 @@ struct SendBackComposer: View {
                     .font(DesignTokens.typeFootnote).foregroundStyle(.secondary).padding(.horizontal, DesignTokens.spaceMd)
             }
             FeedbackCount(review.feedback).padding(.horizontal, DesignTokens.spaceMd)
-            InlineComposer(text: $review.overallNote, prompt: grouped.isEmpty ? "What should change?" : "Optional note",
+            InlineComposer(text: Binding(get: { review.overallNote }, set: { review.type($0) }), prompt: grouped.isEmpty ? "What should change?" : "Optional note",
                            action: "Send back", busy: review.sending, enabled: current && review.canSend, cancel: cancel) {
                 Task { await onSend() }
             }

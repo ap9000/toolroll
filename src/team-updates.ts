@@ -1,5 +1,6 @@
 /** Shared conversations consume the existing saved status stream. No task
  * scans, model calls, or execution retries happen in this delivery layer. */
+import { fence } from "./brief-fence.js";
 import type { Store } from './store.js';
 import { TeamLeads } from './team-leads.js';
 import type { TeamActor } from './team-contract.js';
@@ -42,8 +43,8 @@ export function deliverTeamUpdates(store:Store,domain:TeamLeads,authorized:(acto
         if(changes.length===4)break;
       }
       if(changes.length){
-        const text=`Automatic update authorized by ${grant.actor.name}. Read these saved task changes and report what needs attention. Do not rerun tasks or repeat checks to recover delivery.\n${changes.join('\n')}`;
-        const result=domain.execute(grant.actor,{operation:'send',args:{conversationId,requestId:`team-update:${conversationId}:${through}`,text}},now);
+        const text=`Automatic update authorized by ${fence(grant.actor.name).slice(2)}. Read these saved task changes and report what needs attention. Do not rerun tasks or repeat checks to recover delivery.\n${changes.join('\n')}`;
+        const result=domain.execute(grant.actor,{operation:'send',args:{conversationId,requestId:`team-update:${conversationId}:${through}`,text}},now,true);
         if(!result.ok)return;
         queued++;
       }

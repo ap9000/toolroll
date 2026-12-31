@@ -22,6 +22,15 @@ function mutationKey(): string | null {
   } catch { return null; }
 }
 
+/** A reconnect in another tab can unblock a draft here. The server still decides whether the session is current. */
+export function onMutationKeyDelivery(check: () => void): () => void {
+  const delivered = (event: StorageEvent) => {
+    if (event.key === STORAGE && event.newValue !== null && mutationKey() !== null) check();
+  };
+  window.addEventListener("storage", delivered);
+  return () => window.removeEventListener("storage", delivered);
+}
+
 /** The headers a mutation's fetch sends: these, plus the key when this origin holds one. */
 export function keyed<T extends Record<string, string>>(headers: T): T & { "x-toolroll-key"?: string } {
   const key = mutationKey();

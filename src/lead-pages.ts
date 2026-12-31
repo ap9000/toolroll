@@ -1,3 +1,4 @@
+import { sharedWith } from "./crew/everyone.js";
 import { scanForSecrets } from "./evidence.js";
 import { intent, journal, restore, revision } from "./page-journal.js";
 import { pageSections } from "./page-sections.js";
@@ -104,7 +105,10 @@ export function pageRefsFor(store: Store, person: string, repos: readonly string
   return out;
 }
 
+/** What each message shows beside its words: a reply's pages, and the crew a message also went to. */
 export function projectReplyPages(store: Store, person: string, repos: readonly string[], messages: LeadMessage[], running?: number) {
+  const mine = messages.filter(m => m.role === "operator"), shared = mine[0] ? sharedWith(store, person, repos, mine[0].thread, mine.map(m => m.id)) : null;
+  for (const m of shared?.size ? mine : []) { const crew = shared!.get(m.id); if (crew) m.crew = crew; }
   const targets = new Map<number, LeadMessage>();
   for (const m of messages) {
     if (m.turn !== null && (m.role === "assistant" || (m.turn === running && !targets.has(m.turn)))) targets.set(m.turn, m);

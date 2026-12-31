@@ -7,15 +7,19 @@ final class TurboModeJourneyUITests: JourneyCase {
             XCTContext.runActivity(named: "Turbo mode asks before a risky step (\(scheme))") { _ in
                 app.terminate()
                 app.launchArguments = ["--demo", "--scheme", scheme]
-                app.launch()
+                app.launch(on: "For you")
                 let tabs = app.tabBars.firstMatch
                 XCTAssertTrue(tabs.waitForExistence(timeout: 20))
                 tabs.buttons[scheme == "light" ? "For you" : "Threads"].tap()
                 let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
                                                             "Allow this step?", "Check checkout totals")).firstMatch
-                XCTAssertTrue(row.waitForExistence(timeout: 15))
-                if !row.isHittable { row.scrollIntoViewIfNeeded(in: app) }
-                row.tap()
+                if scheme == "light" {
+                    front("Allow this step?").tap()
+                } else {
+                    XCTAssertTrue(row.waitForExistence(timeout: 15))
+                    if !row.isHittable { row.scrollIntoViewIfNeeded(in: app) }
+                    row.tap()
+                }
                 waitFor("Turbo mode on")
                 waitFor("1 of 3")
                 waitFor("git push origin checkout")
@@ -27,7 +31,7 @@ final class TurboModeJourneyUITests: JourneyCase {
                 XCTAssertTrue(button("Allow once").isHittable)
                 XCTAssertTrue(button("Don't allow").isHittable)
                 for label in ["Allow once", "Don't allow"] {
-                    XCTAssertGreaterThanOrEqual(button(label).frame.height, 44)
+                    XCTAssertGreaterThanOrEqual(button(label).frame.height, minimumTouchTarget)
                 }
                 shot("turbo-\(scheme)-card")
 
@@ -41,7 +45,7 @@ final class TurboModeJourneyUITests: JourneyCase {
                 tap("turbo.activity")
                 waitFor("Ran npm test")
                 shot("turbo-\(scheme)-activity")
-                app.navigationBars["Activity"].buttons.firstMatch.tap()
+                app.navigationBars["Activity"].buttons["BackButton"].firstMatch.tap()
                 tap("Pause")
                 waitFor("Every step asks until you resume.")
                 waitFor("Resume")

@@ -20,6 +20,37 @@ import struct ToolrollShared.WorkflowTapped
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.WhatsNew
 
+public struct CompanionAlert: Decodable, Sendable {
+    public let id: Int
+    public let place: AlertTarget?
+    public let task: String?
+    public let destination: AlertTarget.TaskReply.Destination?
+
+    private enum Keys: CodingKey { case id, task }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: Keys.self)
+        let number = try values.decode(Int.self, forKey: .id)
+        id = number
+        if let raw = try values.decodeIfPresent(String.self, forKey: .task) {
+            place = nil
+            task = CompanionTaskId.valid(raw)
+            destination = try AlertTarget.TaskReply(from: decoder).match(id: number, task: raw)
+        } else {
+            place = try AlertTarget(from: decoder)
+            task = nil
+            destination = nil
+        }
+    }
+
+    init(_ target: AlertTarget) {
+        id = target.id
+        place = target
+        task = nil
+        destination = nil
+    }
+}
+
 /// Where the app's Work, task, diff and live data come from. Demo and live share the Engine API shapes,
 /// so every screen has one decode path and one rendering path.
 public protocol CompanionDataSource: Sendable {
@@ -29,11 +60,14 @@ public protocol CompanionDataSource: Sendable {
     func fileTask(_ task: String, stamp: String, operation: TaskFiling, key: String) async throws
     func workRows(view: WorkView, cursor: String?) async throws -> WorkRows
     func alertTarget(_ id: Int) async throws -> AlertTarget?
+    func lookupAlert(_ id: Int) async throws -> CompanionAlert?
     /// The same rows with what waits on the person in `order` (the Mac sorts and pages it; a cursor keeps its order).
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows
     /// The same rows for one project (`project`: a `task.projects` id; nil: every project).
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder, project: String?) async throws -> WorkRows
     func taskSteps(task: String) async throws -> StepCards
+    /// `task.conversation.read` (Macs that list `TaskChat.feature`): the task as a chat, the newest page or the one before `before`.
+    func taskConversation(task: String, before: String?) async throws -> TaskConversation
     /// `task.result`: the task's readable result (a scout's report, a build's handoff), read-only.
     func taskResult(task: String) async throws -> PhoneTaskResult
     /// The result's changed files (`run` nil: the task's current result).
@@ -224,6 +258,8 @@ public protocol CompanionDataSource: Sendable {
     /// `chat.send` with uploaded attachments (their Mac ids, in order).
     func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult
     func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String, setup: SendSetup?) async throws -> ChatSendResult
+    /// `crew`: the job whose agents get the message too.
+    func chatSend(thread: ChatThread, text: String, idempotencyKey: String, crew: Int) async throws -> ChatSendResult
     func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState
     func chatUploadPart(uploadId: String, offset: Int, data: Data) async throws -> ChatUploadPartResult
     func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult
@@ -279,7 +315,7 @@ public protocol CompanionDataSource: Sendable {
 
     // MARK: Swipe to decide (`decide.v1`, `roadmap.v1`, CompanionDecideDeck.swift)
     /// `decide.deck`: ordered Needs-you + Roadmap Inbox cards with fail-closed swipe policy.
-    func decideDeck() async throws -> DecideDeckResponse
+    func decideDeck(_ asked: DecideDeckQuery) async throws -> DecideDeckResponse
     /// `roadmap.move`: move a Roadmap Inbox item to another column (idempotent).
     func roadmapMove(_ request: CompanionRoadmapMoveRequest) async throws -> CompanionRoadmapMutationResult
     /// `roadmap.archive`: archive a Roadmap item (idempotent; refuses `fromSwipe: true` on security findings).
@@ -324,6 +360,9 @@ public protocol CompanionDataSource: Sendable {
 /// A source that predates them (a test double, an older Mac's shape) says so.
 public extension CompanionDataSource {
     func alertTarget(_ id: Int) async throws -> AlertTarget? { nil }
+    func lookupAlert(_ id: Int) async throws -> CompanionAlert? {
+        try await alertTarget(id).map(CompanionAlert.init)
+    }
 
     func whatsNew(before: String?) async throws -> WhatsNew {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Release notes are available on GitHub.")
@@ -356,6 +395,10 @@ public extension CompanionDataSource {
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder, project: String?) async throws -> WorkRows {
         guard project != nil else { return try await workRows(view: view, cursor: cursor, order: order) }
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to show one project.")
+    }
+
+    func taskConversation(task: String, before: String?) async throws -> TaskConversation {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "This version of Toolroll can't show a task as a chat.")
     }
 
     func taskResult(task: String) async throws -> PhoneTaskResult {
@@ -472,6 +515,9 @@ public extension CompanionDataSource {
     func teamLeads() async throws -> TeamLeadsRead { TeamLeadsRead() }
     func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Add a lead on your Mac.")
+    }
+    func chatSend(thread: ChatThread, text: String, idempotencyKey: String, crew: Int) async throws -> ChatSendResult {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Messaging everyone requires a newer version of Toolroll.")
     }
     func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String, setup: SendSetup?) async throws -> ChatSendResult {
         guard setup == nil else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "This conversation can’t use a setup. Try a Lead chat.") }
@@ -633,6 +679,11 @@ public struct LiveCompanionSource: CompanionDataSource {
         TaskIdParams(id: id)
     }
 
+    public func lookupAlert(_ id: Int) async throws -> CompanionAlert? {
+        let reply: CompanionAlert = try await client.call("work.rows", params: ["alert": String(id)])
+        return reply.id == id ? reply : nil
+    }
+
     public func alertTarget(_ id: Int) async throws -> AlertTarget? {
         let target: AlertTarget = try await client.call("work.rows", params: ["alert": String(id)])
         return target.id == id ? target : nil
@@ -652,6 +703,11 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     public func taskSteps(task: String) async throws -> StepCards {
         try await client.call("task.steps", params: TaskParams(task: task))
+    }
+
+    public func taskConversation(task: String, before: String?) async throws -> TaskConversation {
+        struct Request: Encodable, Sendable { let task: String; let before: String? }
+        return try await client.call("task.conversation.read", params: Request(task: task, before: before))
     }
 
     public func taskResult(task: String) async throws -> PhoneTaskResult {
@@ -1204,8 +1260,10 @@ public struct LiveCompanionSource: CompanionDataSource {
         /// Present only with attachments (an older Mac refuses the field).
         let attachments: [String]?
 
-        private enum CodingKeys: String, CodingKey { case thread, text, idempotencyKey, attachments, planning, communication }
+        private enum CodingKeys: String, CodingKey { case thread, text, idempotencyKey, attachments, planning, communication, crew }
         var setup: JobSetup?
+        /// Present only for a message to everyone (an older Mac refuses the field).
+        var crew: Int?
 
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
@@ -1214,13 +1272,14 @@ public struct LiveCompanionSource: CompanionDataSource {
             try c.encode(idempotencyKey, forKey: .idempotencyKey)
             try c.encodeIfPresent(setup?.planning, forKey: .planning)
             try c.encodeIfPresent(setup?.communication, forKey: .communication)
+            try c.encodeIfPresent(crew, forKey: .crew)
             if let attachments, !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
         }
     }
 
     /// The `chat.send` params exactly as sent.
-    static func chatSendParams(thread: ChatThread, text: String, idempotencyKey: String, attachments: [String] = []) -> some Encodable & Sendable {
-        ChatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey, attachments: attachments)
+    static func chatSendParams(thread: ChatThread, text: String, idempotencyKey: String, attachments: [String] = [], crew: Int? = nil) -> some Encodable & Sendable {
+        ChatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey, attachments: attachments, crew: crew)
     }
 
     private struct UploadIdParams: Encodable, Sendable { let uploadId: String }
@@ -1306,6 +1365,10 @@ public struct LiveCompanionSource: CompanionDataSource {
     public func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated {
         struct Params: Encodable, Sendable { let name: String; let projects: [String]; let idempotencyKey: String }
         return try await client.call("team.lead.create.v1", params: Params(name: name, projects: projects, idempotencyKey: idempotencyKey))
+    }
+
+    public func chatSend(thread: ChatThread, text: String, idempotencyKey: String, crew: Int) async throws -> ChatSendResult {
+        try await client.call("chat.send", params: Self.chatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey, crew: crew))
     }
 
     public func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult {
@@ -1548,6 +1611,7 @@ public struct DemoCompanionSource: CompanionDataSource {
         return id == 7 ? AlertTarget(id: id, place: .workflow, flow: read.flow.id, card: read.card.id) : nil
     }
 
+    static let demoMergeHead = "3f2a1c9d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39"
     let sampleLead = DemoLeadChoices()
     let sampleSignIn = DemoAgentSignIn()
     /// Simulated latency, so loading states are real in the demo too.
@@ -1595,6 +1659,10 @@ public struct DemoCompanionSource: CompanionDataSource {
         try await Task.sleep(for: latency)
         #if DEBUG
         if let saved = SavedReads.read("steps", as: StepCards.self), saved.task.id == task { return saved }
+        if task == CompanionDemoFixtures.runningTask, ProcessInfo.processInfo.arguments.contains("crew-answers") {
+            let answers = await DemoChatBook.shared.answers(for: task)
+            return CompanionDemoFixtures.answerSteps(answers)
+        }
         #endif
         return try CompanionDemoFixtures.steps(task: task)
     }
@@ -1747,7 +1815,7 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func finishChallenge(_ request: FinishRequest) async throws -> ApprovalChallengeResponse {
         try await Task.sleep(for: latency)
         let expires = ISO8601DateFormatter().string(from: Date().addingTimeInterval(120))
-        let head = "3f2a1c9d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39"
+        let head = Self.demoMergeHead
         let binding: ChallengeBinding
         let terms: FinishTerms
         let wording: String

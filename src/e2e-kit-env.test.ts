@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkedEnv, ownRoot, refusePort4180, spawnOwned } from "../scripts/e2e-kit.mjs";
+import { buildStamp, checkedEnv, ownRoot, refusePort4180, spawnOwned, until } from "../scripts/e2e-kit.mjs";
 import { isolatedEnvironment } from "../scripts/isolated-env.mjs";
 
 // Every child a journey starts gets its environment checked right before it starts (scripts/e2e-kit.mjs checkedEnv):
@@ -36,6 +36,9 @@ describe("checkedEnv", () => {
     for (const name of ["GH_TOKEN", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "BASH_ENV", "ENV", "PYTHONSTARTUP", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"]) {
       expect(() => checkedEnv(world.env, { [name]: "x" }), name).toThrow(new RegExp(name));
     }
+    for (const store of [undefined, "keychain"]) {
+      expect(() => checkedEnv(world.env, { TOOLROLL_SECRET_STORE: store })).toThrow(/TOOLROLL_SECRET_STORE/);
+    }
     expect(() => checkedEnv(world.env, { NODE_OPTIONS: "--require /x.js" })).toThrow(/NODE_OPTIONS/);
     expect(() => checkedEnv(world.env, { ZDOTDIR: join(dir, "elsewhere") })).toThrow(/ZDOTDIR/);
     expect(() => checkedEnv({ ...world.env, STRAY_NAME: "1" })).toThrow(/STRAY_NAME isn't a name this child may get/);
@@ -44,6 +47,30 @@ describe("checkedEnv", () => {
 
   it("is what spawnOwned runs: a bad environment never starts", () => {
     expect(() => spawnOwned("bad", "/bin/sh", ["-c", "true"], { env: { ...world.env, HOME: "/" }, stdio: "ignore" })).toThrow(/outside every world/);
+  });
+});
+
+describe("a wait that runs out", () => {
+  it("says all it saw on one line, as a report shows only the first line of an error", async () => {
+    const seen = () => "Get to your first result\n\n  Couldn't check Claude Code\n";
+    await expect(until("the lead line", () => false, { timeoutMs: 20, seen })).rejects.toThrow(/^Timed out after 0 s waiting for the lead line — saw: Get to your first result \| Couldn't check Claude Code$/);
+  });
+});
+
+describe("buildStamp", () => {
+  it("changes when Toolroll is built again, and not when its files are only read", () => {
+    const dist = mkdtempSync(join(tmpdir(), "so-dist-"));
+    try {
+      mkdirSync(join(dist, "browser"));
+      writeFileSync(join(dist, "bin.js"), "one");
+      const before = buildStamp(dist);
+      readFileSync(join(dist, "bin.js"));
+      expect(buildStamp(dist)).toBe(before);
+      rmSync(join(dist, "browser"), { recursive: true });
+      expect(buildStamp(dist)).not.toBe(before);
+      mkdirSync(join(dist, "browser"));
+      expect(buildStamp(dist)).not.toBe(before);
+    } finally { rmSync(dist, { recursive: true, force: true }); }
   });
 });
 

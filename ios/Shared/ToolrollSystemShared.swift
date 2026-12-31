@@ -110,7 +110,7 @@ final class SystemRouter {
 
     func markAlertSwitched() { pending.markAlertSwitched() }
     func cancelAlert() {
-        guard case .alert = latest else { return }
+        guard pending.hasAlert else { return }
         pending.cancelAlert()
         latest = nil
     }

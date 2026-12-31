@@ -224,12 +224,12 @@ test("only the person with this open card can list or use 1Password, checked aga
     [() => set("UPDATE direct_chat_thread SET provider='codex'"), () => set("UPDATE direct_chat_thread SET provider='claude'")],
   ] as const) {
     for (const ask of [() => list(), () => answer(keep), () => answer({ ...keep, destination: "run" }), () => answer({ ...keep, destination: "local" })]) {
-      op.mode("slow");
+      op.mode("slow", "ready");
       const before = op.calls().length, waiting = ask();
-      await vi.waitFor(() => expect(op.calls()).toHaveLength(before + 1));
-      change();
-      await op.approve();
-      op.mode("ready");
+      await op.approve(() => {
+        expect(op.calls()).toHaveLength(before + 1);
+        change();
+      });
       const result = await waiting;
       expect(result.ok).toBe(false);
       expect(JSON.stringify(result)).not.toContain(title);

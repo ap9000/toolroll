@@ -1115,7 +1115,7 @@ export function composeLeadRequest(args: {
       const one = args.history[i]!;
       const isLast = i === lastCacheableIndex;
       if (one.role === "operator") {
-        const stamp = one.stepBudget ?? (isLast ? args.stepBudget : undefined);
+        const stamp = (one.stepBudget ?? (isLast ? args.stepBudget : undefined)) || undefined;
         const hasImages = one.images !== undefined && one.images.length > 0;
         const attachData = i === anchor;
         if (hasImages || attachData || cached || stamp !== undefined) {
@@ -1208,13 +1208,14 @@ export function composeLeadRequest(args: {
         max_tokens: maxOutputTokens,
         ...(effortSent === null ? {} : { output_config: { effort: effortSent } }),
         system: systemPayload,
-        tools: args.tools.map((tool, index) => ({
+        // Without tools the field goes: a provider refuses an empty list.
+        ...(args.tools.length > 0 && { tools: args.tools.map((tool, index) => ({
           name: tool.name,
           description: tool.description,
           input_schema: tool.inputSchema,
           ...(deferredEnabled && args.deferredTools!.has(tool.name) ? { defer_loading: true } : {}),
           ...(index === toolCacheIndex ? ephemeral : {}),
-        })),
+        })) }),
         messages,
       }, true),
     };
@@ -1247,7 +1248,7 @@ export function composeLeadRequest(args: {
     const one = args.history[i]!;
     const isLast = i === lastCacheableIndex;
     if (one.role === "operator") {
-      const stamp = one.stepBudget ?? (isLast ? args.stepBudget : undefined);
+      const stamp = (one.stepBudget ?? (isLast ? args.stepBudget : undefined)) || undefined;
       const hasImages = one.images !== undefined && one.images.length > 0;
       const attachData = i === anchor;
       if (hasImages || attachData || openRouterCached) {
@@ -1312,11 +1313,11 @@ export function composeLeadRequest(args: {
     body: deterministicJson({
       model: args.model,
       max_tokens: maxOutputTokens,
-      tools: args.tools.map((tool, index) => ({
+      ...(args.tools.length > 0 && { tools: args.tools.map((tool, index) => ({
         type: "function",
         function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
         ...(openRouterCached && args.cache!.coreTools > 0 && index === Math.min(args.cache!.coreTools, args.tools.length) - 1 ? ephemeral : {}),
-      })),
+      })) }),
       messages,
     }),
   };

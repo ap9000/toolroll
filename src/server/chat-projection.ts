@@ -1,3 +1,4 @@
+import { newTaskSent } from "../lead-sent.js";
 import { workflowOperation } from "../chat-actions.js";
 /**
  * Pure non-HTML chat projections, state types, and constants shared across
@@ -581,6 +582,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     bodyBlocks = [
       { kind: "heading", parts: ["Guidance for ", { kind: "link", label: taskTitle, href: taskHref(task) }] },
       { kind: "p", parts: [text("note")], className: "proposal-summary" },
+      ...(text("why") ? [{ kind: "p" as const, parts: [`Why: ${text("why")}`] }] : []),
       ...factSpans(["project", [{ kind: "mono", text: project }]]),
       { kind: "p", parts: ["A running agent reads it when it next checks for notes; otherwise the next attempt does. The task’s scope doesn’t change."], className: "meta proposal-disclosure" },
     ];
@@ -722,6 +724,8 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
 
 export function leadProposalCardData(proposal: LeadProposal, inert: boolean, decision: Decision | null): BrowserActionCard {
   const card = proposalCardData({ id: proposal.id, kind: proposal.kind, payload: proposal.payload, state: proposal.state, outcome: proposal.outcome, by: { mate: true }, actionBase: "/chat/proposal" }, inert, decision);
+  const sent = proposal.sent ?? newTaskSent(proposal);
+  if (proposal.crew || sent) return { ...card, label: sent?.name ?? "Crew chat", body: [], ...(proposal.crew && { crew: proposal.crew }), ...(sent && { sent }) };
   return proposal.taskHeadline ? { ...card, taskHeadline: proposal.taskHeadline } : card;
 }
 
@@ -781,6 +785,9 @@ export type LeadThreadRows = {
   asks?: Map<number, LeadAsk>;
   queue?: Map<number, LeadQueueRow>;
 };
+
+/** A conversation shown read only offers nothing to send. */
+function withoutAgain({ again: _again, ...sent }: NonNullable<BrowserActionCard["sent"]>) { return sent; }
 
 function queuedStateBlock(row: LeadQueueRow, back: string | null): BrowserReplyBlock | null {
   if (row.status === "queued") {
@@ -880,7 +887,7 @@ export function leadBrowserMessages(
 export function replacedBrowserMessages(previous: ReplacedThread): BrowserMessage[] {
   return leadBrowserMessages({ ...previous, pending: null, ask: null, asks: new Map() }, null).map(message => ({
     ...message,
-    cards: message.cards.map(card => ({ ...card, primary: null, dismissable: false })),
+    cards: message.cards.map(card => ({ ...card, ...(card.crew && { crew: { board: card.crew.board, ...(card.crew.task && { task: card.crew.task }) } }), ...(card.sent && { sent: withoutAgain(card.sent) }), primary: null, dismissable: false })),
   }));
 }
 
@@ -890,7 +897,7 @@ export function leadChatVersion(rows: LeadThreadRows): string {
     rows.messages.map(one => [one.id, one.role, one.turn, one.pageRefs]),
     rows.queue === undefined ? null : [...rows.queue.values()].map(one => [one.message, one.status, one.revision, one.error]),
     rows.previous == null ? null : rows.previous.messages.map(one => one.id),
-    rows.proposals.map(one => [one.id, one.state, one.taskHeadline, one.taskNeed, one.taskNeedTitle, one.taskCurrent, one.outcome === null ? null : JSON.stringify(one.outcome)]),
+    rows.proposals.map(one => [one.id, one.state, one.taskHeadline, one.taskNeed, one.taskNeedTitle, one.taskCurrent, one.crew, one.sent, one.outcome === null ? null : JSON.stringify(one.outcome)]),
     rows.coordinatorProposals.map(one => [one.id, one.state, one.outcome === null ? null : JSON.stringify(one.outcome)]),
     [...rows.decisions.values()].map(one => [one.id, one.state, one.choice ?? null]),
     rows.pending === null ? null : [rows.pending.id, rows.pending.steps],

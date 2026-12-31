@@ -702,6 +702,8 @@ export type TaskViewInput = {
   livePause?: import("../task-projection.js").LivePauseFact | null;
   steerComposer?: { controls: BrowserAgentControls; steer: { action: string; run: number } | null } | null;
   steerRecent?: number[];
+  /** Questions the Lead answered on this task (lead-sent.ts). */
+  leadAnswers?: ReturnType<typeof import("../lead-sent.js").leadAnswersOf>;
   approvalFresh?: string | null;
   routeChange?: string | null;
   fastGrown?: string | null;
@@ -1567,6 +1569,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   if (effectiveControl.control.kind !== "none") leadBlocks.push({ key: "control", control: effectiveControl });
   if (data.problem !== null && data.scopeDraft === undefined) leadBlocks.push({ key: "problem", text: data.problem });
   if (openDecisions.length > 0) leadBlocks.push({ key: "questions", cards: openDecisions.map(one => decisionCardData({ ...one, taskId: task.id, repo: data.repo }, data.now, false, null, degraded, familyRuns.find(run => run.id === one.run)?.provider ?? null)) });
+  if (data.leadAnswers !== undefined && data.leadAnswers.length > 0) leadBlocks.push({ key: "lead-answers", csrf: data.csrf, cards: data.leadAnswers });
   if (ledgerData !== null) leadBlocks.push({ key: "plan-revisions", ledger: ledgerData });
   if (data.routeChange != null) leadBlocks.push({ key: "route-change", text: data.routeChange });
   if (data.fastGrown != null && data.csrf !== "") leadBlocks.push({ key: "fast-grown", text: data.fastGrown, action: `${taskHref(task.id)}/keep-grown` });

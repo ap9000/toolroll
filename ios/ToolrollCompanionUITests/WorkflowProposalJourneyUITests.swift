@@ -35,7 +35,7 @@ final class WorkflowProposalJourneyUITests: JourneyCase {
         waitFor("Codex · Terra")
         waitFor("Stops at $10.00")
         waitFor("Crew chat, your choice · From Offline support")
-        XCTAssertGreaterThanOrEqual(app.buttons["proposal.approve"].frame.height, 44)
+        XCTAssertGreaterThanOrEqual(app.buttons["proposal.approve"].frame.height, minimumTouchTarget)
         shot("card-draft-light")
         press("proposal.approve")
         waitFor("Workflow approved.")

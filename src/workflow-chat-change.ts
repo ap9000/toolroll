@@ -4,6 +4,7 @@ import { flowDigest, readFlowDefinition } from "./flows.js";
 import type { FlowCardRow, Store } from "./store.js";
 import { changeJobChat } from "./task-setup.js";
 import { Crew } from "./crew/board.js";
+import { saveCrewPick, type CrewPick } from "./crew/pick.js";
 import { joinWorkflowCrew } from "./crew/workflow.js";
 import { usesChat } from "./workflow-card-data.js";
 
@@ -47,33 +48,39 @@ export function checkChatChange(store: Store, actor: string, repo: string, reque
 export function applyChatChange(store: Store, actor: string, repo: string, request: { card: number; enabled: boolean; revision: number }, now: Date) {
   const { card, enabled, revision, draft } = checkChatChange(store, actor, repo, request);
   changeJobChat(store, { actor, repo, card: card.id, now, enabled });
+  const board = store.handle.prepare("SELECT id FROM crew_board WHERE card=?").get(card.id);
+  if (board) saveCrewPick(store, repo, Number(board["id"]), { by: "person", on: enabled }, now);
   saveChatChange(store, actor, repo, card, draft, enabled ? "on" : "off", now);
   return { said: enabled ? "Crew chat is on." : "Crew chat is off.", revision: revision + 1 };
 }
 
 /** The switch in the crew itself. A run keeps one setting, so its steps follow the crew. Turning chat back on restores
  * what was approved for each step and never adds chat to a step that had none. */
-export function switchCrew(store: Store, board: number, actor: string, enabled: boolean, now: Date) {
+export function switchCrew(store: Store, board: number, actor: string, enabled: boolean, now: Date, pick: CrewPick = { by: "person", on: enabled }) {
   store.transact(() => {
     const crew = new Crew(store), row = crew.access(board, { kind: "person", name: actor });
     if (!row) throw Error("This job is unavailable.");
     crew.configure(board, enabled, now);
+    saveCrewPick(store, String(row["repo"]), board, pick, now);
     const card = row["card"] === null ? null : store.getFlowCard(Number(row["card"])), flow = card && store.getFlow(card.flow);
     const read = flow && readFlowDefinition(JSON.parse(flow.definitionJson), { stored: true }), draft = read?.ok ? read.value.dynamic : undefined;
     if (!card || !flow || !draft || card.state !== "active" || (card.outputs["__chat"] === undefined ? usesChat(draft) : card.outputs["__chat"] === "on") === enabled) return;
-    saveChatChange(store, actor, flow.repo, card, draft, !enabled ? "off" : usesChat(draft) ? null : "on", now);
+    saveChatChange(store, actor, flow.repo, card, draft, !enabled ? "off" : usesChat(draft) ? null : "on", now, pick.by);
   });
 }
 
 /** `chat`: on also for steps without chat settings, off, or null for what was approved for each step. */
-function saveChatChange(store: Store, actor: string, repo: string, card: FlowCardRow, draft: WorkflowDraft, chat: "on" | "off" | null, now: Date) {
+function saveChatChange(store: Store, actor: string, repo: string, card: FlowCardRow, draft: WorkflowDraft, chat: "on" | "off" | null, now: Date, by: CrewPick["by"] = "person") {
   const enabled = chat !== "off", outputs = { ...card.outputs };
   if (chat === null) delete outputs["__chat"];
   else outputs["__chat"] = chat;
   outputs["__chatRevision"] = String(Number(outputs["__chatRevision"] ?? 0) + 1);
-  const previous = resolvedSetup.parse(JSON.parse(outputs["__setup"] ?? '{"planning":"auto","communication":"auto"}'));
-  delete previous.communicationBy;
-  outputs["__setup"] = JSON.stringify({ ...previous, communication: enabled ? "crew" : "isolated" });
+  // The setup says what the person chose, so the Lead's own change leaves it alone.
+  if (by === "person") {
+    const previous = resolvedSetup.parse(JSON.parse(outputs["__setup"] ?? '{"planning":"auto","communication":"auto"}'));
+    delete previous.communicationBy;
+    outputs["__setup"] = JSON.stringify({ ...previous, communication: enabled ? "crew" : "isolated" });
+  }
   const parked = !enabled && card.waiting?.startsWith("Waiting for a crew reply.");
   if (!enabled) delete outputs["__reply"];
   if (parked) store.handle.prepare("UPDATE flow_step_run SET decision_json=json_remove(decision_json,'$.reply'),next_at=NULL WHERE card=? AND entry=? AND state='waiting'")

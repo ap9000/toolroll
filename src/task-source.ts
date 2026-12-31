@@ -85,7 +85,10 @@ function madeFromOutside(store: Pick<Store, "handle" | "getFlowCard">, card: Flo
 /** Keep where a card's task came from: the outside thing the card holds (outsideSourceOf), or that the words are its
  * person's own. Call in the transaction that files the task, before anything can approve it. */
 export function keepTaskOrigin(store: Store, taskId: string, outside: TaskSourceSnapshot | null, from: { flow: number; card: number; entry: number }, now: Date): void {
-  if (outside === null) store.updateFlowCard(from.card, { ownTask: taskId }, now);
+  if (outside === null) {
+    store.updateFlowCard(from.card, { ownTask: taskId }, now);
+    store.setServiceCursor(ownTaskKey(store.refFor("built-in", taskId).id), from.card, now);
+  }
   else store.recordTaskSource(taskId, from, JSON.stringify(outside), now);
 }
 
@@ -110,6 +113,16 @@ export function keepAgentWords(store: Store, taskId: string, now: Date): void {
   store.setServiceCursor(outsideWordsKey(store.refFor("built-in", taskId).id), 1, now);
 }
 const outsideWordsKey = (ref: number) => `outside-words:${ref}`;
+/** The card a task was filed from while it held only its person's words. */
+const ownTaskKey = (ref: number) => `own-task:${ref}`;
+/** How many of a workflow's newest cards are read for a task filed before that was kept. An older one asks. */
+const CARDS_BACK = 200;
+/** Those cards: whether each filed the task as its person's own (`own`) or holds it (`held`). The index is by flow and state, so
+ * the newest numbers are taken from it per state; only the newest of them are read as rows. */
+export const NEWEST_CARDS = `WITH near(id) AS (SELECT id FROM (${["active", "done", "cancelled"].map(state => `SELECT * FROM (SELECT id FROM flow_card WHERE flow = :flow AND state = '${state}' ORDER BY id DESC LIMIT :most)`).join(" UNION ALL ")}) ORDER BY id DESC LIMIT :most)
+  SELECT c.id, c.task = :task OR c.primary_task = :task AS held,
+    CASE WHEN instr(c.outputs_json, :task) > 0 AND json_valid(c.outputs_json) THEN instr(' ' || json_extract(c.outputs_json, '$.outputs.${OWN_TASKS_KEY}') || ' ', ' ' || :task || ' ') > 0 END AS own
+  FROM near CROSS JOIN flow_card c ON c.id = near.id ORDER BY c.id DESC`;
 const markOf = (store: Pick<Store, "handle">, key: string) => Number(store.handle.prepare("SELECT value FROM service_cursor WHERE key = ?").get(key)?.["value"] ?? 0);
 
 /** What CI printed about a pull request. */
@@ -287,10 +300,13 @@ export function outsideWorkOf(store: Origins, taskId: string, steps = 0): "outsi
   const flow = /^flow:(\d+)/.exec(via ?? "")?.[1];
   if (flow === undefined) return null;
   // Filed while its card held only its person's words, whatever came into the card, or wherever it went, since.
-  const own = store.handle.prepare(`SELECT id FROM flow_card WHERE flow = ? AND CASE WHEN instr(outputs_json, ?) > 0 AND json_valid(outputs_json) THEN instr(' ' || json_extract(outputs_json, '$.outputs.${OWN_TASKS_KEY}') || ' ', ' ' || ? || ' ') > 0 END`).get(Number(flow), taskId, taskId);
+  const from = ref === null ? 0 : markOf(store, ownTaskKey(ref.id)), filedFrom = from === 0 ? null : store.getFlowCard(from);
+  if (filedFrom !== null) return filedFrom.flow === Number(flow) && madeFromOutside(store, filedFrom, 0, false) === null ? null : "outside";
+  const near = store.handle.prepare(NEWEST_CARDS).all({ flow: Number(flow), task: taskId, most: CARDS_BACK });
+  const own = near.find(row => row["own"] === 1);
   if (own !== undefined) return madeFromOutside(store, store.getFlowCard(Number(own["id"]))!, 0, false) === null ? null : "outside";
   // Filed before that was kept: judged by the card as it is now, and outside when the card has moved on.
-  const cards = store.handle.prepare("SELECT id FROM flow_card WHERE flow = ? AND (task = ? OR primary_task = ?)").all(Number(flow), taskId, taskId).map(row => store.getFlowCard(Number(row["id"]))!);
+  const cards = near.filter(row => row["held"] === 1).map(row => store.getFlowCard(Number(row["id"]))!);
   const levels = cards.map(card => level(outsideSourceOf(store, card)));
   return cards.length === 0 || levels.includes("outside") ? "outside" : levels.includes("signable") ? "signable" : null;
 }
@@ -347,7 +363,7 @@ export function followersAsk(store: Origins, taskId: string, steps = 0): boolean
 }
 
 /** The task a follow-up was filed for, or null. */
-function followedTaskOf(store: Pick<Store, "handle">, taskId: string): string | null {
+export function followedTaskOf(store: Pick<Store, "handle">, taskId: string): string | null {
   const row = store.handle.prepare("SELECT outcome FROM action_ledger WHERE task_id = ? AND action IN (?, ?, ?) AND outcome <> '' ORDER BY id LIMIT 1")
     .get(taskId, PARENT_WAIT_ACTION, PARENT_MOVED_ACTION, PARENT_LANDED_ACTION);
   return row === undefined ? null : String(row["outcome"]);

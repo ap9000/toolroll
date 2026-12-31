@@ -112,6 +112,28 @@ struct LiveFleetTests {
         #expect(LiveFleetTile(taskId: "t", title: "Test", state: "needs-you", why: "question").isNeedsYou)
     }
 
+    @Test("Task pages keep opaque places, live words and Work providers")
+    func taskChatReads() async throws {
+        let server = StubServer { request, _ in
+            switch request.path {
+            case "/work/rows" where request.header("x-toolroll-agents") == "1":
+                .json(200, #"{"version":1,"rows":[{"id":"cap","provider":"claude"}]}"#)
+            case "/t/cap/conversation" where request.query == "before=a%2Bb%26c":
+                .json(200, #"{"version":1,"task":"cap","root":"cap","items":[],"live":{"run":7,"cursor":"tail"}}"#)
+            case "/agents/live/run/7" where request.query == "file=main&cursor=tail":
+                .json(200, #"{"live":true,"window":{"ok":true,"records":[{"k":"say","t":["Tested."]}],"cursor":"next"}}"#)
+            default: .refused(404, "Unknown read")
+            }
+        }
+        let engine = client(server)
+        let rows = try await engine.fetchWorkRows()
+        #expect(rows.rows.first?.provider == "claude")
+        let page = try await engine.fetchTaskConversation(taskId: "cap", before: "a+b&c")
+        let live = try #require(page.live)
+        let tail = try await engine.fetchTaskTail(run: live.run, cursor: try #require(live.cursor))
+        #expect(tail.window.records?.first?.text == ["Tested."])
+    }
+
     @Test("fetchLiveRunWindow constructs file=sub and encoded cursor query parameters")
     func liveRunWindowSubAndCursorQuery() async throws {
         let path = ToolrollClient.liveRunWindowPath(runId: 77, file: "sub", cursor: "cur+1/2=abc")

@@ -1,6 +1,7 @@
+import { asTokenRequest, programSender } from "../remote-run.js";
 import { execFileSync } from "node:child_process";
 import { HANDOFF_HOLD } from "../checkout-hold.js";
-import { unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -169,7 +170,9 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
   test("a queued reply requires its completed predecessor at admission, but its receipt can still replay", async () => {
     const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
     let launches = 0;
+    const senders: (string | null)[] = [];
     const host = makeHost(store, join(root, "state"), custody, i => {
+      senders.push(programSender());
       mkdirSync(dirname(i.logPath), { recursive: true });
       writeFileSync(i.logPath, JSON.stringify({ type: "result", subtype: "success", result: "Done" }) + "\n");
       const pid = fakePid(300 + ++launches);
@@ -183,7 +186,8 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       host.reconcileRunningTurns();
       const reply = { owner: "alex", threadId: started.thread.id, requestId: "2".repeat(32), expectedPredecessor: started.turn.id, prompt: "Keep cents" };
       expect(await host.sendMessage({ ...reply, expectedPredecessor: "" })).toMatchObject({ ok: false, status: 400 });
-      const second = await host.sendMessage(reply);
+      const second = await asTokenRequest(() => host.sendMessage(reply), "alex");
+      expect.soft(senders).toEqual([null, null]);
       if (!second.ok) throw new Error(second.error);
       custody.kill(fakePid(302));
       host.reconcileRunningTurns();
@@ -407,9 +411,12 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(host.deleteThread({ owner: "alex", threadId: s.thread.id, discardChanges: true })).toMatchObject({ ok: false, status: 409 });
       expect(existsSync(nm)).toBe(true);
       unlinkSync(s.thread.clonePath + HANDOFF_HOLD);
-      readDiffCalls = 0; const t0 = performance.now();
+      readDiffCalls = 0;
       expect(host.deleteThread({ owner: "alex", threadId: s.thread.id, discardChanges: true })).toMatchObject({ ok: true, removedClone: true });
-      expect(readDiffCalls).toBe(0); expect(performance.now() - t0).toBeLessThan(150); await host.drainPendingCleanups();
+      expect(readDiffCalls).toBe(0);
+      // Moved aside, and removed only after the answer: every file is still there.
+      const aside = () => readdirSync(join(root, "state", "direct-chat", "trash"), { recursive: true }).filter(name => String(name).endsWith(".js"));
+      expect(aside()).toHaveLength(200); await host.drainPendingCleanups(); expect(aside()).toEqual([]);
       const trashRoot = join(root, "state", "direct-chat", "trash"); mkdirSync(join(trashRoot, "crash-leftover"), { recursive: true });
       const held = join(trashRoot, "held-leftover");
       mkdirSync(held);

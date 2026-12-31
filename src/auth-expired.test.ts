@@ -15,6 +15,7 @@ import { classifyTerminal, isAuthFailure } from "./exhaustion.js";
 import { acquire, finalize } from "./claim.js";
 import { observeProviderReadiness, register } from "./runner.js";
 import { invokeAgent, claudeAccessToken } from "./invoke.js";
+import { planBackoffFor, planStoppedFor } from "./engine-reads.js";
 import { directChatFence } from "./agent-thread/fence.js";
 import { fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders } from "./agent-fence.js";
 import { boundCheckout } from "../test/bound-checkout.js";
@@ -321,6 +322,26 @@ describe("sign-in pauses", () => {
       message: result.kind === "refused" ? result.diagnostic ?? "" : "", now: at(1_000) })).toMatchObject({ disposition: "backoff" });
     expect(authPauseOf(store, "claude")).toBeNull();
     expect(authNotices()).toHaveLength(0);
+  });
+
+  test("a plan refused because Claude's sign-in can't be read says so on the task, while it waits and once it stops", async () => {
+    const refuse = async (taskId: string) => {
+      const one = attempt(taskId, "claude", "planner");
+      const result = await invokeAgent(store, one.runId, { provider: "claude", model: null }, { ...ASK, phase: "plan" }, {
+        clock: () => T0, claudeSignIn: { platform: "darwin", read: () => null }, runner: async () => { throw Error("unexpected launch"); },
+      });
+      expect(result).toMatchObject({ kind: "refused", reason: "provider-init" });
+      return finalize(store, one.lease, { kind: "plan-failure", runId: one.runId, taskId, failure: "failure", code: "provider-init",
+        message: result.kind === "refused" ? result.diagnostic ?? "" : "", now: at(1_000) });
+    };
+    expect(await refuse("t-wait")).toMatchObject({ disposition: "backoff" });
+    expect(planBackoffFor(store, "t-wait", at(2_000))?.line)
+      .toMatch(/^Last plan attempt failed · Toolroll couldn’t read your Claude sign-in from .+\. Toolroll tries the plan again soon\.$/);
+    // The last strike: planning stops and waits for a person.
+    store.handle.prepare("UPDATE task_ref SET plan_strikes = 2 WHERE id = ?").run(store.refFor("built-in", "t-stop").id);
+    expect(await refuse("t-stop")).toMatchObject({ disposition: "exhausted" });
+    expect(planStoppedFor(store, "t-stop")?.line)
+      .toMatch(/^Planning stopped after 3 failed attempts in a row: Toolroll couldn’t read your Claude sign-in from .+\.$/);
   });
 
   test("two stores share an independent renewal, cooldown and recovery after an abandoned lease", async () => {

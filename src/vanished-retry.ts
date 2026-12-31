@@ -43,6 +43,14 @@ function attemptOf(store: Store, taskRef: number): { id: number; outcome: string
   return { id: Number(row["id"]), outcome: row["outcome"] === null ? null : String(row["outcome"]), reason: row["reason"] === null ? null : String(row["reason"]) };
 }
 
+/** Only an interrupted attempt (or one recovery is closing) can reach the retry's process check. */
+export function retryProcessRuns(store: Store, taskRef: number, now: Date): number[] {
+  const attempt = attemptOf(store, taskRef);
+  if (!attempt || (attempt.outcome !== null && attempt.reason !== "interrupted") || store.stopOf(attempt.id)) return [];
+  if (!approvalStands(store, taskRef, now) || refArchived(store, taskRef)) return [];
+  return store.runsFor(taskRef).map(run => run.id);
+}
+
 /** Whether any run of this task still has a process no record proves stopped. */
 function processUnsettled(store: Store, taskRef: number): boolean {
   for (const run of store.runsFor(taskRef)) {
@@ -95,7 +103,7 @@ const waitHold = (taskRef: number): string => `vanished:${taskRef}`;
  * is the state or hold this writes, in this transaction. Safe to call again: the run is charged once, decided once.
  */
 export function settleVanished(store: Store, taskRef: number, now: Date): VanishedAnswer {
-  return store.transact(() => {
+  return store.settling(now, (): VanishedAnswer => {
     if (store.currentLiveLease(taskRef, now) !== null) return "none";
     const ref = store.refForId(taskRef);
     if (ref === null || ref.backend !== "built-in") return "none";
@@ -141,7 +149,7 @@ export function settleVanished(store: Store, taskRef: number, now: Date): Vanish
     settled();
     requeue(store, taskId, now);
     return "queued";
-  });
+  }, { retries: () => [taskRef] });
 }
 
 /**
@@ -154,7 +162,7 @@ function retryLegacyNoBudgetStops(store: Store, now: Date): number {
   let moved = 0;
   for (const candidate of candidates) {
     const taskRef = Number(candidate["task_ref"]);
-    const requeued = store.transact(() => {
+    const requeued = store.settling(now, () => {
       const row = store.handle.prepare("SELECT retries, reserved_microusd, stopped, stopped_run FROM retry_episode WHERE task_ref = ?").get(taskRef);
       if (row === undefined || row["stopped"] !== "no-budget" || row["stopped_run"] === null) return false;
       if (store.currentLiveLease(taskRef, now) !== null) return false;
@@ -191,7 +199,7 @@ function retryLegacyNoBudgetStops(store: Store, now: Date): number {
       store.handle.prepare("UPDATE retry_episode SET retries = retries + 1, reserved_microusd = ?, stopped = NULL, stopped_run = NULL, updated_at = ? WHERE task_ref = ?")
         .run(reserved, stamp, taskRef);
       return true;
-    });
+    }, { retries: () => [taskRef] });
     if (requeued) moved++;
   }
   return moved;

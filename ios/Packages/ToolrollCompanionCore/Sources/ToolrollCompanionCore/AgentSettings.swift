@@ -209,6 +209,32 @@ actor DemoLeadChoices {
 }
 
 extension DemoCompanionSource {
+    private static let sampleCatalog: [AgentSettings.Group] = [
+        .init(provider: "claude-subscription", label: "Claude", logo: "claude", roles: ["lead"], options: [
+            .init(label: "Claude Opus 5.6", value: "claude-opus-5-6", efforts: ["low", "medium", "high"], name: "Opus 5.6"),
+            .init(label: "Claude Sonnet 5.6", value: "claude-sonnet-5-6", efforts: ["low", "medium", "high"], name: "Sonnet 5.6"),
+            .init(label: "Claude Haiku 5.5", value: "claude-haiku-5-5", name: "Haiku 5.5"),
+            .init(label: "Claude Opus 5.5", value: "claude-opus-5-5", name: "Opus 5.5", earlier: true)
+        ]),
+        .init(provider: "codex-subscription", label: "Codex", logo: "codex", roles: ["lead"], options: [
+            .sample,
+            .init(label: "GPT-6.1 Terra", value: "gpt-6.1-terra", efforts: ["low", "medium", "high", "xhigh"]),
+            .init(label: "Default", value: "default", efforts: [], earlier: true)
+        ]),
+        .init(provider: "gemini-subscription", label: "Gemini", logo: "gemini", roles: ["lead"], options: [
+            .init(label: "Gemini Helium · $1.5 / $7.5 per 1M tokens", value: "gemini-helium",
+                  efforts: ["low", "medium", "high", "xhigh"], name: "Gemini Helium"),
+            .init(label: "Gemini 2.5 Flash Lite · $0.1 / $0.4 per 1M tokens", value: "gemini-2.5-flash-lite",
+                  name: "Gemini 2.5 Flash Lite", earlier: true)
+        ]),
+        .init(provider: "grok-subscription", label: "Grok", logo: "grok", roles: ["lead"], options: [
+            .init(label: "Grok 5", value: "grok-5")
+        ]),
+        .init(provider: "openrouter-api", label: "OpenRouter", logo: "openrouter", roles: ["lead"], options: [
+            .init(label: "DeepSeek V4 · $0.3 / $1.2 per 1M tokens", value: "deepseek/deepseek-v4", name: "DeepSeek V4")
+        ])
+    ]
+
     public func saveSampleLead(_ change: ModelChange) async throws -> AgentSettings {
         await sampleLead.update(change)
         return try await agentSettings(project: change.project, check: false)
@@ -223,8 +249,7 @@ extension DemoCompanionSource {
                 .init(role: "build", provider: "codex", model: nil, overridden: false),
                 .init(role: "review", provider: "claude", model: "Sonnet", overridden: false),
                 await sampleLead.choice(project)
-            ], catalog: [.init(provider: "codex-subscription", label: "Codex", logo: "codex", roles: ["lead"],
-                              options: [.sample, .init(label: "Default", value: "default", efforts: [])])],
+            ], catalog: Self.sampleCatalog,
             notice: "Sample Lead changes stay in this demo.", checkedAt: nil)
         settings.toolDiagnostics = [ToolDiagnostic(id: 1, tool: "read_project_file", source: "Lead chat", error: "The project folder was busy. Try again in a moment.", count: 3)]
         try settings.validate(project: project)

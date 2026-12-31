@@ -15,6 +15,7 @@ import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./companion/daemon.js";
 import { taskConversationSchema, type ConversationItem, type TaskConversation } from "./contracts/engine-api.js";
 import { storeEvidence } from "./evidence.js";
+import { LEAD_ANSWER_ACTION, LEAD_DIRECTION_ACTION, LEAD_PASSED_ON_ACTION } from "./lead-try-again.js";
 import { LIVE_FILE_CAP, liveDir, liveLogPath, openLiveLog } from "./live.js";
 import { register } from "./runner.js";
 import { addApprover, propose } from "./scope.js";
@@ -174,12 +175,17 @@ describe("a task's conversation", () => {
   });
 
   test("each person's phone reads their own notes and answers; words are a person's only when Toolroll saw them typed", async () => {
-    story();
+    const { run } = story();
     const hers = (await whole(bea, "fix-total")).items;
     expect(hers.filter(one => one.kind === "message")).toMatchObject([{ text: "Use 60.", by: "bea", mine: true, from: "sent", replyTo: hers.find(one => one.kind === "question")!.key }]);
     expect(JSON.stringify(hers)).not.toContain("Keep the old name.");
     expect(hers.find(one => one.kind === "revision")).toMatchObject({ notes: [], more: 0 });
     expect(hers[0]).toMatchObject({ kind: "request", mine: false });
+    store.handle.prepare("UPDATE diff_comment SET author = ? WHERE run = ?").run(draftedFor("ana", "lead", false), run);
+    store.handle.prepare("UPDATE task_ref SET revision_origin = 'automatic-review' WHERE external_id = 'fix-total-v2'").run();
+    const revision = async (viewer: PairedDevicePrincipal) => (await whole(viewer, "fix-total")).items.find(one => one.kind === "revision");
+    expect(await revision(ana)).toMatchObject({ notes: [{ text: "Make it 48.", by: "ana", mine: true, from: "lead" }] });
+    expect(await revision(bea)).toMatchObject({ notes: [], more: 0 });
   });
 
   test("pages of a long run join up exactly: every record once, in the file's order", async () => {
@@ -459,23 +465,39 @@ describe("a task's conversation", () => {
   });
 
   test("a Lead's note its person confirmed is on their phone as the Lead's; one they never saw, a program's and another person's are not", async () => {
-    file("noted", 0);
+    const run = start(file("noted", 0), 1);
     const note = (author: string, words: string, second: number) => expect(store.fileSteerNote("noted", verifiedAuthor(author), words, at(second))).toMatchObject({ ok: true });
     note(draftedFor("ana", "lead", true), "Make the header smaller.", 1);
     note(draftedFor("ana", "lead", false), "Applied without a card.", 2);
     note(draftedFor("ana", "program", false), "Uploaded by a script.", 3);
     note(draftedFor("bea", "lead", true), "For bea.", 4);
     note("ana", "My own.", 5);
+    const author = draftedFor("ana", "lead", false);
+    const record = (action: string, note: number, second: number) => store.recordAction({ taskId: "noted", runId: run, actor: author, at: at(second).toISOString(),
+      action, outcome: "saved", source: "work", repo: repoA, detail: JSON.stringify({ note }) });
+    const send = (text: string, second: number) => store.fileSteerNote("noted", verifiedAuthor(author), text, at(second));
+    const direction = send("Run the narrow check.", 6), passed = send("Keep version 2.1!", 7);
+    if (!direction.ok || !passed.ok) throw Error("fixture");
+    record(LEAD_DIRECTION_ACTION, direction.id, 6);
+    record(LEAD_PASSED_ON_ACTION, passed.id, 7);
+    ingestStatus(store, run, attemptKeyOf(store, run)!, { nextOffset: 1, lines: [{ status: "needs-decision", key: "parser", question: "Which parser?" }] }, at(8));
+    const question = Number(store.handle.prepare("SELECT id FROM agent_question WHERE run = ?").get(run)!["id"]);
+    const reply = answerAgentQuestion(store, { question, author, answer: "The shared parser.", at: at(9), file: (_, text) => send(text, 9) });
+    if (!reply.ok) throw Error(reply.reason);
+    record(LEAD_ANSWER_ACTION, reply.note, 9);
+    const sent = ["Run the narrow check.", "Keep version 2.1!", "The shared parser."].map(text => ({ text, by: "ana", mine: true, from: "lead" }));
     const messages = (items: ConversationItem[]) => items.filter(one => one.kind === "message");
     const confirmed = { text: "Make the header smaller.", by: "ana", mine: true, from: "lead" }, own = { text: "My own.", by: "ana", mine: true, from: "sent" };
-    expect(messages((await whole(ana, "noted")).items)).toMatchObject([confirmed, own]);
+    const mine = messages((await whole(ana, "noted")).items);
+    expect(mine).toMatchObject([confirmed, own, ...sent]);
+    expect(mine.at(-1)?.replyTo).toBe(`a:${question}`);
     expect(messages((await whole(bea, "noted")).items)).toMatchObject([{ text: "For bea.", by: "bea", mine: true, from: "lead" }]);
     // The Mac and the web read everyone's, each as whose words they are.
     const got = await taskConversationOf(conversationReader(Buffer.alloc(32, 7)), { store, evidenceRoot, family: store.taskFamilyOf("noted", null, true)!, now: new Date(clockAt), viewer: "ana", ownNotesOnly: false, before: null,
       localRunner: "desk", runVisible: () => true, commands: () => false });
     if (!got.ok) throw new Error(got.reason);
     expect(messages(got.page.items)).toMatchObject([confirmed, { text: "Applied without a card.", by: "ana", from: "lead" }, { text: "Uploaded by a script.", by: "ana", from: "agent" },
-      { text: "For bea.", by: "bea", mine: false, from: "lead" }, own]);
+      { text: "For bea.", by: "bea", mine: false, from: "lead" }, own, ...sent]);
   });
 
   test("only words someone was seen typing are theirs: never the request, a planner's goal, or an answer from a command, a chat or a note", async () => {

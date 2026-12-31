@@ -25,6 +25,7 @@
  * Transport seam: a future WebSocket (live cursors) subscribes to the same
  * LiveBus beside these SSE rooms; nothing in the Store or its write wrapper changes.
  */
+import { detachedWork } from "./remote-run.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { watch, type FSWatcher } from "node:fs";
 import type { ServerResponse } from "node:http";
@@ -524,7 +525,7 @@ export function createLiveRooms<K, V extends LiveViewer, W = undefined>(fingerpr
   };
 
   return {
-    join(key, viewer) {
+    join: (key, viewer) => detachedWork(() => {
       let room = rooms.get(key);
       if (room === undefined) {
         let last: string | null = null, lastOrder = 0;
@@ -533,10 +534,10 @@ export function createLiveRooms<K, V extends LiveViewer, W = undefined>(fingerpr
         created.timer?.unref();
         room = created;
         rooms.set(key, room);
-        if (bus !== null && unsubscribe === null) unsubscribe = bus.subscribe(heard);
+        if (bus !== null && unsubscribe === null) unsubscribe = bus.subscribe(change => detachedWork(() => heard(change)));
       }
       const joined = room;
-      const forget = viewer.connection.onClose(() => leave(key, viewer));
+      const forget = viewer.connection.onClose(() => detachedWork(() => leave(key, viewer)));
       const unprove = viewer.connection.onKeepAlive(() => { deliver(key, joined, viewer); });
       room.viewers.set(viewer, () => { forget(); unprove(); });
       if (typeof fingerprint !== "function") {
@@ -552,7 +553,7 @@ export function createLiveRooms<K, V extends LiveViewer, W = undefined>(fingerpr
         : () => viewerFrame({ key, viewer, fingerprint: initialFingerprint, previous: null, revision, cursor: room.cursor, initial: true, wave: undefined }),
         room.lastOrder || undefined) || presence === null) return;
       if (deliver(key, room, viewer, "here", { people: presence([...room.viewers.keys()], viewer.name) }, room.order = liveOrderAfter(room.order))) announce(key, room);
-    },
+    }),
     close() {
       for (const [key, room] of [...rooms]) for (const viewer of [...room.viewers.keys()]) leave(key, viewer);
     },

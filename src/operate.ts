@@ -39,6 +39,7 @@ import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
 import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel } from "./check-levels.js";
 import { suggestQuickChecks } from "./quick-checks.js";
+import { checkInsights } from "./ci-insights.js";
 import { quickCheckLines } from "./quick-checks-cli.js";
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks, warmCheckRequests } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
@@ -65,8 +66,8 @@ import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./rem
 import { startCommitFor, waitForStart, type StartCommit } from "./fresh-start.js";
 import { duringWorker, joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { cancelledGitRead, joinHousekeeper, setHousekeeperEngineActive, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
-import { AttemptLost, attemptOpened, nameBusyWrite, retryWriteOnBusy, writeOrWait } from "./busy-retry.js";
-import { handBack, settleOwedHandBacks, takeTask, type Taken } from "./claim-handback.js";
+import { AttemptLost, attemptOpened, nameBusyWrite, retryWriteOnBusy, saveGaveUp, STOPPING_HAND_BACK_MS, writeOrWait } from "./busy-retry.js";
+import { handBack, hostsQuiet, settleOwedHandBacks, takeTask, type Taken } from "./claim-handback.js";
 import { awaitWriter, loopSlicer, markWriterBusy, projectTurn, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { refreshWarmPool, WARM_POOL_PASS_MS } from "./warm-pool.js";
@@ -1753,6 +1754,7 @@ type Context = Pick<OperateOptions, Seam> & {
   grokToken?: string;
   store: Store;
   write: Write;
+  workerLog?: Write;
   json: boolean;
   /** Every --repo occurrence in order (arc 2) — only `up` reads it. */
   repoList?: string[];
@@ -6733,8 +6735,9 @@ async function verifyCommand(
     const level = projectCheckLevel(store, repo);
     const quickSuggestions = quick === null && (activeRemote() === null || store.listProjects().some(one => one.path === repo)) ? await suggestQuickChecks(repo) : [];
     const suggestion = quickSuggestions[0]?.command;
+    const insights = checkInsights(store, repo);
     if (json) {
-      write(envelopeJson({ ok: true, command: "verify show", repo, verify: live, quick, level: level.level, ...(suggestion === undefined ? {} : { suggestedQuick: suggestion, quickSuggestions }) }));
+      write(envelopeJson({ ok: true, command: "verify show", repo, insights, verify: live, quick, level: level.level, ...(suggestion === undefined ? {} : { suggestedQuick: suggestion, quickSuggestions }) }));
       return EXIT.ok;
     }
     write(
@@ -6748,6 +6751,21 @@ async function verifyCommand(
       if (level.level === "quick" && live !== null) write("Quick runs the full check until you approve a quick command.");
       quickCheckLines(repo, quickSuggestions, write);
     }
+    for (const label of ["quick", "full"] as const) {
+      const { passed, failed, excluded } = insights[label];
+      if (passed.count + failed.count + excluded === 0) continue;
+      const times = (sample: typeof passed) => sample.p50Ms === null || sample.p95Ms === null ? ""
+        : ` (median ${(sample.p50Ms / 1000).toFixed(1)}s, p95 ${(sample.p95Ms / 1000).toFixed(1)}s)`;
+      write(`${CHECK_LEVEL_WORDS[label]} selection to result · ${passed.count} passed${times(passed)} · ${failed.count} failed${times(failed)} · ${excluded} excluded`);
+    }
+    if (insights.unknownLevel + insights.otherWorkloads) write(`Other workloads ${insights.otherWorkloads} · unknown level ${insights.unknownLevel}`);
+    for (const label of ["quick", "full"] as const) {
+      const { matched, missed, noPrediction, unknown, mixed } = insights.predictions[label];
+      if (matched + missed + noPrediction + unknown + mixed > 0) {
+        write(`${CHECK_LEVEL_WORDS[label]} failures · ${matched} suggested a failing file · ${missed} missed · ${noPrediction} without suggestions · ${mixed} mixed · ${unknown} unknown`);
+      }
+    }
+    if (insights.quick.budget === "over") write("Quick feedback exceeded the 30s median or 60s p95 target. See toolroll skills get ci-audit.");
     return EXIT.ok;
   }
 
@@ -8140,7 +8158,7 @@ async function runWatchLoop(args: {
     const paused = (): boolean => custodyUnknown || !reconciliationReady || loopLag.during("admission", () =>
       updateAdmissionPaused(store.raw()) || updateActivationGated(stateDir) || context.shouldPauseAdmission?.() === true);
     const admissionStopped = (): boolean => stopping() || paused();
-    const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused, shouldHandoff: handoff };
+    const quietContext: Context = { ...context, write: sink, workerLog: progress, json: true, shouldStop: stopping, shouldPauseAdmission: paused, shouldHandoff: handoff };
 
     // Milestone 4 & 5: Adopt live detached run hosts (and retire crashed/processless runs) BEFORE slow startup
     // scans (worktrees.adopt, reconcileLanded, storageSweep), then write the adoption-complete marker only after a
@@ -13893,7 +13911,9 @@ async function approverCommand(
         json,
         "approver add",
         added.reason,
-        added.reason === "weak-password"
+        added.reason === "invalid-name"
+          ? "choose a name without commas, control characters or a sender label"
+          : added.reason === "weak-password"
           ? "a password needs at least 8 characters"
           : "only an existing approver can add another — `--as <you> --token <your password>`",
         EXIT.refused,
@@ -20660,7 +20680,7 @@ export async function adoptStartupRunsForRepo(
 
     // One ending for a replayed crash, interrupted turn or failed settlement.
     // A gate can pause this work between replay and the atomic hand-back.
-    const endAttempt = async (): Promise<boolean> => {
+    const endAttempt = async (stoppedSave = false): Promise<boolean> => {
       const ids = store.ownedRunsOf(runId).filter(id => store.getRun(id)?.outcome === null ||
         ((isEngineOwnedHost(store, id) || (interruptAttempt && pointers.has(id))) && !store.serviceCursor(`host-quiescent:${id}`)));
       if (!ids.length) return true;
@@ -20677,6 +20697,10 @@ export async function adoptStartupRunsForRepo(
           if (replay.kind !== "crashed") { crashed = undefined; return false; }
           crashReason = replay.reason;
         }
+      } else if (stoppedSave) {
+        // During shutdown job() will not run. Only an already proven exit can bypass its drain.
+        if (args.shouldHandoff() || args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return true;
+        if (!ids.some(id => store.serviceCursor(`host-quiescent:${id}`) === 1) || !hostsQuiet(store, ids)) return true;
       } else if (!cleanAbort) {
         const drained = await Promise.all(ids.map(id => job(id, true)));
         if (!drained.every(Boolean)) return true;
@@ -20685,7 +20709,7 @@ export async function adoptStartupRunsForRepo(
       if (cleanAbort) {
         if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
         if (!ownsAttempt(true)) return true;
-      } else {
+      } else if (!stoppedSave) {
         const bound = await rebindClaimWithBackoff();
         if (bound === "closed" || store.isClosed || args.shouldHandoff() || (bound === "stopped" && !stopping())) return true;
         if (bound === "gated" || args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
@@ -20695,8 +20719,12 @@ export async function adoptStartupRunsForRepo(
       // now, and who owns the attempt and its checkout is read again under the lock.
       if (!ownsAttempt()) return true;
       const ended = endedLaunches(store, row.lease_id, ids, now);
-      const finished = store.transact(() => {
+      const finish = () => store.settling(now, () => {
         if (!ownsAttempt()) return false;
+        if (stoppedSave) {
+          const current = store.ownedRunsOf(runId);
+          if (!hostsQuiet(store, current) || current.some(id => !ended.has(id) && store.getRun(id)?.outcome === null)) return false;
+        }
         const db = store.handle;
         const latest = db.prepare("SELECT lease_id, released_at FROM claim WHERE task_ref=? ORDER BY lease_generation DESC LIMIT 1").get(row.task_ref);
         const current = latest?.lease_id === row.lease_id;
@@ -20764,8 +20792,10 @@ export async function adoptStartupRunsForRepo(
           store.bumpWake();
         }
         return true;
-      });
-      if (finished) {
+      }, { ending: runId });
+      const finished = stoppedSave ? await retryWriteOnBusy(store, finish, { budgetMs: STOPPING_HAND_BACK_MS }) : { ok: true as const, value: finish() };
+      if (!finished.ok) throw finished.error;
+      if (finished.value) {
         carried.retired++;
         if (crashed) removeVerifiedRunHostRecord(args.stateDir, crashed.record);
         else if (!updateActivationGated(args.stateDir)) pruneClosedRunHostRecords(args.stateDir, store, now);
@@ -20804,7 +20834,14 @@ export async function adoptStartupRunsForRepo(
       if (crashed && !await again(crashReplayRetryMs)) return;
       if (!interruptAttempt && !crashed) {
         try { if (!await job(runId, false, first)) return; } catch (error) {
-          if (error instanceof RunHostHandedOff && leaving()) return;
+          if (error instanceof AttemptLost || (error instanceof RunHostHandedOff && leaving())) return;
+          if (saveGaveUp(error) && stopping() && !store.isClosed) {
+            // Whatever still holds the attempt keeps it for the next start. It never ends the worker.
+            try { await endAttempt(true); } catch (problem) {
+              if (!isDatabaseBusy(problem) && !store.isClosed) briefly(store, () => noteProblem(describe(problem)), 0);
+            }
+            return;
+          }
           if (error instanceof AbortedHostLaunch) {
             aborted = error;
             // A follow-up turn may have replaced and then removed the pointer seen at startup.
@@ -20903,7 +20940,7 @@ async function reconcileGatePart(
   const repo = repoFrom(flags);
   const pool = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
 
-  const recovered = recoverDead(store, clock());
+  const at = clock(), recovered = recoverDead(store, at);
   // A run that ended, whatever its outcome, leaves nothing running: what is still in its process groups is stopped
   // (SIGTERM, then SIGKILL after 10 s) and the ledger names it. Never the live service.
   const closedRuns = await closeOutRuns(store, clock, { repo });
@@ -21355,6 +21392,7 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
   let stopAllFlag = false;
   const isGloballyStopped = (): boolean => stopAllFlag || Atomics.load(admissionView, 0) !== 0;
   const post = (message: FromDispatchWorker): void => port.postMessage(message);
+  const workerLog: Write = line => post({ type: "log", line });
 
   const reviewSlots = startReviewSlots(store, {
     slots: REVIEW_SLOTS,
@@ -21447,7 +21485,7 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
     if (message.type === "acp-checks") {
       const lines: string[] = [];
       const acpContext: Context = {
-        store,
+        store, workerLog,
         write: line => lines.push(line),
         json: true,
         now: new Date(),
@@ -21477,7 +21515,7 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
         || updateAdmissionPaused(store.raw())
         || updateActivationGated(stateDir);
       const dispatchContext: Context = {
-        store,
+        store, workerLog,
         write: line => lines.push(line),
         json: true,
         now: new Date(),
@@ -21976,7 +22014,7 @@ function workerStopping(store: Store, hard: boolean): void {
 // A transport error can leave a detached turn behind. Drain only this attempt,
 // without adopting any other build lane or replaying the provider call.
 export async function recoverFailedTurn(
-  context: Pick<Context, "store" | "databaseFile" | "clock" | "evidenceRoot" | "shouldStop" | "shouldHandoff" | "hostProbe" | "json" | "write">,
+  context: Pick<Context, "store" | "databaseFile" | "clock" | "evidenceRoot" | "shouldStop" | "shouldHandoff" | "hostProbe" | "json" | "write" | "workerLog">,
   runId: number, error: unknown,
   owner: Pick<Parameters<typeof adoptStartupRunsForRepo>[1], "runner" | "token" | "repo" | "pool" | "incarnation">) {
   if (error instanceof RunHostHandedOff) return;
@@ -21985,7 +22023,20 @@ export async function recoverFailedTurn(
   const { store, databaseFile, clock, evidenceRoot } = context;
   const ids = store.ownedRunsOf(runId);
   const aborted = error instanceof AbortedHostLaunch && ids.includes(error.runId);
-  if (!aborted && !ids.some(id => isEngineOwnedHost(store, id) && !store.serviceCursor(`host-quiescent:${id}`))) throw error;
+  if (!aborted && hostsQuiet(store, ids)) throw error;
+  const log = context.workerLog ?? (context.json ? undefined : context.write);
+  if (log) {
+    // Engine errors can contain provider output. Only fixed descriptions belong in the worker log.
+    const message = error instanceof Error ? error.message : "";
+    const reason = isDatabaseBusy(error) ? "the database stayed locked"
+      : message.startsWith("Timed out supervising run host") ? "host supervision timed out"
+      : message.startsWith("Could not confirm supervision") || message.startsWith("Could not arm supervision") ? "the engine could not confirm supervision"
+      : aborted ? "the host launch was cancelled"
+      : message.includes("sequence gap") ? "host events were missing"
+      : message.includes("exit record") ? "the host exit could not be verified"
+      : "host supervision failed";
+    log(`watch: run #${runId} was interrupted because ${reason}`);
+  }
   const recovery = await adoptStartupRunsForRepo(store, {
     ...owner, ...(aborted && { abortedLaunch: error }), interruptedRun: runId, stateDir: dirname(databaseFile), clock, evidenceRoot,
     shouldStop: context.shouldStop ?? (() => false), shouldHandoff: context.shouldHandoff ?? (() => false),

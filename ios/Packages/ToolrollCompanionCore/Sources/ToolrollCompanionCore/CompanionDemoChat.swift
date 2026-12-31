@@ -75,7 +75,7 @@ actor DemoChatBook {
         return ChatNewResult(past: id)
     }
 
-    func send(_ thread: ChatThread, text: String, key idempotencyKey: String, attachments ids: [String] = [], setup: JobSetup? = nil) throws -> ChatSendResult {
+    func send(_ thread: ChatThread, text: String, key idempotencyKey: String, attachments ids: [String] = [], setup: JobSetup? = nil, crew: LeadMessageCrew? = nil) throws -> ChatSendResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = keys[idempotencyKey] {
             return ChatSendResult(message: id, key: idempotencyKey, replayed: true, delivery: ChatDelivery(state: .saved))
@@ -105,7 +105,7 @@ actor DemoChatBook {
             delivery = ChatDelivery(state: .waiting, detail: "Waiting for this answer (has files)")
         }
         list.append(PhoneChatMessage(id: id, role: .operatorRole, text: trimmed, createdAt: Self.now(), key: idempotencyKey,
-                                     delivery: delivery, attachments: shownAttachments, setup: setup?.chosen == nil ? nil : setup))
+                                     delivery: delivery, attachments: shownAttachments, setup: setup?.chosen == nil ? nil : setup, crew: crew))
         threads[key] = list
         if joinsCurrent {
             pendingJoins[key, default: []].append((id: id, text: trimmed))
@@ -151,7 +151,7 @@ actor DemoChatBook {
         list = list.map { message in
             guard takenIDs.contains(message.id) else { return message }
             return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, key: message.key,
-                                    delivery: ChatDelivery(state: .answered), attachments: message.attachments, setup: message.setup)
+                                    delivery: ChatDelivery(state: .answered), attachments: message.attachments, setup: message.setup, crew: message.crew)
         }
         threads[key] = list
         return taken
@@ -185,7 +185,7 @@ actor DemoChatBook {
         list = list.map { message in
             guard message.id == reply.asked || message.id == queue.first?.asked else { return message }
             return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, key: message.key,
-                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments, setup: message.setup)
+                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments, setup: message.setup, crew: message.crew)
         }
         list.append(PhoneChatMessage(id: nextId, role: .assistant, text: ChatReplyWords.stoppedNotice, createdAt: Self.now(),
                                      work: ChatWork(ms: max(1_000, now - reply.startedAt), parts: keptParts)))
@@ -207,7 +207,7 @@ actor DemoChatBook {
         list = list.map { message in
             guard message.id == reply.asked || message.id == queue.first?.asked else { return message }
             return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, key: message.key,
-                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments, setup: message.setup)
+                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments, setup: message.setup, crew: message.crew)
         }
         let drafted = list.first { $0.id == reply.asked }?.setup?.planning == "dynamic"
         list.append(PhoneChatMessage(id: nextId, role: .assistant, text: reply.text, createdAt: Self.now(),
@@ -352,7 +352,36 @@ actor DemoChatBook {
         if card == CrewSample.card { threads["lead"] = Self.crewSeed(on: true) }
     }
 
+    func answers(for task: String) -> [LeadAnswered] {
+        messages(for: "lead").flatMap(\.cards).compactMap { card in
+            guard let sent = card.sent, sent.task == task, sent.answer != nil else { return nil }
+            return LeadAnswered(card: card.id, sent: sent)
+        }
+    }
+
+    func change(_ card: Int, to words: String) throws {
+        let saved = messages(for: "lead")
+        guard saved.flatMap(\.cards).contains(where: { $0.id == card && $0.sent?.answer?.change == true })
+        else { throw URLError(.badServerResponse) }
+        threads["lead"] = saved.map { message in
+            PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, delivery: message.delivery, cards: message.cards.map { one in
+                guard one.id == card, let sent = one.sent else { return one }
+                return PhoneChatCard(id: one.id, kind: one.kind, label: one.label, state: one.state, task: one.task, sent: CrewSample.changed(sent, to: words))
+            })
+        }
+    }
+
     private static func crewSeed(on: Bool) -> [PhoneChatMessage] {
+        if ProcessInfo.processInfo.arguments.contains("crew-line") {
+            let lines = CrewSample.changes.map { PhoneChatCard(id: $0.id, kind: "action", label: "Crew chat", state: "confirmed", said: $0.said, task: $0.crew.task, crew: $0.crew, sent: $0.sent) }
+            return [PhoneChatMessage(id: 55, role: .operatorRole, text: CrewSample.question, createdAt: CrewSample.asked, delivery: ChatDelivery(state: .answered)),
+                    PhoneChatMessage(id: 56, role: .assistant, text: CrewSample.answer, createdAt: CrewSample.answered, cards: lines)]
+        }
+        if ProcessInfo.processInfo.arguments.contains("crew-answers") {
+            let answers = CrewSample.answers(running: CompanionDemoFixtures.runningTask, review: CompanionDemoFixtures.reviewTask).map { PhoneChatCard(id: $0.card, kind: "steer", label: "Message the build", state: "confirmed", task: $0.sent.task, sent: $0.sent) }
+            return [PhoneChatMessage(id: 55, role: .operatorRole, text: CrewSample.question, createdAt: CrewSample.asked, delivery: ChatDelivery(state: .answered)),
+                    PhoneChatMessage(id: 56, role: .assistant, text: CrewSample.answer, createdAt: CrewSample.answered, cards: answers)]
+        }
         let card = PhoneChatCard(id: CrewSample.card, kind: "action", label: CrewSample.title, state: on ? "confirmed" : "pending",
                                  lines: CrewSample.lines, said: on ? "Crew chat is on." : nil, canConfirm: !on, actionLabel: on ? nil : "Turn on",
                                  setup: CrewSample.setup)
@@ -364,7 +393,9 @@ actor DemoChatBook {
 
     private static func leadSeed() -> [PhoneChatMessage] {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("crew-card") { return crewSeed(on: false) }
+        if let state = CrewSample.selected {
+            return CrewSample.inChat(state) ? crewSeed(on: false) : []
+        }
         if ProcessInfo.processInfo.arguments.contains("--sample-project-card") {
             let projects = PhoneChatCard(id: 155, kind: "control", label: "Manage projects", state: "pending",
                                          destination: .screen(name: .projects))
@@ -551,6 +582,14 @@ extension DemoCompanionSource {
     public func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
         try await Task.sleep(for: .milliseconds(250))
         return try await DemoChatBook.shared.send(thread, text: text, key: idempotencyKey, attachments: attachments)
+    }
+
+    public func chatSend(thread: ChatThread, text: String, idempotencyKey: String, crew: Int) async throws -> ChatSendResult {
+        try await Task.sleep(for: .milliseconds(250))
+        guard let job = [CrewSample.redraw, CrewSample.emptyStates].first(where: { $0.board == crew }) else {
+            throw CompanionRPCError(code: CompanionRPCError.notFound, message: "This job isn’t available.")
+        }
+        return try await DemoChatBook.shared.send(thread, text: text, key: idempotencyKey, crew: job)
     }
 
     public func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String, setup: SendSetup?) async throws -> ChatSendResult {

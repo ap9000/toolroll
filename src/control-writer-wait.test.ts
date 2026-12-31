@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { stat } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { briefly, isDatabaseBusy, openStore, shortWriterWait, type Store } from "./store.js";
+import { briefly, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, openStore, shortWriterWait, type Store } from "./store.js";
 import { startReviewSlots } from "./build-review.js";
 import { ChatState } from "./chat-delivery-state.js";
 import { chatHash } from "./chat-core.js";
@@ -20,7 +20,9 @@ import { moveCardsOnBeat } from "./flow-cadence.js";
 import { addCardToFlow, advanceFlows } from "./flow-engine.js";
 import { flowFromSteps } from "./flows.js";
 import { addApprover } from "./scope.js";
+import { allowProgramsInSaves } from "../test/no-programs-in-saves.js";
 import { WorktreePool, worktreePath } from "./worktree.js";
+import { lockWaits } from "../test/lock-waits.js";
 
 let root: string, file: string, store: Store, other: Store;
 beforeEach(() => {
@@ -31,40 +33,25 @@ beforeEach(() => {
 });
 afterEach(() => { try { other.handle.exec("ROLLBACK"); } catch { /* none open */ } other.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
 
-/** The longest the event loop went without a turn while `work` ran. */
-async function longestGap(work: (heartbeat: () => Promise<void>) => Promise<void>): Promise<number> {
-  let last = performance.now(), longest = 0, ticks = 0;
-  let resume: (() => void) | undefined;
-  const timer = setInterval(() => {
-    const now = performance.now();
-    longest = Math.max(longest, now - last - 10);
-    last = now;
-    ticks++;
-    resume?.();
-  }, 10);
-  try { await work(() => new Promise<void>(done => { resume = done; })); } finally { clearInterval(timer); }
-  expect(ticks).toBeGreaterThanOrEqual(3);
-  return longest;
-}
-
 test("with another connection holding the write lock, the control loop's writes fail busy within its short wait", async () => {
   shortWriterWait(store);
   store.recordAction({ at: new Date().toISOString(), actor: "t", repo: null, taskId: null, runId: null, action: "pending", outcome: "x", source: "work" });
   const outcomes: string[] = [];
   // Start in an I/O callback, where setImmediate can run before a due timer.
   await stat(file);
-  const gap = await longestGap(async heartbeat => {
-    for (const write of [() => store.sealLedger(), () => store.transact(() => store.bumpWake()), () => briefly(store, () => store.sealLedger())]) {
-      other.handle.exec("BEGIN IMMEDIATE");
-      const started = performance.now();
-      try { write(); outcomes.push("written"); } catch (error) { outcomes.push(isDatabaseBusy(error) ? "busy" : String(error)); }
-      expect(performance.now() - started).toBeLessThan(1_000);
-      other.handle.exec("ROLLBACK");
-      await heartbeat();
-    }
-  });
+  const waits = lockWaits(store.raw());
+  let beats = 0;
+  for (const write of [() => store.sealLedger(), () => store.transact(() => store.bumpWake()), () => briefly(store, () => store.sealLedger())]) {
+    other.handle.exec("BEGIN IMMEDIATE");
+    const before = waits.asked();
+    const heartbeat = new Promise<void>(done => { setImmediate(() => { beats++; done(); }); });
+    try { write(); outcomes.push("written"); } catch (error) { outcomes.push(isDatabaseBusy(error) ? "busy" : String(error)); }
+    expect(waits.asked() - before).toBe(CONTROL_WRITER_WAIT_MS);
+    await heartbeat;
+    expect(beats).toBe(outcomes.length);
+    other.handle.exec("ROLLBACK");
+  }
   expect(outcomes).toEqual(["busy", "busy", "busy"]);
-  expect(gap).toBeLessThan(1_000);
   // The lock free again: the same writes go through, and the short wait stays the connection's own.
   expect(store.sealLedger()).toBeGreaterThan(0);
   expect(Number(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"])).toBe(250);
@@ -82,11 +69,11 @@ test("chat followers on the project loops never queue behind a competing writer 
   const chat = new ChatState(store, "slack");
   const now = new Date();
   other.handle.exec("BEGIN IMMEDIATE");
-  const start = performance.now();
+  const waits = lockWaits(store.raw());
   for (let i = 0; i < 9; i++) {
     expect(() => chat.lease("local", String(i), now)).toThrow(expect.objectContaining({ errcode: 5 }));
   }
-  expect(performance.now() - start).toBeLessThan(1_000);
+  expect(waits.asked()).toBe(0);
   other.handle.exec("ROLLBACK");
   expect(chat.lease("local", "holder", now)).toBe(true);
   expect(chat.lease("local", "other", now)).toBe(false);
@@ -145,8 +132,10 @@ test("a checkout's reservation takes no SQLite write lock: a stalled writer else
   // Reserved by this live process already: the lease is refused at the reservation, before any database write.
   writeFileSync(`${target}.occupancy`, JSON.stringify({ pid: process.pid, host: hostname(), bootId: null, token: "someone-else" }));
   other.handle.exec("BEGIN IMMEDIATE");
-  const started = performance.now();
-  const leased = await new WorktreePool(store, { root: pool }).lease({ repo, branch: "toolroll/held", base: "main", runner: "builder-1", now: new Date() });
-  expect(leased).toMatchObject({ ok: false, reason: "in-use" });
-  expect(performance.now() - started).toBeLessThan(2_000);
+  const waits = lockWaits(store.raw());
+  await allowProgramsInSaves("another connection holds the database for the whole test, to show that a reservation doesn't need it", async () => {
+    const leased = await new WorktreePool(store, { root: pool }).lease({ repo, branch: "toolroll/held", base: "main", runner: "builder-1", now: new Date() });
+    expect(leased).toMatchObject({ ok: false, reason: "in-use" });
+  });
+  expect(waits.asked()).toBe(0);
 });

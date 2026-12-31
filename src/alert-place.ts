@@ -97,6 +97,62 @@ export function resolveAlert(runtime: Audience, name: string, raw: string | null
   return row && landing(runtime, name, row);
 }
 
+// Only the phone asks about a task tap. A resolved notification still names the original question.
+export function resolveTaskAlert(runtime: Audience, name: string, raw: string | null) {
+  if (!raw || !/^[1-9]\d{0,14}$/.test(raw)) return null;
+  const { store } = runtime;
+  const row = store.notificationById(Number(raw));
+  if (!row || row.scope !== "task" || !row.taskRef || !row.taskId || !row.project ||
+      (row.recipient !== null && row.recipient !== name) || !store.accountCanAccess(name, row.project) ||
+      !runtime.visible(row.project) || !store.pingAllowed(row, name)) return null;
+  const { id, kind, taskRef, taskId: task, dedupeKey } = row;
+  const ref = store.lookupRef(task);
+  if (!ref || ref.id !== taskRef || ref.repo !== row.project) return null;
+  const run = row.run === null ? null : store.getRun(row.run);
+  if (row.run !== null && run?.taskRef !== taskRef) return null;
+  if (kind !== "decision" && kind !== "agent-question" && kind !== "plan-ready") return { id, task };
+  if (!run) return null;
+
+  // The phone's conversation only includes this account's own answers.
+  const answered = (by: unknown) => by === name ? `Already answered by ${name}.` : "Already answered.";
+  const closed = "Closed without an answer.";
+  if (kind === "decision" && row.pushClass !== null) {
+    const match = /^decision:([1-9]\d{0,14})$/.exec(dedupeKey);
+    const decision = match && store.getDecision(Number(match[1]));
+    if (!decision || decision.run !== run.id) return null;
+    const settled = decision.supersededReason ? closed
+      : decision.answeredAt && decision.choice !== null ? answered(decision.answeredBy)
+      : decision.state === "answered" || row.resolvedAt ? closed : null;
+    return { id, task, about: "question", target: decision.id, settled };
+  }
+  if (kind === "agent-question" && row.pushClass !== null) {
+    const head = `agent-question:${run.id}:`;
+    if (!dedupeKey.startsWith(head)) return null;
+    const key = dedupeKey.slice(head.length);
+    const batch = /^~([1-9]\d{0,14})$/.exec(key);
+    const fields = "SELECT id, closed_how, closed_at, answered_by FROM agent_question WHERE run=? AND task_ref=? AND ";
+    const question = batch
+      ? store.handle.prepare(fields + "id=?").get(run.id, taskRef, Number(batch[1]))
+      : store.handle.prepare(fields + "key=?").get(run.id, taskRef, key);
+    if (!question) return null;
+    // A grouped alert covers the questions through its high-water mark, never a later one.
+    const pending = batch && store.handle.prepare(`SELECT id FROM agent_question WHERE run=? AND task_ref=?
+      AND id<=? AND closed_at IS NULL ORDER BY id LIMIT 1`).get(run.id, taskRef, question["id"]);
+    const settled = pending ? null : question["closed_how"] === "answered" ? answered(question["answered_by"])
+      : question["closed_at"] || run.outcome || row.resolvedAt ? closed : null;
+    return { id, task, about: "note", target: Number((pending ?? question)["id"]), settled };
+  }
+  if (kind === "plan-ready" && dedupeKey === `plan:${taskRef}:${run.id}` && run.role === "planner") {
+    const scope = store.getScope(task);
+    const settled = !scope || scope.proposedAt !== run.finishedAt || run.planningGeneration !== ref.planningGeneration
+      ? "This plan is no longer current."
+      : scope.approvedAt && scope.approvedDigest === scope.digest ? "Already approved."
+      : ref.plan !== "drafted" || row.resolvedAt || store.getTask(task)?.state === "cancelled" ? "This plan is no longer current." : null;
+    return { id, task, about: "plan", target: run.id, settled };
+  }
+  return null;
+}
+
 // Bound the scan itself, even when every recent notification belongs to somebody else.
 export function recentAlerts(runtime: Audience, name: string, now: Date): number[] {
   const since = new Date(now.getTime() - 86_400_000).toISOString();

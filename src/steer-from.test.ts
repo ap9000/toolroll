@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { withActor } from "./actor.js";
-import { asTokenRequest } from "./remote-run.js";
+import { asTokenRequest, markBearer, programSender, withRequestAuthor } from "./remote-run.js";
 import { addApprover } from "./scope.js";
 import { noteFrom, notesBrief } from "./steer-from.js";
 import { liveNoteText } from "./steer-live.js";
@@ -63,18 +63,61 @@ test("a running agent reads the same sender in the note's file and in its sessio
 test("a Lead, Grok or another program never writes as the person whose sign-in it holds, and can't confirm for them", () => {
   withActor({ account: "alex", lead: true }, () => { send("alex", "One"); send("lead for alex, confirmed", "Two"); });
   withActor({ account: "alex", lead: false, grok: true }, () => send("alex", "Three"));
-  asTokenRequest(() => { send("alex", "Four"); send("lead for alex, confirmed", "Five"); });
+  asTokenRequest(() => { send("alex", "Four"); send("lead for alex, confirmed", "Five"); }, "alex");
   send("alex", "Six"); send("lead for alex, confirmed", "Seven");
   withActor({ account: "alex", lead: false }, () => send("alex", "Eight"));
   expect(notes().map(note => [note.author, note.from])).toEqual([
-    ["lead for alex", "lead"], ["lead for alex", "lead"], ["Grok Bot via alex", null], ["program for alex", null], ["lead for alex", "lead"],
+    ["lead for alex", "lead"], ["lead for alex", "lead"], ["Grok Bot via alex", null], ["program for alex", null], ["program for alex", null],
     ["alex", "person"], ["lead for alex, confirmed", "confirmed"], ["alex", "person"]]);
+});
+
+test("a Lead or Grok cannot forward a confirmation for a different account", () => {
+  store.saveApprover("sam", "s".repeat(64), T0);
+  for (const grok of [false, true]) {
+    withActor({ account: "alex", lead: !grok, grok }, () => {
+      send("lead for sam, confirmed", "Check the change");
+      send("program for sam, confirmed", "Check the tests");
+      send("lead for sam", "Check the plan");
+      send("sam, confirmed", "Check the author");
+    });
+  }
+  const saved = notes();
+  for (const row of saved) {
+    expect.soft(row.author).not.toMatch(/, confirmed$/);
+    expect.soft(row.from).not.toBe("confirmed");
+  }
+  expect.soft(saved[0]!.author).toBe("lead for sam");
+  expect.soft(saved.slice(4).map(row => row.from)).toEqual([null, null, null, null]);
 });
 
 test("a name that could be either is neither", () => {
   if (!store.accountOf("alex")) throw Error("fixture");
   expect([noteFrom(store, "lead for alex, confirmed"), noteFrom(store, "lead for nobody, confirmed"), noteFrom(store, "program for alex")]).toEqual(["confirmed", null, null]);
   expect([noteFrom(store, "alex"), noteFrom(store, "lead for alex"), noteFrom(store, "lead for nobody"), noteFrom(store, "nobody")]).toEqual(["person", "lead", null, null]);
+  const legacy = "Grok Bot via alex";
+  store.handle.prepare("INSERT INTO approver (name,credential_hash,added_at,generation) SELECT ?,credential_hash,added_at,1 FROM approver WHERE name='alex'").run(legacy);
+  store.saveApprover(legacy, "b".repeat(64), T0);
+  expect(store.accountOf(legacy)?.generation).toBe(2);
+  withActor({ account: "alex", lead: false, grok: true }, () => send("alex", "Check the parser."));
+  expect(notes()).toMatchObject([{ author: legacy, from: null }]);
   const both = { accountOf: () => store.accountOf("alex") };
   expect(noteFrom(both, "lead for alex")).toBeNull();
+});
+
+test("an old account suffix is not a confirmation and a token cannot select a Lead sender", () => {
+  store.handle.prepare("INSERT INTO approver (name,credential_hash,added_at,generation) SELECT ?,credential_hash,added_at,1 FROM approver WHERE name='alex'").run("alex, confirmed");
+  withActor({ account: "alex, confirmed", lead: true }, () => send("alex, confirmed", "Keep the caller"));
+  withActor({ account: "alex, confirmed", lead: false, grok: true }, () => send("alex, confirmed", "Keep the bot"));
+  asTokenRequest(() => send("lead for sam, confirmed", "Keep the token"), "alex");
+  expect(notes().map(note => note.author)).toEqual(["lead for alex, confirmed", "Grok Bot via alex, confirmed", "program for alex"]);
+  expect(notes().map(note => note.from)).toEqual([null, null, null]);
+});
+
+test("a deferred report never borrows a token, even before the request ends", async () => {
+  await withRequestAuthor(async () => {
+    markBearer("alex");
+    const report = await new Promise<string | null>(resolve => store.deferTelemetry(() => resolve(programSender())));
+    expect.soft(report).toBeNull();
+    expect(programSender()).toBe("program for alex");
+  });
 });

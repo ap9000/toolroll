@@ -1,3 +1,4 @@
+import { actorLabel, currentActor } from "./actor.js";
 import { verifiedAuthor, type Store } from "./store.js";
 import type { VerifiedApprover } from "./principal.js";
 import { chatApproveMode, effectiveChatApproval } from "./chat-approval.js";
@@ -68,7 +69,8 @@ export function applyChatTaskAction(store: Store, who: VerifiedApprover, payload
       return resumed.ok ? { ok: true, taskId: task, said: `Stop lifted. ${resumed.gate ? "Something else still holds the next attempt." : "The next attempt may start."}` } : { ok: false, message: resumed.detail };
     }
     const { via, evidenceRoot: _root, ...rest } = controls;
-    const result = requestTaskStop(store, { taskId: task, runId: run, by: verifiedAuthor(who.name), via: via ?? (web ? "web" : "cli"), ...rest }, now);
+    const actor = currentActor();
+    const result = requestTaskStop(store, { taskId: task, runId: run, by: verifiedAuthor(actor?.lead && actor.account === who.name ? actorLabel(actor) : who.name), via: via ?? (web ? "web" : "cli"), ...rest }, now);
     return result.ok ? { ok: true, taskId: task, said: `Stop requested for ${task}, run #${run}.` }
       : { ok: false, message: result.detail };
   }

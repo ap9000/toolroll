@@ -5,7 +5,7 @@
  * nothing is ever launched in it.
  */
 import { listenLocal } from "../test/test-world.js";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,18 +112,26 @@ test("Finder is the system's own open, by absolute path, from /, with a minimal 
 
 test("at the deadline Finder's answer is 'not shown', the child is killed outright, and a late success changes nothing", async () => {
   // A child that ignores the deadline: the answer still comes, as a failure, and it is killed.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
   const signals: string[] = [];
-  let late: ((error: Error | null) => void) | undefined;
-  const started = Date.now();
-  expect(await revealInFinder("/pool/x", (_file, _args, _options, done) => { late = done; return { kill: signal => signals.push(signal) }; }, 50)).toBe(false);
-  expect(Date.now() - started).toBeLessThan(2_000);
+  let late: ((error: Error | null) => void) | undefined, answer: boolean | undefined;
+  void revealInFinder("/pool/x", (_file, _args, _options, done) => { late = done; return { kill: signal => signals.push(signal) }; }, 50).then(shown => { answer = shown; });
+  await vi.advanceTimersByTimeAsync(49);
+  expect([answer, signals]).toEqual([undefined, []]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(answer).toBe(false);
   expect(signals).toEqual(["SIGKILL"]);
   // A child that exits zero after the deadline (it handled the signal): still not shown.
   late?.(null);
   let settledLate: boolean | undefined;
   const pending = revealInFinder("/pool/x", (_file, _args, _options, done) => { setTimeout(() => done(null), 120); return { kill: () => {} }; }, 50).then(shown => { settledLate = shown; });
+  await vi.advanceTimersByTimeAsync(50);
+  expect(settledLate).toBe(false);
+  await vi.advanceTimersByTimeAsync(70);
   await pending;
   expect(settledLate).toBe(false);
+  vi.useRealTimers();
   // A success that arrives after the deadline but before the overdue timer has run (a stalled event loop) is not shown.
   let tick = 0;
   expect(await revealInFinder("/pool/x", (_file, _args, _options, done) => { tick = 10_001; done(null); return undefined; }, 10_000, () => tick)).toBe(false);

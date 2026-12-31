@@ -1347,6 +1347,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     workflowConfirm: (principal, params) => {
       return perform(principal, params, "workflow.confirm", { workflow: params["workflow"], digest: params["digest"], nonce: params["nonce"] },
         () => workflowCall(() => {
+          if (params["challenge"] === undefined) return confirmWorkflow(store, workflowActor(principal), params, now(), runtime.evidenceRoot, undefined, true);
           try { return flowWrite(principal, params, proof => confirmWorkflow(store, workflowActor(principal), params, now(), runtime.evidenceRoot, proof)); }
           catch (error) {
             if (error instanceof PhoneProofRequired) throw new BoundProofRequired();

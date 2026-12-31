@@ -19,6 +19,7 @@ import { indexLibrary } from "./library/indexer.js";
 import { libraryList } from "./library/search.js";
 import { createRoadmapItem, ensureGlobalBoard } from "./roadmap.js";
 import { openStore, recordCiChecks } from "./store.js";
+import { lockWaits } from "../test/lock-waits.js";
 
 const T0 = new Date("2026-12-21T12:00:00.000Z");
 const dirs: string[] = [];
@@ -562,9 +563,9 @@ test("two processes saving the same digest cannot both pass the final comparison
   const first = writer(true);
   try {
     expect((await first.ready)[0]).toBe("renaming");
-    const start = performance.now();
+    const waits = lockWaits();
     const busy = updatePage(repo, "race", { ...who, body: "blocked" });
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(waits.asked()).toBe(100);
     expect(busy).toMatchObject({ ok: false, error: "busy", message: "The page is busy. Try again." });
     const other = writer(false);
     await other.ready;

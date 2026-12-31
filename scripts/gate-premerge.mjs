@@ -31,6 +31,12 @@ export const RUST_FILES = [/^tui\//, /\.rs$/, /^Cargo\.(?:toml|lock)$/];
 
 export const rustFormat = { label: "Rust format", file: "cargo", args: ["fmt", "--all", "--check"], cwd: "tui" };
 
+export const rustWorkspace = [
+  rustFormat,
+  { label: "Rust clippy", file: "cargo", args: ["clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"], cwd: "tui" },
+  { label: "Rust tests", file: "cargo", args: ["test", "--locked", "--workspace"], cwd: "tui" },
+];
+
 const git = (cwd, ...argv) => execFileSync("git", argv, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 const nul = text => text.split("\0").filter(Boolean);
 

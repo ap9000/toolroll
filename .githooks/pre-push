@@ -1,2 +1,2 @@
 #!/bin/sh
-exec node "${0%/*}/toolroll-pre-push/install-pre-push.mjs" --run
+exec node "${0%/*}/toolroll-pre-push/install-pre-push.mjs" --run "$@"

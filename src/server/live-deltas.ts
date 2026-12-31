@@ -629,8 +629,8 @@ SELECT
        SELECT id, state, steps, finished_at, failure_reason FROM mate_turn
        WHERE approver=?5 AND state='${state}' AND thread=?1`).join(" UNION ALL ")}
        ORDER BY id DESC LIMIT 16)) AS turns,
-  (SELECT COALESCE(group_concat(id || ':' || state || ':' || COALESCE(resolved_at, '') || ':' || length(COALESCE(outcome_json, ''))), '')
-     FROM (SELECT id, state, resolved_at, outcome_json
+  (SELECT COALESCE(group_concat(id || ':' || state || ':' || COALESCE(resolved_at, '') || ':' || length(COALESCE(outcome_json, '')) || ':' || COALESCE(crew, '')), '')
+     FROM (SELECT id, state, resolved_at, outcome_json, crew
              FROM cards ORDER BY id ASC)) AS props,
   ${REPLY_TASK_FINGERPRINT} AS tasks,
   (SELECT COALESCE(MAX(turn), 0) || ':' || COUNT(*) FROM lead_ask WHERE thread = ?1) AS asks,

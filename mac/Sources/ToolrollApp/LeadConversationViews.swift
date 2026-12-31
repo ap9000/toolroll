@@ -89,11 +89,9 @@ struct PastLeadConversationView: View {
                         Color.clear.frame(height: 1).id("past-bottom")
                     }
                     .environment(\.newestLeadTasks, memory.newestTasks(visible))
-                    .padding(.horizontal, 28)
                     .padding(.top, 20)
                     .padding(.bottom, 18)
-                    .frame(maxWidth: 800, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .pageColumn()
                 }
                 .onAppear { proxy.scrollTo("past-bottom", anchor: .bottom) }
             }
@@ -105,10 +103,8 @@ struct PastLeadConversationView: View {
                 Button("Back to Current Conversation") { store.backToCurrentConversation() }
                     .keyboardShortcut(.cancelAction)
             }
-            .padding(.horizontal, 24)
             .padding(.vertical, 12)
-            .frame(maxWidth: 848)
-            .frame(maxWidth: .infinity)
+            .pageColumn()
         }
     }
 }

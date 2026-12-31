@@ -93,6 +93,7 @@ struct KeyboardSettings: View {
         let terminal = Self.terminalShortcuts.filter { matches("Terminal \($0.title) \($0.shortcut)") }
         let settings = matches("Terminal settings Option key Option as Meta Alt Left Right")
         let overlay = matches("Floating card and Lead overlay \(CardOverlayController.shared.settings.shortcut.displayLabel)")
+        let menuBarLead = matches("Menu bar Lead companion shortcut \(LeadMenuBarController.shared.settings.shortcut.displayLabel)")
         let voice = matches("Voice dictation Right ⌥ Option")
         WorkspaceForm {
             Section {
@@ -103,7 +104,7 @@ struct KeyboardSettings: View {
                 }
             }
             if commands.isEmpty && core.isEmpty && panes.isEmpty && terminal.isEmpty
-                && !settings && !overlay && !voice {
+                && !settings && !overlay && !menuBarLead && !voice {
                 ContentUnavailableView.search(text: query)
             }
             if !commands.isEmpty {
@@ -145,8 +146,9 @@ struct KeyboardSettings: View {
                     }
                 }
             }
-            if overlay || voice {
+            if overlay || menuBarLead || voice {
                 Section("Global shortcuts") {
+                    if menuBarLead { LeadMenuBarSettingsSection(controller: .shared) }
                     if overlay { CardOverlaySettingsSection(controller: .shared) }
                     if voice { VoiceDictationSettingsSection() }
                 }

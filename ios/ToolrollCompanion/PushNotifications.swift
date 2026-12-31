@@ -143,7 +143,7 @@ final class CompanionPushCoordinator {
 
     func badgeChangedByPush(_ count: Int? = nil) {
         if let appState { appState.invalidateAppBadge() } else { badgeWriter.reset() }
-        if let count { badgeWriter.submit(count) }
+        if let count { badgeWriter.submit(appState?.badge(pushed: count) ?? count) }
     }
 
     /// Removes any delivered Lock Screen notification matching `withdrawId` (by identifier or `notificationId` payload).

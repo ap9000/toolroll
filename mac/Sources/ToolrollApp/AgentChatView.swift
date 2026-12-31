@@ -103,10 +103,11 @@ public struct AgentChatView: View {
     @State private var hasUnseenReply = false
 
     var paneFocused: Bool? = nil
-    @State private var splitShelf = MacShelfPane()
+    @State private var splitShelf: MacShelfPane
     private var shelfPane: MacShelfPane { paneFocused == nil || store.selectedChatThreadId == thread.id ? store.primaryShelf : splitShelf }
 
     public init(store: WorkbenchStore, thread: AgentChatThread, paneFocused: Bool? = nil) {
+        _splitShelf = State(initialValue: store.makeShelfPane())
         self.paneFocused = paneFocused
         self.store = store
         self.thread = thread
@@ -382,10 +383,8 @@ public struct AgentChatView: View {
                         CanvasPageCards(store: store, pages: pages, namespace: pageTransition)
                         Color.clear.frame(height: 21).id("chat-bottom-anchor")
                     }
-                    .padding(.horizontal, 24)
                     .padding(.top, 18)
-                    .frame(maxWidth: 820, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .pageColumn()
                     .background(ChatScrollProbe(observer: chatScroll))
                     .onGeometryChange(for: DirectChatViewport?.self) { geometry in
                         guard let bounds = geometry.bounds(of: .scrollView), bounds.height > 0 else { return nil }
@@ -506,7 +505,7 @@ public struct AgentChatView: View {
             .layoutPriority(1)
             if store.chatMode(for: thread.id) != .terminal {
                 MacLiveShelf(store: store, pane: shelfPane, decision: thread.pendingStep != nil).equatable()
-                    .padding(.horizontal, 20).frame(maxWidth: 868)
+                    .pageColumn()
             }
             composerFooter
         }
@@ -1908,11 +1907,9 @@ public struct AgentChatView: View {
                 addChatAttachments(incoming, to: chats)
             }
         }
-        .padding(.horizontal, 20)
         .padding(.bottom, 12)
         .padding(.top, 6)
-        .frame(maxWidth: 868)
-        .frame(maxWidth: .infinity)
+        .pageColumn()
     }
 
     private var inChatHarnessSwitcherPopover: some View {
@@ -1978,6 +1975,7 @@ public struct AgentChatView: View {
                             }
                             if isCurrent {
                                 Image(systemName: "checkmark")
+                                    .accessibilityHidden(true)
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(ToolrollPalette.success)
                             }
@@ -1991,6 +1989,7 @@ public struct AgentChatView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(isCurrent ? .isSelected : [])
                 }
             }
 

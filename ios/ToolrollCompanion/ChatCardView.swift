@@ -69,6 +69,8 @@ struct ChatCardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("chat.destination.\(card.id)")
+            } else if let change = card.crew, let said = card.said {
+                CrewChangeLine(said, change: change, open: onOpenTask)
             } else if settled {
                 if let id = card.direct?.threadId, let onDirect {
                     Button { onDirect(id) } label: { receipt }.buttonStyle(.plain).accessibilityHint("Open chat")

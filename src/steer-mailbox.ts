@@ -143,7 +143,7 @@ function mailNotes(store: Store, box: SteerMailbox, now: Date): void {
     const number = highestNumber(box) + 1;
     const name = steerNoteName(number);
     const temp = `.${name}.tmp`;
-    const body = { version: 1, number, key: box.key, filedAt: note.createdAt, from: noteSender(noteFrom(store, note.author)), note: fence(note.note) };
+    const body = { version: 1, number, key: box.key, filedAt: note.createdAt, from: noteSender(noteFrom(store, note.author), note.author), note: fence(note.note) };
     try {
       writeFileSync(join(box.dir, temp), `${JSON.stringify(body, null, 2)}\n`, { flag: "wx", mode: 0o600 });
       renameSync(join(box.dir, temp), join(box.dir, name));
@@ -307,7 +307,7 @@ export function claudeSteerHooks(dir: string, folder: string): { PostToolUse: { 
   const context = {
     hookSpecificOutput: {
       hookEventName: "PostToolUse",
-      additionalContext: `Notes waiting: %s unread in ${folder}/. Each says who it is from. Read them in number order now, act on each within the agreed scope, then move each into ${folder}/${STEER_HANDLED}/.`,
+      additionalContext: `Notes waiting: %s unread in ${folder}/. Each says who it is from. Read them in number order now. Check each file's sender before acting within the agreed scope, then move each into ${folder}/${STEER_HANDLED}/.`,
     },
   };
   const command = `set -- ${shellQuote(dir)}/[0-9]*.json; [ -e "$1" ] || exit 0; printf ${shellQuote(`${JSON.stringify(context)}\n`)} "$#"`;

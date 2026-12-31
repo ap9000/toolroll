@@ -1,3 +1,4 @@
+import { newTaskSent } from "./lead-sent.js";
 import { workflowCardData } from "./workflow-card-data.js";
 import { personSetup } from "./task-setup.js";
 import { workflowOperation } from "./chat-actions.js";
@@ -193,6 +194,7 @@ function proposalLinesOf(
     } else {
       push(`Guidance for ${title}`);
       push(text("note"));
+      if (text("why")) push(`Why: ${text("why")}`);
     }
     fact("project", project);
   } else if (proposal.kind === "agents") {
@@ -459,6 +461,12 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
   const setup = reviewAction?.operation === "sweep_file" || reviewAction?.operation === "crew_enable"
     ? setupSnapshot.safeParse(reviewAction.state.setup).data : undefined;
   const pending = proposal.state === "pending" && !inert;
+  const told = proposal.sent ?? newTaskSent(proposal);
+  // What the Lead told an agent, or changed in its crew by itself: one line, not a card to read.
+  if (proposal.crew || told) return {
+    id: proposal.id, kind: proposal.kind, label: told?.name ?? "Crew chat", state: "confirmed", data: false, ...(proposal.crew && { crew: proposal.crew }), ...(told && { sent: told }), lines: [], card: null, said,
+    note: null, primary: null, dismissable: false, links: told || proposal.crew?.task ? [parseLeadLink("Open the task", taskHref(told?.task ?? proposal.crew!.task!))] : [],
+  };
   if (flowHref && workflowOperation(reviewAction?.operation)) return {
     id: proposal.id, kind: "action", label: reviewAction.operation === "flow_create" ? "Workflow created" : "Workflow started",
     state: "confirmed", data: false, lines: [], card: null, said: null, note: null, primary: null, dismissable: false,
@@ -607,6 +615,7 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
     return {
       id: m.id,
       ...(setup && { setup }),
+      ...(m.crew && { crew: { board: m.crew.board, job: publicChatText(m.crew.job, 200) } }),
       ...(m.pageRefs ? { pageRefs: m.pageRefs } : {}),
       role: m.role,
       text,

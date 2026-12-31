@@ -956,9 +956,11 @@ impl Client {
     /// List standing directions (`GET /engine/directions`, fallback `GET /api/directions`,
     /// graceful `DirectionsListOutcome::Unsupported` on 404/405).
     pub async fn list_directions(&self) -> Result<crate::DirectionsListOutcome, ApiError> {
-        let (mut status, mut text) = self.get_json_raw("/engine/directions", 15).await?;
+        let (mut status, mut text) = self
+            .get_json_raw("/engine/directions?options=1", 15)
+            .await?;
         if status == 404 || status == 405 {
-            (status, text) = self.get_json_raw("/api/directions", 15).await?;
+            (status, text) = self.get_json_raw("/api/directions?options=1", 15).await?;
             if status == 404 || status == 405 {
                 return Ok(crate::DirectionsListOutcome::Unsupported);
             }
@@ -975,17 +977,11 @@ impl Client {
                 .unwrap_or_default();
             return Err(ApiError::Refused(non_empty(msg, status)));
         }
-        #[derive(serde::Deserialize, Default)]
-        struct Resp {
-            #[serde(default)]
-            directions: Vec<crate::StandingDirection>,
-        }
-        let parsed: Resp = serde_json::from_str(&text).map_err(|_| {
+        serde_json::from_str(&text).map_err(|_| {
             ApiError::Contract(
                 "The standing directions answer isn't what this version expects.".into(),
             )
-        })?;
-        Ok(crate::DirectionsListOutcome::Listed(parsed.directions))
+        })
     }
 
     /// Add a standing direction (`POST /engine/directions`, fallback `POST /api/directions`,

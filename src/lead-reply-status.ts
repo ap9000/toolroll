@@ -111,7 +111,12 @@ export const REPLY_CARDS = `visible AS MATERIALIZED (
   ), pages AS (
     SELECT id, revision FROM lead_turn_page_ref WHERE turn IN (SELECT turn FROM visible) AND +thread=?1
   ), cards AS MATERIALIZED (
-    SELECT p.id, p.kind, p.state, p.resolved_at, p.outcome_json, p.payload_json FROM json_each(?3) ids
+    SELECT p.id, p.kind, p.state, p.resolved_at, p.outcome_json, p.payload_json,
+      CASE WHEN p.kind='action' AND p.state='confirmed' THEN
+        (SELECT enabled FROM crew_board WHERE id=json_extract(p.payload_json,'$.state.line.board'))
+        WHEN p.kind='steer' AND p.state='confirmed' THEN COALESCE((SELECT json_array(delivered_at,superseded_at,live_missed_at,mailed_at) FROM task_steer WHERE id=json_extract(p.outcome_json,'$.note')),
+          (SELECT json_array((SELECT max(delivered_at) FROM crew_wake WHERE board_id=q.board_id AND post_seq=q.seq),
+            (SELECT max(a.id) FROM crew_post a WHERE a.board_id=q.board_id AND a.id>q.id AND json_extract(a.claim_state,'$.answers')=q.id)) FROM crew_post q WHERE q.id=json_extract(p.outcome_json,'$.post'))) END AS crew FROM json_each(?3) ids
     CROSS JOIN lead_proposal p ON p.id=ids.value AND p.thread=?1
   )`;
 

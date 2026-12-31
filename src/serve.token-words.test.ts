@@ -6,6 +6,7 @@ import { createTestWorld } from "../test/test-world.js";
 import { workspaceOf } from "../test/serve-kit.js";
 import { beforeEach, expect, test } from "vitest";
 import { mintApiToken } from "./api-tokens.js";
+import { advanceFlows } from "./flow-engine.js";
 import { flowFromSteps } from "./flows.js";
 import { fileTaskProposal } from "./proposal.js";
 import { propose } from "./scope.js";
@@ -67,6 +68,17 @@ test.each(Object.entries(ACTS))("%s from a signed-in browser is the person's own
 });
 
 /** Workflows, cards and triggers are changed from a signed-in browser only. */
+test("a program can't start a new task as a workflow", async () => {
+  const answered = await fetch(`${w.base}/tasks/add`, { method: "POST", redirect: "manual", headers: { ...program, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ title: "Change one line", repo, preset: "bug-fix" }) });
+  expect(answered.status).toBe(403);
+  expect(store.listFlows([repo]).map(one => one.id)).toEqual([flow]);
+});
+test("a new task started as a workflow from a signed-in browser files the person's own work", async () => {
+  await as("browser")("/tasks/add", { title: "Change one line", repo, preset: "bug-fix" });
+  const started = store.listFlows([repo]).find(one => one.id !== flow)!, card = store.flowCards(started.id, false)[0]!.id;
+  for (let pass = 0; pass < 4; pass++) advanceFlows(store, repo, new Date(NOW.getTime() + (pass + 1) * 60_000));
+  expect(asksAPerson(store, store.getFlowCard(card)!.task!)).toBe(false);
+});
 test("a program can't change a workflow through the console", async () => {
   for (const [path, fields] of [["save", { definition: steps("Change") }], ["cards", { title: "Change one line" }], ["triggers", { trigger: "{}" }]] as const) {
     const answered = await fetch(`${w.base}/flows/${flow}/${path}`, { method: "POST", headers: program, body: new URLSearchParams(fields), redirect: "manual" });

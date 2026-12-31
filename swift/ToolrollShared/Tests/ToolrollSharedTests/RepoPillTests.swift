@@ -3,35 +3,6 @@ import Testing
 
 @Suite("RepoPill, HostBadgePolicy, and ThreadBucket")
 struct RepoPillTests {
-    @Test("2-letter repo pill monograms are concise and deterministic")
-    func repoInitials() {
-        #expect(RepoPill.initials(for: "toolroll") == "TR")
-        #expect(RepoPill.initials(for: "Toolroll") == "TR")
-        #expect(RepoPill.initials(for: "acme") == "AC")
-        #expect(RepoPill.initials(for: "mobile-sync") == "MS")
-        #expect(RepoPill.initials(for: "api-gateway") == "AG")
-        #expect(RepoPill.initials(for: "standing_orders") == "SO")
-        #expect(RepoPill.initials(for: "webConsole") == "WC")
-        #expect(RepoPill.initials(for: "/Users/alex/Developer/mobile-sync") == "MS")
-        #expect(RepoPill.initials(for: "") == "WS")
-        #expect(RepoPill.initials(for: nil) == "WS")
-    }
-
-    @Test("Deterministic tint index is stable and normalized")
-    func tintIndexStability() {
-        let a = RepoPill.tintIndex(for: "toolroll")
-        let b = RepoPill.tintIndex(for: "Toolroll")
-        let c = RepoPill.tintIndex(for: "  toolroll  ")
-        #expect(a == b)
-        #expect(b == c)
-        #expect((0..<RepoPill.paletteCount).contains(a))
-
-        for name in ["toolroll", "api-gateway", "mobile-sync", "acme", "web-console", "payments-api"] {
-            let idx = RepoPill.tintIndex(for: name)
-            #expect((0..<RepoPill.paletteCount).contains(idx))
-        }
-    }
-
     @Test("Relative timestamps strip trailing 'ago' cleanly")
     func compactAges() {
         #expect(RepoPill.compactAge("4m ago") == "4m")

@@ -953,7 +953,7 @@ export const CHAT_ACTION_PARITY: Record<
   },
   try_stuck_again: {
     support: "direct",
-    how: "Runs inside an automatic update turn; the reply says what the lead did.",
+    how: "Runs inside the person's own reply, never in a project that asks first; the reply says what the lead did.",
     gap: null,
   },
   propose_task_action: {

@@ -17,7 +17,7 @@ import { phoneProjects } from "./projects.js";
 import { canonicalJson, passkeyProofDetail, type RepairPreview, type RuleBinding } from "./webauthn.js";
 
 type Params = Record<string, unknown>;
-type Catalog = { provider: string; label: string; logo: string; roles: string[]; options: { value: string; label: string; efforts?: readonly string[] }[] };
+type Catalog = { provider: string; label: string; logo: string; roles: string[]; options: { value: string; label: string; name?: string; efforts?: readonly string[]; earlier?: boolean }[] };
 const slots = SLOTS.filter(slot => slot.tier === "routine" && slot.phase !== "repair");
 const fields = ["project", "role", "provider", "model", "effort", "clear", "digest"];
 

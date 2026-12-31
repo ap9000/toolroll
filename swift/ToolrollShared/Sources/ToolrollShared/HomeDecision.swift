@@ -21,6 +21,8 @@ public extension ResultEvidenceSummary {
     }
 }
 
+extension DecideCard: Identifiable {}
+
 public extension DecideCard {
     var reviewEvidence: ResultEvidenceSummary? {
         guard kind == "result", !alreadyAnswered, let evidence, let choice = mainChoice,

@@ -11,6 +11,8 @@
  *   the exact text and attachments straight back into the composer.
  */
 import { cascadeRemovedMessages, leadMessageKeys } from "./chat-v2/cascade.js";
+import { takeFromCrew, wentToCrew } from "./crew/copy.js";
+import { CREW_HAS_IT } from "./crew/everyone.js";
 import { notifyLeadQueueMessagesLeft } from "./lead-join.js";
 import type { Store } from "./store.js";
 import { TAKE_BACK_WINDOW_MS, takeBackRemainingMs } from "./take-back-window.js";
@@ -139,6 +141,11 @@ export function takeBackLeadMessage(
       if (otherMessage !== undefined || otherQueued !== undefined) {
         return { ok: false, status: 409, reason: TAKE_BACK_SHARED_TURN_MESSAGE };
       }
+    }
+
+    // A message to everyone goes back whole: before the Lead starts and before an agent has it, or not at all.
+    if (wentToCrew(store, newestId) && (turnId !== null || !takeFromCrew(store, newestId))) {
+      return { ok: false, status: 409, reason: CREW_HAS_IT };
     }
 
     let stoppedTurnId: number | null = null;

@@ -371,6 +371,8 @@ const CLAUDE_REVIEW_JSON_SCHEMA = {
     // contract here made a 126-character observation kill a valid review.
     learningAssessment: {},
     learning: {},
+    // The same for what a build review may leave behind (review-findings.ts readReviewLessons).
+    lessons: {},
     version: { type: "integer", enum: [1] },
     comments: {
       type: "array",

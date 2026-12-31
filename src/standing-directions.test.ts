@@ -7,6 +7,7 @@ import { executeLeadTool, type LeadToolContext } from "./lead-tools.js";
 import type { VerifiedApprover } from "./principal.js";
 import {
   addStandingDirection,
+  directionDigest,
   getStandingDirection,
   listStandingDirections,
   removeStandingDirection,
@@ -15,7 +16,7 @@ import {
   standingDirectionsPath,
   updateStandingDirection,
 } from "./standing-directions.js";
-import { openStore, type Store } from "./store.js";
+import { briefly, openStore, type Store } from "./store.js";
 import { composeSubscriptionLeadParts } from "./subscription-chat.js";
 import { createDecisionServer } from "./serve.js";
 import { addApprover } from "./scope.js";
@@ -26,12 +27,12 @@ const T0 = new Date("2026-12-01T12:00:00Z");
 test("a damaged directions file is left as it is, never replaced by the next direction", () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "directions-kept-")));
   try {
-    const first = addStandingDirection(dir, { scope: "all", text: "Keep pull requests small." });
+    const first = addStandingDirection(dir, { scope: "all", text: "Keep pull requests small.", by: "person" });
     const file = standingDirectionsPath(dir)!;
     for (const damage of [readFileSync(file, "utf8").slice(0, -20), JSON.stringify({ version: 1, directions: [first, { id: "half" }] })]) {
       writeFileSync(file, damage);
-      expect(() => addStandingDirection(dir, { scope: "all", text: "Write tests first." })).toThrow(/Nothing was changed/);
-      expect(() => removeStandingDirection(dir, first.id)).toThrow(/Nothing was changed/);
+      expect(() => addStandingDirection(dir, { scope: "all", text: "Write tests first.", by: "person" })).toThrow(/Nothing was changed/);
+      expect(() => removeStandingDirection(dir, first.id, "person")).toThrow(/Nothing was changed/);
       expect(readFileSync(file, "utf8")).toBe(damage);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -59,7 +60,7 @@ describe("Standing Directions store & CRUD", () => {
 
     const g1 = addStandingDirection(
       store,
-      { scope: "global", text: "Never use the warning colour in any UI.", source: "user" },
+      { scope: "global", text: "Never use the warning colour in any UI.", source: "user", by: "person" },
       T0,
     );
     expect(g1.id).toMatch(/^dir_/);
@@ -70,7 +71,7 @@ describe("Standing Directions store & CRUD", () => {
 
     const p1 = addStandingDirection(
       store,
-      { scope: "toolroll", text: "Always run vitest before committing.", source: "lead" },
+      { scope: "toolroll", text: "Always run vitest before committing.", source: "lead", by: "lead" },
       new Date(T0.getTime() + 1_000),
     );
     expect(p1.scope).toBe("toolroll");
@@ -87,34 +88,48 @@ describe("Standing Directions store & CRUD", () => {
     const updated = updateStandingDirection(
       store,
       p1.id,
-      { enabled: false, text: "Always run typecheck and vitest." },
+      { enabled: false, text: "Always run typecheck and vitest.", saw: directionDigest(p1) },
+      "person",
       new Date(T0.getTime() + 2_000),
     );
     expect(updated?.enabled).toBe(false);
     expect(updated?.text).toBe("Always run typecheck and vitest.");
 
     // Remove
-    expect(removeStandingDirection(store, g1.id)).toBe(true);
-    expect(removeStandingDirection(store, "dir_missing")).toBe(false);
+    expect(removeStandingDirection(store, g1.id, "person")).toBe(true);
+    expect(removeStandingDirection(store, "dir_missing", "person")).toBe(false);
     expect(listStandingDirections(store).map(d => d.id)).toEqual([p1.id]);
   });
 
+  test("a change waits its turn: nothing is written while another process is writing", () => {
+    const made = addStandingDirection(store, { text: "Use tabs.", by: "person" }, T0), file = standingDirectionsPath(store)!, before = readFileSync(file, "utf8");
+    const other = openStore(dbPath);
+    try {
+      other.transact(() => {
+        expect(() => briefly(store, () => updateStandingDirection(store, made.id, { text: "Use spaces." }, "person", T0), 0)).toThrow(/locked/);
+        expect(() => briefly(store, () => addStandingDirection(store, { text: "Use spaces.", by: "person" }, T0), 0)).toThrow(/locked/);
+        expect(() => briefly(store, () => removeStandingDirection(store, made.id, "person"), 0)).toThrow(/locked/);
+      });
+      expect(readFileSync(file, "utf8")).toBe(before);
+    } finally { other.close(); }
+  });
+
   test("validates length cap (500 chars), blanks, duplicates, and secrets", () => {
-    expect(() => addStandingDirection(store, { text: "   " }, T0)).toThrow(/required/i);
+    expect(() => addStandingDirection(store, { text: "   ", by: "person" }, T0)).toThrow(/required/i);
     expect(() =>
-      addStandingDirection(store, { text: "a".repeat(STANDING_DIRECTION_MAX_CHARS + 1) }, T0),
+      addStandingDirection(store, { text: "a".repeat(STANDING_DIRECTION_MAX_CHARS + 1), by: "person" }, T0),
     ).toThrow(/500/);
     expect(() =>
-      addStandingDirection(store, { text: "Use sk-ant-api03-" + "x".repeat(40) + " in prod" }, T0),
+      addStandingDirection(store, { text: "Use sk-ant-api03-" + "x".repeat(40) + " in prod", by: "person" }, T0),
     ).toThrow(/secret/i);
 
     // Exact 500 chars is accepted
     const maxText = "x".repeat(STANDING_DIRECTION_MAX_CHARS);
-    const saved = addStandingDirection(store, { text: maxText }, T0);
+    const saved = addStandingDirection(store, { text: maxText, by: "person" }, T0);
     expect(saved.text.length).toBe(STANDING_DIRECTION_MAX_CHARS);
 
     // Duplicate in same scope is rejected
-    expect(() => addStandingDirection(store, { text: maxText.toUpperCase() }, T0)).toThrow(/already exists/i);
+    expect(() => addStandingDirection(store, { text: maxText.toUpperCase(), by: "person" }, T0)).toThrow(/already exists/i);
   });
 
   test("renders active global + active project directions WHOLE without truncation or RAG filtering", () => {
@@ -122,15 +137,15 @@ describe("Standing Directions store & CRUD", () => {
     for (let i = 1; i <= 15; i++) {
       const rule = `Global rule ${i}: ` + "follow Signal palette strictly ".repeat(10).trim();
       rules.push(rule);
-      addStandingDirection(store, { scope: "global", text: rule }, new Date(T0.getTime() + i * 1_000));
+      addStandingDirection(store, { scope: "global", text: rule, by: "person" }, new Date(T0.getTime() + i * 1_000));
     }
     const projRule = "Project rule for toolroll: never touch main branch directly.";
-    addStandingDirection(store, { scope: "toolroll", text: projRule }, new Date(T0.getTime() + 20_000));
+    addStandingDirection(store, { scope: "toolroll", text: projRule, by: "person" }, new Date(T0.getTime() + 20_000));
     const otherProjRule = "Other project rule: should not leak into toolroll.";
-    addStandingDirection(store, { scope: "other-app", text: otherProjRule }, new Date(T0.getTime() + 21_000));
+    addStandingDirection(store, { scope: "other-app", text: otherProjRule, by: "person" }, new Date(T0.getTime() + 21_000));
     const disabledRule = addStandingDirection(
       store,
-      { scope: "global", text: "Disabled rule must not appear.", enabled: false },
+      { scope: "global", text: "Disabled rule must not appear.", enabled: false, by: "person" },
       new Date(T0.getTime() + 22_000),
     );
 
@@ -145,7 +160,7 @@ describe("Standing Directions store & CRUD", () => {
   });
 
   test("injects Standing Directions into Lead prompts while keeping static system prompt cache-friendly", () => {
-    addStandingDirection(store, { scope: "global", text: "Never use the warning colour in UI." }, T0);
+    addStandingDirection(store, { scope: "global", text: "Never use the warning colour in UI.", by: "person" }, T0);
     const standing = renderStandingDirectionsPrompt(store);
 
     // 1. Subscription chat keeps systemPrompt static and puts standingDirections right before DATA
@@ -188,6 +203,7 @@ describe("Standing Directions store & CRUD", () => {
     const repoPath = "/Users/someone/projects/toolroll";
     const who: VerifiedApprover = {
       name: "alex",
+      allProjects: true,
       role: "approver",
       repos: [repoPath],
     } as unknown as VerifiedApprover;
@@ -223,7 +239,7 @@ describe("Standing Directions store & CRUD", () => {
     expect(addedProj.ok).toBe(true);
     if (!addedProj.ok) throw new Error(addedProj.message);
     const createdProj = (addedProj.body as { direction: { id: string; scope: string } }).direction;
-    expect(getStandingDirection(store, createdProj.id)?.scope).toBe("toolroll");
+    expect.soft(getStandingDirection(store, createdProj.id)?.scope).toBe(repoPath);
 
     // List
     const listed = executeLeadTool(ctx, "manage_standing_directions", { action: "list" });
@@ -239,6 +255,35 @@ describe("Standing Directions store & CRUD", () => {
     }
     expect(getStandingDirection(store, createdGlobal.id)?.enabled).toBe(false);
     expect(listStandingDirections(store)).toHaveLength(3);
+    const other = "/other/toolroll";
+    addStandingDirection(store, { text: "Check taxes.", scope: other, by: "person" }, T0);
+    const narrow = { ...ctx, who: { ...who, allProjects: false } };
+    for (const filter of [{}, { repo: "r1" }, { scope: "toolroll" }, { scope: other }]) {
+      const result = executeLeadTool(narrow, "manage_standing_directions", { action: "list", ...filter });
+      expect.soft(JSON.stringify(result)).not.toContain(other);
+      if (filter.scope !== other) {
+        expect.soft(JSON.stringify(result)).toContain(createdProj.id);
+        expect.soft(JSON.stringify(result)).not.toContain(createdGlobal.id);
+      }
+    }
+    for (const scope of [other, "global"]) {
+      expect.soft(executeLeadTool(narrow, "manage_standing_directions", { action: "add", text: "Use totals.", scope }).ok).toBe(false);
+    }
+    const waiting = addStandingDirection(store, { by: "program", scope: repoPath, text: "Check delivery dates." }, T0);
+    const legacy = addStandingDirection(store, { by: "person", scope: "toolroll", text: "Check shipping costs." }, T0);
+    store.upsertProject(other, "toolroll", T0);
+    const both = { ...ctx, who: { ...who, repos: [repoPath, other] } };
+    const named = { action: "list", scope: "toolroll" };
+    expect.soft(JSON.stringify(executeLeadTool(both, "manage_standing_directions", named))).toContain(legacy.text);
+    expect.soft(JSON.stringify(executeLeadTool(narrow, "manage_standing_directions", named))).not.toContain(legacy.text);
+    const read = (caller: LeadToolContext, repo?: string) => JSON.stringify(executeLeadTool(caller, "manage_standing_directions", { action: "list", repo }));
+    for (const repo of [undefined, "r1"]) {
+      expect.soft(read(both, repo)).not.toContain(waiting.text);
+      expect.soft(read(both, repo)).toContain(legacy.text);
+      expect.soft(read(narrow, repo)).not.toContain(legacy.text);
+    }
+    updateStandingDirection(store, waiting.id, { enabled: true, saw: directionDigest(waiting) }, "person", T0);
+    expect(read(narrow, "r1")).toContain(waiting.text);
   });
 
   test("HTTP /api/directions and /engine/directions enforce auth + CSRF and support full CRUD", async () => {
@@ -313,7 +358,7 @@ describe("Standing Directions store & CRUD", () => {
       expect(createdRes.status).toBe(201);
       const createdJson = (await createdRes.json()) as { direction: { id: string; enabled: boolean; text: string } };
       expect(createdJson.direction.text).toBe("Never use the warning colour in UI.");
-      expect(createdJson.direction.enabled).toBe(true);
+      expect(createdJson.direction.enabled).toBe(false);
 
       const engineListRes = await fetch(`${base}/engine/directions`, {
         headers: { authorization: `Bearer ${actMinted.token}` },

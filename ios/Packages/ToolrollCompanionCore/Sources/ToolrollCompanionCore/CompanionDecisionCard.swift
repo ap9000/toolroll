@@ -424,7 +424,25 @@ public struct ResultAsk: Codable, Hashable, Sendable {
     public let source, pass: String?
 }
 
+/// Two Macs can have tasks with the same ID.
+public struct AnswerToSendBack: Equatable, Sendable {
+    private let scope, task: String
+    public let note: String
+
+    public init?(scope: String?, task: String, note: String) {
+        guard let scope else { return nil }
+        self.scope = scope
+        self.task = task
+        self.note = note
+    }
+
+    public func matches(scope: String?, task: String) -> Bool {
+        self.scope == scope && self.task == task
+    }
+}
+
 public struct StepCards: Codable, Equatable, Sendable {
+    public let leadAnswers: [LeadAnswered]?
     public private(set) var resultAsk: ResultAsk?
     public private(set) var earlier: [Int]?
     public var decisions: [StepFinding] { findings?.filter { $0.state == "with-person" } ?? [] }
@@ -495,6 +513,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let steer: StepSteer?
 
     public init(
+        leadAnswers: [LeadAnswered]? = nil,
         version: Int = 1,
         task: StepTask,
         chain: StepChain,
@@ -531,6 +550,7 @@ public struct StepCards: Codable, Equatable, Sendable {
         messages: [TaskMessage]? = nil,
         steer: StepSteer? = nil
     ) {
+        self.leadAnswers = leadAnswers
         self.version = version
         self.task = task
         self.chain = chain

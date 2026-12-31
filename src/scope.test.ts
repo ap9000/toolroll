@@ -249,6 +249,10 @@ describe("who is allowed to say yes", () => {
     const second = addApprover(store, "sam", T0, { name: "alex", token: first.token });
 
     expect(second).toMatchObject({ ok: true, bootstrap: false });
+    for (const name of ["alex, confirmed", "a\nb", "a\rb", "a\tb", "a\u0085b", "a\u2028b", "a\u2029b", "program for alex", "Lead For Alex", "Grok Bot via alex", "  grok bot VIA alex"]) {
+      expect.soft(addApprover(store, name, T0, { name: "alex", token: first.token })).toEqual({ ok: false, reason: "invalid-name" });
+    }
+    expect(() => store.saveApprover("lead for sam", "x".repeat(64), T0)).toThrow();
   });
 
   test("knowing the digest is not enough", () => {

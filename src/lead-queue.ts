@@ -1,6 +1,8 @@
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import { leadFailureText } from "./lead.js";
 import { initialWaitingError, LIVE_PERSONAL_TURN, notifyLeadQueueMessagesLeft, readQueueContextJson, turnAnsweredMessage } from "./lead-join.js";
+import { takeFromCrew } from "./crew/copy.js";
+import { shareWithCrew, type MayUse } from "./crew/everyone.js";
 import { queueSlot } from "./lead-queue-order.js";
 /**
  * The personal lead queue (docs/plans/lead-message-queue.md): a message sent while one of its author's personal lead
@@ -24,7 +26,7 @@ const LEAD_QUEUE_MAX_CHARS = 20_000;
 export const LEAD_QUEUE_EXPIRY_MS = 7 * 86_400_000;
 
 /** What a queued message was sent with: resolved and validated at send, re-validated before its turn. */
-export type LeadQueueContext = { setup?: import("./contracts/task-setup.js").TaskSetup; imported?: import("./contracts/workflow-draft.js").ImportedWorkflow; task?: string; result?: number; mode?: string; project?: string; model?: string; provider?: string; channel?: string };
+export type LeadQueueContext = { setup?: import("./contracts/task-setup.js").TaskSetup; imported?: import("./contracts/workflow-draft.js").ImportedWorkflow; task?: string; result?: number; mode?: string; project?: string; model?: string; provider?: string; channel?: string; crew?: number; token?: true };
 type LeadQueueStatus = "queued" | "running" | "answered" | "failed" | "cancelled" | "uncertain";
 export type LeadQueueRow = {
   message: number; thread: number; approver: string; approverGeneration: number; session: number; ceilingDigest: string;
@@ -114,7 +116,8 @@ export class PersonalQueue {
    * queued or running, or something of theirs already waits.
    */
   sendOrQueue(input: { approver: string; approverGeneration: number; session: number; ceilingDigest: string; thread: number; text: string;
-    enqueue?: boolean; requestId: string; context: LeadQueueContext | null; images?: readonly LeadImageAttachment[]; attachmentIds?: readonly string[] }, now: Date): SendDecision {
+    sender?: string | null; enqueue?: boolean; requestId: string; context: LeadQueueContext | null; images?: readonly LeadImageAttachment[]; attachmentIds?: readonly string[];
+    /** Asked again as the crew's copy is written. Without it nothing goes to a crew. */ mayUse?: MayUse }, now: Date): SendDecision {
     return this.store.transact(() => {
       const files = (input.images?.length ?? 0) > 0 ? this.attachments() : null;
       const images = files === null ? [] : input.images ?? [];
@@ -148,10 +151,11 @@ export class PersonalQueue {
         origin: "console",
         hasAttachments,
       }, priorInThread, now);
-      const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, pending: true }, now);
+      const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, activity: input.sender ?? null, pending: true }, now);
       this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, error, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
         input.requestId, hash, input.context === null ? null : JSON.stringify(canonical(input.context)), waitingErr, now.toISOString());
+      if (input.context?.crew !== undefined) shareWithCrew(this.store, { id: message, text: input.text, account: input.approver, board: input.context.crew, thread: input.thread, phone: false, mayUse: input.mayUse ?? (() => false) }, now);
       // The images and uploaded attachments it was sent with wait with it.
       if (attachmentIds.length > 0) attachConsoleReady(this.store, input.approver, attachmentIds, message, input.thread, now);
       if (files !== null && images.length > 0) attachConsoleImages(this.store, files, { account: input.approver, message, thread: input.thread, images }, now);
@@ -245,7 +249,7 @@ export class PersonalQueue {
    * console sends.
    */
   queueFromPhone(input: { approver: string; approverGeneration: number; session: number; ceilingDigest: string; thread: number; text: string;
-    requestId: string; context: LeadQueueContext | null; hasAttachments?: boolean; origin: Omit<ChatOrigin, "message" | "createdAt"> }, now: Date):
+    requestId: string; context: LeadQueueContext | null; hasAttachments?: boolean; mayUse?: MayUse; origin: Omit<ChatOrigin, "message" | "createdAt"> }, now: Date):
     | { kind: "queued"; row: LeadQueueRow; already: boolean } | { kind: "conflict" } | { kind: "full"; message: string } {
     return this.store.transact(() => {
       const receipt = chatReceiptOf(this.db, input.origin.deviceId, input.origin.idempotencyKey);
@@ -276,6 +280,7 @@ export class PersonalQueue {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'phone')`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
         input.requestId, hash, input.context === null ? null : JSON.stringify(canonical(input.context)), waitingErr, now.toISOString());
       insertChatOrigin(this.db, { ...input.origin, message, createdAt: now.toISOString() });
+      if (input.context?.crew !== undefined) shareWithCrew(this.store, { id: message, text: input.text, account: input.approver, board: input.context.crew, thread: input.thread, phone: true, mayUse: input.mayUse ?? (() => false) }, now);
       this.store.recordAction({ at: now.toISOString(), actor: input.approver, repo: null, taskId: input.context?.task ?? null, runId: null,
         action: "phone chat message", outcome: "queued", source: "request", detail: `device ${input.origin.deviceId} · message ${message}` });
       return { kind: "queued" as const, row: this.get(message)!, already: false };
@@ -293,7 +298,7 @@ export class PersonalQueue {
     const outcome = this.store.transact(() => {
       const row = this.db.prepare("SELECT status FROM lead_queue WHERE message = ? AND approver = ?").get(message, approver);
       if (row === undefined) return "not-found" as const;
-      if (row["status"] !== "queued") return "started" as const;
+      if (row["status"] !== "queued" || !takeFromCrew(this.store, message)) return "started" as const;
       this.db.prepare("UPDATE lead_queue SET status = 'cancelled', error = 'Removed.', revision = revision + 1, settled_at = ? WHERE message = ?").run(now.toISOString(), message);
       this.forgetWords(message);
       return "removed" as const;

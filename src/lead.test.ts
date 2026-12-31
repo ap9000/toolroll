@@ -1,3 +1,4 @@
+import { asTokenRequest } from "./remote-run.js";
 import { connectJobChat } from "./task-setup.js";
 import { prepareDynamic, startDynamic } from "./workflow-draft.js";
 import { advanceFlows } from "./flow-engine.js";
@@ -160,6 +161,27 @@ describe("the lead's turn", () => {
       ...overrides,
     });
 
+  test.each([["claude-sonnet-5", "anthropic-api"], ["claude-opus-5", "anthropic-api"], ["openai/gpt-5", "openrouter-api"]] as const)("a reply with a list of tools is sent those and no others (%s)", async (model, provider) => {
+    const names = (body: string) => ((JSON.parse(body) as { tools?: { name?: string; function?: { name: string } }[] }).tools ?? []).map(one => one.name ?? one.function?.name);
+    const key = provider === "anthropic-api" ? KEY : "or-key", more = { key, session: session(20_000_000, "alex", credentialKeyOf(provider, key)), config: { ...CONFIG, provider, model } };
+    const says = (words: string) => provider === "anthropic-api" ? text(words) : json({ choices: [{ message: { content: words } }], usage: { prompt_tokens: 100, completion_tokens: 20 } });
+    const none = scripted([says("Codex says the heights are settled.")]);
+    expect(await turn("Sum it up.", none.fetcher, { ...more, only: [] })).toMatchObject({ ok: true });
+    // A provider refuses an empty list, so there is none at all, nor a word about tools to load.
+    expect(JSON.parse(none.bodies[0]!)).not.toHaveProperty("tools");
+    expect(none.bodies[0]).not.toContain("tool_addition");
+    const two = scripted([says("Fine.")]);
+    expect(await turn("Look at it.", two.fetcher, { ...more, only: ["get_task", "try_stuck_again"] })).toMatchObject({ ok: true });
+    expect(names(two.bodies[0]!)).toEqual(["get_task", "try_stuck_again"]);
+  });
+
+  test("a call for a tool outside that list runs nothing and loads nothing", async () => {
+    const script = scripted([answer([call("propose_task", { repo: "r1", title: "x", goal: "y" })]), text("Fine.")]);
+    expect(await turn("Sum it up.", script.fetcher, { only: [] })).toMatchObject({ ok: true });
+    expect(script.bodies[1]).toContain("This reply can't use");
+    expect(script.bodies[1]).not.toContain("It is loaded now");
+  });
+
   test("only drafting is offered on request, with one correction and a new review on redraft", async () => {
     for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
     const where = thread(), active = session();
@@ -297,7 +319,7 @@ describe("the lead's turn", () => {
       ["sent from the New task form or the command line", () => queued()],
       ["an imported issue", () => queued({ name: "Work on acme/shop issue #7", goal: "Work on acme/shop issue #7", source })],
       ["about a task", () => draft("Draft a dynamic workflow for in-2.")],
-      ["by a saved direction", () => { addStandingDirection(store, { scope: "global", text: "Use dynamic workflows", enabled: true, source: "lead" }, T0); return draft("Tidy the settings page, then check it."); }],
+      ["by a saved direction", () => { addStandingDirection(store, { scope: "global", text: "Use dynamic workflows", enabled: true, source: "lead", by: "person" }, T0); return draft("Tidy the settings page, then check it."); }],
       ["after a reply in the same chat", async () => { await turn("What is new?", scripted([text("A reporter wants the settings page tidied.")]).fetcher, { thread: where, session: live }); return draft("Draft a dynamic workflow for that."); }],
       ["redrafted", async () => draft(`Redraft dynamic workflow #${await draft(ask)} with a check.`)],
       ["with its steps edited", async () => edit(await draft(ask), { preset: "bug-fix", caps, steps: [{ ...steps[0]!, title: "Tidy more" }] })],
@@ -694,15 +716,13 @@ describe("the lead's turn", () => {
     expect(unfoundScript.bodies[1]).toContain("propose_flow isn't available in this step");
   });
 
-  test.each([["claude-opus-5", true], ["claude-sonnet-5", false]] as const)("stuck work in an update offers one direct retry, for those tasks only (%s)", async (model, declared) => {
+  test.each([["claude-opus-5", true], ["claude-sonnet-5", false]] as const)("an update can't set stuck work going again itself: a step for that one task does", async (model, declared) => {
     const config: ChatConfig = { ...CONFIG, model };
-    const script = scripted([answer([call("try_stuck_again", { task: "in-1" })]), text("Nothing to do.")]);
-    await turn("Look at the update", script.fetcher, { config, session: session(200_000_000), automatic: true, updateTasks: ["in-1"], stuckTasks: ["other"] } as never);
-    const first = JSON.parse(script.bodies[0]!) as { tools: { name: string }[]; messages: { role: string }[] };
+    const script = scripted([answer([call("find_tools", { query: "try_stuck_again" })]), answer([call("try_stuck_again", { task: "in-1" })]), text("Nothing to do.")]);
+    await turn("Look at the update", script.fetcher, { config, session: session(200_000_000), automatic: true, updateTasks: ["in-1"] } as never);
+    const first = JSON.parse(script.bodies[0]!) as { tools: { name: string }[] };
     expect(first.tools.some(one => one.name === "try_stuck_again")).toBe(declared);
-    expect(JSON.stringify(first.messages.at(-1))).toContain("try_stuck_again");
-    // Work that isn't stuck in this update is refused, whatever the model asks.
-    expect(script.bodies[1]).toContain("isn't stuck work in this update");
+    expect(script.bodies[2]).toContain("Only the person's own message can start this");
 
     const ordinary = scripted([answer([call("try_stuck_again", { task: "in-1" })]), text("Nothing to do.")]);
     await turn("Look at the update", ordinary.fetcher, { config, session: session(200_000_000) });
@@ -1800,6 +1820,10 @@ describe("the lead's turn", () => {
       expect(new Set(ids).size).toBe(tasks);
       expect((conversation.body as { messages: unknown[] }).messages).toHaveLength(messages);
     }
+    asTokenRequest(() => store.appendLeadMessage({ thread: taskThread.id, turn: null, role: "operator", text: "Check gamma" }, T0), "alex");
+    expect(executeLeadTool(ctx, "get_task_conversation", { task: "in-1", limit: 1 })).toMatchObject({
+      ok: true, body: { messages: [], programMessages: [{ index: 0, from: "program for [approver]", text: "Check gamma" }] },
+    });
   });
 
   test("lead flow insight days keep the 0.9.36 safe-integer fallback", () => {

@@ -1,5 +1,6 @@
 /** npm run check:push [-- --plan] [-- --base <ref>]. Compare the whole working tree with the fork. */
 import { runLogged } from "./check-part.mjs";
+import { execFileSync } from "node:child_process";
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,9 +8,12 @@ import { pathToFileURL } from "node:url";
 import { checkoutGitSync } from "../src/teardown-git.ts";
 import { buildIsStale, hostEngineIsFresh } from "../test/ensure-build.ts";
 import { inventory } from "./ci-shards.mjs";
+import { affectedLines } from "./journey-words.mjs";
 import { lex } from "./guard-checks.mjs";
 import { typeArgs } from "./local-types.mjs";
 import { quickPlan } from "./quick-check.mjs";
+import { commitNote } from "./ready-commit.mjs";
+import { proofNote } from "./ready-proof.mjs";
 
 // Look for tree walkers and Git file listings, including scans in the attack suite.
 // A directory read alone often just inspects a temporary fixture.
@@ -54,8 +58,8 @@ function changedWords(patch) {
 
 const COMMON_WORD_TESTS = 15;
 
-export function pushPlan(root, ref = "") {
-  const git = (...args) => checkoutGitSync(root, args, { maxBuffer: 64 * 1024 * 1024 });
+/** `git` can be replaced: the reader here needs a built engine, and `npm run ready` plans before it builds. */
+export function pushPlan(root, ref = "", git = (...args) => checkoutGitSync(root, args, { maxBuffer: 64 * 1024 * 1024 })) {
   const target = ref || (git("for-each-ref", "--format=%(refname)", "refs/remotes/origin/main").trim() || "main");
   const commit = git("rev-parse", "--verify", "--end-of-options", target + "^{commit}").trim();
   const base = git("merge-base", commit, "HEAD").trim();
@@ -122,9 +126,8 @@ async function main(args) {
     return false;
   }
   const { base, scans, tests, ios } = pushPlan(root, ref);
-  // One visit per page: the downloads it judges are the same every time, and it never judges a timing.
   const parts = [["wire", "npm", "run", "test:perf:wire"],
-    ["speed", "node", "scripts/speed-budget.mjs", "--samples", "1", "--protocols", "h1", "--output", join(dir, "speed")]];
+    ["speed", "node", "scripts/speed-budget.mjs", "--sizes-only", "--output", join(dir, "speed")]];
   if (tests.length) parts.push(["tests", "vitest", "run", "--maxWorkers=4", ...tests]);
   const builds = ios ? ["debug", "release", "device"].map(mode => [mode, "bash", "ios/scripts/build-ci.sh", mode, join(dir, "dd")]) : [];
   if (planOnly) {
@@ -137,12 +140,23 @@ async function main(args) {
   let ok = true;
   for (const build of builds) if (!await runParts(dir, [build])) ok = false;
   rmSync(join(dir, "dd"), { recursive: true, force: true });
+  if (ios) console.log(affectedLines(root, base).join("\n"));
   const [tested, checked] = await Promise.all([parallel, independent]);
   if (tested && checked && ok) rmSync(dir, { recursive: true });
   return tested && checked && ok;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { if (!await main(process.argv.slice(2))) process.exitCode = 1; }
+  try {
+    if (!await main(process.argv.slice(2))) process.exitCode = 1;
+    // Said last so it isn't lost, and only as a warning: these checks pass or fail on their own.
+    if (!process.argv.includes("--plan")) {
+      console.log(proofNote(process.cwd()).join("\n"));
+      // The proof is about the code. The commit's own message can still fail GitHub.
+      const [first, ...more] = commitNote(process.cwd(), { sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim() });
+      console.log([first, ...more].join("\n"));
+      if (!first.startsWith("OK")) process.exitCode = 1;
+    }
+  }
   catch (error) { console.error("FAIL check:push", error.message); process.exitCode = 1; }
 }

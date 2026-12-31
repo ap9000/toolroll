@@ -35,6 +35,7 @@ type Target = { action: "control"; stream: TerminalStream; writer: WriterState }
   { action: "start-and-control"; ticket: StartReservation; from: { task: string; run: number; revision: string } | null };
 type Review = { target: Target; operation: string; project: string; principal: string; revision: number; policy: string;
   challenge: string; scopeDigest: string; at: number; monotonicExpiry: number; terminal: string; lock: number };
+type StartCommit = { repo: string; revision: string | undefined; commit: string };
 
 export class TerminalConnection {
   private readonly connection = randomBytes(16).toString("hex");
@@ -92,7 +93,17 @@ export class TerminalConnection {
     return a;
   }
 
-  private scope(r: Review) {
+  /** The commit a start would use now, for exactly this project and task revision. Git is asked with the database free:
+   * a save compares this with what it approves. Null when there is nothing to ask, or no answer. */
+  private startCommit(r: Review): StartCommit | null {
+    if (r.target.action === "control") return null;
+    try {
+      const { repo } = this.read(r), revision = r.target.from?.revision;
+      return { repo, revision, commit: this.handlers.host.reviewedCommit(repo, revision) };
+    } catch { return null; }
+  }
+
+  private scope(r: Review, seen: StartCommit | null) {
     const { host, access } = this.handlers;
     const a = this.read(r);
     const t = r.target;
@@ -106,7 +117,8 @@ export class TerminalConnection {
     }
     requireTerminal(a.mayStart, "local_confirmation");
     const from = t.from && access.task(this.p, a.repo, t.from.task, t.from.run);
-    requireTerminal(from?.revision === t.from?.revision && host.reviewedCommit(a.repo, from?.revision) === t.ticket.revision, "commit_changed");
+    requireTerminal(from?.revision === t.from?.revision && seen !== null && seen.repo === a.repo && seen.revision === from?.revision &&
+      seen.commit === t.ticket.revision, "commit_changed");
     return { ...base, terminal: r.terminal, program: "shell", task: from?.task ?? null, run: from?.run ?? null, revision: t.ticket.revision,
       taskTitle: from?.title ?? null, source: from?.source ?? "project" };
   }
@@ -154,7 +166,7 @@ export class TerminalConnection {
     const a = access.read(this.p, this.route, project);
     const r: Review = { target, terminal, operation: randomBytes(16).toString("hex"), project, principal: a.principal,
       revision: a.revision, policy: access.policy(this.p, a.repo), at: this.now(), monotonicExpiry: performance.now() + 60_000, lock: this.lockVersion, challenge: "", scopeDigest: "" };
-    const scope = this.scope(r), binding = this.binding(r, scope);
+    const scope = this.scope(r, this.startCommit(r)), binding = this.binding(r, scope);
     const allowCredentials = listActiveAccountPasskeys(this.db, workspaceId, accountName, recoveryGeneration)
       .map(key => ({ id: key.credentialId, type: "public-key" }));
     requireTerminal(allowCredentials.length, "passkey_required");
@@ -219,9 +231,10 @@ export class TerminalConnection {
     const { store, host } = this.handlers;
     const { deviceId, accountName } = this.p;
     let sessionId: string | undefined;
+    const seen = this.startCommit(r);
     const a = store.transact(() => {
       const project = this.read(r);
-      const expectedBinding = this.binding(r, this.scope(r));
+      const expectedBinding = this.binding(r, this.scope(r, seen));
       const now = new Date(this.now());
       requireTerminal(active() && performance.now() < r.monotonicExpiry && expectedBinding.scopeDigest === r.scopeDigest && now.getTime() >= r.at && now.getTime() < r.at + 60_000);
       if (!proof) sessionId = activePasskeyLease(store, deviceId, accountName, now)?.id;
@@ -252,11 +265,14 @@ export class TerminalConnection {
       try { this.finish(r, won ? "controlled" : "failed", won ? t.writer.epoch + 1 : null); }
       catch (error) { if (won) t.stream.release("failed"); throw error; }
     } else {
-      const admit = () => store.transact(() => {
-        if (!active() || !authority.valid() || this.row(operation)?.outcome !== "reserved") return "revoked";
-        const current = this.binding(r, this.scope(r));
-        return current.scopeDigest === r.scopeDigest ? null : "changed";
-      });
+      const admit = () => {
+        const now = this.startCommit(r);
+        return store.transact(() => {
+          if (!active() || !authority.valid() || this.row(operation)?.outcome !== "reserved") return "revoked";
+          const current = this.binding(r, this.scope(r, now));
+          return current.scopeDigest === r.scopeDigest ? null : "changed";
+        });
+      };
       this.starting = true;
       try {
         await host.start({ name: accountName, generation: a.generation }, a.repo, "shell", undefined, admit, t.from, t.ticket);
@@ -358,7 +374,7 @@ export class TerminalConnection {
     if (method === "terminal.challenge.v1") {
       requireTerminal(!this.starting, "start_pending");
       const result = this.challenge(params), r = this.review!;
-      return { result, valid: () => this.review === r && this.now() < r.at + 60_000 && this.binding(r, this.scope(r)).scopeDigest === r.scopeDigest };
+      return { result, valid: () => this.review === r && this.now() < r.at + 60_000 && this.binding(r, this.scope(r, this.startCommit(r))).scopeDigest === r.scopeDigest };
     }
     if (method === "terminal.operation.v1" || method === "terminal.commit.v1") {
       const operation = id(params.operation);

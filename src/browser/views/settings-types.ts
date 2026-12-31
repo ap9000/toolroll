@@ -427,6 +427,15 @@ export type LearningViewData = {
   identity: string;
   revision: number;
   paused: boolean;
+  /** Lessons from reviews (review-lessons.ts). `seen`: once, and given to no agent. */
+  learned: ReadonlyArray<{
+    id: number;
+    version: number;
+    sha: string;
+    rule: string;
+    state: "active" | "waiting" | "seen" | "off";
+    cases: ReadonlyArray<{ family: string; title: string; href: string; state: "counts" | "outside" | "wrong" | "dropped" }>;
+  }>;
   lessons: ReadonlyArray<{
     id: number;
     version: number;

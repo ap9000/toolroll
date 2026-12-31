@@ -176,10 +176,38 @@ export function modelWords(store: Store, provider: string, model: string | null)
   return named ?? (source === "gemini" ? knownGeminiModel(model)?.label : undefined) ?? model;
 }
 
-export type ModelOption = { value: string; label: string; isNew: boolean };
+/** `name`: the model alone, when `label` says its price too. */
+export type ModelOption = { value: string; label: string; isNew: boolean; name?: string };
+
+/** How many of one agent's models a short list shows before "More models". */
+const CURRENT_MODELS = 4;
+/** The models a short list keeps behind "More models": previews, older versions of a model it already shows, and the
+ * short names that stand for one. The list comes newest first. What an agent offers is never empty: with nothing else,
+ * its first model stays. */
+export function earlierModels(options: readonly { value: string; label: string; name?: string }[]): Set<string> {
+  const newest = new Map<string, { value: string; version: number[] }>();
+  for (const { value, label, name = label } of options) {
+    if (value === "default" || /\bpreview\b|\bexperimental\b/i.test(`${name} ${value}`) || name.endsWith("(CLI default)")) continue;
+    const words = name.toLowerCase().split(/[\s-]+/);
+    const numeric = /^\d+(?:\.\d+)*$/;
+    const family = words.filter(word => !numeric.test(word)).join(" ");
+    const version = words.filter(word => numeric.test(word)).flatMap(word => word.split(".").map(Number));
+    const known = newest.get(family);
+    if (known === undefined || newer(version, known.version)) newest.set(family, { value, version });
+  }
+  const current = new Set([...newest.values()].map(one => one.value));
+  const shown = new Set(options.filter(one => current.has(one.value)).slice(0, CURRENT_MODELS).map(one => one.value));
+  if (shown.size === 0 && options[0] !== undefined) shown.add(options[0].value);
+  return new Set(options.filter(one => !shown.has(one.value)).map(one => one.value));
+}
+function newer(a: readonly number[], b: readonly number[]): boolean {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  return false;
+}
+
 /** Every model a provider can run, newest first, with prices. */
 export function modelOptions(store: Store, provider: ProviderId, now: Date, home = homedir(), codex?: ReturnType<typeof codexCatalog>): ModelOption[] {
-  const option = (model: SeenModel): ModelOption => ({ value: model.id, label: `${model.name} · ${priceWords(model)}${isNewModel(model, now) ? " · New" : ""}`, isNew: isNewModel(model, now) });
+  const option = (model: SeenModel): ModelOption => ({ value: model.id, name: model.name, label: `${model.name} · ${priceWords(model)}${isNewModel(model, now) ? " · New" : ""}`, isNew: isNewModel(model, now) });
   if (provider === "claude") {
     // Exact ids first (Settings → Models presets write only these); the installed CLI resolves short names.
     const seen = seenModels(store, "claude").slice(0, 20);

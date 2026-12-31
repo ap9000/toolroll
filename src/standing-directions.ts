@@ -6,7 +6,7 @@
  * (in the stable per-session context block right after the static system prompt) and into worker
  * plan/build/review prompts.
  */
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { scanForSecrets } from "./evidence.js";
@@ -15,15 +15,22 @@ import type { Store } from "./store.js";
 export const STANDING_DIRECTION_MAX_CHARS = 500;
 const STANDING_DIRECTION_SCOPE_MAX_CHARS = 256;
 const STANDING_DIRECTIONS_MAX_COUNT = 200;
+const WAITING_PER_ACCOUNT = 20;
 
 type StandingDirectionSource = "user" | "lead";
 
 export type StandingDirection = {
   id: string;
   scope: string;
+  exactScope?: true;
+  account?: string;
   text: string;
   enabled: boolean;
   source: StandingDirectionSource;
+  /** Who wrote these words, or the person who has said since that they are theirs. Missing on one saved before this was kept. */
+  by?: DirectionWriter;
+  /** A person has turned this on. From then on only a person changes it, whoever wrote it. */
+  turnedOn?: true;
   createdAt: string;
   updatedAt: string;
 };
@@ -44,16 +51,44 @@ export type ListStandingDirectionsFilter = {
 };
 
 export type AddStandingDirectionInput = {
+  exactScope?: true;
+  account?: string;
   scope?: string;
   text: string;
   enabled?: boolean;
   source?: StandingDirectionSource;
+  /** Who is asking. Whatever a program adds stays off until a person turns it on. */
+  by: DirectionWriter;
 };
 
+/** A person in their signed-in browser or app, the Lead in a turn, or a program with a token. */
+export type DirectionWriter = "person" | "lead" | "program";
+
+/** Only a person changes, turns off or removes a direction, except one a program added that no person has turned on yet. Only a person
+ * turns one on. One saved before its writer was kept counts as a person's. */
+export class DirectionNotTheirs extends Error {}
+const PERSONS_ONLY = "Only a person signed in to Toolroll can do this. This connection uses a token.";
+export const waitingDirection = (one: StandingDirection): boolean => one.by === "program" && !one.enabled && one.turnedOn !== true;
+
+/** What a person reads before they turn a direction on: its words, and where they apply. */
+export const directionDigest = (one: Pick<StandingDirection, "id" | "scope" | "text">): string =>
+  createHash("sha256").update(JSON.stringify([one.id, one.scope, one.text])).digest("hex");
+/** The direction isn't the one that was shown. Nothing was saved. */
+export class DirectionChanged extends Error {
+  constructor(readonly current: StandingDirection, message: string) { super(message); }
+}
+/** Read, compared and written as one step, also against another process: the database's write lock is held throughout. */
+const inOneStep = <T>(target: StandingDirectionsTarget, step: () => T): T => typeof target === "string" ? step() : target.transact(step);
+
 export type UpdateStandingDirectionPatch = {
+  exactScope?: true;
   text?: string;
   enabled?: boolean;
   scope?: string;
+  /** A person read one saved before its writer was kept, and it is theirs. */
+  keep?: true;
+  /** directionDigest of what the person was shown. */
+  saw?: string;
 };
 
 type StoredDirectionsFile = {
@@ -114,6 +149,8 @@ function isStoredDirection(value: unknown): value is StandingDirection {
     typeof row["text"] === "string" &&
     row["text"].length > 0 &&
     typeof row["enabled"] === "boolean" &&
+    (row["exactScope"] === undefined || row["exactScope"] === true) &&
+    (row["account"] === undefined || typeof row["account"] === "string") &&
     (row["source"] === "user" || row["source"] === "lead") &&
     typeof row["createdAt"] === "string" &&
     typeof row["updatedAt"] === "string"
@@ -164,17 +201,24 @@ function scopeBase(value: string): string {
   return (cleaned.includes("/") || cleaned.includes("\\") ? basename(cleaned) : cleaned).toLowerCase();
 }
 
-/** Whether a direction's scope matches a given project identifier (exact path, id, or project name). */
-function directionMatchesProject(directionScope: string, project: string): boolean {
-  if (directionScope === "global") return false;
-  const p = project.trim();
-  if (p === "") return false;
-  const sKey = scopeKey(directionScope);
-  const pKey = scopeKey(p);
-  if (sKey === pKey) return true;
-  const sBase = scopeBase(directionScope);
-  const pBase = scopeBase(p);
-  return sBase !== "" && sBase === pBase;
+export function directionMatchesProject(direction: Pick<StandingDirection, "scope" | "by" | "exactScope">, project: string): boolean {
+  // Folders that differ only in upper and lower case can be two projects, so a saved path is compared as it is.
+  if (direction.exactScope) return direction.scope === project;
+  const key = scopeKey(direction.scope);
+  if (direction.scope === "global" || !key) return false;
+  if (key === scopeKey(project)) return true;
+  return direction.by !== "program" && !/[\\/]/.test(key) && key === scopeBase(project);
+}
+
+export function directionProject(scope: string, projects: readonly string[]): string | undefined {
+  if (projects.includes(scope)) return scope;
+  const matches = projects.filter(path => directionMatchesProject({ scope }, path));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function visibleDirectionProjects(row: StandingDirection, projects: readonly string[], all: readonly string[]): string[] {
+  const matches = all.filter(path => directionMatchesProject(row, path));
+  return matches.every(path => projects.includes(path)) ? matches : [];
 }
 
 function sortDirections(directions: readonly StandingDirection[]): StandingDirection[] {
@@ -202,7 +246,7 @@ export function listStandingDirections(
     rows = rows.filter(one =>
       wanted === "global"
         ? one.scope === "global"
-        : one.scope === wanted || directionMatchesProject(one.scope, wanted),
+        : one.scope === wanted || directionMatchesProject(one, wanted),
     );
   } else if (filter.project !== undefined || (filter.projects !== undefined && filter.projects.length > 0)) {
     const includeGlobal = filter.includeGlobal !== false;
@@ -212,7 +256,7 @@ export function listStandingDirections(
     ];
     rows = rows.filter(one =>
       (includeGlobal && one.scope === "global") ||
-      projects.some(proj => directionMatchesProject(one.scope, proj)),
+      projects.some(proj => directionMatchesProject(one, proj)),
     );
   }
   return sortDirections(rows);
@@ -223,25 +267,41 @@ export function getStandingDirection(target: StandingDirectionsTarget, id: strin
   return readAll(target).find(one => one.id === id) ?? null;
 }
 
+function checkRoom(rows: StandingDirection[], next: StandingDirection): void {
+  const waiting = waitingDirection(next);
+  const peers = rows.filter(row => row.id !== next.id && (waiting
+    ? waitingDirection(row) && row.account === next.account : !waitingDirection(row)));
+  if (waiting && peers.length >= WAITING_PER_ACCOUNT) {
+    throw new Error(`Each account can have ${WAITING_PER_ACCOUNT} waiting directions. Review or remove one first.`);
+  }
+  if (!waiting && peers.length >= STANDING_DIRECTIONS_MAX_COUNT) {
+    throw new Error(`Standing directions limit reached (${STANDING_DIRECTIONS_MAX_COUNT}). Remove unused rules first.`);
+  }
+  const lower = next.text.toLowerCase();
+  if (peers.some(one => scopeKey(one.scope) === scopeKey(next.scope) && one.text.toLowerCase() === lower)) {
+    throw new Error("That standing direction already exists in this scope.");
+  }
+}
+
 /** Add a new standing direction and persist it atomically. */
 export function addStandingDirection(
   target: StandingDirectionsTarget,
   input: AddStandingDirectionInput,
   now = new Date(),
 ): StandingDirection {
+  return inOneStep(target, () => writeAddStandingDirection(target, input, now));
+}
+function writeAddStandingDirection(
+  target: StandingDirectionsTarget,
+  input: AddStandingDirectionInput,
+  now: Date,
+): StandingDirection {
   const checked = validateDirectionText(input.text);
   if (!checked.ok) throw new Error(checked.message);
   const scope = normalizeDirectionScope(input.scope);
   const source: StandingDirectionSource = input.source === "lead" ? "lead" : "user";
-  const enabled = input.enabled ?? true;
+  const enabled = input.by === "person" && (input.enabled ?? true);
   const rows = readAll(target, true);
-  if (rows.length >= STANDING_DIRECTIONS_MAX_COUNT) {
-    throw new Error(`Standing directions limit reached (${STANDING_DIRECTIONS_MAX_COUNT}). Remove unused rules first.`);
-  }
-  const lower = checked.text.toLowerCase();
-  if (rows.some(one => scopeKey(one.scope) === scopeKey(scope) && one.text.toLowerCase() === lower)) {
-    throw new Error("That standing direction already exists in this scope.");
-  }
   const iso = now.toISOString();
   const created: StandingDirection = {
     id: `dir_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
@@ -249,9 +309,13 @@ export function addStandingDirection(
     text: checked.text,
     enabled,
     source,
+    by: input.by,
+    ...(input.by === "program" && input.account ? { account: input.account } : {}),
+    ...(scope !== "global" && (input.exactScope || input.by === "program") ? { exactScope: true } : {}),
     createdAt: iso,
     updatedAt: iso,
   };
+  checkRoom(rows, created);
   writeAll(target, [...rows, created]);
   return created;
 }
@@ -261,12 +325,30 @@ export function updateStandingDirection(
   target: StandingDirectionsTarget,
   id: string,
   patch: UpdateStandingDirectionPatch,
+  by: DirectionWriter,
   now = new Date(),
+): StandingDirection | null {
+  return inOneStep(target, () => writeUpdateStandingDirection(target, id, patch, by, now));
+}
+function writeUpdateStandingDirection(
+  target: StandingDirectionsTarget,
+  id: string,
+  patch: UpdateStandingDirectionPatch,
+  by: DirectionWriter,
+  now: Date,
 ): StandingDirection | null {
   const rows = readAll(target, true);
   const index = rows.findIndex(one => one.id === id);
   if (index === -1) return null;
   const current = rows[index]!;
+  if (by !== "person" && (patch.enabled === true || patch.keep === true || !waitingDirection(current))) throw new DirectionNotTheirs(PERSONS_ONLY);
+  // Turning one off needs no reading. Anything else is about the words the person was shown.
+  const rewrites = patch.text !== undefined || patch.scope !== undefined;
+  const aboutWords = by === "person" && (rewrites || patch.enabled === true || patch.keep === true);
+  if (aboutWords && patch.saw === undefined && current.by !== "person")
+    throw new DirectionChanged({ ...current }, "Reload this page or update the app, then read this direction again.");
+  if (aboutWords && patch.saw !== undefined && patch.saw !== directionDigest(current))
+    throw new DirectionChanged({ ...current }, rewrites ? "This direction changed. Read it again before you save yours." : "This direction changed. Read it again before you turn it on.");
   let nextText = current.text;
   if (patch.text !== undefined) {
     const checked = validateDirectionText(patch.text);
@@ -275,17 +357,22 @@ export function updateStandingDirection(
   }
   const nextScope = patch.scope !== undefined ? normalizeDirectionScope(patch.scope) : current.scope;
   const nextEnabled = patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled;
-  const lower = nextText.toLowerCase();
-  if (rows.some((one, idx) => idx !== index && scopeKey(one.scope) === scopeKey(nextScope) && one.text.toLowerCase() === lower)) {
-    throw new Error("That standing direction already exists in this scope.");
-  }
+  // Words a person rewrites are theirs from then on, and so is one with no writer that they keep or turn on.
+  const theirs = by === "person" && (nextText !== current.text || current.by === undefined && (patch.keep === true || patch.enabled === true));
   const updated: StandingDirection = {
     ...current,
+    ...(theirs ? { by } : {}),
+    ...(nextEnabled && !current.enabled ? { turnedOn: true as const } : {}),
     scope: nextScope,
     text: nextText,
     enabled: nextEnabled,
     updatedAt: now.toISOString(),
   };
+  if (patch.scope !== undefined) {
+    if (nextScope !== "global" && (patch.exactScope || by === "program")) updated.exactScope = true;
+    else delete updated.exactScope;
+  }
+  if (rewrites || waitingDirection(current) !== waitingDirection(updated)) checkRoom(rows, updated);
   const next = [...rows];
   next[index] = updated;
   writeAll(target, next);
@@ -293,8 +380,12 @@ export function updateStandingDirection(
 }
 
 /** Remove a standing direction by id. Returns true if removed, false if not found. */
-export function removeStandingDirection(target: StandingDirectionsTarget, id: string): boolean {
+export function removeStandingDirection(target: StandingDirectionsTarget, id: string, by: DirectionWriter): boolean {
+  return inOneStep(target, () => writeRemoveStandingDirection(target, id, by));
+}
+function writeRemoveStandingDirection(target: StandingDirectionsTarget, id: string, by: DirectionWriter): boolean {
   const rows = readAll(target, true);
+  if (by !== "person" && rows.some(one => one.id === id && !waitingDirection(one))) throw new DirectionNotTheirs(PERSONS_ONLY);
   const next = rows.filter(one => one.id !== id);
   if (next.length === rows.length) return false;
   writeAll(target, next);
@@ -319,7 +410,7 @@ export function renderStandingDirectionsPrompt(
             ...(options.projects ?? []).filter(p => p.trim() !== ""),
           ];
           if (projects.length === 0) return false;
-          return projects.some(proj => directionMatchesProject(one.scope, proj));
+          return projects.some(proj => directionMatchesProject(one, proj));
         }),
       )
     : listStandingDirections(source as StandingDirectionsTarget, {

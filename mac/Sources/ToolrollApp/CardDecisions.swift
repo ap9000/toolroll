@@ -1,5 +1,56 @@
 import SwiftUI
 import ToolrollCore
+import struct ToolrollShared.StepFinish
+import enum ToolrollShared.WorkCheck
+
+struct MergeConfirmation: Equatable, Identifiable {
+    let root: String
+    let task: String
+    let finish: StepFinish
+    let latestRun: Int?
+    let review: TaskReview?
+    let check: WorkCheck?
+    let rowCheck: WorkCheck?
+    let checks: [StepCard]
+    let result: TaskResultResponse?
+    let diff: ResultDiffResponse?
+    let session: UInt64
+    var id: String { task }
+
+    init?(steps: StepCardsResponse, session: UInt64, row: WorkRow? = nil,
+          result: TaskResultResponse? = nil, diff: ResultDiffResponse? = nil) {
+        guard let finish = TaskAttention.resolve(steps, row: row).merge, finish.canAct, finish.canMerge == true,
+              finish.state != "closed", finish.state != "merged",
+              finish.pr != nil, finish.run != nil, steps.movedToRoadmap == nil, row?.movedToRoadmap == nil,
+              steps.review?.accept.blockers.isEmpty != false,
+              finish.anyway != nil || (steps.check == nil && row?.check == nil &&
+                  !steps.cards.contains { $0.key == "checks" && $0.state == "stuck" && $0.mark == "stuck" }) else { return nil }
+        root = row?.id ?? steps.task.id
+        task = steps.task.id
+        latestRun = steps.latestRun
+        self.finish = finish
+        self.session = session
+        review = steps.review
+        check = steps.check
+        rowCheck = row?.check
+        checks = steps.cards.filter { $0.key == "checks" }
+        self.result = result
+        self.diff = diff
+    }
+
+    func matches(_ steps: StepCardsResponse) -> Bool {
+        steps.task.id == task && steps.latestRun == latestRun && TaskAttention.resolve(steps).merge == finish && steps.review == review &&
+            steps.review?.accept.blockers.isEmpty != false && steps.movedToRoadmap == nil &&
+            steps.check == check && steps.cards.filter { $0.key == "checks" } == checks
+    }
+}
+
+enum TaskResultDecision: Equatable {
+    case loading, unavailable, preview
+    case accept(ShownResult)
+    case merge(StepFinish)
+    case blocked(String)
+}
 
 struct ShownPlan {
     let root: String
@@ -104,7 +155,59 @@ extension WorkbenchStore {
     }
 
     func shownResult(for root: String) -> ShownResult? {
-        guard !loadingResult, selectedTaskId == root, client != nil, let steps = stepCards,
+        let attention = taskAttention(selectedRow)
+        guard client != nil, attention.review != nil, attention.merge == nil else { return nil }
+        return matchingResult(for: root)
+    }
+
+    func resultDecision(for row: WorkRow) -> TaskResultDecision {
+        if loadingResult { return .loading }
+        let attention = taskAttention(row)
+        if let steps = stepCards, let finish = attention.merge {
+            guard selectedTaskId == row.id, steps.task.id == row.id || steps.task.root == row.id,
+                  row.movedToRoadmap == nil, steps.movedToRoadmap == nil else { return .unavailable }
+            if let blocker = steps.review?.accept.blockers.first { return .blocked(blocker) }
+            if finish.state == "merged" || finish.state == "closed" {
+                return .blocked(finish.detail ?? finish.label ?? "This pull request is closed.")
+            }
+            guard finish.canAct, isLocalSession, client != nil else { return .blocked("A project approver must merge on this Mac.") }
+            guard finish.canMerge == true, finish.pr != nil, let run = finish.run else {
+                if finish.state == "ready" && finish.canMerge == false { return .blocked("Merging isn’t enabled for this project.") }
+                return .blocked(finish.detail ?? finish.label ?? "Merge is unavailable.")
+            }
+            let checks = row.checkSummary(steps: steps)
+            if finish.anyway == nil && (checks.tone == .failed || steps.check != nil || row.check != nil) {
+                return .blocked(checks.label)
+            }
+            guard !isShowingLiveRunDiff, selectedDiffRunId == nil || selectedDiffRunId == run,
+                  steps.review == nil || matchingResult(for: row.id)?.run == run else { return .unavailable }
+            if let result = taskResult, result.run != run || (result.task != row.id && result.task != steps.task.id) { return .unavailable }
+            if let diff = diffResponse, diff.run != run || (diff.task != row.id && diff.task != steps.task.id) { return .unavailable }
+            return .merge(finish)
+        }
+        guard attention.review != nil, let shown = matchingResult(for: row.id) else { return .unavailable }
+        if activeProfile.isDemo {
+            guard client == nil, demoReview, demoWatch == .done, row.id == "t-handoff-rebase",
+                  shown.blockers.isEmpty else { return .unavailable }
+            return .preview
+        }
+        guard client != nil else { return .unavailable }
+        return .accept(shown)
+    }
+
+    func mergeConfirmation(for row: WorkRow) -> MergeConfirmation? {
+        guard case .merge = resultDecision(for: row), let steps = stepCards else { return nil }
+        return MergeConfirmation(steps: steps, session: terminalStore.sessionGeneration, row: row, result: taskResult, diff: diffResponse)
+    }
+
+    func acceptDemoResult(_ row: WorkRow) async {
+        guard resultDecision(for: row) == .preview else { return }
+        demoReview = false
+        await loadSelectedTaskDetails(taskId: row.id)
+    }
+
+    private func matchingResult(for root: String) -> ShownResult? {
+        guard !loadingResult, selectedTaskId == root, let steps = stepCards,
               steps.task.id == root || steps.task.root == root,
               let review = steps.review, !review.receipt.isEmpty,
               let result = taskResult, result.task == root || result.task == steps.task.id,
@@ -165,10 +268,15 @@ struct ReloadResultButton: View {
     let task: String
 
     var body: some View {
-        Button(store.loadingResult ? "Loading result…" : "Reload result") {
-            Task { await store.loadSelectedTaskDetails(taskId: task) }
+        if store.loadingResult {
+            ProgressView("Loading result…").controlSize(.small)
+        } else {
+            HStack {
+                Text("Result unavailable.").foregroundStyle(.secondary)
+                Button("Retry") { Task { await store.loadSelectedTaskDetails(taskId: task) } }
+                    .buttonStyle(.link)
+            }
         }
-        .disabled(store.loadingResult)
     }
 }
 

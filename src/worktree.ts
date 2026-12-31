@@ -25,7 +25,7 @@
 
 import { INCIDENT_QUIET_MS, recentGitIncident } from "./git-incident.js";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync, readdirSync, renameSync } from "node:fs";
+import { existsSync, statSync, lstatSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync, readdirSync, renameSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { lockCheckout } from "./git-views.js";
@@ -33,6 +33,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
 import { execEngineLivenessSync } from "./engine-launch.js";
+import { answerTo } from "./asked-first.js";
 import { currentMachineId, isThisMachine, thisMachine } from "./machine-identity.js";
 import { isDatabaseBusy } from "./db-tuning.js";
 import type { Run, Store, WorktreeRow } from "./store.js";
@@ -393,6 +394,8 @@ export function worktreeProcessOccupancy(path: string, requireExisting = false):
       catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
     };
     if (absent(reservationPath(path)) && absent(join(path, MARKER))) return { held: false };
+    // Releasing a lease in this save doesn't change the question for a directory that still exists.
+    requireExisting = statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
   }
   const machine = thisMachine();
   const bootId = currentBootId();
@@ -405,7 +408,13 @@ export function worktreeProcessOccupancy(path: string, requireExisting = false):
     ...(machine.id === null ? [] : ["--machine-id", machine.id]),
     ...(machine.hosts.length === 0 ? [] : ["--hosts", machine.hosts.join(",")]),
   ];
-  const res = execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args);
+  // The engine opens both directories even when neither note exists. Follow directory links as open(O_DIRECTORY) does.
+  const note = (file: string, inspect = lstatSync): string => {
+    try { const s = inspect(file, { bigint: true }); return [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(":"); }
+    catch (error) { return String((error as NodeJS.ErrnoException).code); }
+  };
+  const res = answerTo(() => [...args, note(dirname(path), statSync), note(path, statSync), note(reservationPath(path)), note(join(path, MARKER))],
+    () => execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args));
   if (res === null || res.unreadable !== undefined) {
     throw new Error(res?.unreadable ?? `${path}: workspace occupancy could not be verified`);
   }
@@ -989,9 +998,10 @@ export class WorktreePool {
    * borrows says to preserve a failed commit rather than blanket-reset.
    *
    * `leaseEpoch` is the lease the caller holds. A slow worker can wake after its attempt was recovered and the same
-   * checkout leased again: that lease isn't its to end, so nothing changes.
+   * checkout leased again: that lease isn't its to end, so nothing changes. A worker that takes a running attempt over keeps
+   * the lease as it is, so the caller also says whether the attempt is still its own (`stillOurs`).
    */
-  async release(path: string, now: Date, leaseEpoch?: string | null): Promise<LeaseResult> {
+  async release(path: string, now: Date, leaseEpoch?: string | null, stillOurs: () => boolean = () => true): Promise<LeaseResult> {
     const initial = this.store.getWorktree(path);
     if (initial === null) {
       return { ok: false, reason: "git", message: `${path} is not a worktree we made` };
@@ -1023,7 +1033,7 @@ export class WorktreePool {
       if (existing.leaseEpoch !== initial.leaseEpoch) return moved;
 
       const dirty = await this.isDirty(path);
-      if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) return moved;
+      if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch || !stillOurs()) return moved;
       // Free ports/DB resources using this lease's exact allocation token BEFORE publishing the checkout
       // as released, while holding `busy` + `reserveCheckout(path)` so no replacement lease can interleave.
       const expectedToken = typeof existing.leaseEpoch === "string" && existing.leaseEpoch !== ""
@@ -1045,7 +1055,7 @@ export class WorktreePool {
         leaseEpoch: randomBytes(12).toString("hex"),
       };
       this.store.transact(() => {
-        if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) throw Error("Workspace owner changed during release");
+        if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch || !stillOurs()) throw Error("Workspace owner changed during release");
         this.store.saveWorktree(row);
         rmSync(join(path, MARKER), { force: true });
       });

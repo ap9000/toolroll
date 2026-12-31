@@ -7,6 +7,9 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { buildReport, learnLine, parseHandshake, reportLine } from "../scripts/release-check.mjs";
 import { builtRun, EVIDENCE, releaseFixture, RELEASE_NOW, reportOf, sealedCheck, type ReleaseFixture } from "../test/release-fixture.js";
+import { approve, propose } from "./scope.js";
+import { checkInsights, recentFailures } from "./ci-insights.js";
+import { quickVerifyKey, recordRunCheckLevel } from "./check-levels.js";
 import { captureCheckConditions, checkFactOf, checkResultsOf, learnRequestFor, learningLinesOf, recordCheckFacts, type CheckConditions } from "./check-facts.js";
 import { CHECK_INVENTORY_CAPTURE, CHECK_REPORT_CAPTURE, fullCheckProblem, readSealedJson } from "./check-report.js";
 import { LEARN_MAX_BYTES, LEARN_PREFIX, type SealedInventory } from "./contracts/release-check.js";
@@ -49,6 +52,8 @@ describe("what a check recorded, by source", () => {
     expect(rows(f, sealed.runId)).toEqual(expect.arrayContaining(expected));
     expect(rows(f, sealed.runId)).toHaveLength(expected.length);
     expect(checkFactOf(f.store, sealed.runId)).toMatchObject({ repo: f.repo, head: f.approved, purpose: "release", learnState: "recorded", learnWhy: null, conditionsClass: expect.stringMatching(/^[a-z0-9]+-[a-z0-9_]+-node\d+$/) });
+    expect(recentFailures(f.store, f.repo).get("src/index.test.ts")).toBe(1);
+    expect(recentFailures(f.store, "/another").size).toBe(0);
     // The check's own outcome is the plane's, unchanged: run_check, the receipt, the sealed report.
     expect(runCheck(f, sealed.runId)).toMatchObject({ status: "failed" });
     expect(verificationEvidence(f.store, EVIDENCE(f), sealed.runId).ok).toBe(true);
@@ -57,6 +62,40 @@ describe("what a check recorded, by source", () => {
     recordCheckFacts(f.store, EVIDENCE(f), { runId: sealed.runId, taskRef: ref(f), repo: f.repo, conditions: conditionsOf(f), receipt: { status: "passed" }, report: null, attempt: null, stdout: null, now: RELEASE_NOW });
     expect(rows(f, sealed.runId)).toContain("receipt failed check");
     expect(rows(f, sealed.runId)).not.toContain("receipt passed check");
+  });
+
+  test("feedback timing separates failures and excludes repeated heads and replaced commands", () => {
+    const f = open();
+    const taskId = "feedback";
+    f.store.createTask({ id: taskId, title: "Exercise feedback" }, RELEASE_NOW);
+    const taskRef = f.store.refFor("built-in", taskId).id;
+    f.store.placeTask(taskRef, f.repo, {}, RELEASE_NOW);
+    const scope = propose(f.store, { taskId, goal: "Exercise feedback", touches: ["src"], acceptance: [], now: RELEASE_NOW });
+    expect(approve(f.store, taskId, "alex", RELEASE_NOW, scope.digest, f.password).ok).toBe(true);
+    const input = { repo: quickVerifyKey(f.repo), timeoutMs: 60_000, approvedBy: "alex" };
+    const quick = f.store.setVerifyCommand({ ...input, command: "npm run quick" }, RELEASE_NOW);
+    const conditions = { ...conditionsOf(f), commandDigest: quick.digest };
+    for (const [key, ms, status] of [["a", 30_000, "passed"], ["b", 50, "failed"], ["d", 80, "failed"], ["e", 200, "failed"], ["c", 5, "failed"], ["c", 2, "passed"]] as const) {
+      const head = key.repeat(40);
+      const id = builtRun(f.store, taskId, head);
+      if (key === "b" || key === "d") {
+        const path = key === "b" ? "src/index.test.ts" : "src/other.test.ts";
+        const excerpt = JSON.stringify({ codeMap: { base: f.approved, commit: f.approved, suggestedTests: [{ path }] } });
+        f.store.handle.prepare("INSERT INTO code_map_snapshot VALUES (?, 'map', NULL, ?, 'fixture', 1)").run(id, excerpt);
+        storeEvidence(f.store, EVIDENCE(f), id, "check-log", "checks.txt", Buffer.from(" FAIL  src/index.test.ts > answer\n Tests  1 failed\n"), "npm test", RELEASE_NOW, { captureStatus: "ok" });
+      }
+      recordRunCheckLevel(f.store, { id, taskId, repo: f.repo }, "quick", "project", RELEASE_NOW);
+      const now = new Date(RELEASE_NOW.getTime() + ms);
+      f.store.recordRunCheck(id, { status, exitCode: status === "passed" ? 0 : 1, suites: [] }, now);
+      recordCheckFacts(f.store, EVIDENCE(f), { runId: id, taskRef, repo: f.repo,
+        conditions: { ...conditions, head, tree: head }, receipt: { status }, report: null, attempt: null, stdout: null, now });
+    }
+    expect(checkInsights(f.store, f.repo)).toMatchObject({ sampled: 6, predictions: { quick: { matched: 1, missed: 1, unknown: 2, noPrediction: 0 } }, quick: {
+      passed: { count: 1, p50Ms: 30_000, p95Ms: 30_000 }, failed: { count: 3, p50Ms: 80 }, excluded: 2, budget: "over" } });
+    expect(checkInsights(f.store, "/another").sampled).toBe(0);
+    f.store.setVerifyCommand({ ...input, command: "npm run faster" }, RELEASE_NOW);
+    expect(checkInsights(f.store, f.repo).predictions.quick.missed).toBe(1);
+    expect(checkInsights(f.store, f.repo).quick).toMatchObject({ excluded: 6, budget: "unknown" });
   });
 
   test("the sealed log's FAIL lines are file-level failures; a failed check naming nothing records it unexplained", () => {

@@ -33,7 +33,8 @@
  * caller can only take more away (`clean`). Admission is the caller's, before and after: this module reads only the family and
  * the runs it is given a yes for, and `stillAllowed` asks again for everything a page used.
  */
-import { noteWordsOf } from "./actor.js";
+import { LEAD_ANSWER_ACTION, LEAD_DIRECTION_ACTION, LEAD_PASSED_ON_ACTION } from "./lead-try-again.js";
+import { draftedFor, noteWordsOf } from "./actor.js";
 import { replyNoteText } from "./agent-board.js";
 import { comparePositions, type TimelinePosition } from "./chat-v2/keys.js";
 import { ENGINE_API_VERSION, type ConversationItem, type TaskConversation } from "./contracts/engine-api.js";
@@ -111,7 +112,7 @@ export type ConversationRead =
 export type ConversationAsk = {
   store: Store; evidenceRoot: string; family: TaskFamily; now: Date;
   viewer: string;
-  /** A paired phone reads only its own person's notes and answers, and the Lead's notes they confirmed. */
+  /** A paired phone reads only its own person's notes and answers, and their Lead's recorded actions and confirmed notes. */
   ownNotesOnly: boolean;
   before: string | null;
   localRunner: string | undefined;
@@ -548,8 +549,16 @@ function rowSources(ask: ConversationAsk, before: TimelinePosition, known: Known
     // Notes to the agent. Only a record made as someone typed says the words are theirs.
     table(RANK.message, "n", CONVERSATION_SQL.message, "created_at", ref, (row, key, at) => ({ make: () => {
       const { account: by, words, confirmed } = noteWordsOf(String(row["author"])), full = String(row["note"]);
-      // Of the notes someone else wrote for its person, a phone shows the Lead's they confirmed (companion/reads.ts taskSteps).
-      if (theirs(by) || ask.ownNotesOnly && words !== "own" && !confirmed) return null;
+      if (theirs(by)) return null;
+      // A Lead token alone does not put a note on the phone. Match the action that actually sent it.
+      if (ask.ownNotesOnly && words !== "own" && !confirmed) {
+        if (words !== "lead" || row["authorship_state"] !== "verified") return null;
+        const sent = db.prepare(`SELECT run_id FROM action_ledger INDEXED BY work_completion
+          WHERE task_id=? AND action IN (?,?,?) AND source='work' AND actor=? AND at=? AND run_id IS NOT NULL
+            AND CASE WHEN json_valid(detail) THEN json_extract(detail,'$.note') END=? LIMIT 1`)
+          .get(version.id, LEAD_DIRECTION_ACTION, LEAD_PASSED_ON_ACTION, LEAD_ANSWER_ACTION, String(row["author"]), at, Number(row["id"]));
+        if (!sent || !mayRead(sent["run_id"])) return null;
+      }
       // The question it answers, among the last ones asked before it.
       const reply = !full.startsWith(REPLY) ? undefined : (db.prepare("SELECT id, run, key, answer_note FROM agent_question WHERE task_ref = ? AND asked_at <= ? ORDER BY asked_at DESC, id DESC LIMIT 64").all(ref, String(row["created_at"])) as Row[])
         .find(one => Number(one["answer_note"]) === Number(row["id"]));
@@ -595,14 +604,15 @@ function rowSources(ask: ConversationAsk, before: TimelinePosition, known: Known
       const notes = db.prepare(`SELECT c.path, c.line, c.note, c.author, c.reviewer_run, c.source_key,
           COALESCE((SELECT t.words FROM typed_by_person t WHERE t.comment = c.id AND t.author = c.author),
             (SELECT t.words FROM diff_comment o CROSS JOIN typed_by_person t ON t.comment = o.id AND t.author = c.author WHERE o.run = c.run AND o.superseded_by = c.id AND o.note = c.note LIMIT 1)) AS typed
-        FROM diff_comment c WHERE c.run = ? AND c.consumed_by = ? AND c.superseded_by IS NULL ${ask.ownNotesOnly ? "AND (c.author = ? OR c.reviewer_run IS NOT NULL OR c.source_key LIKE 'gh:%')" : ""}
-        ORDER BY c.id LIMIT 200`).all(Number(made?.["run"] ?? 0), version.id, ...(ask.ownNotesOnly ? [viewer] : [])) as Row[];
+        FROM diff_comment c WHERE c.run = ? AND c.consumed_by = ? AND c.superseded_by IS NULL ${ask.ownNotesOnly ? "AND (c.author IN (?,?,?) OR c.reviewer_run IS NOT NULL OR c.source_key LIKE 'gh:%')" : ""}
+        ORDER BY c.id LIMIT 200`).all(Number(made?.["run"] ?? 0), version.id, ...(ask.ownNotesOnly ? [viewer, draftedFor(viewer, "lead", false), draftedFor(viewer, "lead", true)] : [])) as Row[];
       const list: Extract<ConversationItem, { kind: "revision" }>["notes"] = [];
       let chars = 0;
       for (const note of notes) {
         if (!mayRead(made!["run"]) || !mayRead(note["reviewer_run"])) continue;
-        const by = String(note["author"]), own = wordsTyped(String(note["note"]), note["typed"]);
-        const words = String(note["source_key"] ?? "").startsWith("gh:") ? "outside" as const : note["reviewer_run"] != null || origin === "automatic-review" ? "agent" as const
+        const { account: by, words: author } = noteWordsOf(String(note["author"])), own = wordsTyped(String(note["note"]), note["typed"]);
+        const words = String(note["source_key"] ?? "").startsWith("gh:") ? "outside" as const : note["reviewer_run"] != null ? "agent" as const
+          : author !== "own" ? author : origin === "automatic-review" ? "agent" as const
           : own.typed !== null ? "person" as const : origin === "lead" ? "lead" as const : origin === "machine" ? "agent" as const : "sent" as const;
         const shown = text(words === "person" ? own.typed : note["note"], NOTE_TEXT), around = words === "person" && own.around !== "" ? text(own.around, NOTE_TEXT).text : null;
         if (list.length === REVISION_NOTES || chars + shown.text.length + (around?.length ?? 0) > REVISION_CHARS) break;

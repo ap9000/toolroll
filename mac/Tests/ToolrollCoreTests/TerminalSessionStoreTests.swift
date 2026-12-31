@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Observation
 import Testing
 @testable import ToolrollCore
 
@@ -76,6 +77,7 @@ private final class LoopbackHTTPTestServer: @unchecked Sendable {
     }
 }
 
+@Observable
 private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sendable {
     private let lock = NSLock()
     private var sentTexts: [String] = []
@@ -152,7 +154,7 @@ private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sen
         }
     }
 
-    func sendText(_ text: String) async throws {
+    @MainActor func sendText(_ text: String) async throws {
         let closed: Bool = lock.withLock {
             if !closedFlag {
                 sentTexts.append(text)
@@ -206,6 +208,7 @@ private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sen
     }
 }
 
+@Observable
 private final class SocketRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var sockets: [FakeTerminalSocket] = []
@@ -227,6 +230,7 @@ private final class SocketRecorder: @unchecked Sendable {
 }
 
 @MainActor
+@Observable
 private final class SpyTerminalSurface: TerminalSurfaceProtocol {
     private var inner: VT100Emulator
     private(set) var feedCount = 0
@@ -294,6 +298,12 @@ private final class SpyTerminalSurface: TerminalSurfaceProtocol {
     }
 }
 
+@MainActor
+@Observable
+private final class HeldRetry {
+    var resume: CheckedContinuation<Void, Never>?
+}
+
 private let hello = #"{"t":"hello","cols":80,"rows":24,"program":"claude","ended":false}"#
 private let granted = #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#
 
@@ -329,9 +339,13 @@ private func makeSummary(
 @MainActor
 struct TerminalSessionStoreTests {
     private func until(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        let deadline = ContinuousClock.now + .seconds(4)
-        while !condition(), ContinuousClock.now < deadline { await Task.yield() }
-        try #require(condition(), sourceLocation: sourceLocation)
+        while true {
+            let (changes, change) = AsyncStream<Void>.makeStream()
+            _ = withObservationTracking(condition, onChange: { change.yield() })
+            if condition() { return }
+            for await _ in changes { break }
+            try #require(!Task.isCancelled, sourceLocation: sourceLocation)
+        }
     }
 
     @Test("Wait for mount, replay one large snapshot after the grid, then drain in order before exit")
@@ -558,12 +572,12 @@ struct TerminalSessionStoreTests {
         #expect(!session.isReconnecting && !session.isAttached)
 
         _ = try await store.reattach(terminalId: id, client: client)
-        var resume: CheckedContinuation<Void, Never>?
-        session.retryDelay = { _ in await withCheckedContinuation { resume = $0 } }
+        let retry = HeldRetry()
+        session.retryDelay = { _ in await withCheckedContinuation { retry.resume = $0 } }
         recorder.all.last?.fail(URLError(.notConnectedToInternet))
-        try await until { resume != nil }
+        try await until { retry.resume != nil }
         store.detachAll()
-        resume?.resume()
+        retry.resume?.resume()
         #expect(!session.isReconnecting && session.connectionState == .detached)
     }
 

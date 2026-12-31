@@ -208,16 +208,15 @@ export function waitingCheckRequests(store: Store, now: Date, only?: (repo: stri
   return waitingRequestsOfAnyKind(store, now, only).filter(one => one.why !== "batch");
 }
 
-/** Each connection's reading of the ledger's check requests, starts and recovery holds, through `through` (its highest id then). */
+/** Each connection's reading of the ledger's check requests and starts, through `through` (its highest id then). */
 type RequestIndex = {
   through: number;
   unstarted: Map<string, { id: number; run: number }>;
   runRepo: Map<number, string>;
-  hasRecoveryHeld: boolean;
 };
 const requestIndexes = new WeakMap<object, RequestIndex>();
 
-/** Advance this connection's incremental action_ledger cursor for check requests/starts and recovery holds.
+/** Advance this connection's incremental action_ledger cursor for check requests and starts.
  * The ledger is append-only (triggers refuse UPDATE and DELETE) and has no index by action, so scanning only rows
  * added since `through` keeps every 5 s follow-up beat O(new rows) instead of scanning the whole ledger. Inside an
  * open transaction (rows that may yet roll back) it reads afresh and keeps nothing. */
@@ -225,16 +224,15 @@ function readRequestIndex(store: Store, pageTop?: number): RequestIndex {
   const db = store.handle as { isTransaction?: boolean };
   const open = db.isTransaction !== false;
   const kept = open ? undefined : requestIndexes.get(store);
-  const index: RequestIndex = kept ?? { through: 0, unstarted: new Map(), runRepo: new Map(), hasRecoveryHeld: false };
+  const index: RequestIndex = kept ?? { through: 0, unstarted: new Map(), runRepo: new Map() };
   const top = pageTop ?? Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS top FROM action_ledger").get()?.["top"] ?? 0);
   // A ledger that went back (a restored database under the same connection): read it whole again.
-  if (top < index.through) { index.through = 0; index.unstarted.clear(); index.runRepo.clear(); index.hasRecoveryHeld = false; }
+  if (top < index.through) { index.through = 0; index.unstarted.clear(); index.runRepo.clear(); }
   if (top > index.through) {
     const end = pageTop !== undefined && !open ? ledgerPageEnd(store, index.through, top) : top;
-    for (const row of store.handle.prepare("SELECT id, action, run_id, outcome FROM action_ledger WHERE id > ? AND id <= ? AND action IN (?, ?, ?) ORDER BY id")
-      .all(index.through, end, CHECKS_REQUESTED, CHECKS_STARTED, CHECK_RECOVERY_HELD)) {
+    for (const row of store.handle.prepare("SELECT id, action, run_id, outcome FROM action_ledger WHERE id > ? AND id <= ? AND action IN (?, ?) ORDER BY id")
+      .all(index.through, end, CHECKS_REQUESTED, CHECKS_STARTED)) {
       const action = String(row["action"]);
-      if (action === CHECK_RECOVERY_HELD) { index.hasRecoveryHeld = true; continue; }
       if (row["run_id"] === null || row["run_id"] === undefined) continue;
       const run = Number(row["run_id"]);
       if (action === CHECKS_REQUESTED) {
@@ -261,9 +259,10 @@ export async function warmCheckRequests(store: Store): Promise<void> {
   }
 }
 
-/** Whether any CHECK_RECOVERY_HELD row exists in action_ledger (tracked incrementally by id). */
+/** Whether any CHECK_RECOVERY_HELD row exists. It has its own index (action_ledger_action), used only when the action is
+ * written out: asked inside saves, where reading the ledger through would grow with it. */
 export function hasCheckRecoveryHeld(store: Store): boolean {
-  return readRequestIndex(store).hasRecoveryHeld;
+  return store.handle.prepare(`SELECT 1 FROM action_ledger WHERE action = '${CHECK_RECOVERY_HELD}' LIMIT 1`).get() !== undefined;
 }
 
 /** The runs with a check request no start answers yet, oldest request first. */

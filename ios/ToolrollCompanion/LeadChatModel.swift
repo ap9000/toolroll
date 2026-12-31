@@ -1911,13 +1911,15 @@ final class LeadChatModel {
 
     func send() { send(setup: nil) }
 
-    func send(setup: SendSetup?) {
+    /// `crew`: the job whose agents get the message too. Words only. False when nothing was sent.
+    @discardableResult
+    func send(setup: SendSetup?, crew: LeadMessageCrew? = nil) -> Bool {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments
-        guard !text.isEmpty || !files.isEmpty, text.count <= ChatLimits.maxCharacters, canSendNow, attachmentsReady else { return }
+        guard !text.isEmpty || !files.isEmpty, text.count <= ChatLimits.maxCharacters, canSendNow, attachmentsReady else { return false }
         ensureBook()
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: text, createdAt: now(),
-                                    attachments: files.compactMap(\.uploaded), setup: setup)
+                                    attachments: files.compactMap(\.uploaded), setup: setup, crew: files.isEmpty && setup == nil ? crew : nil)
         if !isWorking { asked = (entry.key, entry.createdAt) }
         book.send(entry, from: thread.key)
         book.setDraft("", for: thread.key)
@@ -1931,6 +1933,7 @@ final class LeadChatModel {
         messageTick += 1
         flushSave()
         Task { await deliver(entry.key) }
+        return true
     }
 
     /// A tapped choice goes as the person's own message. What they were typing stays in the composer.
@@ -2006,7 +2009,10 @@ final class LeadChatModel {
         let scope = bookIdentity
         do {
             let ids = entry.attachmentIds
-            let result = try await app.chatFetch(scope: scope) { try await $0.chatSend(thread: target, text: entry.text, attachments: ids, idempotencyKey: entry.key, setup: entry.setup) }
+            let result = try await app.chatFetch(scope: scope) {
+                if let crew = entry.crew { return try await $0.chatSend(thread: target, text: entry.text, idempotencyKey: entry.key, crew: crew.board) }
+                return try await $0.chatSend(thread: target, text: entry.text, attachments: ids, idempotencyKey: entry.key, setup: entry.setup)
+            }
             guard fence.admits(ticket) else { return }
             let state = ChatOutboxEntry.State.saved(message: result.message, delivery: result.delivery)
             update(key) { $0.state = state }

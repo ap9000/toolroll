@@ -624,6 +624,9 @@ export async function executeDecideChoice(input: {
     case "roadmap-reorder":
     case "roadmap-batch":
     case "gate-approve":
+    case "allow-step":
+    case "deny-step":
+    case "merge":
     case "open":
       return { ok: false, words: "Open the card to finish this action.", openHref: card.href };
   }

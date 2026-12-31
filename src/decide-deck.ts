@@ -1,4 +1,9 @@
+import { finishedWork, similarMinutes } from "./approval-decision.js";
+import { buildAndLimitWords, namesExactFiles, typicalMinutes } from "./approval-summary.js";
+import { routeFromJson } from "./phase-routing.js";
 import { PLAN_UNAVAILABLE, planApprovalFor, recoveryKey } from "./plan-approval.js";
+import { parseExecutionPlanDocument } from "./plan.js";
+import { expired } from "./turbo.js";
 /**
  * "Swipe to decide" deck projection (`GET /engine/decide/deck`, Companion `decide.deck`).
  *
@@ -21,7 +26,7 @@ import { PLAN_UNAVAILABLE, planApprovalFor, recoveryKey } from "./plan-approval.
 import { refArchived } from "./task-archive.js";
 import { isProtectedWork } from "./approval-policy.js";
 import { approvalPasswordField } from "./approval-password.js";
-import { acceptWindowCovers, assignmentOf, owedAcceptance } from "./assignment.js";
+import { acceptWindowCovers, assignmentOf, owedAcceptance, resultSessionAllowed } from "./assignment.js";
 import { resultEvidenceOf } from "./engine-reads.js";
 import { ENGINE_API_VERSION } from "./contracts/engine-api.js";
 import { ROADMAP_BUILTIN_SCHEMAS } from "./contracts/roadmap.js";
@@ -37,8 +42,13 @@ import {
 } from "./decide-deck-types.js";
 import { candidateReviewStanding, findingsOfTask, type Finding } from "./findings.js";
 import { SUBSCRIPTION_CAPABLE } from "./keys.js";
-import { oneLineOf } from "./plain-words.js";
+import { oneLineOf, visibleWords } from "./plain-words.js";
+import { taskNeedsLive } from "./companion/phone-policy.js";
 import { projectName } from "./project.js";
+import { forDisplay } from "./evidence.js";
+import { readyMerges, type ReadyMerge } from "./ready-merges.js";
+import { terminalDiffView } from "./result-evidence-readers.js";
+import { limitWorkReuse } from "./work-reads.js";
 import { releaseAskOf } from "./release-approval.js";
 import { revisionSourceOf } from "./result-review.js";
 import { parseBoardConfig, readRoadmapBoard, repoVisibleTo, type RoadmapViewerAccess } from "./roadmap-reads.js";
@@ -53,13 +63,17 @@ import {
 import { approvalOf, approvalWindowCovers, liveChainFromJson, localWorkEligible, releaseCheckScope, type Scope } from "./scope.js";
 import { relativeAge } from "./server/chrome-helpers.js";
 import { NO_HOME_ASKS, releaseSheetHref, type HomeAskRow, type HomeAsks } from "./server/home-asks.js";
-import type { Decision, Store } from "./store.js";
+import type { Decision, Store, TaskRef } from "./store.js";
 import { taskLinkOf } from "./task-link.js";
-import { workIndexPage, type WorkIndexItem } from "./work-index.js";
+import { forYouView } from "./for-you.js";
+import { openedSince, seenTasks } from "./thread-alerts.js";
+import { workForYou, workIndexPage, workIndexTask, type WorkIndexItem, type WorkOrder } from "./work-index.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 
 const MAX_DECK_NEEDS = 40;
 const MAX_DECK_ROADMAP = 40;
+/** The longest request, as saved, that a card carries: more could not be read there. */
+const STEP_ON_CARD = 1_200;
 
 export type DecideDeckSurface = "web" | "companion" | "mac" | "tui";
 
@@ -78,6 +92,8 @@ export type DecideDeckViewer = {
   includeUnscoped?: boolean;
   /** Companion only: true while this paired device has an active unlocked approvals lease and `alwaysAsk` is off. */
   passkeyUnlocked?: boolean;
+  /** Companion only: that lease is a phone session, which also covers an ordinary merge (passkey-gate.ts PHONE_COVERAGE). */
+  passkeySession?: boolean;
 };
 
 export type BuildDecideDeckInput = {
@@ -96,7 +112,15 @@ export type BuildDecideDeckInput = {
   planAuthPreview?: (taskId: string) => { freshAt: number | null; localEligible: boolean | null; localMessage?: string | null; formDigest?: string | null } | null;
   /** Optional Needs-you pagination cursor from a previous `DecideDeckRead.nextCursor`. */
   cursor?: string | null;
+  /** Which of what waits comes first, as the list shows it. Without it, each kind keeps its own order. */
+  order?: WorkOrder;
 };
+
+/** Whether an act asks this phone for its passkey (companion/phone-policy.ts authorizePhoneChange, which asks again).
+ * `covers`: what its act needs of an unlocked phone (passkey-gate.ts PHONE_COVERAGE). */
+function asksPasskey(store: Store, viewer: DecideDeckViewer, taskId: string, covers: "routine" | "session"): boolean {
+  return (covers === "session" ? viewer.passkeySession : viewer.passkeyUnlocked) !== true || taskNeedsLive(store, taskId);
+}
 
 function makeChoice(base: Partial<DecideChoice> & Pick<DecideChoice, "id" | "label" | "actKind">): DecideChoice {
   return {
@@ -214,7 +238,8 @@ export function evaluateDecisionCard(input: {
   age: string;
   canAct: boolean;
   surface: DecideDeckSurface;
-  passkeyUnlocked?: boolean;
+  /** On a phone: its answer asks for the passkey. */
+  asksPasskey?: boolean;
 }): DecideCard {
   const { decision, taskId, taskTitle, repo, project, age, canAct, surface } = input;
   const href = `/d/${decision.id}`;
@@ -246,8 +271,14 @@ export function evaluateDecisionCard(input: {
       swipeAllowed = false;
       blockCode = "destructive";
       reason = "Irreversible or destructive choices can't be decided by swipe. Open the card to confirm.";
-      requiresAuth = surface === "companion" && input.passkeyUnlocked !== true ? "passkey" : "none";
+      requiresAuth = surface === "companion" && input.asksPasskey === true ? "passkey" : "none";
       opensPrompt = "card";
+    } else if (surface === "companion" && input.asksPasskey === true) {
+      swipeAllowed = false;
+      blockCode = "auth-required";
+      reason = "Needs your passkey.";
+      requiresAuth = "passkey";
+      opensPrompt = "passkey";
     }
 
     return makeChoice({
@@ -311,6 +342,7 @@ export function evaluateDecisionCard(input: {
     source: "needs-you",
     title: decision.question,
     summary: decision.recap ? oneLineOf(decision.recap, 220) : taskTitle,
+    ...(surface === "companion" ? { quoted: decision.recap ? ["title", "summary"] : ["title"] } : {}),
     project,
     repo,
     age,
@@ -826,6 +858,40 @@ export function planCardDetails(scope: Scope | null): Pick<DecideCard, "summary"
   return { summary: scope?.goal ? oneLineOf(scope.goal, 220) : null, facts };
 }
 
+const countOf = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** The plan's own first real risk, and how big the work is: what a phone's card says under the title. */
+function planBrief(scope: Scope, ref: TaskRef | null, document: string | undefined, finished: () => ReturnType<typeof finishedWork>): Pick<DecideCard, "risk" | "size" | "terms"> {
+  const plan = document === undefined ? null : parseExecutionPlanDocument(document);
+  const risk = plan?.ok === true ? plan.document.risks.map(one => oneLineOf(one, 160)).find(one => !/^(?:none|no)\b.{0,24}$/i.test(one)) : undefined;
+  const route = routeFromJson(scope.proposedRouteJson ?? null);
+  const minutes = ref?.repo != null && route?.size != null ? typicalMinutes(similarMinutes(finished(), ref, route)) : null;
+  const size = [scope.touches.length === 0 ? null : countOf(scope.touches.length, namesExactFiles(scope.touches) ? "file" : "path"),
+    minutes === null ? null : `about ${minutes} min`].filter(one => one !== null).join(", ");
+  return { terms: buildAndLimitWords(scope), ...(risk ? { risk } : {}), ...(size === "" ? {} : { size }) };
+}
+
+/** What in the project's rules makes this card's answer ask for the passkey every time. */
+function passkeyFor(store: Store, card: DecideCard): string | undefined {
+  if (card.mainChoice?.requiresAuth !== "passkey" || card.repo === null) return undefined;
+  const rules = store.approvalRules(card.repo);
+  if (rules.protectProject) return "protected project";
+  if (rules.protectedPaths.length === 0) return undefined;
+  if (card.kind !== "plan" && card.kind !== "result") return "project with protected files";
+  const scope = card.taskId === null ? null : store.getScope(card.taskId);
+  return scope !== null && isProtectedWork(rules, [...scope.touches]) ? "protected files" : undefined;
+}
+
+/** A result's size from its own verified patch: the lines only when every file is counted. */
+function resultSize(evidence: DecideCard["evidence"]): Pick<DecideCard, "size"> {
+  if (evidence === undefined || evidence.problem !== null) return {};
+  const files = evidence.files.length + evidence.omittedFiles;
+  if (files === 0) return {};
+  const whole = evidence.omittedFiles === 0 && !evidence.patchTruncated;
+  const sum = (key: "additions" | "deletions") => evidence.files.reduce((total, one) => total + one[key], 0);
+  return { size: countOf(files, "file") + (whole ? `, +${sum("additions")} −${sum("deletions")}` : "") };
+}
+
 function buildPlanCard(input: {
   store: Store;
   item: WorkIndexItem;
@@ -837,6 +903,7 @@ function buildPlanCard(input: {
   closedDoor?: BuildDecideDeckInput["closedDoor"];
   evidenceRoot: string;
   planAuthPreview?: BuildDecideDeckInput["planAuthPreview"];
+  finished: () => ReturnType<typeof finishedWork>;
 }): DecideCard {
   const { store, item, now, viewer, surface, project, age } = input;
   const taskId = item.activeTaskId;
@@ -850,7 +917,8 @@ function buildPlanCard(input: {
   const openQuestions = openDecisionsForTask(store, taskId);
   const hasUnansweredRequiredQuestion = openQuestions.length > 0;
   const preview = surface !== "companion" && input.planAuthPreview ? input.planAuthPreview(taskId) : null;
-  const effectiveDigest = preview?.formDigest === undefined ? planApprovalFor(store, input.evidenceRoot, taskId, now)?.digest ?? null : preview.formDigest;
+  const live = preview?.formDigest === undefined ? planApprovalFor(store, input.evidenceRoot, taskId, now) : null;
+  const effectiveDigest = preview?.formDigest === undefined ? live?.digest ?? null : preview.formDigest;
   const gate = scope !== null && canAct ? store.approvalGate(taskId, viewer.name, "person", effectiveDigest ?? undefined) : null;
   const alreadyApproved = scope !== null && ref !== null && approvalOf(scope).approved && store.modeApprovalLive(ref.id, now);
   const alreadyVoted = gate?.verdict === "vote" && gate.already === true;
@@ -950,7 +1018,8 @@ function buildPlanCard(input: {
   }
 
 
-  const mainChoice = makeChoice({
+  // A release is approved on its own sheet, where all of it is read.
+  const mainChoice = isRelease && surface === "companion" ? { ...openChoice(releaseSheetHref(taskId), "Review the release", taskId), blockCode, reason, requiresAuth } : makeChoice({
     id: "approve",
     label: "Approve",
     consequence: "Approves this plan so a builder can start.",
@@ -995,6 +1064,8 @@ function buildPlanCard(input: {
   if (hasUnansweredRequiredQuestion) caveats.push("Open question still waits on this task.");
 
   return {
+    ...(surface === "companion" && scope !== null ? planBrief(scope, ref, live?.document, input.finished) : {}),
+    ...(surface === "companion" ? { quoted: summary === null ? ["risk"] : ["summary", "risk"] } : {}),
     id: `task:${item.rootId}`,
     kind: isRelease ? "release" : "plan",
     source: "needs-you",
@@ -1158,32 +1229,7 @@ function buildResultCard(input: {
     withAcceptance: owed !== null,
   });
 
-  const sendBackBlocked = !canAct || alreadyAnswered || runId === null || notesWaiting > 0;
-  const sendBackChoice = makeChoice({
-    id: "send-back",
-    label: "Send back",
-    consequence: "Opens a note to request a revision.",
-    tone: "neutral",
-    destructive: false,
-    swipeAllowed: !sendBackBlocked,
-    blockCode: !canAct ? "viewer-only" : alreadyAnswered ? "already-answered" : notesWaiting > 0 ? "needs-review" : runId === null ? "needs-review" : null,
-    reason: !canAct
-      ? "Your account can view only."
-      : alreadyAnswered
-        ? "This result was already accepted."
-        : notesWaiting > 0
-          ? `${notesWaiting} saved ${notesWaiting === 1 ? "note waits" : "notes wait"} on the result. Open it to review before sending back.`
-          : runId === null
-            ? "No build to send back."
-            : null,
-    opensPrompt: sendBackBlocked ? "card" : "note",
-    actKind: "send-back-result",
-    endpoint: runId === null ? href : `/r/${runId}/comment`,
-    taskId,
-    runId,
-    batch: "",
-    source: sourceKey,
-  });
+  const sendBackChoice = sendBackOf({ canAct, alreadyAnswered, notesWaiting, taskId, runId, href, sourceKey });
 
   const facts: string[] = [];
   if (runId !== null) facts.push(`Build #${runId}`);
@@ -1196,12 +1242,15 @@ function buildResultCard(input: {
   if (requiresNote) caveats.push("Requires an exception reason before accepting.");
   if (notesWaiting > 0) caveats.push(`${notesWaiting} saved review ${notesWaiting === 1 ? "note waits" : "notes wait"} on this result.`);
 
+  const seen = input.withEvidence && lastBuilder && lastBuilder.taskRef === ref?.id ? resultEvidenceOf(store, evidenceRoot, lastBuilder, assignment, now) : {};
   return {
     id: `task:${item.rootId}`,
     kind: "result",
-    ...(input.withEvidence && lastBuilder && lastBuilder.taskRef === ref?.id ? resultEvidenceOf(store, evidenceRoot, lastBuilder, assignment, now) : {}),
+    ...seen,
+    ...(surface === "companion" ? resultSize(seen.evidence) : {}),
     source: "needs-you",
     title: item.title,
+    ...(surface === "companion" ? { quoted: lastBuilder?.handoff == null ? [] : ["summary"] } : {}),
     summary: oneLineOf(lastBuilder?.handoff ?? item.status.detail ?? "Check the result, then accept it or send it back.", 220),
     project,
     repo: item.repo,
@@ -1264,6 +1313,7 @@ function buildFindingOrUnblockCard(input: {
       source: "needs-you",
       title: item.title,
       summary: first ? oneLineOf(first.summary, 220) : item.status.detail,
+      ...(surface === "companion" ? { quoted: first ? ["summary"] : [] } : {}),
       project,
       repo: item.repo,
       age,
@@ -1348,7 +1398,7 @@ function buildFindingOrUnblockCard(input: {
     const hold = (surface === "companion" ? holds.find(h => h.ownerKind === "operator") : null) ?? holds[0] ?? null;
     const inspectOnly = surface === "companion" && (ref === null || refArchived(store, ref.id) || hold?.ownerKind !== "operator"
       || holds.some(h => h.ownerKind === "operator" && h.ownerId !== String(ref.id)));
-    const needsPasskey = surface === "companion" && viewer.passkeyUnlocked !== true;
+    const needsPasskey = surface === "companion" && asksPasskey(store, viewer, taskId, "routine");
     const swipeAllowed = canAct && hold !== null && !needsPasskey && !paid;
     const blockCode: DecideSwipeBlockCode | null = !canAct
       ? "viewer-only"
@@ -1420,15 +1470,19 @@ function buildFindingOrUnblockCard(input: {
   if (actionCode === "retry-task") {
     const ref = store.lookupRef(taskId);
     const lastRun = ref === null ? null : store.lastBuilderRun(ref.id);
-    const swipeAllowed = canAct && !paid && lastRun !== null && scope !== null;
-    const blockCode: DecideSwipeBlockCode | null = !canAct ? "viewer-only" : paid ? "paid" : lastRun === null || scope === null ? "needs-review" : null;
+    const ready = canAct && !paid && lastRun !== null && scope !== null;
+    const needsPasskey = ready && surface === "companion" && asksPasskey(store, viewer, taskId, "session");
+    const swipeAllowed = ready && !needsPasskey;
+    const blockCode: DecideSwipeBlockCode | null = !canAct ? "viewer-only" : paid ? "paid" : lastRun === null || scope === null ? "needs-review" : needsPasskey ? "auth-required" : null;
     const reason = !canAct
       ? "Your account can view only."
       : paid
         ? "Retrying starts paid work. Open the card to review."
         : lastRun === null || scope === null
           ? "Open the task to inspect the failure before retrying."
-          : null;
+          : needsPasskey
+            ? "Needs your passkey."
+            : null;
     const mainChoice = makeChoice({
       id: "retry",
       label: "Retry build",
@@ -1437,7 +1491,8 @@ function buildFindingOrUnblockCard(input: {
       swipeAllowed,
       blockCode,
       reason,
-      opensPrompt: swipeAllowed ? "none" : "card",
+      requiresAuth: needsPasskey ? "passkey" : "none",
+      opensPrompt: swipeAllowed ? "none" : needsPasskey ? "passkey" : "card",
       actKind: "retry-task",
       endpoint: `/t/${encodeURIComponent(taskId)}/requeue`,
       taskId,
@@ -1462,7 +1517,7 @@ function buildFindingOrUnblockCard(input: {
       swipeAllowed: mainChoice.swipeAllowed,
       blockCode: mainChoice.blockCode,
       reason: mainChoice.reason,
-      requiresAuth: "none",
+      requiresAuth: mainChoice.requiresAuth,
       mainChoice,
       otherChoices: [],
       upChoice: null,
@@ -1631,6 +1686,127 @@ function buildAskRowCard(row: HomeAskRow, kind: "release" | "flow" | "unblock", 
   };
 }
 
+/** Whether a step's saved request can be read back whole: a tool and its input, as `stepDetail` saved them. */
+function readableRequest(detail: string): boolean {
+  try {
+    const saved: unknown = JSON.parse(detail);
+    return typeof saved === "object" && saved !== null && "tool" in saved && typeof saved.tool === "string" && saved.tool !== "" &&
+      "input" in saved && typeof saved.input === "object" && saved.input !== null && !Array.isArray(saved.input);
+  } catch { return false; }
+}
+
+/** Waiting steps of chats this person owns. `ids`: the first of each chat, already admitted for them (work-read.ts).
+ * A swipe never allows one: what Toolroll classes as safe runs without asking (turbo-guardrails.ts classifyStep), nothing
+ * saved with a waiting step says it is safe, and its words are never guessed from. The card's button allows it, with the
+ * whole request on screen; one that can't be read there opens the chat. Every answer goes through the chat's own door
+ * (turbo.ts decideStep), which checks the digest, the time and the turn again. */
+function stepCards(store: Store, ids: readonly number[], viewer: DecideDeckViewer, now: Date): DecideCard[] {
+  if (ids.length === 0) return [];
+  const rows = store.handle.prepare(`SELECT s.*, h.title AS chat, h.provider FROM turbo_step s
+    JOIN direct_chat_thread h ON h.id = s.thread_id JOIN direct_chat_turn t ON t.id = s.turn_id AND t.status = 'running' AND t.stop_requested_at IS NULL
+    WHERE s.state = 'pending' AND s.id IN (SELECT value FROM json_each(?)) ORDER BY s.id`).all(JSON.stringify(ids));
+  return rows.flatMap(row => {
+    const at = String(row["created_at"]);
+    if (expired(at, now)) return [];
+    const id = Number(row["id"]), repo = String(row["repo"]), thread = String(row["thread_id"]), digest = String(row["input_digest"]);
+    const detail = String(row["detail"]), hidden = Number(row["hidden"]) !== 0, long = detail.length > STEP_ON_CARD;
+    const rules = store.approvalRules(repo);
+    const everyTime = rules.protectProject || rules.protectedPaths.length > 0;
+    const href = `/direct-chats/${thread}`, endpoint = `/engine/direct-chats/${thread}/steps/${id}`;
+    const unread = hidden || (!long && !readableRequest(detail)) ? "Toolroll can’t show the full request. Open the chat to answer it."
+      : long ? "This request is too long for a card. Open the chat to read it." : null;
+    const locked = unread === null && (everyTime || viewer.passkeyUnlocked !== true);
+    // Neither answer is a swipe, so an iPhone app that doesn't know steps can't make one out of it.
+    const step = { taskId: null, digest, endpoint, swipeAllowed: false, blockCode: "needs-review" } as const;
+    const mainChoice = makeChoice({ ...step, id: "allow-step", label: "Allow once", consequence: "Runs this step, and only this one.", actKind: "allow-step",
+      reason: unread ?? "Read the request, then tap Allow once.",
+      requiresAuth: locked ? "passkey" : "none", opensPrompt: unread !== null ? "card" : locked ? "passkey" : "none" });
+    const chat = String(row["chat"] ?? "").trim();
+    return [{
+      id: `turbo:${id}`, kind: "step", source: "needs-you", title: "Allow this step?", summary: chat === "" ? null : oneLineOf(chat, 220),
+      project: projectName(repo), repo, age: relativeAge(at, now), at, href, chip: "Permission", chipTone: "ask", facts: [], caveats: [],
+      swipeAllowed: mainChoice.swipeAllowed, blockCode: mainChoice.blockCode, reason: mainChoice.reason, requiresAuth: mainChoice.requiresAuth, mainChoice,
+      otherChoices: [makeChoice({ ...step, id: "deny-step", label: "Don’t allow", consequence: "The agent goes on without it.", tone: "neutral", actKind: "deny-step" })],
+      upChoice: null, taskId: null, roadmapItemId: null, roadmapBoardId: null, roadmapVersion: null,
+      isPaid: false, hasSecurityFinding: false, alreadyAnswered: false, hasUnansweredRequiredQuestion: false, provider: String(row["provider"]),
+      ...(unread !== null ? {} : { request: { id, digest, title: String(row["summary"]), reason: String(row["reason"]), detail, hidden, askedAt: at } }),
+    }];
+  });
+}
+
+/** "Send back" with a note, on a result and on a pull request that is ready to merge. */
+function sendBackOf(of: { canAct: boolean; alreadyAnswered: boolean; notesWaiting: number; taskId: string; runId: number | null; href: string; sourceKey: string | null }): DecideChoice {
+  const { canAct, alreadyAnswered, notesWaiting, taskId, runId } = of;
+  const blocked = !canAct || alreadyAnswered || runId === null || notesWaiting > 0;
+  return makeChoice({
+    id: "send-back",
+    label: "Send back",
+    consequence: "Opens a note to request a revision.",
+    tone: "neutral",
+    destructive: false,
+    swipeAllowed: !blocked,
+    blockCode: !canAct ? "viewer-only" : alreadyAnswered ? "already-answered" : blocked ? "needs-review" : null,
+    reason: !canAct
+      ? "Your account can view only."
+      : alreadyAnswered
+        ? "This result was already accepted."
+        : notesWaiting > 0
+          ? `${notesWaiting} saved ${notesWaiting === 1 ? "note waits" : "notes wait"} on the result. Open it to review before sending back.`
+          : runId === null
+            ? "No build to send back."
+            : null,
+    opensPrompt: blocked ? "card" : "note",
+    actKind: "send-back-result",
+    endpoint: runId === null ? of.href : `/r/${runId}/comment`,
+    taskId,
+    runId,
+    batch: "",
+    source: of.sourceKey,
+  });
+}
+
+/** Pull requests ready to merge now: their checks passed, their full check is clear, and a person here decides (not a
+ * workflow, a release or a project that merges by itself). The merge itself is the phone's own (companion/actions.ts
+ * taskShip): it reads GitHub again and binds the passkey to the head and base named here. Never "merge anyway". */
+function mergeCards(input: BuildDecideDeckInput, merges: readonly ReadyMerge[], projectLabelOf: (repo: string | null) => string | null): DecideCard[] {
+  const { store, now, evidenceRoot, viewer } = input;
+  return merges.map((merge): DecideCard => {
+    const { run, taskId, repo, head, base, method, at, root } = merge;
+    limitWorkReuse(); // The saved diff lives on disk.
+    const stat = forDisplay(() => terminalDiffView(store.artifactsFor(run).filter(one => one.kind === "diff-stat"), evidenceRoot)?.stat);
+    const counted = stat && !("problem" in stat) && stat.head === head ? stat : null;
+    const hasSecurityFinding = openSecurityFindingsForTask(store, taskId).length > 0;
+    const locked = !hasSecurityFinding && (viewer.passkeySession !== true || !resultSessionAllowed(store, taskId, run, evidenceRoot));
+    const error = merge.error === null ? null : oneLineOf(merge.error, 160);
+    const href = taskLinkOf({ task: root.id });
+    // The commit, branch and way named here are what the phone shows, and all it may merge.
+    const mainChoice = makeChoice({
+      id: "merge", label: "Merge", consequence: `Merges ${head.slice(0, 7)} into ${base}.`, actKind: "merge", endpoint: `/r/${run}/merge`, taskId, runId: run, digest: head, source: base, optionId: method,
+      swipeAllowed: !locked && !hasSecurityFinding, blockCode: hasSecurityFinding ? "security-finding" : locked ? "auth-required" : null,
+      reason: hasSecurityFinding ? "A security finding is still open. Open the task to read it before you merge." : locked ? "Needs your passkey." : null,
+      requiresAuth: locked ? "passkey" : "none", opensPrompt: hasSecurityFinding ? "card" : locked ? "passkey" : "none",
+    });
+    const sendBack = sendBackOf({ canAct: true, alreadyAnswered: false, notesWaiting: store.liveDiffComments(run).length, taskId, runId: run, href, sourceKey: revisionSourceOf(store.getRun(run)?.scopeDigest ?? null) });
+    return {
+      id: `merge:${run}`, kind: "merge", source: "needs-you", title: root.title, summary: null, project: projectLabelOf(repo), repo, age: relativeAge(at, now), at, href,
+      chip: "Ready to merge", chipTone: "ask", facts: [`Into ${base}`, head.slice(0, 7)], caveats: error === null ? [] : [`Last try: ${error}`],
+      swipeAllowed: mainChoice.swipeAllowed, blockCode: mainChoice.blockCode, reason: mainChoice.reason, requiresAuth: mainChoice.requiresAuth, mainChoice, otherChoices: [sendBack], upChoice: null,
+      taskId, ...(root.id === taskId ? {} : { rootId: root.id }), roadmapItemId: null, roadmapBoardId: null, roadmapVersion: null,
+      isPaid: false, hasSecurityFinding, alreadyAnswered: false, hasUnansweredRequiredQuestion: false,
+      ...(counted === null || counted.fileCount === 0 ? {} : { size: countOf(counted.fileCount, "file") + (counted.additions + counted.deletions === 0 ? "" : `, +${counted.additions} −${counted.deletions}`) }),
+    };
+  });
+}
+
+/** The agent behind each task's card: its newest build or plan, else the agent chosen for it. One statement. */
+function agentsOf(store: Store, cards: readonly DecideCard[]): Map<string, string> {
+  const tasks = cards.flatMap(card => card.taskId === null ? [] : [card.taskId]);
+  if (tasks.length === 0) return new Map();
+  return new Map(store.handle.prepare(`SELECT t.external_id AS id, COALESCE((SELECT provider FROM run WHERE task_ref = t.id AND role <> 'reviewer' ORDER BY id DESC LIMIT 1),
+      t.agent_provider, t.plan_provider) AS provider FROM task_ref t WHERE t.backend = 'built-in' AND t.external_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(tasks))
+    .flatMap(row => typeof row["provider"] === "string" ? [[String(row["id"]), row["provider"]] as const] : []));
+}
+
 function readRoadmapInboxCards(
   store: Store,
   viewer: DecideDeckViewer,
@@ -1749,6 +1925,18 @@ function readRoadmapInboxCards(
   return { cards, totalCount: Math.max(totalCount, cards.length) };
 }
 
+/** A card's words are often an agent's or come from outside: one line each, with nothing hidden in them. */
+function shownCard(card: DecideCard): DecideCard {
+  const line = (text: string) => visibleWords(text);
+  const words = <T extends string | null>(text: T) => (text === null ? null : visibleWords(text)) as T;
+  const choice = <T extends DecideChoice | null>(one: T) => (one === null ? null : { ...one, label: line(one.label), consequence: words(one.consequence) }) as T;
+  return { ...card, title: line(card.title), summary: words(card.summary), project: words(card.project), facts: card.facts.map(line), caveats: card.caveats.map(line),
+    mainChoice: choice(card.mainChoice), otherChoices: card.otherChoices.map(choice), upChoice: choice(card.upChoice),
+    ...(card.risk === undefined ? {} : { risk: line(card.risk).slice(0, 160) }),
+    ...(card.terms === undefined ? {} : { terms: line(card.terms) }),
+    ...(card.agentQuote == null ? {} : { agentQuote: { ...card.agentQuote, attribution: line(card.agentQuote.attribution), text: visibleWords(card.agentQuote.text, true) } }) };
+}
+
 /** The deck has its own scope and cursor, distinct from the Work list's Deck shortcut. */
 export function deckPage(input: BuildDecideDeckInput) {
   const { store, now, evidenceRoot, project, viewer } = input;
@@ -1765,6 +1953,7 @@ export function deckPage(input: BuildDecideDeckInput) {
     view: "needs-you",
     limit: MAX_DECK_NEEDS,
     ...(cursor !== null ? { cursor } : {}),
+    ...(input.order === undefined ? {} : { order: input.order }),
     project,
     root: evidenceRoot,
   } as const;
@@ -1780,12 +1969,27 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
   const projectLabelOf = (repo: string | null): string | null =>
     multi || repo === null ? (repo === null ? "Unplaced" : projectName(repo)) : projectName(repo);
 
+  let history: ReturnType<typeof finishedWork> | undefined;
+  const finished = () => history ??= finishedWork(store);
   const needsCards: DecideCard[] = [];
   const seenRoots = new Set<string>();
+  let leads = 0;
 
-  for (const item of needsPage.items) {
-    if (item.archived !== undefined || !item.status.views.includes("needs-you") || seenRoots.has(item.rootId)) continue;
+  // Linked tasks are one card on the phone, the one that leads them, as on its list and in its counts (for-you.ts).
+  const linked = surface === "companion" ? workForYou(store, now, access, { project }) : null;
+  const groups = (linked?.groups ?? []).filter(one => project === null || one.repo === project);
+  const heads = new Set(groups.map(one => one.id)), promoted = new Set(groups.filter(one => one.promoted).map(one => one.id));
+  const said = new Set(groups.flatMap(one => one.grouped).filter(id => !heads.has(id)));
+  const onPage = new Map(needsPage.items.map(item => [item.rootId, item]));
+  const leading = cursor !== null ? [] : groups.flatMap(one => onPage.get(one.id) ?? workIndexTask(store, one.id, now, access, evidenceRoot) ?? []);
+  // When each task's ask began, to tell which ones this person has opened since.
+  const asked = new Map<string, { taskId: string; rootId: string; at: string }>();
+
+  for (const item of [...leading, ...needsPage.items.filter(one => !heads.has(one.rootId))]) {
+    if (item.archived !== undefined || !(item.status.views.includes("needs-you") || heads.has(item.rootId)) || said.has(item.rootId) || seenRoots.has(item.rootId)) continue;
     seenRoots.add(item.rootId);
+    if (cursor === null && heads.has(item.rootId)) leads++;
+    asked.set(item.activeTaskId, { taskId: item.activeTaskId, rootId: item.rootId, at: item.listedAt });
     const proj = projectLabelOf(item.repo);
     const age = relativeAge(item.listedAt, now);
     const action = item.primaryAction;
@@ -1826,15 +2030,15 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
         age,
         canAct,
         surface,
-        ...(viewer.passkeyUnlocked === undefined ? {} : { passkeyUnlocked: viewer.passkeyUnlocked }),
+        ...(surface === "companion" ? { asksPasskey: asksPasskey(store, viewer, item.activeTaskId, "routine") || store.proofAcceptance(decision.run)?.note != null } : {}),
       }));
       continue;
     }
 
     // 3. Plan approvals
-    if (action?.code === "approve-scope" || item.askGroup === "approve") {
+    if (action?.code === "approve-scope" || item.askGroup === "approve" || promoted.has(item.rootId)) {
       needsCards.push(buildPlanCard({
-        store, evidenceRoot,
+        store, evidenceRoot, finished,
         item,
         now,
         viewer,
@@ -1880,6 +2084,8 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
   const asks = input.asks ?? NO_HOME_ASKS;
   const askCards: DecideCard[] = [];
   if (canAct) {
+    // Only the phone answers a chat's step from its card. The other apps show it in the chat.
+    if (surface === "companion") askCards.push(...stepCards(store, (asks.turbo ?? []).map(one => Number(one.id.slice("turbo:".length))), viewer, now));
     for (const h of asks.held) askCards.push(buildAskRowCard(h, "release", "Release", canAct, now, surface));
     for (const f of asks.flows) askCards.push(buildAskRowCard(f, "flow", "Flow", canAct, now, surface));
     for (const p of asks.projects ?? []) askCards.push(buildAskRowCard(p, "unblock", "Folder access", canAct, now, surface));
@@ -1890,11 +2096,38 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
     }
   }
 
-  const pageNeedsCards = cursor === null ? [...needsCards, ...askCards] : needsCards;
+  const merges = surface === "companion" && canAct && cursor === null ? readyMerges(store, now, access, viewer.name, project) : [];
+  if (surface === "companion") {
+    needsCards.push(...mergeCards(input, merges, projectLabelOf));
+    const agents = agentsOf(store, needsCards);
+    for (const card of needsCards) {
+      const provider = card.taskId === null ? undefined : agents.get(card.taskId);
+      if (provider !== undefined) card.provider = provider;
+    }
+    // Which ones this person has opened since they asked, by the badge's own rule. One put off on the phone leaves the badge only if it was in it.
+    const seen = seenTasks(store, viewer.name, [...asked.values(), ...merges]);
+    for (const card of [...needsCards, ...askCards]) {
+      if (card.kind === "step" ? openedSince(store, viewer.name, "direct:" + card.href.slice("/direct-chats/".length), card.at ?? "")
+        : card.taskId !== null && seen.has(card.taskId)) card.seen = true;
+      const root = card.taskId === null ? undefined : asked.get(card.taskId)?.rootId;
+      if (root !== undefined && root !== card.taskId) card.rootId = root;
+      const why = passkeyFor(store, card);
+      if (why !== undefined) card.passkeyFor = why;
+    }
+  }
+  let pageNeedsCards = cursor === null ? [...needsCards, ...askCards] : needsCards;
+  // As the list mixes them: linked tasks first, then everything by when it began waiting.
+  if (cursor === null && input.order !== undefined) {
+    const lead = needsCards.slice(0, leads), way = input.order === "oldest" ? 1 : -1;
+    pageNeedsCards = [...lead, ...pageNeedsCards.slice(lead.length).sort((a, b) =>
+      a.at === null || b.at === null ? Number(a.at === null) - Number(b.at === null) : way * a.at.localeCompare(b.at))];
+  }
   const roadmap = readRoadmapInboxCards(store, viewer, project, projects, now);
   const roadmapCards = cursor === null ? roadmap.cards : [];
   const cards = [...pageNeedsCards, ...roadmapCards];
-  const needsTotal = Math.max(pageNeedsCards.length, needsPage.totals["needs-you"] + askCards.length);
+  const tasks = needsPage.totals["needs-you"];
+  const grouped = linked === null ? null : forYouView(linked, { project, rows: tasks, name: () => null, first: false });
+  const needsTotal = Math.max(pageNeedsCards.length, (grouped?.count ?? tasks) + askCards.length + merges.length);
   const roadmapTotal = roadmap.totalCount;
   const totalCount = needsTotal + roadmapTotal;
   const nextCursor = needsPage.nextCursor;
@@ -1916,6 +2149,6 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
     room: "workspace",
     ...(hasMore ? { hasMore: true } : {}),
     ...(nextCursor !== null ? { nextCursor } : {}),
-    cards,
+    cards: cards.map(shownCard),
   };
 }

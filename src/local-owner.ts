@@ -61,6 +61,7 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   // Learning loops (D3): deciding a lesson note or a clean-up of project memory. The writers (memory-pass.ts decideProposal,
   // memory-tidy.ts) check this exact act; instruction proposals stay with full authority.
   "memory-review",
+  "reduce-learning",
   // Local-owner slice 2 (docs/plans/local-owner-acts.md §1): ask for a plan. It approves nothing, pins no agent and is
   // never pre-authorized under a mode; the writer (local-owner-acts.ts requestPlanAsLocalOwner) checks this exact act.
   "request-plan",
@@ -348,9 +349,9 @@ export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct |
   subagent_create: null, subagent_soul: null, subagent_state: null, subagent_note: null, subagent_ask: null,
   subagent_answer: null, subagent_tools: null, subagent_memory: null, subagent_routine: null, subagent_undo: null,
   kit_setup: null, decision_record: null, decision_retire: null, lead_about_you: null,
-  // Chat and console parity: decided one by one, and none is a local owner's act yet. A password opens them.
+  // Only reductions are allowed without a password. changeLearning rechecks the exact action.
   mode_revoke: null, flow_unattended_off: null, flow_archive: null, provider_resume: null, worker_note: null, lead_identity: null,
-  task_archive: null, task_restore: null, task_move_to_roadmap: null, incident_resolve: null, memory_decide: null,
+  task_archive: null, task_restore: null, task_move_to_roadmap: null, incident_resolve: null, memory_decide: null, lesson_decide: "reduce-learning",
   finding_send: null, finding_resend: null,
   task_reopen: null, revision_accept: null, revision_reject: null, flow_unattended: null,
   // Results routing: Not now only lowers (the rule door checks this exact act).

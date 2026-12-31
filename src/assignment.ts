@@ -3,7 +3,8 @@
  * are append-only actions; handoffs use the existing durable outbox. */
 import { openAgentQuestions } from "./agent-board.js";
 import { pageReadsOf, readerOf } from "./work-reads.js";
-import { fastCompletionProblem } from "./fast-start.js";
+import { askingFirst } from "./asked-first.js";
+import { fastCompletionProblem, fastStarted } from "./fast-start.js";
 import { autoFinishApplies } from "./auto-finish-setting.js";
 import { createHash } from "node:crypto";
 import { currentActor, withActor } from "./actor.js";
@@ -683,11 +684,22 @@ export function checkAssignment(store: Store, taskId: string, receiptDigest: str
   });
 }
 
+function checkingResult<T>(store: Store, taskId: string, digest: string, who: VerifiedApprover, now: Date, root: string, save: () => T): T {
+  return askingFirst(store.handle, () => {
+    if (machineActing() || !reproveApprover(store, who).ok) return;
+    const access: AssignmentAccess = { principal: "operator", repos: who.repos };
+    const current = store.taskFamilyOf(taskId, access.repos, false)?.current;
+    if (!current || !store.accountCanAccess(who.name, current.repo) || !fastStarted(store, current.id)) return;
+    const receipt = assignmentOf(store, taskId, now, access, root)?.receipt;
+    if (receipt?.digest === digest) fastCompletionProblem(store, receipt.taskId, receipt.runId, who.name);
+  }, () => store.transact(save));
+}
+
 /** The signed-in user can mark the same exact receipt handled without taking
  * lead ownership. This records review, never check success or new authority. */
 export function checkAssignmentAsOperator(store: Store, taskId: string, receiptDigest: string, who: VerifiedApprover, now: Date, root = evidenceRoot(homedir())): MutationResult {
   // Completing is this person's act (or their lead's): it never pings them.
-  return withActor(currentActor() ?? { account: who.name, lead: false }, () => store.transact(() => {
+  return withActor(currentActor() ?? { account: who.name, lead: false }, () => checkingResult(store, taskId, receiptDigest, who, now, root, (): MutationResult => {
     if (!reproveApprover(store, who).ok) return { ok: false, reason: "unauthenticated", message: "Sign in again before marking this result complete." };
     const access: AssignmentAccess = { principal: "operator", repos: who.repos };
     const current = assignmentOf(store, taskId, now, access, root);
@@ -828,7 +840,7 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
   try {
     // A savepoint inside the transaction: a refused completion takes its acceptance back with it even when a caller's
     // own transaction holds this one (the terminal's local accept, a chat tap), not only when this one is outermost.
-    return withActor(currentActor() ?? { account: who.name, lead: false }, () => store.transact(() => store.savepoint((): Finished => {
+    return withActor(currentActor() ?? { account: who.name, lead: false }, () => checkingResult(store, taskId, input.receiptDigest, who, now, root, () => store.savepoint((): Finished => {
       if (!reproveApprover(store, who).ok) return { ok: false, reason: "unauthenticated", message: "Sign in again before accepting this result." };
       const access: AssignmentAccess = { principal: "operator", repos: who.repos };
       const before = assignmentOf(store, taskId, now, access, root);

@@ -13,7 +13,8 @@
  */
 import type { Store } from "./store.js";
 import { programEnv } from "./program-folders.js";
-import { hostedLeaseHeld, hostIdentityKey, runOccupancyProblem } from "./host-custody.js";
+import { answerTo, askingFirst } from "./asked-first.js";
+import { askAboutLeases, hostedLeaseHeld, hostIdentityKey, runOccupancyProblem } from "./host-custody.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -246,6 +247,7 @@ export type RunAdoptionContext = {
     evidenceRoot?: string;
     partIndex?: number;
     partTotal?: number;
+    shownLessons?: number[];
     checkout?: string;
     repo?: string;
     sourceHead?: string;
@@ -502,6 +504,12 @@ export async function pruneStartupRunHosts(stateDir: string, store: Store, clock
   if (!gated()) pruneCensus(stateDir, store, clock(), census);
 }
 
+/** Pruning and runtime switches can record exits only after they recheck the run under the lock. */
+export function askAboutRunOccupancy(store: Store, runId: number, now: Date): void {
+  store.goneRunProcesses(runId, now);
+  runOccupancyProblem(store, runId, now, 0);
+}
+
 function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostCensus): number {
   if (census.status !== "ok") return 0;
   const livePidSet = new Set(census.livePids);
@@ -509,16 +517,24 @@ function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostC
   for (const rec of census.records) {
     // Never unlink a pointer whose host PID is still live in the census or not positively proven gone.
     if (livePidSet.has(rec.pid) || !verifyHostProcessGone(rec.pid, rec.started)) continue;
-    store.transact(() => {
+    // Asked with the database free: a host or a process that has ended stays ended, and the record is compared again below.
+    const inspect = () => answerTo(() => ["run host", stateDir, rec.runId, hostIdentityKey(rec)], () => inspectRunHost(stateDir, rec.runId, undefined, store.databaseFile() ?? undefined));
+    const launched = () => store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key=?").get(`run_launch:${rec.runId}`) !== undefined
+      || store.serviceCursor(`host-reserved:${rec.runId}`) !== 0;
+    const ask = (): void => {
+      const run = store.getRun(rec.runId);
+      if (!run || run.outcome === null || run.leaseId !== rec.leaseId) return;
+      if (launched()) askAboutLeases(store, [rec.leaseId], now);
+      else { inspect(); askAboutRunOccupancy(store, rec.runId, now); }
+    };
+    askingFirst(store.handle, ask, () => store.transact(() => {
       const run = store.getRun(rec.runId);
       if (!run || run.outcome === null || run.leaseId !== rec.leaseId) return;
       const key = hostIdentityKey(rec);
-      const hasLaunch = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key=?").get(`run_launch:${rec.runId}`) !== undefined
-        || store.serviceCursor(`host-reserved:${rec.runId}`) !== 0;
-      if (hasLaunch) {
+      if (launched()) {
         if (!store.serviceCursor(`host-sealed:${rec.runId}:${key}`) || hostedLeaseHeld(store, rec.leaseId, now)) return;
       } else {
-        const inspected = inspectRunHost(stateDir, rec.runId, undefined, store.databaseFile() ?? undefined);
+        const inspected = inspect();
         if (inspected.status === "alive" || inspected.status === "storage-error") return;
         if (inspected.status === "unsupported-version" && inspected.hostGone !== true) return;
         if (runOccupancyProblem(store, rec.runId, now) !== null) return;
@@ -530,7 +546,7 @@ function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostC
       if (current.hostDir !== rec.hostDir || current.leaseId !== rec.leaseId || hostIdentityKey(current) !== key) return;
       rmSync(path);
       removed++;
-    });
+    }));
   }
   return removed;
 }
@@ -1341,6 +1357,8 @@ export async function superviseRunHost(
       };
 
       const expectedLaunchKey = `run_host_cursor:${runId}:${hostIdentityKey(record)}`;
+      const awaitingRegistration: RolePushEvent[] = [];
+      let bufferBytesLeft = MAX_RECORD_BYTES;
 
       const handoffResponseConfirmsLaunch = (body: unknown): boolean => {
         if (!isObj(body)) return false;
@@ -1380,12 +1398,12 @@ export async function superviseRunHost(
           return;
         }
         // A registered launch can receive its bound stop even while the first events read is pending.
-        if ((ready || (stopBy !== undefined && launchRegistered)) && !stopSent && !stopInFlight && Date.now() >= nextStopAttemptAt) {
+        if (launchRegistered && !stopSent && !stopInFlight && Date.now() >= nextStopAttemptAt) {
           const stopReason = callbacks.shouldStopRun?.() ?? null;
           if (stopReason !== null) {
             stopInFlight = true;
             void engine.request("POST", `/v1/supervise/runs/${runId}/stop`, {
-              launchKey: `run_host_cursor:${runId}:${hostIdentityKey(record)}`,
+              launchKey: expectedLaunchKey,
               reason: stopReason,
               mode: "safe-point",
             }, 5_000).then(res => {
@@ -1486,6 +1504,7 @@ export async function superviseRunHost(
         }
         if (caughtUp.kind !== "ok") return "retry";
         await flushAck();
+        if (settled) return "done";
         if (lastSeq !== exRes.body.lastSeq) {
           fail(Error("Applied event sequence exceeds the bound exit sequence"));
           return "done";
@@ -1519,6 +1538,16 @@ export async function superviseRunHost(
         return "done";
       };
 
+      // A push and replay can report the same terminal commit while its verification
+      // or final acknowledgement is outstanding. Only one of them may seal custody.
+      let closing: Promise<void> | null = null;
+      const closeOnce = (work: () => Promise<"done" | "retry">): Promise<void> => {
+        closing ??= work().then(result => {
+          if (result === "retry") scheduleRetry();
+        }).catch(scheduleRetry).finally(() => { closing = null; });
+        return closing;
+      };
+
       const handlePush = (ev: RolePushEvent) => {
         if (settled) return;
         if (ev.event === "dispatch.ready" && isObj(ev.payload) && ev.payload["reason"] === "restart") {
@@ -1532,8 +1561,28 @@ export async function superviseRunHost(
         }
         if (!ev.event.startsWith("run_host.") || !isObj(ev.payload)) return;
         if (ev.payload["runId"] !== runId) return;
+        const key = ev.payload["launchKey"];
+        if (key !== undefined && key !== expectedLaunchKey) return;
+        if (!ready) {
+          // Only a bound push with a known starting cursor can overtake the initial replay.
+          // Older engines and adoption without a local cursor still need that response.
+          if (!cursorResumed || key !== expectedLaunchKey ||
+              (ev.event !== "run_host.event" && ev.event !== "run_host.exited" && ev.event !== "run_host.crashed")) {
+            syncQueued = true;
+            return;
+          }
+          if (!launchRegistered) {
+            // Registration itself reconciles the journal. Keep a bounded prefix until it
+            // confirms the binding, leaving overflow for the normal durable replay.
+            if (bufferBytesLeft > 0) {
+              bufferBytesLeft -= Buffer.byteLength(JSON.stringify(ev));
+              if (bufferBytesLeft >= 0) awaitingRegistration.push(ev);
+            }
+            return;
+          }
+        }
         if (ev.event === "run_host.event") {
-          if (callbacks.applyEvent && ev.payload["launchKey"] !== `run_host_cursor:${runId}:${hostIdentityKey(record)}`) { triggerSync(); return; }
+          if (callbacks.applyEvent && key !== expectedLaunchKey) { triggerSync(); return; }
           try {
             const delivered = deliverRawEvent(ev.payload["event"]);
             if (delivered === "applied") checkControls();
@@ -1549,11 +1598,7 @@ export async function superviseRunHost(
           const topSeq = typeof ev.payload["lastSeq"] === "number" ? ev.payload["lastSeq"] : 0;
           const exitSeq = isObj(ev.payload["exit"]) && typeof ev.payload["exit"]["lastSeq"] === "number" ? ev.payload["exit"]["lastSeq"] : 0;
           const expectedLast = Math.max(topSeq, exitSeq);
-          void fetchAndFinishExited(expectedLast).then(res => {
-            if (res === "retry" && !settled) scheduleRetry();
-          }).catch(() => {
-            if (!settled) scheduleRetry();
-          });
+          void closeOnce(() => fetchAndFinishExited(expectedLast));
           return;
         }
         if (ev.event === "run_host.crashed") {
@@ -1561,11 +1606,7 @@ export async function superviseRunHost(
             ? ev.payload["reason"]
             : `Run host process ${record.pid} exited without writing an exit record.`;
           const expectedLast = typeof ev.payload["lastSeq"] === "number" ? ev.payload["lastSeq"] : undefined;
-          void finishCrashed(reason, expectedLast).then(res => {
-            if (res === "retry" && !settled) scheduleRetry();
-          }).catch(() => {
-            if (!settled) scheduleRetry();
-          });
+          void closeOnce(() => finishCrashed(reason, expectedLast));
           return;
         }
         if (ev.event === "run_host.unsupported_version") {
@@ -1576,9 +1617,7 @@ export async function superviseRunHost(
           return;
         }
         if (ev.event === "run_host.handed_off") {
-          const pushedKey = ev.payload["launchKey"];
-          if (pushedKey !== undefined && pushedKey !== expectedLaunchKey) return;
-          if (callbacks.applyEvent && pushedKey !== expectedLaunchKey) { triggerSync(); return; }
+          if (callbacks.applyEvent && key !== expectedLaunchKey) { triggerSync(); return; }
           finish({ kind: "handed-off", lastSeq });
         }
       };
@@ -1609,8 +1648,15 @@ export async function superviseRunHost(
             return;
           }
           launchRegistered = true;
+          for (const ev of awaitingRegistration) handlePush(ev);
+          awaitingRegistration.length = 0;
+          if (settled) return;
         }
 
+        if (!ready) {
+          checkControls();
+          if (settled) return;
+        }
         let evRes: { status: number; body: EngineEventsResponse };
         try {
           evRes = await engine.request<EngineEventsResponse>(
@@ -1668,16 +1714,12 @@ export async function superviseRunHost(
         if (summary !== null && summary !== undefined) {
           if (summary.status === "exited") {
             const expectedLast = Math.max(summary.lastSeq, summary.exit?.lastSeq ?? 0);
-            const res = await fetchAndFinishExited(expectedLast);
-            if (res === "retry" && !settled) scheduleRetry();
+            await closeOnce(() => fetchAndFinishExited(expectedLast));
             return;
           }
           if (summary.status === "crashed") {
-            const res = await finishCrashed(
-              summary.detail ?? `Run host process ${record.pid} exited without writing an exit record.`,
-              summary.lastSeq,
-            );
-            if (res === "retry" && !settled) scheduleRetry();
+            const reason = summary.detail ?? `Run host process ${record.pid} exited without writing an exit record.`;
+            await closeOnce(() => finishCrashed(reason, summary.lastSeq));
             return;
           }
           if (summary.status === "handed-off") {
@@ -1718,18 +1760,7 @@ export async function superviseRunHost(
       };
 
       // Subscribe BEFORE registering launch or replaying so no live event or restart notification is ever lost.
-      offEvent = engine.onEvent(ev => {
-        if (settled) return;
-        if (ev.event === "dispatch.ready" && isObj(ev.payload) && ev.payload["reason"] === "restart") {
-          handlePush(ev);
-          return;
-        }
-        if (!ready) {
-          if (ev.event.startsWith("run_host.") && isObj(ev.payload) && ev.payload["runId"] === runId) syncQueued = true;
-          return;
-        }
-        handlePush(ev);
-      });
+      offEvent = engine.onEvent(handlePush);
 
       const backstopSyncMs = Math.max(1_000, pollMs * 4);
       controlTimer = setInterval(() => {

@@ -16,6 +16,12 @@ import { PersonalQueue, type LeadQueueClaim } from "./lead-queue.js";
 import { register } from "./runner.js";
 import { acquire, finalize } from "./claim.js";
 import { tryStuckWorkAgain } from "./lead-unstick.js";
+import { leadMay, tellAgent } from "./lead-may.js";
+import { softStallOf } from "./lead-stuck.js";
+import { executeLeadTool, type LeadToolContext } from "./lead-tools.js";
+import { LEAD_DIRECTION_ACTION, leadSuggestionFor } from "./lead-try-again.js";
+import { requestTaskStop } from "./task-control.js";
+import { keepAgentWords } from "./task-source.js";
 import { mintCoordinator } from "./coordinator.js";
 import { ReadExecutor } from "./read-executor.js";
 import { carryLeadFollow, configureLeadFollow, hasUnreadWorkerDoneReceipts, leadObservations, leadFollowStatus, recordLeadFollowFailure, runLeadFollowPass, startLeadFollowWake } from "./lead-follow.js";
@@ -70,9 +76,9 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
   };
   /** A lead turn the fake model answers at once. */
   const runTurn = async (input: LeadTurnInput, during?: () => void): Promise<LeadTurnOutcome> => {
-    asked.push({ requestId: input.requestId ?? "", context: input.context ?? "", message: input.message, session: input.session.id, thread: input.thread.id, ...(input.effort === undefined ? {} : { effort: input.effort }) });
+    asked.push({ requestId: input.requestId ?? "", context: input.alone ? JSON.stringify(input.alone.data(text => text, id => id)) : input.context ?? "", message: input.message, session: input.session.id, thread: input.thread.id, ...(input.effort === undefined ? {} : { effort: input.effort }) });
     if (answer === "throws") throw new Error("the provider broke at /Users/someone/private/path");
-    if (answer === "refused") return { ok: false, refused: "provider-unavailable" as never, message: "The lead is offline." };
+    if (answer === "refused") return { ok: false, refused: "concurrent", message: "The lead is offline." };
     const now = input.clock?.() ?? at(30);
     const opened = store.openLeadTurn({ approver: who.name, session: input.session.id, thread: input.thread.id, credentialKey: "fixture", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, now);
     if (!opened.ok) throw Error(opened.reason);
@@ -106,7 +112,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.setTaskState(id, "cancelled", now);
   };
   const reopen = () => { store.close(); store = openStore(join(root, "state.db")); };
-  const notifications = () => store.handle.prepare("SELECT recipient FROM notification WHERE dedupe_key LIKE 'lead-update:%'").all();
+  const notifications = () => store.handle.prepare("SELECT recipient FROM notification WHERE dedupe_key LIKE 'lead-update:%' OR dedupe_key LIKE 'lead-step:%'").all();
 
   test("a competing writer delays neither the stale turn sweep nor delivery after observation", async () => {
     follow(t0);
@@ -507,14 +513,160 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       if (tries) expect(tryStuckWorkAgain(store, who, "stuck", "Run the checks from the api folder.", input.clock!())).toMatchObject({ ok: true });
       return done;
     };
-    for (const minute of [33, 36]) {
+    for (const minute of [33, 36, 37]) {
       store.touchRunner("builder-1", at(minute));
       await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(minute), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: turn });
     }
     expect(asked).toHaveLength(1);
-    expect(asked[0]!.context).toContain("call try_stuck_again");
+    expect(JSON.parse(asked[0]!.context)).toMatchObject({ person: null, happened: "Needs a retry: The attempt stopped unexpectedly.", task: { id: "stuck" } });
     expect(store.getTask("stuck")!.state).toBe(tries ? "queued" : "failed");
     expect(notifications()).toHaveLength(tries ? 0 : 1);
+  });
+
+  test("each stuck task gets a step of its own, and one that couldn't start is asked again", async () => {
+    follow(t0);
+    for (const id of ["mine", "theirs"]) file(id, at(1));
+    keepAgentWords(store, "theirs", at(1));
+    for (const [index, minute] of [2, 12, 32].entries()) for (const id of ["mine", "theirs"]) {
+      const ref = store.lookupRef(id)!, leaseId = `${id}-${index}`, now = at(minute);
+      store.touchRunner("builder-1", now);
+      if (!acquire(store, ref.id, "builder-1", { token: "tok-builder-1", now, ttlMs: 60 * 60_000, newLeaseId: () => leaseId }).ok) throw Error("claim");
+      const authority = store.routeAuthorityFor(ref.id, "builder");
+      if (!authority?.ok) throw Error("route");
+      const runId = store.startRun({ taskRef: ref.id, leaseId, runner: "builder-1", branch: `so/${id}`, worktree: `/pool/${id}`, route: authority.stamp, now });
+      finalize(store, leaseId, { kind: "failure", runId, taskId: id, failureClass: "unknown", message: "boom", worktree: `/pool/${id}`, now });
+    }
+    const about: (readonly string[] | undefined)[] = [];
+    const turn = (input: LeadTurnInput) => { about.push(input.updateTasks); answer = about.length === 2 ? "refused" : "answered"; return runTurn(input); };
+    for (const minute of [33, 36, 37, 38]) await pass(at(minute), turn);
+    expect(about).toEqual([["mine"], ["theirs"], ["theirs"]]);
+    expect(asked[0]!.context).not.toContain("theirs");
+    expect(asked[2]!.context).not.toContain("mine");
+    expect(notifications(), "The lead did nothing about either").toHaveLength(2);
+  });
+
+  /** A task whose agent works now. */
+  const start = (id: string, minute: number) => {
+    file(id, at(minute));
+    const ref = store.lookupRef(id)!;
+    store.touchRunner("builder-1", at(minute));
+    if (!acquire(store, ref.id, "builder-1", { token: "tok-builder-1", now: at(minute), ttlMs: 120 * 60_000, newLeaseId: () => `${id}-1` }).ok) throw Error("claim");
+    const authority = store.routeAuthorityFor(ref.id, "builder");
+    if (!authority?.ok) throw Error("route");
+    const run = store.startRun({ taskRef: ref.id, leaseId: `${id}-1`, runner: "builder-1", branch: `so/${id}`, worktree: `/pool/${id}`, route: authority.stamp, now: at(minute) });
+    store.handle.prepare("UPDATE run SET attempt_key='a' WHERE id=?").run(run);
+    store.handle.prepare("INSERT INTO agent_now (task_ref,run,attempt_key,state,state_at,transcript_at) VALUES (?,?,'a','busy',?,?)").run(ref.id, run, at(minute).toISOString(), at(minute).toISOString());
+    return { ref: ref.id, run };
+  };
+  const quiet = (run: number, minute: number | null) => store.handle.prepare("UPDATE agent_now SET stuck_at=? WHERE run=?").run(minute === null ? null : at(minute).toISOString(), run);
+
+  test("an agent gone quiet wakes the lead each time, three times without progress, and the person after two directions", async () => {
+    follow(t0);
+    const { run } = start("busy", 1);
+    for (const minute of [2, 5]) await pass(at(minute));
+    expect(asked).toHaveLength(0);
+    const digest = store.getScope("busy")!.digest;
+    for (const [n, minute] of [10, 20, 30, 40].entries()) {
+      quiet(run, minute);
+      for (const later of [1, 4, 6]) await pass(at(minute + later));
+      expect(asked).toHaveLength(Math.min(n + 1, 3));
+      if (n < 2) {
+        expect(asked[n]!.context).toContain(`Gone quiet: attempt ${run} has shown nothing new since ${at(minute).toISOString()}.`);
+        expect(notifications(), "Nothing for the person while the lead can still say something").toHaveLength(0);
+        store.recordAction({ at: at(minute + 7).toISOString(), actor: "lead for operator", repo, taskId: "busy", runId: run, action: LEAD_DIRECTION_ACTION, outcome: digest, source: "work" });
+      }
+      quiet(run, null);
+      await pass(at(minute + 8));
+    }
+    expect(notifications()).toHaveLength(1);
+    // Progress starts the count again.
+    store.handle.prepare("UPDATE agent_now SET diff_files=2, diff_at=? WHERE run=?").run(at(49).toISOString(), run);
+    quiet(run, 50);
+    for (const minute of [51, 54, 55]) await pass(at(minute));
+    expect(asked).toHaveLength(4);
+    expect(notifications()).toHaveLength(1);
+  });
+
+  test("an agent a person paused or stopped, or that waits for an answer, isn't taken for a quiet one", async () => {
+    const { ref, run } = start("busy", 1);
+    quiet(run, 2);
+    const held = () => softStallOf(store, "busy", "busy", "follow:1", at(3));
+    expect(held()).toContain("Gone quiet: ");
+    store.handle.prepare("INSERT INTO agent_question (run,task_ref,attempt_key,key,question,asked_at) VALUES (?,?,'a','q','Which parser?',?)").run(run, ref, at(2).toISOString());
+    expect(held()).toBeNull();
+    store.handle.prepare("DELETE FROM agent_question").run();
+    if (!requestTaskStop(store, { taskId: "busy", runId: run, by: "operator", via: "web" }, at(3)).ok) throw Error("stop");
+    expect(held()).toBeNull();
+  });
+
+  test("the same failure twice wakes the lead once, before the third try", async () => {
+    follow(t0);
+    file("again", at(1));
+    const ref = store.lookupRef("again")!, attempts: number[] = [];
+    for (const [index, minute] of [2, 12].entries()) {
+      store.touchRunner("builder-1", at(minute));
+      if (!acquire(store, ref.id, "builder-1", { token: "tok-builder-1", now: at(minute), ttlMs: 60 * 60_000, newLeaseId: () => `again-${index}` }).ok) throw Error("claim");
+      const authority = store.routeAuthorityFor(ref.id, "builder");
+      if (!authority?.ok) throw Error("route");
+      const runId = store.startRun({ taskRef: ref.id, leaseId: `again-${index}`, runner: "builder-1", branch: "so/again", worktree: "/pool/again", route: authority.stamp, now: at(minute) });
+      attempts.push(runId);
+      finalize(store, `again-${index}`, { kind: "failure", runId, taskId: "again", failureClass: "unknown", message: "boom", worktree: "/pool/again", now: at(minute) });
+      for (const later of [1, 4, 5]) await pass(at(minute + later));
+      expect(asked).toHaveLength(index);
+    }
+    expect(asked[0]!.context).toContain(`Attempts ${attempts[0]} and ${attempts[1]}.`);
+    expect(asked[0]!.context).toContain("The same failure twice: ");
+    for (const minute of [18, 22]) await pass(at(minute));
+    expect(asked).toHaveLength(1);
+    expect(notifications()).toHaveLength(0);
+  });
+
+  test("in the person's own reply the lead may try stopped work again once, and none of its words go with it", () => {
+    file("stuck", at(1));
+    const ref = store.lookupRef("stuck")!;
+    for (const [index, minute] of [2, 12, 32].entries()) {
+      store.touchRunner("builder-1", at(minute));
+      if (!acquire(store, ref.id, "builder-1", { token: "tok-builder-1", now: at(minute), ttlMs: 60 * 60_000, newLeaseId: () => `stuck-${index}` }).ok) throw Error("claim");
+      const authority = store.routeAuthorityFor(ref.id, "builder");
+      if (!authority?.ok) throw Error("route");
+      const runId = store.startRun({ taskRef: ref.id, leaseId: `stuck-${index}`, runner: "builder-1", branch: "so/stuck", worktree: "/pool/stuck", route: authority.stamp, now: at(minute) });
+      finalize(store, `stuck-${index}`, { kind: "failure", runId, taskId: "stuck", failureClass: "unknown", message: "boom", worktree: "/pool/stuck", now: at(minute) });
+    }
+    const again = (more: Partial<LeadToolContext>) => executeLeadTool({ store, who, now: at(33), step: 1, readDecisions: new Map(), draft: () => 1, ...more } as LeadToolContext, "try_stuck_again", { task: "stuck" });
+    expect(again({})).toMatchObject({ ok: false });
+    store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, "operator", at(33));
+    expect(again({ retriesStuck: true })).toMatchObject({ ok: true, body: { proposal: 1, awaiting: "confirmation" } });
+    expect(tryStuckWorkAgain(store, who, "stuck", null, at(33))).toMatchObject({ ok: false, message: expect.stringContaining("waiting for the person") });
+    expect(store.getTask("stuck")!.state).toBe("failed");
+    store.setApprovalRules(repo, { notRequester: false, protectProject: false, protectedPaths: [] }, "operator", at(33));
+    expect(again({ retriesStuck: true })).toMatchObject({ ok: true, body: { proposal: 1 } });
+    expect(store.getTask("stuck")!.state).toBe("failed");
+    expect(tryStuckWorkAgain(store, who, "stuck", null, at(33))).toMatchObject({ ok: true, said: "It's queued for one more try." });
+    expect(store.getTask("stuck")!.state).toBe("queued");
+    expect(leadSuggestionFor(store, "stuck", store.getScope("stuck")!.digest)).toBeNull();
+    expect(tryStuckWorkAgain(store, who, "stuck", null, at(33))).toMatchObject({ ok: false });
+  });
+
+  test("the Lead's own direction to a running agent never wakes it again", async () => {
+    follow(t0);
+    file("busy", at(1));
+    const ref = store.lookupRef("busy")!;
+    store.touchRunner("builder-1", at(2));
+    if (!acquire(store, ref.id, "builder-1", { token: "tok-builder-1", now: at(2), ttlMs: 60 * 60_000, newLeaseId: () => "busy-1" }).ok) throw Error("claim");
+    const authority = store.routeAuthorityFor(ref.id, "builder");
+    if (!authority?.ok) throw Error("route");
+    const run = store.startRun({ taskRef: ref.id, leaseId: "busy-1", runner: "builder-1", branch: "so/busy", worktree: "/pool/busy", route: authority.stamp, now: at(2) });
+    await pass(at(3));
+    await pass(at(6));
+    const before = [asked.length, followEvents().length];
+    const may = leadMay(store, who.name, who.repos, "busy", at(7));
+    if (!may.ok) throw Error(may.why);
+    expect(store.transact(() => tellAgent(store, who.name, may, { task: "busy", turn: 0, draft: 0, note: "Use the shared parser.", why: "It failed twice.", words: "lead" }, at(7)))).toEqual({ ok: true, said: "Told Claude: Use the shared parser.\nWhy: It failed twice." });
+    expect(store.listSteerNotes(ref.id)).toHaveLength(1);
+    expect(store.getRun(run)!.outcome).toBeNull();
+    await pass(at(8));
+    await pass(at(12));
+    expect([asked.length, followEvents().length]).toEqual(before);
   });
 
   test("old failures are baselines, a newly failed task still reaches the person", async () => {

@@ -66,6 +66,7 @@ const REQUESTS: Record<ChatActionOperation, Record<string, unknown>> = {
   task_move_to_roadmap: { task: "t-1" },
   incident_resolve: { incident: 4 },
   memory_decide: { repo: "/work/app", proposal: 2, decision: "accept" },
+  lesson_decide: { repo: "/repo", proposal: 3, decision: "accept" },
   subagent_create: { repo: "/work/app", template: "support", name: "Maya" },
   subagent_soul: { subagent: 3, soul: "---\nname: Maya\nrole: support\n---" },
   subagent_state: { subagent: 3, state: "paused" },
@@ -150,6 +151,11 @@ describe("the chat action contracts", () => {
       valid: [{ name: "its request", input: REQUESTS[operation] }, ...(COMPATIBLE_REQUESTS[operation] ?? []).map(input => ({ name: "0.9.36 request", input }))],
       invalid: [
         ...(CHAT_ACTION_FIELDS[operation].includes(extra) ? [] : [{ name: "another action's field", input: { ...REQUESTS[operation], [extra]: 1 }, paths: ["payload"] }]),
+        ...(operation === "lesson_decide" ? [
+          { name: "no decision", input: { repo: "/repo" }, paths: ["payload"] },
+          { name: "pause and adopt", input: { ...REQUESTS.lesson_decide, on: false }, paths: ["payload"] },
+          { name: "adopt a single case", input: { ...REQUESTS.lesson_decide, task: "one" }, paths: ["payload"] },
+        ] : []),
         { name: "not an object", input: [], paths: ["payload"] },
       ],
     });

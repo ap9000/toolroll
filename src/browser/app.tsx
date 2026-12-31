@@ -861,6 +861,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const selectedTask = workspace.crew.find(item => item.id === workspace.focus?.id);
   const isChat = pathnameOf(workspace.path) === "/chat";
   const view = workspace.view;
+  const reconnect = view?.kind === "gallery-use" ? undefined : workspace.reconnect;
   // Board switches and filters happen inside Roadmap, without a new workspace read.
   const [board, setBoard] = useState<BoardScope | null>(null);
   const section = isChat ? "Chat" : view?.kind === "task" ? "Work" : workspace.title;
@@ -980,13 +981,13 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
         : <h1>{isChat ? workspace.leadName ?? "Toolroll" : section}</h1>}
         {workspace.focus && isChat && <span className="so-focus-label" title={workspace.focus.title}>{workspace.focus.title}</span>}
       </header>}
-      {(workspace.notices.length > 0 || (workspace.signIn?.length ?? 0) > 0 || update !== null || nodeSqlite !== null || phone !== null || workspace.reconnect !== undefined || (demo !== undefined && !pageScrolls)) && <div className="so-workspace-notices">
+      {(workspace.notices.length > 0 || (workspace.signIn?.length ?? 0) > 0 || update !== null || nodeSqlite !== null || phone !== null || reconnect !== undefined || (demo !== undefined && !pageScrolls)) && <div className="so-workspace-notices">
         {!pageScrolls && <DemoNotice demo={demo} />}
         {/* Easy-start C2: Toolroll restarted since this tab got its key: it reads, and reconnects to make changes. */}
-        {workspace.reconnect !== undefined && <Alert className="so-update" data-reconnect={workspace.reconnect.kind}>
-          {workspace.reconnect.kind === "password"
-            ? <p><span>Toolroll restarted</span> · <a href={workspace.reconnect.href}>Reconnect</a></p>
-            : <p><span>Toolroll restarted. Run <code>{workspace.reconnect.command}</code> to reconnect.</span></p>}
+        {reconnect !== undefined && <Alert className="so-update" data-reconnect={reconnect.kind}>
+          {reconnect.kind === "password"
+            ? <p><span>Toolroll restarted</span> · <a href={reconnect.href}>Reconnect</a></p>
+            : <p><span>Toolroll restarted. Run <code>{reconnect.command}</code> to reconnect.</span></p>}
         </Alert>}
         {workspace.signIn?.map(item => <Alert key={item.provider} className="so-sign-in" data-sign-in={item.provider}>
           <p className="so-sign-in-title">{item.title}</p>
