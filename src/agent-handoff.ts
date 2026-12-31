@@ -11,6 +11,7 @@ import { validateNote } from "./decision.js";
 import { viewedGitSync } from "./teardown-git.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { ACP_PROVIDER_IDS } from "./acp-agents.js";
 import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { checkRepairsOfTask, checkRepairWords } from "./check-repair.js";
@@ -1783,6 +1784,25 @@ export function buildTargetsOf(store: Store, repo: string | null, route: Paramet
     const entry = byProvider.get(one.provider) ?? { id: one.provider, name: agentLabel(one.provider), model: one.model, models: [] };
     if (!entry.models.includes(one.model)) entry.models.push(one.model);
     byProvider.set(one.provider, entry);
+  }
+  return [...byProvider.values()];
+}
+
+/** Builders available to Lead workflows: configured project builders plus any attested ACP agents on live runners. */
+export function workflowTargetsOf(store: Store, repo: string | null): HandoffReadyAgent[] {
+  const byProvider = new Map<string, HandoffReadyAgent>();
+  for (const one of buildTargetsOf(store, repo)) {
+    byProvider.set(one.id, { ...one, models: [...one.models] });
+  }
+  const activeRunners = store.listRunners().filter(r => r.retiredAt === null);
+  for (const provider of ACP_PROVIDER_IDS) {
+    const attestedModels = [...new Set(activeRunners.flatMap(r => store.acpAttestationFor(provider, r.name)?.models ?? []))];
+    if (attestedModels.length === 0) continue;
+    const entry = byProvider.get(provider) ?? { id: provider, name: agentLabel(provider), model: attestedModels[0]!, models: [] };
+    for (const model of attestedModels) {
+      if (!entry.models.includes(model)) entry.models.push(model);
+    }
+    byProvider.set(provider, entry);
   }
   return [...byProvider.values()];
 }

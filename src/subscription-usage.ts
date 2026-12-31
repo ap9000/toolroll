@@ -49,7 +49,7 @@ export type SubscriptionReaders = {
 };
 
 const CLAUDE_STALE_MS = 30 * 60_000;
-const GEMINI_STALE_MS = 15 * 60_000;
+export const GEMINI_STALE_MS = 15 * 60_000;
 const OPENROUTER_STALE_MS = 15 * 60_000;
 
 type KeyPlace = { home?: string; env?: Record<string, string | undefined> };
@@ -168,7 +168,12 @@ export async function readGeminiSubscription(options: { command?: string; timeou
   if (!bin) return { ...status, note: "Install Antigravity CLI (agy)", limits: null };
   const models = await readAgyCommand(bin, ["models"], options.timeoutMs);
   const modelLines = models.out.replace(/\r/g, "\n").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").split("\n").map(line => line.trim()).filter(line => /^gemini-/i.test(line));
-  if (models.code !== 0 || modelLines.length === 0) return { ...status, note: models.note ?? "Sign in with `agy acp --login`", limits: null };
+  if (models.code !== 0 || modelLines.length === 0) {
+    // Older or temporarily unavailable catalogues need not mean the Google session ended.
+    const login = await readAgyCommand(bin, ["login", "--status"], options.timeoutMs);
+    const connected = login.code === 0 && /^(?:Signed in as|Logged in as|Authenticated as):?\s+\S+/im.test(login.out.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trim());
+    return { ...status, connected, note: connected ? "Gemini’s models are unavailable." : models.note ?? "Check your Google sign-in in Settings → Agents.", limits: null };
+  }
   status.connected = true;
   const parsedModels = parseAgyCatalog(models.out);
   if (parsedModels.length > 0) status.models = parsedModels;
@@ -179,7 +184,7 @@ export async function readGeminiSubscription(options: { command?: string; timeou
   if (usage.code === 0) {
     try { limits = geminiLimitsOf(JSON.parse(usage.out)); } catch { /* An old CLI may return text instead of JSON. */ }
   }
-  return { ...status, limits, note: limits === null ? usage.note ?? "Usage unavailable. Sign in to Antigravity or update agy to 1.5.23 or later." : null };
+  return { ...status, limits, note: limits === null ? usage.note ?? "Gemini usage is unavailable." : null };
 }
 
 /** Bound output before retaining it; never echo CLI diagnostics or sign-in material into the console. */
@@ -254,18 +259,20 @@ function geminiNeedsRefresh(databaseFile: string | null, now: Date): boolean {
 export async function refreshSubscriptions(
   store: Store,
   databaseFile: string | null,
-  options: { forceClaude?: boolean; forceGemini?: boolean; skipCodex?: boolean; now?: Date; readers?: SubscriptionReaders;
+  options: { geminiOnly?: boolean; forceClaude?: boolean; forceGemini?: boolean; skipCodex?: boolean; now?: Date; readers?: SubscriptionReaders;
     /** The limits loop's demand, asked right before each provider starts: false starts nothing (plan-limits-demand.ts). */
     stillWanted?: () => boolean } = {},
 ): Promise<SubscriptionRefreshResult> {
   const readers = options.readers ?? {};
   const gate = <T>(read: () => Promise<T>, otherwise: () => Promise<T>): Promise<T> => options.stillWanted?.() === false ? otherwise() : read();
   const now = options.now ?? new Date();
-  const shouldCodex = options.skipCodex !== true && billingOf("codex") === "subscription";
-  const shouldClaude = options.forceClaude === true || claudeNeedsRefresh(store, now);
+  // Automatic Gemini discovery must never start a Claude turn or contact other providers.
+  const others = options.geminiOnly !== true;
+  const shouldCodex = others && options.skipCodex !== true && billingOf("codex") === "subscription";
+  const shouldClaude = others && (options.forceClaude === true || claudeNeedsRefresh(store, now));
   const shouldGemini = options.forceGemini === true || geminiNeedsRefresh(databaseFile, now);
   const readGemini = shouldGemini && options.stillWanted?.() !== false;
-  const shouldOpenRouter = openRouterNeedsRefresh(store, databaseFile, readers.openrouterKeys ?? (() => savedOpenRouterKeys()), now);
+  const shouldOpenRouter = others && openRouterNeedsRefresh(store, databaseFile, readers.openrouterKeys ?? (() => savedOpenRouterKeys()), now);
 
   const [codex, claude, gemini, openrouter] = await Promise.all([
     shouldCodex ? gate(() => (readers.codex ?? (() => readCodexLimits()))(), () => Promise.resolve(null)) : Promise.resolve(null),

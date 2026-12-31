@@ -92,15 +92,19 @@ public struct AgentChatView: View {
     @State private var isUsagePopoverOpen: Bool = false
     @State private var isHarnessSwitcherOpen: Bool = false
     @State private var switcherTab: AgentChatProvider = .claude
+    @State private var switcherSearch: String = ""
     @State private var lightboxSelection: DirectChatGallerySelection? = nil
     @State private var localAttachmentPreview: ([ParsedMessageAttachment], Int)? = nil
     @State private var isLocalLightboxOpen = false
     @FocusState private var replyFocused: Bool
     @State private var pages = CanvasPageSession()
+    @State private var slashIndex: Int = 0
+    @State private var slashDismissedText: String? = nil
     @Namespace private var pageTransition
     @State private var chatScroll = ChatScrollObserver()
     @State private var showJump = false
     @State private var hasUnseenReply = false
+    @State private var composerOverlayHeight: CGFloat = 92
 
     var paneFocused: Bool? = nil
     @State private var splitShelf: MacShelfPane
@@ -349,7 +353,7 @@ public struct AgentChatView: View {
     }
 
     private var structuredChatPane: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             ScrollViewReader { proxy in
                 ShelfThreadScroll(proxy) {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -361,7 +365,7 @@ public struct AgentChatView: View {
                                 .id(msg.id)
                         }
                         CanvasPageCards(store: store, pages: pages, namespace: pageTransition)
-                        Color.clear.frame(height: 21).id("chat-bottom-anchor")
+                        Color.clear.frame(height: max(21, composerOverlayHeight + 20)).id("chat-bottom-anchor")
                     }
                     .padding(.top, 18)
                     .pageColumn()
@@ -394,27 +398,25 @@ public struct AgentChatView: View {
                             }
                         } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: "arrow.down")
-                                    .font(.system(size: 12.5, weight: .semibold))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(ToolrollPalette.ink)
-                                if hasUnseenReply {
-                                    Text("New reply")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(ToolrollPalette.ink)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
+                                Text(hasUnseenReply ? "New reply" : "Scroll to end")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(ToolrollPalette.ink)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .padding(.horizontal, hasUnseenReply ? 14 : 0)
-                            .frame(minWidth: 44, minHeight: 44)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 30)
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                         .toolrollGlassCapsule(interactive: true)
                         .fixedSize()
-                        .help(hasUnseenReply ? "New reply" : "Jump to latest")
-                        .accessibilityLabel(hasUnseenReply ? "Jump to new reply" : "Jump to latest")
-                        .padding(.bottom, 10)
+                        .help(hasUnseenReply ? "New reply" : "Scroll to end")
+                        .accessibilityLabel(hasUnseenReply ? "Jump to new reply" : "Scroll to end")
+                        .padding(.bottom, composerOverlayHeight + 12)
                         .transition(.opacity)
                     }
                 }
@@ -434,60 +436,84 @@ public struct AgentChatView: View {
                 }
             }
 
-            if store.isWaitingToOpenDirectChatTerminal(thread.id) {
-                HairlineDivider()
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text(store.sessionView(for: thread.id)?.switchingHeadline ?? SessionViewWords.waitingToSwitchLabel)
-                        .font(.callout)
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Button("Cancel") {
-                        store.cancelWaitingToOpenDirectChatTerminal(thread.id)
+            VStack(spacing: 6) {
+                if store.isWaitingToOpenDirectChatTerminal(thread.id) {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(store.sessionView(for: thread.id)?.switchingHeadline ?? SessionViewWords.waitingToSwitchLabel)
+                            .font(.callout)
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button("Cancel") {
+                            store.cancelWaitingToOpenDirectChatTerminal(thread.id)
+                        }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .background(ToolrollPalette.raised)
-            }
-
-            if let prompt = store.sessionView(for: thread.id)?.pendingPrompt {
-                HairlineDivider()
-                HStack(spacing: 10) {
-                    StatusGlyph(tone: .needs)
-                    Text(prompt.chatHeadline(agentName: thread.agentName))
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button(SessionViewWords.answerInTerminalLabel) {
-                        store.setChatThreadViewMode(.terminal, for: thread.id)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(ToolrollPalette.line.opacity(0.45), lineWidth: 0.75)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 9)
-                .background(DesignTokens.surfaceQuestion)
-            }
-
-            ZStack {
-                if let step = thread.pendingStep {
-                    TurboStepCard(store: store, threadID: thread.id, step: step,
-                                  count: thread.guardrails?.pending.count ?? 1)
-                        .id("\(step.id)-\(step.digest)")
-                        .transition(.identity)
-                }
-            }
-            .layoutPriority(1)
-            if store.chatMode(for: thread.id) != .terminal {
-                MacLiveShelf(store: store, pane: shelfPane, decision: thread.pendingStep != nil).equatable()
                     .pageColumn()
+                }
+
+                if let prompt = store.sessionView(for: thread.id)?.pendingPrompt {
+                    HStack(spacing: 10) {
+                        StatusGlyph(tone: .needs)
+                        Text(prompt.chatHeadline(agentName: thread.agentName))
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button(SessionViewWords.answerInTerminalLabel) {
+                            store.setChatThreadViewMode(.terminal, for: thread.id)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(ToolrollPalette.line.opacity(0.45), lineWidth: 0.75)
+                    }
+                    .pageColumn()
+                }
+
+                ZStack {
+                    if let step = thread.pendingStep {
+                        TurboStepCard(store: store, threadID: thread.id, step: step,
+                                      count: thread.guardrails?.pending.count ?? 1)
+                            .id("\(step.id)-\(step.digest)")
+                            .transition(.identity)
+                    }
+                }
+                .layoutPriority(1)
+
+                if store.chatMode(for: thread.id) != .terminal {
+                    MacLiveShelf(store: store, pane: shelfPane, decision: thread.pendingStep != nil).equatable()
+                        .pageColumn()
+                }
+
+                if !slashMatches.isEmpty {
+                    SlashCommandMenu(
+                        items: slashMatches,
+                        selectedIndex: slashIndex,
+                        onSelect: { applySlashCommand($0) },
+                        onDismiss: { slashDismissedText = currentReplyText }
+                    )
+                    .pageColumn()
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+
+                composerFooter
             }
-            composerFooter
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerOverlayHeight = max(68, $0) }
         }
         .shelfPane(store, shelfPane, focused: replyFocused || paneFocused == true)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { chatSize = $0 }
@@ -1072,6 +1098,7 @@ public struct AgentChatView: View {
                                 : (file as NSString).lastPathComponent
                             diffFilterChip(
                                 label: chipLabel,
+                                filePath: file,
                                 isSelected: selectedDiffFileFilter == file
                             ) {
                                 selectedDiffFileFilter = (selectedDiffFileFilter == file) ? nil : file
@@ -1216,6 +1243,7 @@ public struct AgentChatView: View {
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
+                FileTypeIcon(path: file.path, size: 12)
                 Text(file.path)
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -1377,15 +1405,20 @@ public struct AgentChatView: View {
         .padding(.vertical, 7)
     }
 
-    private func diffFilterChip(label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func diffFilterChip(label: String, filePath: String? = nil, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(label)
-                .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(isSelected ? ToolrollPalette.ground : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
-                .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: isSelected)
+            HStack(spacing: 5) {
+                if let filePath {
+                    FileTypeIcon(path: filePath, size: 11)
+                }
+                Text(label)
+                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(isSelected ? ToolrollPalette.ground : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: isSelected)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -1699,6 +1732,87 @@ public struct AgentChatView: View {
         }
     }
 
+    private var currentReplyText: String {
+        store.chatReplyDrafts[thread.id]?.text ?? ""
+    }
+
+    private var slashCatalog: [SlashCommandItem] {
+        var base: [SlashCommandItem] = thread.slashCommands.compactMap { cmd in
+            guard let name = cmd.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let kind = SlashCommandItem.Kind(rawValue: cmd.kind ?? "builtin") ?? .builtin
+            return SlashCommandItem(
+                name: name,
+                usage: cmd.usage,
+                description: cmd.description ?? "Run /\(name)",
+                kind: kind,
+                opensInTerminal: cmd.opensInTerminal == true || kind == .terminal,
+                argsHint: cmd.argsHint
+            )
+        }
+        if base.isEmpty {
+            base = SlashCommandItem.directChatFallback
+        }
+        let existing = Set(base.map(\.name))
+        for extra in SlashCommandItem.directChatWorkspaceExtras where !existing.contains(extra.name) {
+            base.append(extra)
+        }
+        return base
+    }
+
+    private var slashMatches: [SlashCommandItem] {
+        let text = currentReplyText
+        guard slashDismissedText != text, let q = SlashCommandItem.query(in: text) else { return [] }
+        return SlashCommandItem.filter(slashCatalog, query: q)
+    }
+
+    private func applySlashCommand(_ item: SlashCommandItem) {
+        slashDismissedText = nil
+        slashIndex = 0
+        if item.name == "terminal" {
+            replyTextBinding.wrappedValue = ""
+            if store.sessionView(for: thread.id)?.offersTerminal != false {
+                store.setChatThreadViewMode(.terminal, for: thread.id)
+            } else if !store.isBottomTerminalOpen {
+                store.toggleBottomTerminal()
+            }
+            return
+        }
+        if item.name == "ship" {
+            replyTextBinding.wrappedValue = ""
+            Task { await store.openChatShipSheet(threadId: thread.id) }
+            return
+        }
+        if item.opensInTerminal {
+            replyTextBinding.wrappedValue = "/\(item.name)"
+            store.sendChatMessage(threadId: thread.id)
+            return
+        }
+        replyTextBinding.wrappedValue = "/\(item.name)" + (item.insertsSpace ? " " : "")
+        replyFocused = true
+    }
+
+    private func handleChatSubmit(question: ChatSecrets.Question?) {
+        if !slashMatches.isEmpty {
+            let safe = max(0, min(slashIndex, slashMatches.count - 1))
+            applySlashCommand(slashMatches[safe])
+            return
+        }
+        let trimmed = currentReplyText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed == "/terminal" {
+            applySlashCommand(SlashCommandItem(name: "terminal", description: "", kind: .workspace, opensInTerminal: true))
+            return
+        }
+        if trimmed == "/ship" {
+            applySlashCommand(SlashCommandItem(name: "ship", description: "", kind: .workspace))
+            return
+        }
+        if question == nil {
+            store.sendChatMessage(threadId: thread.id)
+        } else {
+            savePasted()
+        }
+    }
+
     private func savePasted() {
         store.savePasted(in: thread.id)
         replyFocused = true
@@ -1784,8 +1898,32 @@ public struct AgentChatView: View {
                     set: { store.chatReplyDrafts[thread.id] = $0 }
                 ))
                 .markingKey(question?.mark)
-                .onSubmit { if question == nil { store.sendChatMessage(threadId: thread.id) } else { savePasted() } }
+                .onChange(of: draft.text) { _, next in
+                    slashIndex = 0
+                    if next != slashDismissedText { slashDismissedText = nil }
+                }
+                .onKeyPress(.downArrow) {
+                    guard !slashMatches.isEmpty else { return .ignored }
+                    slashIndex = (slashIndex + 1) % slashMatches.count
+                    return .handled
+                }
+                .onKeyPress(.upArrow) {
+                    guard !slashMatches.isEmpty else { return .ignored }
+                    slashIndex = (slashIndex - 1 + slashMatches.count) % slashMatches.count
+                    return .handled
+                }
+                .onKeyPress(.tab) {
+                    guard !slashMatches.isEmpty else { return .ignored }
+                    let safe = max(0, min(slashIndex, slashMatches.count - 1))
+                    applySlashCommand(slashMatches[safe])
+                    return .handled
+                }
+                .onSubmit { handleChatSubmit(question: question) }
                 .onKeyPress(.escape) {
+                    if !slashMatches.isEmpty {
+                        slashDismissedText = draft.text
+                        return .handled
+                    }
                     guard question != nil else { return .ignored }
                     store.secrets(in: thread.id).dismiss()
                     return .handled
@@ -1819,7 +1957,7 @@ public struct AgentChatView: View {
                 .buttonStyle(.plain)
                 .fixedSize()
                 .accessibilityLabel(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
-                .popover(isPresented: $isHarnessSwitcherOpen, arrowEdge: .top) {
+                .popover(isPresented: $isHarnessSwitcherOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
                     inChatHarnessSwitcherPopover
                 }
 
@@ -1871,13 +2009,22 @@ public struct AgentChatView: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: currentAttachments.isEmpty && question == nil ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background {
+            let corner = currentAttachments.isEmpty && question == nil ? DesignTokens.radiusComposer : DesignTokens.radiusXl
+            ZStack {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(ToolrollPalette.field.opacity(0.72))
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: currentAttachments.isEmpty && question == nil ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous)
-                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.line.opacity(0.45), lineWidth: isComposerDropTargeted ? 1.5 : 0.75)
+                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : Color.primary.opacity(0.12), lineWidth: isComposerDropTargeted ? 1.5 : 0.75)
         )
+        .shadow(color: Color.black.opacity(0.24), radius: 18, x: 0, y: 6)
         .onComposerPaste(isActive: !store.activeProfile.isDemo && replyFocused) { incoming in
             addChatAttachments(incoming, to: store.chats)
         }
@@ -1887,8 +2034,8 @@ public struct AgentChatView: View {
                 addChatAttachments(incoming, to: chats)
             }
         }
-        .padding(.bottom, 12)
-        .padding(.top, 6)
+        .padding(.bottom, 16)
+        .padding(.top, 4)
         .pageColumn()
     }
 
@@ -1900,6 +2047,11 @@ public struct AgentChatView: View {
         let activeEfforts = offer?.ready == false ? [] : store.directChatAvailableEfforts(provider: switcherTab, modelId: selectedModelId)
         let activeEffort = (thread.pickerChoice == switcherTab) ? (thread.effort ?? store.defaultChatEffort) : store.defaultChatEffort
 
+        let query = switcherSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filteredModels = query.isEmpty ? activeModels : activeModels.filter {
+            $0.label.lowercased().contains(query) || $0.modelId.lowercased().contains(query)
+        }
+
         return VStack(alignment: .leading, spacing: 10) {
             Picker("Agent", selection: $switcherTab) {
                 ForEach(store.agentsRead.chatOffers) { offer in
@@ -1907,20 +2059,42 @@ public struct AgentChatView: View {
                 }
             }
             .pickerStyle(.menu)
+            .onChange(of: switcherTab) { _, _ in switcherSearch = "" }
 
-            if !store.activeProfile.isDemo {
-                Button("Add a provider…") {
-                    isHarnessSwitcherOpen = false
-                    store.addProvider()
+            if activeModels.count > 8 {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    TextField("Filter models…", text: $switcherSearch)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ToolrollPalette.ink)
+                    if !switcherSearch.isEmpty {
+                        Button { switcherSearch = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(ToolrollPalette.muted)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(.horizontal, 8)
+                .frame(height: 28)
+                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
             }
 
-            if let offer = store.agentsRead.chatOffer(for: switcherTab), let reason = offer.reason {
-                Text(offer.fix.map { "\(reason) Run: \($0)" } ?? reason)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+            if !store.activeProfile.isDemo {
+                if let offer, !offer.ready, let reason = offer.reason {
+                    Text(reason)
+                        .font(.callout)
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button(offer?.ready == false || activeModels.isEmpty ? "Set up agent…" : "Manage agents…") {
+                    isHarnessSwitcherOpen = false
+                    store.showSettings(.agents)
+                }
             }
 
             if isRunning {
@@ -1930,48 +2104,56 @@ public struct AgentChatView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(spacing: 2) {
-                ForEach(activeModels) { option in
-                    let isCurrent = thread.pickerChoice == switcherTab && thread.modelId == option.modelId
-                    Button {
-                        store.updateChatThreadModel(
-                            threadId: thread.id,
-                            provider: switcherTab,
-                            modelId: option.modelId,
-                            effort: option.defaultEffort ?? activeEffort
-                        )
-                        isHarnessSwitcherOpen = false
-                    } label: {
-                        HStack(spacing: 8) {
-                            ProviderBrandGlyph(provider: switcherTab.id, size: 20)
-                            Text(option.label)
-                                .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
-                                .foregroundStyle(ToolrollPalette.ink)
-                            Spacer(minLength: 8)
-                            if let ctx = option.contextWindow, ctx > 0 {
-                                Text(DirectChatEffortDisplay.formatTokens(ctx))
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(ToolrollPalette.muted)
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(filteredModels) { option in
+                        let isCurrent = thread.pickerChoice == switcherTab && thread.modelId == option.modelId
+                        Button {
+                            store.updateChatThreadModel(
+                                threadId: thread.id,
+                                provider: switcherTab,
+                                modelId: option.modelId,
+                                effort: option.defaultEffort ?? activeEffort
+                            )
+                            isHarnessSwitcherOpen = false
+                        } label: {
+                            HStack(spacing: 8) {
+                                ProviderBrandGlyph(provider: switcherTab.id, size: 20)
+                                Text(option.label)
+                                    .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                                    .foregroundStyle(ToolrollPalette.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 8)
+                                if let ctx = option.contextWindow, ctx > 0 {
+                                    Text(DirectChatEffortDisplay.formatTokens(ctx))
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(ToolrollPalette.muted)
+                                }
+                                if isCurrent {
+                                    Image(systemName: "checkmark")
+                                        .accessibilityHidden(true)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(ToolrollPalette.success)
+                                }
                             }
-                            if isCurrent {
-                                Image(systemName: "checkmark")
-                                    .accessibilityHidden(true)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(ToolrollPalette.success)
-                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .toolrollHoverSurface(cornerRadius: 6, isSelected: isCurrent)
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(isCurrent ? ToolrollPalette.raised : Color.clear)
-                        )
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isCurrent ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                    if !activeModels.isEmpty && filteredModels.isEmpty {
+                        Text("No matching models")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .padding(.vertical, 8)
+                    }
                 }
             }
+            .frame(maxHeight: 280)
 
             if !activeEfforts.isEmpty {
                 HairlineDivider()

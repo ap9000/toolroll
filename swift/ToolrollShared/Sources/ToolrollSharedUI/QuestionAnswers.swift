@@ -124,8 +124,17 @@ public struct QuestionAnswers: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: option.label).font(.headline)
-                                if option.recommended { Text("Recommended").font(.caption) }
+                                HStack(spacing: 6) {
+                                    Text(verbatim: option.label).font(.headline)
+                                    if option.recommended {
+                                        Text("Recommended")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(DesignTokens.textDone)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(DesignTokens.statusDone.opacity(0.14), in: Capsule())
+                                    }
+                                }
                                 if !option.detail.isEmpty { Text(verbatim: option.detail).font(.callout).foregroundStyle(.secondary) }
                                 if option.irreversible { Text("Can’t be undone").font(.callout.bold()) }
                             }
@@ -149,7 +158,6 @@ public struct QuestionAnswers: View {
         let colors = env.toolrollThemeColors
         let accent = env.colorScheme == .dark && env.toolrollButtonAccent == DesignTokens.tintAction
             ? ToolrollColor.mix(DesignTokens.tintAction, .white, 0.5, in: env) : env.toolrollButtonAccent
-        let detail = option.recommended ? "Recommended. " + option.detail : option.detail
         let primary = options.first(where: \.recommended)?.id ?? options.first?.id
         let filled = compact ? option.id == primary : option.recommended
         let pair = colors.buttons.pair(filled ? .primary : .secondary, accent: accent, cell: colors.surfaceCell, in: env)
@@ -157,13 +165,24 @@ public struct QuestionAnswers: View {
             save(option.id)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(verbatim: option.label).font(.headline)
+                    if option.recommended {
+                        Text("Recommended")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(filled ? pair.text : DesignTokens.textDone)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                (filled ? pair.text.opacity(0.18) : DesignTokens.statusDone.opacity(0.14)),
+                                in: Capsule()
+                            )
+                    }
                     if option.id == selected { Image(systemName: "checkmark") }
                 }
-                if !detail.isEmpty {
-                    Text(verbatim: detail).font(.subheadline)
-                        .foregroundStyle(filled ? pair.text : Color.primary.opacity(0.74))
+                if !option.detail.isEmpty {
+                    Text(verbatim: option.detail).font(.subheadline)
+                        .foregroundStyle(filled ? pair.text.opacity(0.9) : Color.primary.opacity(0.74))
                 }
                 if option.irreversible { Text("Can’t be undone").font(.callout.bold()) }
             }

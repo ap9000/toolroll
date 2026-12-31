@@ -87,12 +87,12 @@ export const ACP_AGENTS: Readonly<Record<AcpProviderId, AcpAgent>> = {
     binary: "agy",
     argv: ["acp"],
     authMethod: "oauth-personal",
-    signIn: "agy acp --login",
+    signIn: "agy login",
     home: [".gemini"],
     configSurface: [
       "~/.gemini (Antigravity login, rules, skills, MCP servers)",
       "repository GEMINI.md and AGENTS.md",
-      "its own Google account sign-in (agy acp --login)",
+      "its own Google account sign-in",
     ],
   },
   grok: {

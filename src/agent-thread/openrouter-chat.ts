@@ -11,7 +11,7 @@ import { seenModels } from "../model-catalog.js";
 import type { Store } from "../store.js";
 import type { DirectChatModelOption } from "./providers.js";
 
-const KEY_FIX = "Add an OpenRouter key first: run `toolroll keys set openrouter < key.txt`, or paste it in Settings → Agents.";
+const KEY_FIX = "Add a key in Settings → Agents on your Mac.";
 
 /** OpenRouter's models that take tool calls, as last loaded, with their listed prices (US dollars per million tokens). */
 export function openRouterChatModels(store: Store): { id: string; name: string; inputUsd: number | null; outputUsd: number | null; context: number | null }[] {

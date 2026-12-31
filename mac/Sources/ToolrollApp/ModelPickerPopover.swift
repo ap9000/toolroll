@@ -103,9 +103,9 @@ struct ChatModelMenu: View {
                 Section(offer.title) {
                     if !offer.ready || store.directChatModels(for: provider).isEmpty {
                         Button {
-                            store.notice = WorkbenchNotice(kind: .info, message: [offer.reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
+                            store.showSettings(.agents)
                         } label: {
-                            ModelMenuLabel(provider: provider.id, title: offer.title)
+                            ModelMenuLabel(provider: provider.id, title: "Set up \(offer.label)…")
                         }
                     }
                     if offer.ready {

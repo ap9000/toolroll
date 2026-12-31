@@ -319,7 +319,7 @@ public struct ComposerAttachmentStrip: View {
             }
             .buttonStyle(.plain)
             .help(item.pixelSize.map { "\(item.displayName) · \($0) — click to preview" } ?? "\(item.displayName) — click to preview")
-            .popover(isPresented: isPreviewOpen, arrowEdge: .top) {
+            .popover(isPresented: isPreviewOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
                 imagePreviewPopover(item)
                     .workspaceBackground()
             }
@@ -581,15 +581,20 @@ public struct ComposerAttachMenuButton: View {
                 }
             }
         } label: {
-            Image(systemName: "plus")
-                .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.muted)
+            Color.clear
+                .frame(width: compact ? 24 : 26, height: compact ? 24 : 26)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(width: compact ? 24 : 26, height: compact ? 24 : 26)
-        .background(Color.white.opacity(0.07), in: Circle())
-        .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+        .background(ToolrollPalette.raised.opacity(0.65), in: Circle())
+        .overlay {
+            Image(systemName: "plus")
+                .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.muted)
+                .allowsHitTesting(false)
+        }
+        .overlay(Circle().strokeBorder(ToolrollPalette.line.opacity(0.55), lineWidth: 0.75))
         .contentShape(Circle())
         .fixedSize()
         .accessibilityIdentifier("composer.attach")

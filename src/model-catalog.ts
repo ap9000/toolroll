@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import type { Store } from "./store.js";
 import { fetchOpenRouterModels, type OpenRouterModel } from "./openrouter-models.js";
+import { localClaudeModels, localOpenCodeModels } from "./local-models.js";
 import { codexCatalog } from "./lead-effort.js";
 export { codexCatalog } from "./lead-effort.js";
 import { npmLatestSchema } from "./contracts/model-catalog.js";
@@ -215,7 +216,9 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
     const aliases = ["sonnet", "opus", "haiku"].map(alias => ({
       value: alias, label: `${title(alias)} (CLI default)`, isNew: false,
     }));
-    return [...seen.map(option), ...builtIn, ...aliases];
+    const known = [...seen.map(option), ...builtIn, ...aliases];
+    const local = localClaudeModels(home).map(one => known.find(model => model.value === one.value) ?? { ...one, isNew: false });
+    return [...local, ...known.filter(model => !local.some(one => one.value === model.value))];
   }
   if (provider === "codex") {
     const live = codex ?? codexCatalog(home);
@@ -239,7 +242,8 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
         ];
       }
     }
-    return attested.map(id => ({ value: id, label: id, isNew: false }));
+    const offered = provider === "opencode" ? [...new Set([...attested, ...localOpenCodeModels(home)])] : attested;
+    return offered.map(id => ({ value: id, label: id, isNew: false }));
   }
   // Pi: the exact provider/model ids its own settings name (pi-build.ts); any other is typed in full.
   if (provider === "pi") return piBuildModels(home).map(id => ({ value: id, label: id, isNew: false }));
@@ -615,14 +619,14 @@ function readAgyCatalogJson(path: string, pick: (doc: unknown) => unknown): AgyC
 
 export function readCapturedAgyCatalog(store: Store): AgyCatalogModel[] {
   const inMemory = agyCatalogByStore.get(store);
-  if (inMemory !== undefined && inMemory.length > 0) return inMemory;
+  // The Mac usage bridge can refresh this file from a different process while the daemon stays open.
   const dbFile = store.databaseFile();
-  if (dbFile === null) return [];
+  if (dbFile === null) return inMemory ?? [];
   const fromCatalog = readAgyCatalogJson(agyCatalogFile(dbFile), doc => (doc as { models?: unknown } | null)?.models);
   if (fromCatalog.length > 0) return fromCatalog;
   const fromSubscription = readAgyCatalogJson(subscriptionStatusFile(dbFile), doc => (doc as { gemini?: { models?: unknown } } | null)?.gemini?.models);
   if (fromSubscription.length > 0) return fromSubscription;
-  return liveAgyCatalog ?? [];
+  return inMemory ?? liveAgyCatalog ?? [];
 }
 
 function acpAttestedModels(store: Store, provider: AcpProviderId): string[] {

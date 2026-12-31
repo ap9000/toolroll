@@ -196,9 +196,9 @@ describe("what Toolroll can't read exactly refuses: never counted as no settings
 
 describe("a plan chat runs only on a plan its CLI proves, live", () => {
   test.each([
-    ["Claude on a console key", "claude", JSON.stringify({ loggedIn: true, authMethod: "console", apiProvider: "firstParty" }), / \(it's signed in another way\), so this chat wasn't started\. Sign in with your plan \(run `claude`, then \/login\)/],
+    ["Claude on a console key", "claude", JSON.stringify({ loggedIn: true, authMethod: "console", apiProvider: "firstParty" }), / \(it's signed in another way\), so this chat wasn't started\. In Settings → Agents, sign in with your plan/],
     ["Claude signed out", "claude", JSON.stringify({ loggedIn: false }), /couldn't confirm Claude is signed in to a plan here, so/],
-    ["Codex on an API key", "codex", "Logged in using an API key - sk-proj-***", /couldn't confirm Codex is signed in to a plan here \(it's signed in another way\).*run `codex login`/],
+    ["Codex on an API key", "codex", "Logged in using an API key - sk-proj-***", /couldn't confirm Codex is signed in to a plan here \(it's signed in another way\).*In Settings → Agents, sign in with your plan/],
   ] as const)("%s: refused", async (_name, provider, said, words) => {
     const { root, repo, store } = world();
     const { host, spawned } = hostOf(store, root, { binary: standIn(provider, said), planLogin: livePlanLogin });

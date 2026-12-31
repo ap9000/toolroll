@@ -688,7 +688,7 @@ describe("Never Stuck dispatch diagnosis", () => {
     expect(diagnoseTaskDispatch(store, "t-quota", T0)).toMatchObject({ code: "provider-quota", summary: expect.stringMatching(/^sonnet is out of 5-hour quota until .+; add a fallback$/) });
   });
 
-  test("an ACP build agent with no recorded check on any free builder diagnoses agent-not-checked with the exact command", () => {
+  test("an ACP build agent with no recorded check on any free builder diagnoses agent-not-checked with the path to enable it", () => {
     store.setPhaseConfig("installation", "build", "antigravity", "gemini-3-pro", "test", T0);
     enroll(store);
     file(store, "t-acp");
@@ -699,7 +699,7 @@ describe("Never Stuck dispatch diagnosis", () => {
       action: "repair-capability",
       role: "builder",
     });
-    expect(before?.detail).toContain("toolroll agents check antigravity");
+    expect(before?.detail).toContain("Gemini isn't enabled on worker. Open Settings → Agents");
     const launch = { file: "/opt/bin/agy", prefix: [], bindings: [{ role: "launcher" as const, path: "/opt/bin/agy", sha256: "a".repeat(64), dev: 1, ino: 2, ctimeMs: 3, size: 4 }] };
     store.recordAcpAttestation({
       provider: "antigravity", runner: "worker", launch,

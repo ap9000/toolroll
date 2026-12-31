@@ -7,7 +7,7 @@ import { PhoneProofRequired, workflowNeedsLive } from "./companion/phone-policy.
  * every read and write. The only passkey target is a whole, server-built review, never a chat or Page string. */
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { buildTargetsOf } from "./agent-handoff.js";
+import { workflowTargetsOf } from "./agent-handoff.js";
 import { dynamicRequest, workflowCaps, workflowDraft, type WorkflowDraft } from "./contracts/workflow-draft.js";
 import { draftTerms, prepareDynamic, pausedWorkflow, presetDraft } from "./workflow-draft.js";
 import { flowChanged } from "./flow-changed.js";
@@ -153,7 +153,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     if ("replace" in target) {
       if (!action.state["compiled"] || action.state["chatButton"] || target.stamp !== action.stamp) throw Error(changed);
       const previous = dynamicRequest.parse(action.request["definition"]);
-      const replacement = target.replace === "preset" ? presetDraft(previous.draft.preset, buildTargetsOf(store, action.repo)[0]!) : target.replace;
+      const replacement = target.replace === "preset" ? presetDraft(previous.draft.preset, workflowTargetsOf(store, action.repo)[0]!) : target.replace;
       if (target.replace === "preset" && previous.setup?.communication === "crew") {
         for (const step of replacement.steps) if (step.kind === "task" || step.kind === "report") step.crew = { read: 5, post: true };
       }

@@ -233,6 +233,11 @@ describe("the other agents: looked at, never run", () => {
       amp: "unknown",
       droid: "unknown",
     });
+    file(join(home, ".cursor", "auth.json"));
+    rmSync(join(home, ".local", "share", "opencode", "auth.json"));
+    file(join(home, "Library", "Application Support", "opencode", "auth.json"));
+    expect(stateOf(await detect())).toMatchObject({ cursor: "signed-in", opencode: "signed-in" });
+    expect(stateOf(await detect({ XDG_DATA_HOME: join(home, "other") })).opencode).toBe("signed-out");
     // An ACP agent runs only through the gateway after its check: never here.
     expect(existsSync(join(dir, "executed"))).toBe(false);
     expect(ran()).toEqual([]);
@@ -256,6 +261,14 @@ describe("the other agents: looked at, never run", () => {
     file(join(home, ".gemini", "oauth_creds.json"), "{}");
     const withGeminiFile = await detectAgents({ env: { PATH: bin, HOME: home }, home, timeoutMs: SLACK_MS });
     expect(withGeminiFile.agents.find(one => one.id === "antigravity")).toMatchObject({ state: "unknown", how: "unknown — run Check agent" });
+    const databaseFile = join(dir, "orders.db");
+    const now = new Date("2026-12-01T12:00:00.000Z");
+    file(join(dir, ".toolroll-run", "subscription-status.json"), JSON.stringify({ gemini: { connected: true, provider: "antigravity", observedAt: now.toISOString() } }));
+    const observed = (clock: () => Date) => detectAgents({ env: { PATH: bin, HOME: home }, home, databaseFile, clock, routed: "antigravity", acpCheckEvidence: () => ({ kind: "none" }) });
+    const fresh = await observed(() => now);
+    expect(fresh.agents.find(one => one.id === "antigravity")).toMatchObject({ state: "signed-in", ready: false, signIn: null });
+    expect(fresh.firstTask).toBeNull();
+    expect(stateOf(await observed(() => new Date(now.getTime() + 3_600_000))).antigravity).toBe("unknown");
     // A passing check for antigravity on this runner means signed in.
     const checked = await detectAgents({ env: { PATH: bin, HOME: home }, home, timeoutMs: SLACK_MS, acpChecked: id => id === "antigravity" });
     expect(checked.agents.find(one => one.id === "antigravity")).toMatchObject({ state: "signed-in", how: "checked on this runner", signIn: null });
@@ -296,7 +309,7 @@ describe("the other agents: looked at, never run", () => {
       expect(fromOtherRunner.agents.find(one => one.id === "antigravity")).toMatchObject({
         state: "unknown",
         how: "unknown — run Check agent",
-        signIn: "agy acp --login",
+        signIn: "agy login",
       });
       expect(detectionReport(fromOtherRunner).join("\n")).toContain("unknown — run Check agent");
 
@@ -324,7 +337,7 @@ describe("the other agents: looked at, never run", () => {
       expect(differentPath.agents.find(one => one.id === "antigravity")).toMatchObject({
         state: "unknown",
         how: "checked before (2026-12-01) — check again",
-        signIn: "agy acp --login",
+        signIn: "agy login",
       });
       expect(detectionReport(differentPath).join("\n")).toContain("checked before (2026-12-01) — check again");
 
@@ -336,7 +349,7 @@ describe("the other agents: looked at, never run", () => {
       expect(modifiedBinary.agents.find(one => one.id === "antigravity")).toMatchObject({
         state: "unknown",
         how: "checked before (2026-12-01) — check again",
-        signIn: "agy acp --login",
+        signIn: "agy login",
       });
 
       // Re-attest the updated binary so launch matches again -> signed in again.
@@ -357,7 +370,7 @@ describe("the other agents: looked at, never run", () => {
       expect(afterFailure.agents.find(one => one.id === "antigravity")).toMatchObject({
         state: "unknown",
         how: "checked before (2026-12-01) — check again",
-        signIn: "agy acp --login",
+        signIn: "agy login",
       });
 
       // 4b. Many later checks on OTHER runners never push this computer's failure out of view (no history cap).
@@ -387,12 +400,14 @@ describe("the other agents: looked at, never run", () => {
     const keyed = await detect({ GEMINI_API_KEY: "present", OPENROUTER_API_KEY: "present" });
     expect(stateOf(keyed)).toMatchObject({ gemini: "signed-in", openrouter: "signed-in" });
     expect(keyed.agents.find(one => one.id === "gemini")).toMatchObject({ how: "API key", ready: false, next: "To give it tasks, choose its models in Settings → Models." });
-    // On its own Google login (keys auth gemini subscription): the login file Gemini CLI writes.
+    // On its own Google login (keys auth gemini subscription, or existing google_accounts.json): the login file Gemini CLI writes.
+    file(join(home, ".gemini", "google_accounts.json"), "{}");
+    expect((await detect()).agents.find(one => one.id === "gemini")).toMatchObject({ state: "signed-in", how: "Google account" });
     file(join(home, ".toolroll", "keys", "gemini.auth"), "subscription");
     file(join(home, ".gemini", "oauth_creds.json"));
     expect((await detect()).agents.find(one => one.id === "gemini")).toMatchObject({ state: "signed-in", how: "Google account" });
     expect(existsSync(join(dir, "executed"))).toBe(false);
-    expect(ran()).toEqual(["codex login status", "codex login status", "codex login status"]);
+    expect(ran()).toEqual(["codex login status", "codex login status", "codex login status", "codex login status"]);
     // Chosen for builds (Settings → Models) and signed in: the first task goes to it.
     expect((await detectAgents({ env: { PATH: bin, HOME: home }, home, routed: "gemini", timeoutMs: SLACK_MS })).firstTask).toBe("gemini");
   });
@@ -788,8 +803,8 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     ["an ACP agent not installed", row("kiro", "not-installed"), [], { kiro: ["k"] }, [true, false, "not installed", AGENT_SETUP.kiro.install], [true, false, "not installed", AGENT_SETUP.kiro.install]],
     // Gemini chat runs on agy (the antigravity install); Gemini builds on the Gemini CLI: each judged on its own install.
     // Before its check here it chats in agy's own sandbox: ready, with the way to Toolroll's sandbox and project tools.
-    ["gemini: agy signed in, Gemini CLI missing", row("gemini", "not-installed"), [row("antigravity", "signed-in")], {}, [true, true, "check it first", AGENT_SETUP.antigravity.check], [true, false, "not installed", "npm install -g @google/gemini-cli"]],
-    ["gemini: agy signed out", row("gemini", "signed-in"), [row("antigravity", "signed-out", "agy acp --login")], {}, [true, false, "sign in", "agy acp --login"], [true, true, null, null]],
+    ["gemini: agy signed in, Gemini CLI missing", row("gemini", "not-installed"), [row("antigravity", "signed-in")], {}, [true, true, "chat only", null], [true, false, "not installed", "npm install -g @google/gemini-cli"]],
+    ["gemini: agy signed out", row("gemini", "signed-in"), [row("antigravity", "signed-out", "agy login")], {}, [true, false, "sign in", "agy login"], [true, true, null, null]],
     ["gemini: agy missing", row("gemini", "signed-in"), [row("antigravity", "not-installed")], {}, [true, false, "not installed", null], [true, true, null, null]],
     // One Gemini in a chat picker: agy over ACP is how a Gemini chat runs once checked, never a second entry; it builds.
     ["antigravity checked: chats as Gemini, not listed itself", row("antigravity", "signed-in"), [], { antigravity: ["gemini-4-neon"] }, [false, false, null, null], [true, true, null, null]],

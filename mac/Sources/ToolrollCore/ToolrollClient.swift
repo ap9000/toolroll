@@ -1377,6 +1377,46 @@ public actor ToolrollClient {
         )
     }
 
+    public func attestAgent(
+        provider: String,
+        model: String,
+        project: String,
+        billing: String = "",
+        password: String = ""
+    ) async throws -> String {
+        var fields: [(String, String)] = [
+            ("provider", provider),
+            ("model", model),
+            ("repo", project),
+            ("billing", billing),
+        ]
+        if !password.isEmpty {
+            fields.append(("password", password))
+        }
+        return try await sendFormAct(
+            path: "/engine/agents/attest",
+            fields: fields,
+            defaultDone: "Verification queued. You can keep working."
+        )
+    }
+
+    public func saveProviderKey(
+        provider: String,
+        value: String,
+        password: String
+    ) async throws -> String {
+        try await sendFormAct(
+            path: "/settings/provider-key",
+            fields: [
+                ("provider", provider),
+                ("auth-mode", "api-key"),
+                ("value", value),
+                ("password", password),
+            ],
+            defaultDone: "Saved API key for \(provider)."
+        )
+    }
+
     public static func liveRunWindowPath(runId: Int, file: String = "main", cursor: String? = nil) -> String {
         let safeFile = (file == "sub") ? "sub" : "main"
         var path = "/agents/live/run/\(runId)?file=\(safeFile)"
@@ -1433,7 +1473,10 @@ public actor ToolrollClient {
     }
 
     public func fetchAgentsLive(usage: Bool = false) async throws -> LiveFleetResponse {
-        return try await send(try makeRequest(path: usage ? "/agents/live?usage=1" : "/agents/live"), as: LiveFleetResponse.self)
+        try await renewingStaleSession {
+            await self.renewAfterRestart()
+            return try await self.send(try self.makeRequest(path: usage ? "/agents/live?usage=1" : "/agents/live"), as: LiveFleetResponse.self)
+        }
     }
 
     public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil) async throws -> String {

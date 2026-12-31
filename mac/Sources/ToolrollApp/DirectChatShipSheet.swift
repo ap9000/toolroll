@@ -144,13 +144,16 @@ public struct DirectChatShipSheet: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(ToolrollPalette.muted)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(preview.changedFiles, id: \.self) { file in
-                    Text(file)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        FileTypeIcon(path: file, size: 12)
+                        Text(file)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
                 }
             }
             .padding(10)

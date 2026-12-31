@@ -1624,8 +1624,7 @@ struct ToolrollCoreTests {
     func localDaemonBootstrapperResolutionAndArgs() {
         let enriched = LocalDaemonBootstrapper.enrichedPATH(base: "/usr/bin:/bin", home: "/Users/alex")
         let dirs = enriched.split(separator: ":").map(String.init)
-        #expect(dirs.first == "/opt/homebrew/bin")
-        #expect(dirs.contains("/Users/alex/.local/bin"))
+        #expect(Array(dirs.prefix(4)) == ["/Users/alex/.local/bin", "/Users/alex/.bun/bin", "/Users/alex/.gemini/bin", "/opt/homebrew/bin"])
         #expect(dirs.contains("/Users/alex/.grok/bin"))
         #expect(dirs.contains("/Users/alex/.npm-global/bin"))
         #expect(dirs.contains("/Users/alex/Library/pnpm"))

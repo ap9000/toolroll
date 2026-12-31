@@ -107,7 +107,7 @@ import { parseContract, toModelSchema, type ContractResult } from "./contracts/c
 import { mergeChecklistOf } from "./merge-checklist.js";
 import { answerMap } from "./code-map-read.js";
 import { requestRefresh } from "./code-map-store.js";
-import { buildTargetsOf } from "./agent-handoff.js";
+import { workflowTargetsOf } from "./agent-handoff.js";
 import { compileWorkflowDraft, presetDraft } from "./workflow-draft.js";
 import { dynamicOrchestration, LEAD_TOOL_INPUTS, LEAD_TOOL_READ_INPUTS, LEAD_TOOL_OPTIONS, LEAD_TOOL_OUTPUTS, reportToolOutput, type LeadToolInput, type LeadToolName } from "./contracts/lead-tools.js";
 import { flowCardHref, flowDefinitionOf } from "./flow-engine.js";
@@ -4207,7 +4207,7 @@ export const dynamicTool = (changeChat = false): LeadToolSchema => changeChat ? 
   inputSchema: toModelSchema(chatSuggestion),
 } : ({
   name: "orchestrate_workflow",
-  description: "Draft one workflow for this job. Give a one-line reason for the planning and chat choices and the signals you used. For other setups give an estimated cost in millionths of a dollar only if known, otherwise null. Use only the project’s configured agents and exact model names. Choose a preset and specify the whole draft. Steps run in order unless goesTo names a later step. A person chooses branches, when to stop repeating and whether to accept the result. Fan out over an earlier report’s items. Crew messages are context only.",
+  description: "Draft one workflow for this job. Give a one-line reason for the planning and chat choices and the signals you used. For other setups give an estimated cost in millionths of a dollar only if known, otherwise null. Use only the project’s configured or attested agents and exact model names (match casual user model names like 'deepseek' or 'opencode' to the closest available target). Choose a preset and specify the whole draft. Steps run in order unless goesTo names a later step. A person chooses branches, when to stop repeating and whether to accept the result. For multi-agent research or fan-out requests, use a report step that lists items followed by a fan-out step (with crew chat when collaboration is helpful). Crew messages are context only.",
   inputSchema: toModelSchema(dynamicOrchestration),
 });
 
@@ -4227,7 +4227,7 @@ function orchestrateDraft(ctx: LeadToolContext, args: Record<string, unknown>): 
   const { imported } = ctx.workflowDrafting!;
   const { name: title, goal } = imported ?? { name: root.data.title, goal: root.data.goal }, repo = repoPathOf(ctx.who, root.data.repo);
   if (!repo || !ctx.store.accountCanAccess(ctx.who.name, repo)) return { ok: false, message: "Choose an available project." };
-  const targets = buildTargetsOf(ctx.store, repo);
+  const targets = workflowTargetsOf(ctx.store, repo);
   const { setup: requestedSetup, reason } = ctx.workflowDrafting!;
   const choice = readSetup(ctx.store, requestedSetup?.planning, requestedSetup?.communication, { actor: ctx.who.name, repo });
   if (choice.problem) return { ok: false, message: choice.problem };

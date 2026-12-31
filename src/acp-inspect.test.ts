@@ -45,8 +45,9 @@ describe("one shared agy binary resolver between toolroll agents and runner read
     expect(resolved).toMatchObject({ found: true, realpath: daemonAgy });
     expect(resolved.found && resolved.realpath).not.toBe(shellAgy);
 
-    // Inside a running daemon (TOOLROLL_SERVICE_DIGEST set), the service's own PATH wins directly.
+    // Inside a running daemon (TOOLROLL_SERVICE_DIGEST set or desktop-owned TOOLROLL_USE_PROCESS_PATH=1), the process's own PATH wins directly.
     expect(runnerPathOf({ env: { PATH: join(root, "shell-bin"), HOME: home, TOOLROLL_SERVICE_DIGEST: "abc" }, home, platform: "darwin" })).toBe(join(root, "shell-bin"));
+    expect(runnerPathOf({ env: { PATH: join(root, "shell-bin"), HOME: home, TOOLROLL_USE_PROCESS_PATH: "1" }, home, platform: "darwin" })).toBe(join(root, "shell-bin"));
   });
 
   test("toolroll agents display and runner readiness resolve the exact same agy binary through one resolver", async () => {

@@ -155,11 +155,12 @@ public struct ForYouItemView: View {
 
 private struct ForYouRowStyle: ButtonStyle {
     @State private var hovered = false
+    @Environment(\.toolrollThemeColors) private var colors
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             #if os(macOS)
             .padding(.horizontal, DesignTokens.spaceLg)
-            .background(configuration.isPressed || hovered ? DesignTokens.surfaceRaised.opacity(0.5) : .clear)
+            .background(configuration.isPressed || hovered ? colors.surfaceRaised.opacity(0.5) : .clear)
             .onHover { hovered = $0 }
             #else
             .opacity(configuration.isPressed ? 0.6 : 1)

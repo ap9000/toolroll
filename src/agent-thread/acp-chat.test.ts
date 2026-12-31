@@ -77,7 +77,7 @@ describe("Direct Chat with an ACP agent: the host", () => {
     try {
       const unchecked = await ask(host, w.repo, "1", "Hello", "fake/model");
       expect(unchecked).toMatchObject({ ok: false, status: 409 });
-      if (!unchecked.ok) expect(unchecked.error).toBe("OpenCode hasn't passed its one-time check on this computer, so it can't chat yet. Check it first: run `toolroll agents check opencode --model fake/model`.");
+      if (!unchecked.ok) expect(unchecked.error).toBe("OpenCode hasn't passed its one-time check on this computer, so it can't chat yet. Enable it in Settings → Agents on this computer.");
       expect(w.store.handle.prepare("SELECT COUNT(*) AS n FROM direct_chat_thread").get()).toEqual({ n: 0 });
       check(w);
       const unoffered = await ask(host, w.repo, "2", "Hello", "fake/other");
@@ -110,7 +110,7 @@ describe("Direct Chat with an ACP agent: the host", () => {
       appendFileSync(w.agent, "\n// changed\n");
       const changed = await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: "5".repeat(32), prompt: "Again" });
       if (changed.ok) throw new Error("a changed launcher still started a turn");
-      expect(changed.error).toMatch(/^OpenCode changed since it was checked \(.*\), so nothing was started\. Check it again: run `toolroll agents check opencode --model fake\/model`\.$/);
+      expect(changed.error).toMatch(/^OpenCode changed since it was checked \(.*\), so nothing was started\. Enable it again in Settings → Agents on this computer\.$/);
       expect(w.store.handle.prepare("SELECT COUNT(*) AS n FROM direct_chat_turn").get()).toEqual({ n: 1 });
       expect(w.fenced).toEqual(["opencode"]);
       // Checked again as it now is: it chats.
@@ -237,7 +237,7 @@ describe("Direct Chat with an ACP agent: the host", () => {
       w.store.revokeAcpAttestation("opencode", "laptop", "alex", T0);
       const said: Record<string, unknown>[] = [];
       expect(await runAcpTurn(specPath, one => said.push(one))).toBe(1);
-      expect(said).toEqual([{ kind: "failed", message: "OpenCode's check was revoked or replaced before this turn started, so nothing was started. Check it again: run `toolroll agents check opencode --model fake/model`." }]);
+      expect(said).toEqual([{ kind: "failed", message: "OpenCode's check was revoked or replaced before this turn started, so nothing was started. Enable it again in Settings → Agents on this computer." }]);
       expect(existsSync(specPath)).toBe(false);
       expect(existsSync(spec.owned.temp)).toBe(false);
       expect(existsSync(join(w.stateRoot, "direct-chat", "turns", made.thread.id, `${made.turn.id}.owned.json`))).toBe(false);

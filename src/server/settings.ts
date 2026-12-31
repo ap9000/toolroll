@@ -172,7 +172,7 @@ import { checkLeadIdentity } from "../lead-identity.js";
 import { mailboxAccess,readThroughImap } from "../mailbox.js";
 import { grantOf, readOnlyGrant, startConnect } from "../mcp-connect.js";
 import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass.js";
-import { checkModels,earlierModels,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
+import { checkModels,earlierModels,GEMINI_AGY_MODELS,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
 import { customStepAgents, stepModels, stepRows } from "./step-models.js";
@@ -3008,8 +3008,20 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { effortsFor } = catalog;
     const leadGroups = availableLeadProviders().flatMap(({ provider, agent, label }) => {
       if (!isSubscriptionChatProvider(provider)) return [];
-      const offered: { value: string; label: string; name?: string }[] = [{ value: "default", label: "Default" },
-        ...optionsOf(agent as ProviderId).filter(one => one.value !== "default")];
+      const fromAgent = optionsOf(agent as ProviderId);
+      const extra = provider === "gemini-subscription"
+        ? [
+            ...optionsOf("antigravity"),
+            ...GEMINI_AGY_MODELS.map(one => ({ value: one.id, label: one.label, name: one.label })),
+          ]
+        : [];
+      const seenValues = new Set<string>(["default"]);
+      const offered: { value: string; label: string; name?: string }[] = [{ value: "default", label: "Default" }];
+      for (const one of [...extra, ...fromAgent]) {
+        if (seenValues.has(one.value)) continue;
+        seenValues.add(one.value);
+        offered.push(one);
+      }
       const earlier = earlierModels(offered);
       return [{ provider, logo: agent, label, roles: ["lead"],
         options: offered.map(({ value, label, name = label }) =>

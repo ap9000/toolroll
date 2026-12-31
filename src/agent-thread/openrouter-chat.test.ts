@@ -113,7 +113,7 @@ describe("its models", () => {
       expect(openRouterChatModelOptions(store).find(one => one.id === "anthropic/claude-sonnet-5")?.label).toBe("Claude Sonnet 5 · $3 / $15 per million");
       expect(openRouterChatDefaultModel(store)).not.toBe("");
       expect(admitOpenRouterChat(store, "deepseek/deepseek-v4", KEY)).toEqual({ ok: true });
-      expect(admitOpenRouterChat(store, "deepseek/deepseek-v4", null)).toMatchObject({ ok: false, error: expect.stringContaining("toolroll keys set openrouter") });
+      expect(admitOpenRouterChat(store, "deepseek/deepseek-v4", null)).toMatchObject({ ok: false, error: expect.stringContaining("Add a key in Settings → Agents") });
       expect(admitOpenRouterChat(store, "some/text-only", KEY)).toMatchObject({ ok: false, error: "Text Only can't use tools on OpenRouter, and a chat needs them to run commands. Choose another model." });
       expect(admitOpenRouterChat(store, "nobody/lists-this", KEY)).toMatchObject({ ok: false, error: expect.stringContaining("doesn't list nobody/lists-this") });
       store.handle.prepare("DELETE FROM model_seen").run();

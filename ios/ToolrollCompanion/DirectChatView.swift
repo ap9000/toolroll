@@ -1158,6 +1158,33 @@ private struct DirectComposerDock: View {
     let onCancelWaitingTerminal: () -> Void
 
     private var draft: String { chat.book.drafts["direct:" + id] ?? "" }
+    @State private var slashDismissed: String? = nil
+
+    private var slashMatches: [SlashCommandItem] {
+        guard slashDismissed != draft, let q = SlashCommandItem.query(in: draft) else { return [] }
+        var catalog = SlashCommandItem.directChatFallback
+        if snapshot.sessionView?.offersTerminal == true {
+            catalog.append(SlashCommandItem(name: "terminal", description: "Switch to the live terminal for this chat", kind: .workspace, opensInTerminal: true))
+        }
+        return SlashCommandItem.filter(catalog, query: q)
+    }
+
+    private func pickSlash(_ item: SlashCommandItem) {
+        slashDismissed = nil
+        if item.name == "terminal" {
+            chat.setDirectDraft("", thread: id)
+            onOpenTerminal()
+            return
+        }
+        if item.opensInTerminal {
+            chat.setDirectDraft("/\(item.name)", thread: id)
+            onSend("/\(item.name)")
+            return
+        }
+        let next = "/\(item.name)" + (item.insertsSpace ? " " : "")
+        chat.setDirectDraft(next, thread: id)
+        secrets.edited(next)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1231,7 +1258,15 @@ private struct DirectComposerDock: View {
             if !snapshot.chat.readOnly {
                 let question = secrets.question(for: draft)
                 PhoneLiveShelf(app: app, decision: !pending.isEmpty).equatable()
+                if !slashMatches.isEmpty {
+                    SlashCommandMenu(
+                        items: slashMatches,
+                        onSelect: { pickSlash($0) },
+                        onDismiss: { slashDismissed = draft }
+                    )
+                }
                 ChatComposer(text: Binding(get: { draft }, set: {
+                                 if $0 != slashDismissed { slashDismissed = nil }
                                  chat.setDirectDraft($0, thread: id)
                                  secrets.edited($0)
                              }),
@@ -1421,7 +1456,7 @@ private struct DirectChanges: View {
                 if let diff {
                     Section {
                         ForEach(diff.files, id: \.file) { file in
-                            NavigationLink(file.path) {
+                            NavigationLink {
                                 DiffFileView(appState: app, direct: file, addToThread: readOnly ? nil : { quote, note in
                                     guard scope == app.chatScope, chat.admits(pairing) else { return false }
                                     let draft = chat.book.drafts["direct:" + id] ?? ""
@@ -1429,6 +1464,13 @@ private struct DirectChanges: View {
                                     chat.setDirectDraft(text, thread: id, quote: quote, diff: diff)
                                     return true
                                 }, reviewMessage: reviewMessage)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    FileTypeIcon(path: file.path, size: 14)
+                                    Text(file.path)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
                             }
                         }
                         if diff.files.isEmpty { Text("No preview available.") }

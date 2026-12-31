@@ -231,7 +231,7 @@ export type ParsedEnvelope = {
    * result's one `modelUsage` model). Absent or null: not reported — every other dialect today. */
   modelReported?: string | null;
   /** An ACP conversation's facts the conformance check reads (acp-client.ts AcpEnvelope): nothing else does. */
-  acp?: { offered: string[]; exit: { how: "eof" | "term" | "kill" | "self" | "error"; leftover: boolean; timedOut: boolean } | null; agent: { name: string; version: string } | null; stop: string | null;
+  acp?: { offered: string[]; confirmedModel?: string | null; exit: { how: "eof" | "term" | "kill" | "self" | "error"; leftover: boolean; timedOut: boolean } | null; agent: { name: string; version: string } | null; stop: string | null;
     /** The conversation broke the protocol (acpParse's protocolError), or null. */
     protocolError: string | null;
     /** Whether `initialize` advertised `loadSession: true` (null when initialize never completed). */
@@ -1214,7 +1214,7 @@ function acpEnvelope(stdout: string): ParsedEnvelope {
     structuralTerminal: read.terminal === null ? null : { failed: true, text: read.terminal.text === null ? null : safeDiagnostic(read.terminal.text), code: read.terminal.code.slice(0, 128) },
     agentReportedUsage: read.reportedUsage,
     deniedTools: read.denied.map(tool => tool ?? "a tool"),
-    acp: { offered: read.offered, exit: read.exit, agent: read.agent, stop: read.stop, protocolError: read.protocolError, loadSession: read.loadSession, sessionLoaded: read.sessionLoaded, promptSent: read.promptSent, failureKind: read.failureKind, diagnostic: read.diagnostic === null ? null : safeDiagnostic(read.diagnostic) },
+    acp: { offered: read.offered, confirmedModel: read.confirmedModel, exit: read.exit, agent: read.agent, stop: read.stop, protocolError: read.protocolError, loadSession: read.loadSession, sessionLoaded: read.sessionLoaded, promptSent: read.promptSent, failureKind: read.failureKind, diagnostic: read.diagnostic === null ? null : safeDiagnostic(read.diagnostic) },
   };
 }
 

@@ -51,16 +51,17 @@ public enum LocalDaemonBootstrapper {
         fileManager: FileManager = .default
     ) -> String {
         var dirs: [String] = [
+            "\(home)/.local/bin",
+            "\(home)/.bun/bin",
+            "\(home)/.gemini/bin",
             "/opt/homebrew/bin",
             "/opt/homebrew/sbin",
             "/usr/local/bin",
             "/usr/local/sbin",
-            "\(home)/.local/bin",
             "\(home)/.grok/bin",
             "\(home)/.npm-global/bin",
             "\(home)/Library/pnpm",
             "\(home)/.volta/bin",
-            "\(home)/.bun/bin",
             "\(home)/.asdf/shims",
             "\(home)/.local/share/mise/shims",
         ]
@@ -319,6 +320,10 @@ public enum LocalDaemonBootstrapper {
         proc.executableURL = URL(fileURLWithPath: spec.executable)
         proc.arguments = spec.arguments
         var procEnv = env
+        procEnv.removeValue(forKey: "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+        procEnv.removeValue(forKey: "AGY_ACP_FORCE_FILE_STORAGE")
+        procEnv.removeValue(forKey: "AGY_ACP_FORCE_FILE_TOKEN_STORAGE")
+        procEnv["TOOLROLL_USE_PROCESS_PATH"] = "1"
         procEnv["PATH"] = enrichedPATH(base: env["PATH"], home: home)
         proc.environment = procEnv
         proc.standardInput = FileHandle.nullDevice
@@ -410,6 +415,10 @@ public enum LocalDaemonBootstrapper {
         proc.executableURL = URL(fileURLWithPath: spec.executable)
         proc.arguments = spec.arguments
         var procEnv = env
+        procEnv.removeValue(forKey: "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+        procEnv.removeValue(forKey: "AGY_ACP_FORCE_FILE_STORAGE")
+        procEnv.removeValue(forKey: "AGY_ACP_FORCE_FILE_TOKEN_STORAGE")
+        procEnv["TOOLROLL_USE_PROCESS_PATH"] = "1"
         procEnv["PATH"] = enrichedPATH(base: env["PATH"], home: home)
         proc.environment = procEnv
         proc.standardInput = FileHandle.nullDevice

@@ -1074,6 +1074,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       }
       const policyRefusal = agentRefusal(store.orgPolicy(), provider, model);
       if (policyRefusal !== null) return { ok: false, status: 403, error: policyRefusal };
+      const outstanding = store.acpChecksFor(provider, 0, runner).some(one =>
+        one.model === model && one.repo === repo && (one.state === "running" || (one.state === "pending" && one.expiresAt > now.toISOString())));
+      if (outstanding) return { ok: false, status: 409, error: "Verification is already in progress for this model and project." };
       if (billingRaw !== "") {
         store.declareAcpBilling({ provider, runner, model, kind: billingRaw === "metered" ? "metered" : "plan", by: current.name }, now);
       }

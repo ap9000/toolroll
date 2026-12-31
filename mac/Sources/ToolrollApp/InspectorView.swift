@@ -25,17 +25,83 @@ public struct InspectorView: View {
                 )
             } else {
                 VStack(spacing: 0) {
-                    ViewThatFits(in: .horizontal) {
-                        tabBar(showsNames: true)
-                        tabBar(showsNames: false)
+                    HStack(spacing: 4) {
+                        Button {
+                            if store.inspectorTab == .launcher {
+                                store.inspectorTab = .diff
+                            } else {
+                                store.inspectorTab = .launcher
+                            }
+                        } label: {
+                            Image(systemName: store.inspectorTab == .launcher ? "xmark" : "plus")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(store.inspectorTab == .launcher ? ToolrollPalette.ink : ToolrollPalette.muted)
+                                .frame(width: 26, height: 26)
+                                .contentShape(Rectangle())
+                                .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: store.inspectorTab == .launcher)
+                        }
+                        .buttonStyle(.plain)
+                        .help(store.inspectorTab == .launcher ? "Close surface picker" : "Open a surface")
+                        .accessibilityLabel("Open a surface")
+
+                        ViewThatFits(in: .horizontal) {
+                            tabBar(showsNames: true)
+                            tabBar(showsNames: false)
+                        }
+
+                        if store.inspectorTab == .browser {
+                            Button {
+                                store.isSharedBrowserSheetOpen = true
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .frame(width: 26, height: 26)
+                                    .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Pop out browser")
+                            .accessibilityLabel("Pop out browser")
+                        }
+
+                        Button {
+                            store.toggleBottomTerminal()
+                        } label: {
+                            Image(systemName: "rectangle.bottomthird.inset.filled")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(store.isBottomTerminalOpen ? ToolrollPalette.ink : ToolrollPalette.muted)
+                                .frame(width: 26, height: 26)
+                                .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: store.isBottomTerminalOpen)
+                        }
+                        .buttonStyle(.plain)
+                        .help(store.isBottomTerminalOpen ? "Hide Bottom Terminal" : "Open Bottom Terminal")
+                        .accessibilityLabel("Bottom Terminal")
+
+                        Button {
+                            store.isInspectorVisible = false
+                        } label: {
+                            Image(systemName: "sidebar.right")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .frame(width: 26, height: 26)
+                                .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Close side panel")
+                        .accessibilityLabel("Close side panel")
                     }
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 7)
-                    .background(ToolrollPalette.ground)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: 50)
+                    .background(ToolrollPalette.codeBg)
 
                     HairlineDivider()
 
                     switch store.inspectorTab {
+                    case .launcher:
+                        InspectorSurfaceLauncher(store: store)
+                    case .browser:
+                        SharedBrowserSheet(store: store, embedded: true)
                     case .artifact:
                         ArtifactPaneView(store: store, embeddedInCard: true)
                     case .terminal:
@@ -108,12 +174,106 @@ public struct InspectorView: View {
 
     private func icon(for tab: InspectorTab) -> String {
         switch tab {
+        case .launcher: return "square.grid.2x2"
+        case .browser: return "globe"
         case .artifact: return "doc.richtext"
         case .terminal: return "terminal"
         case .diff: return "doc.text.magnifyingglass"
         case .lead: return "text.bubble"
         case .session: return "info.circle"
         }
+    }
+}
+
+private struct InspectorSurfaceLauncher: View {
+    @Bindable var store: WorkbenchStore
+
+    private struct SurfaceItem: Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+        let keycap: String
+        let badge: String?
+        let enabled: Bool
+        let action: () -> Void
+    }
+
+    private var items: [SurfaceItem] {
+        let diffAdded = store.diffResponse?.totals?.added ?? 0
+        let diffBadge = diffAdded > 0 ? "+\(diffAdded)" : nil
+        return [
+            SurfaceItem(id: "browser", title: "Browser", symbol: "globe", keycap: "B", badge: store.sharedBrowserState?.activeSession != nil ? "Live" : nil, enabled: true) {
+                store.openDockedBrowser()
+            },
+            SurfaceItem(id: "terminal", title: "Terminal", symbol: "terminal", keycap: "T", badge: nil, enabled: true) {
+                store.toggleInspector(tab: .terminal)
+            },
+            SurfaceItem(id: "artifact", title: "Files & Docs", symbol: "doc.richtext", keycap: "F", badge: nil, enabled: true) {
+                store.inspectorTab = .artifact
+            },
+            SurfaceItem(id: "diff", title: "Diff", symbol: "doc.text.magnifyingglass", keycap: "D", badge: diffBadge, enabled: true) {
+                store.inspectorTab = .diff
+            },
+            SurfaceItem(id: "canvas", title: "Canvas", symbol: "rectangle.on.rectangle", keycap: "C", badge: nil, enabled: true) {
+                store.openCanvas(for: store.currentTerminalContextProjectName)
+            },
+            SurfaceItem(id: "lead", title: "Side chat", symbol: "bubble.left.and.text.bubble.right", keycap: "L", badge: nil, enabled: true) {
+                store.inspectorTab = .lead
+            },
+            SurfaceItem(id: "session", title: "Session info", symbol: "info.circle", keycap: "I", badge: nil, enabled: store.offersSessionInfo) {
+                store.inspectorTab = .session
+            },
+        ]
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Open a surface")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.ink)
+
+            VStack(spacing: 2) {
+                ForEach(items) { item in
+                    Button(action: item.action) {
+                        HStack(spacing: 10) {
+                            Image(systemName: item.symbol)
+                                .font(.system(size: 13))
+                                .foregroundStyle(item.enabled ? ToolrollPalette.ink.opacity(0.85) : ToolrollPalette.muted.opacity(0.45))
+                                .frame(width: 18)
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(item.enabled ? ToolrollPalette.ink : ToolrollPalette.muted.opacity(0.5))
+                            Spacer(minLength: 8)
+                            if let badge = item.badge {
+                                Text(badge)
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(ToolrollPalette.success)
+                            }
+                            Text(item.keycap)
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(item.enabled ? ToolrollPalette.muted : ToolrollPalette.muted.opacity(0.4))
+                                .frame(minWidth: 20, minHeight: 20)
+                                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                                )
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .toolrollHoverSurface(cornerRadius: 8)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!item.enabled)
+                    .keyboardShortcut(KeyEquivalent(Character(item.keycap.lowercased())), modifiers: [])
+                }
+            }
+            .frame(maxWidth: 270)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ToolrollPalette.paper)
     }
 }
 
@@ -126,6 +286,7 @@ struct LiveTerminalPaneView: View {
     var projectOverride: String? = nil
     var threadKey: String? = nil
     var onCloseSplit: (() -> Void)? = nil
+    var onCloseDrawer: (() -> Void)? = nil
     var paneId: UUID? = nil
     var isFocused = true
     var onActivate: (() -> Void)? = nil
@@ -134,6 +295,29 @@ struct LiveTerminalPaneView: View {
     @State private var program = "shell"
     @State private var chosenProject: String?
     @State private var starting = false
+    @State private var autoStartAttemptedKey: String? = nil
+
+    private var autoStartKey: String {
+        "\(id ?? "none")|\(task ?? "")|\(project ?? "")|\(threadKey ?? "")|\(ended)"
+    }
+
+    private func resolvedAutoStartProject(paths: [String]) -> String? {
+        if task != nil { return nil }
+        if let chosenProject, paths.contains(chosenProject) { return chosenProject }
+        if paths.count == 1 { return paths.first }
+        if let active = store.resolvedProjectPath(for: project ?? store.activeProject ?? store.selectedProject),
+           paths.contains(active) { return active }
+        return paths.first
+    }
+
+    private func canAutoStartShell(paths: [String]) -> Bool {
+        guard id == nil, !ended, directChatThreadId == nil,
+              !store.isSetupOpen, store.terminalStore.canStartNewTerminal else { return false }
+        if let task {
+            return !store.isLocalSession || store.taskBuildRun(task) != nil
+        }
+        return store.supportsProjectTerminals && resolvedAutoStartProject(paths: paths) != nil
+    }
 
     private var id: String? { session?.terminalId ?? summary?.id }
     private var standalone: Bool { inMainPane && threadKey == nil }
@@ -281,6 +465,22 @@ struct LiveTerminalPaneView: View {
             guard let id, !disconnected, session?.isAttached != true else { return }
             await store.reattachTerminal(id: id, makeActive: !isSplitSecondary && paneId == nil)
         }
+        .task(id: autoStartKey) {
+            let paths = store.terminalProjects(matching: project)
+            guard !starting, store.pendingTerminalStart == nil,
+                  autoStartAttemptedKey != autoStartKey,
+                  canAutoStartShell(paths: paths) else { return }
+            let resolved = resolvedAutoStartProject(paths: paths)
+            autoStartAttemptedKey = autoStartKey
+            starting = true
+            defer { starting = false }
+            await store.startTerminalForCurrentContext(
+                program: "shell",
+                projectOverride: resolved,
+                threadKey: threadKey,
+                inSplitPane: isSplitSecondary
+            )
+        }
     }
 
     @ViewBuilder private var exitedOverlay: some View {
@@ -403,6 +603,10 @@ struct LiveTerminalPaneView: View {
                     .foregroundStyle(.secondary)
             } else if let onCloseSplit {
                 Button("Close split", systemImage: "xmark", action: onCloseSplit)
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+            } else if let onCloseDrawer {
+                Button("Close terminal drawer", systemImage: "xmark", action: onCloseDrawer)
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
             } else if !inMainPane {
@@ -535,8 +739,15 @@ struct LiveTerminalPaneView: View {
 
     @ViewBuilder private var launchControls: some View {
         let paths = store.terminalProjects(matching: project)
-        let selected = paths.count == 1 ? paths.first : paths.first { $0 == chosenProject }
-        if task == nil && !store.supportsProjectTerminals {
+        let selected = resolvedAutoStartProject(paths: paths)
+        if starting || (store.pendingTerminalStart == nil && autoStartAttemptedKey != autoStartKey && canAutoStartShell(paths: paths)) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Opening shell…")
+                    .font(.callout)
+                    .foregroundStyle(ToolrollPalette.muted)
+            }
+        } else if task == nil && !store.supportsProjectTerminals {
             Text("Open a task to use a remote terminal.")
         } else if task == nil && paths.isEmpty {
             Text(store.terminalsResponse?.problem ?? "No registered project found.")
@@ -551,42 +762,26 @@ struct LiveTerminalPaneView: View {
             VStack(spacing: 10) {
                 if task == nil && paths.count > 1 {
                     Picker("Project", selection: $chosenProject) {
-                        Text("Choose a folder").tag(String?.none)
-                        ForEach(paths, id: \.self) { Text($0).tag(Optional($0)) }
-                    }
-                    .frame(maxWidth: 360)
-                }
-                if let task, let run = store.taskBuildRun(task) {
-                    Text(program == "shell" ? "Open build #\(run)" : "Send the build #\(run) brief to \(Self.programDisplayName(program))")
-                        .font(.headline)
-                } else if let selected {
-                    Text(ComposerAttachmentStore.abbreviateHomePath(selected))
-                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-                }
-                Text("Runs with your account’s permissions, outside the agent sandbox.")
-                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                HStack {
-                    Picker("Program", selection: $program) {
-                        ForEach(["shell", "claude", "codex", "antigravity"].filter {
-                            store.terminalsResponse?.programs.contains($0) ?? ($0 != "antigravity")
-                        }, id: \.self) { Text(Self.programDisplayName($0)).tag($0) }
-                    }
-                    .labelsHidden().fixedSize()
-                    Button(ended ? "Start new" : "Start terminal") {
-                        activate()
-                        starting = true
-                        let key = threadKey
-                        let secondary = isSplitSecondary
-                        let choice = program
-                        Task {
-                            defer { starting = false }
-                            await store.startTerminalForCurrentContext(program: choice, projectOverride: selected,
-                                                                       threadKey: key, inSplitPane: secondary)
+                        ForEach(paths, id: \.self) { path in
+                            Text(URL(fileURLWithPath: path).lastPathComponent).tag(Optional(path))
                         }
                     }
-                    .buttonStyle(.borderedProminent).fixedSize()
-                    .disabled(starting || (task == nil && selected == nil))
+                    .frame(maxWidth: 280)
                 }
+                Button(ended ? "Open new shell" : "Open shell") {
+                    activate()
+                    starting = true
+                    let key = threadKey
+                    let secondary = isSplitSecondary
+                    Task {
+                        defer { starting = false }
+                        await store.startTerminalForCurrentContext(program: "shell", projectOverride: selected,
+                                                                   threadKey: key, inSplitPane: secondary)
+                    }
+                }
+                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .fixedSize()
+                .disabled(starting || (task == nil && selected == nil))
             }
         }
     }
@@ -1127,6 +1322,7 @@ private struct DiffInspectorView: View {
 
     private func fileHeaderBar(file: ResultDiffFileResponse) -> some View {
         return HStack(spacing: 6) {
+            FileTypeIcon(path: file.path, size: 12)
             Text(file.path)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(ToolrollPalette.muted)
@@ -1384,7 +1580,6 @@ private struct LeadThreadView: View {
                         }
                     )
 
-                    NewLeadTaskButton(store: store, draft: \.leadTab).labelStyle(.iconOnly)
                     TextField(box.placeholder ?? "Message Lead", text: store.leadTabDraft.text)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))

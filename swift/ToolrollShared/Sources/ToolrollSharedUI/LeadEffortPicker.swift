@@ -240,7 +240,7 @@ public struct LeadModelMenu: View, Equatable {
             #if os(iOS)
             .sheet(isPresented: open) { panel.presentationDragIndicator(.visible) }
             #else
-            .popover(isPresented: open, arrowEdge: .top) { panel }
+            .popover(isPresented: open, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) { panel }
             #endif
             if working && !noteInPanel { note }
         }
@@ -304,7 +304,7 @@ private struct LeadChoices: View {
         let list = LeadModelList(menu.groups, current: menu.current, pending: menu.pending, expanded: expanded)
         let count = choosingEffort ? levels.count + 1 : list.rows.count + (list.more ? 1 : 0)
         let headerRows = menu.short ? 2 : 1
-        return CGFloat(max(3, count + extraRows + headerRows)) * rowTarget + D.space4xl
+        return CGFloat(max(3, count + extraRows + headerRows)) * (rowTarget + 2) + D.space4xl + 16
     }
 
     var body: some View {
@@ -321,6 +321,7 @@ private struct LeadChoices: View {
                         if let failure = menu.failure { problem(failure) }
                         choices(height: space.size.height).disabled(!enabled)
                     }
+                    .padding(.bottom, D.spaceSm)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -333,7 +334,7 @@ private struct LeadChoices: View {
         .padding(.horizontal, D.spaceMd)
         .padding(.vertical, D.spaceSm)
         #if os(macOS)
-        .frame(width: 310, height: min(height, 400))
+        .frame(width: 310, height: min(height, 340))
         #else
         .padding(.top, D.spaceSm)
         .presentationBackground(D.surfaceContent)

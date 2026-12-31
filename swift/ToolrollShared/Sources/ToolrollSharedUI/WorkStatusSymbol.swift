@@ -48,7 +48,7 @@ public struct StatusGlyph: View {
     }
 
     private var symbolColor: Color {
-        tone == .needs ? DesignTokens.statusOnNeeds : DesignTokens.statusOnFill
+        circleColor
     }
 
     private var symbolScale: CGFloat {
@@ -56,7 +56,7 @@ public struct StatusGlyph: View {
         case .live: 0.56
         case .needs: 0.56
         case .failed: 0.52
-        case .done: 0.50
+        case .done: 0.52
         case .neutral: 0
         }
     }
@@ -66,10 +66,20 @@ public struct StatusGlyph: View {
     }
 
     public var body: some View {
-        if let symbol = tone.systemImage {
+        if tone == .live {
+            ActiveWorkRing(
+                size: max(12, scaledSize * 0.88),
+                lineWidth: max(1.5, scaledSize * 0.11),
+                color: circleColor,
+                animate: animate
+            )
+            .frame(width: scaledSize, height: scaledSize)
+        } else if let symbol = tone.systemImage {
             ZStack {
                 Circle()
-                    .fill(circleColor)
+                    .fill(circleColor.opacity(0.16))
+                Circle()
+                    .strokeBorder(circleColor.opacity(0.42), lineWidth: 1)
                 symbolView(symbol)
             }
             .frame(width: scaledSize, height: scaledSize)

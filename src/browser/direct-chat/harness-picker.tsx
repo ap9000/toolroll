@@ -3,14 +3,6 @@ import { ProviderMark } from "../components/provider-mark.js";
 import type { BrowserDirectChatAgent, BrowserDirectChatModelItem } from "../views/extra-types.js";
 import { effortWords } from "../../claude-efforts.js";
 
-/** An agent's fix on a line of its own: the command to run, and any words after it outside the code. */
-function FixCommand({ fix }: { fix: string }) {
-  const found = [fix.indexOf(", "), fix.indexOf(" (")].filter(at => at > 0);
-  const at = found.length === 0 ? -1 : Math.min(...found);
-  const command = at === -1 ? fix : fix.slice(0, at);
-  return <span className="block">Run <code className="k-mono wrap-anywhere">{command}</code>{at === -1 ? "" : `${fix.slice(at)}.`}</span>;
-}
-
 export function DirectChatProviderFix({
   agents,
   provider,
@@ -19,10 +11,11 @@ export function DirectChatProviderFix({
   provider: string;
 }) {
   const chosen = agents.find(a => a.id === provider);
-  if (chosen === undefined || chosen.reason === null) return null;
+  if (chosen === undefined || chosen.ready || chosen.reason === null) return null;
   return (
     <p className="k-note dc-provider-fix" id="dc-agent-fix" data-direct-chat-provider-fix="">
-      {chosen.reason}{chosen.fix !== null && <FixCommand fix={chosen.fix} />}
+      {chosen.reason}{" "}
+      <a className="k-link whitespace-nowrap" href={chosen.mark === "check it first" ? "/settings/models#check-agent" : "/settings/agents#providers"}>Open settings</a>
     </p>
   );
 }
@@ -47,7 +40,7 @@ export function DirectChatHarnessPicker({
   const providerModels = models.filter(m => m.provider === provider);
   const chosen = agents.find(a => a.id === provider);
   const unready = chosen !== undefined && !chosen.ready;
-  const said = chosen !== undefined && chosen.reason !== null ? chosen : null;
+  const said = unready && chosen.reason !== null ? chosen : null;
   const currentModel = providerModels.find(m => m.id === modelId) ?? providerModels[0] ?? null;
   const efforts = currentModel?.efforts ?? [];
   const activeEffort = efforts.includes(effort) ? effort : (currentModel?.defaultEffort ?? efforts[0] ?? "");

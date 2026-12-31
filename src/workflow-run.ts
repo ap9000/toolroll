@@ -1,4 +1,4 @@
-import { buildTargetsOf } from "./agent-handoff.js";
+import { workflowTargetsOf } from "./agent-handoff.js";
 import { assignmentOf } from "./assignment.js";
 import { CREW_LIMITS, type CrewPort } from "./contracts/crew.js";
 import { Crew } from "./crew/board.js";
@@ -131,7 +131,7 @@ export function advanceWorkflow(store: Store, flow: FlowRow, definition: FlowDef
           if (limit.wait) throw new BudgetWait(limit.reason);
           throw new RangeError(limit.reason);
         }
-        const targets = buildTargetsOf(store, flow.repo);
+        const targets = workflowTargetsOf(store, flow.repo);
         for (const [n, item] of batch.entries()) {
           const job = jobs[block.kind === "fan-out" ? 0 : n]!;
           if (!configuredJob(targets, job)) throw Error("The agent or model changed. Ask for a new draft.");

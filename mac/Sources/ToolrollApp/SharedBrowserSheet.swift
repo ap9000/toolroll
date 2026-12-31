@@ -4,6 +4,7 @@ import ToolrollCore
 
 public struct SharedBrowserSheet: View {
     @Bindable var store: WorkbenchStore
+    var embedded: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedProfile: String = "default"
@@ -11,8 +12,9 @@ public struct SharedBrowserSheet: View {
     @State private var textDraft: String = ""
     @State private var secureDraft: Bool = false
 
-    public init(store: WorkbenchStore) {
+    public init(store: WorkbenchStore, embedded: Bool = false) {
         self.store = store
+        self.embedded = embedded
     }
 
     private var activeSession: ToolrollClient.SharedBrowserSessionDTO? {
@@ -41,7 +43,14 @@ public struct SharedBrowserSheet: View {
                 inputBar
             }
         }
-        .frame(minWidth: 880, idealWidth: 960, minHeight: 620, idealHeight: 700)
+        .frame(
+            minWidth: embedded ? 280 : 880,
+            idealWidth: embedded ? nil : 960,
+            maxWidth: embedded ? .infinity : nil,
+            minHeight: embedded ? 240 : 620,
+            idealHeight: embedded ? nil : 700,
+            maxHeight: embedded ? .infinity : nil
+        )
         .background(ToolrollPalette.paper)
         .task {
             await store.refreshSharedBrowser()
@@ -127,20 +136,22 @@ public struct SharedBrowserSheet: View {
                 .disabled(store.sharedBrowserBusy)
             }
 
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .frame(width: 26, height: 26)
-                    .background(ToolrollPalette.raised, in: Circle())
+            if !embedded {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .frame(width: 26, height: 26)
+                        .background(ToolrollPalette.raised, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, embedded ? 12 : 16)
+        .padding(.vertical, embedded ? 8 : 12)
     }
 
     @ViewBuilder

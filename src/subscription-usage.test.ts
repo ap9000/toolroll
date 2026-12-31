@@ -55,6 +55,11 @@ describe("subscription-usage headroom attribution", () => {
     });
 
     const reading = await readGeminiSubscription({ command: agy, now });
+    const unavailable = makeFakeAgy({});
+    writeFileSync(unavailable, '#!/bin/sh\n[ "$1 $2" = "login --status" ] || exit 1\necho "Signed in as account@example.invalid"\n');
+    const login = await readGeminiSubscription({ command: unavailable, now });
+    expect(login).toMatchObject({ connected: true, modelCount: 0, limits: null });
+    expect(JSON.stringify(login)).not.toContain("account@example.invalid");
     expect(reading.connected).toBe(true);
     expect(reading.provider).toBe("antigravity");
     expect(reading.limits?.provider).toBe("antigravity");
@@ -68,6 +73,12 @@ describe("subscription-usage headroom attribution", () => {
         now,
         readers: { gemini: async () => reading },
       });
+      const unexpected = (): never => { throw new Error("Gemini discovery must not consult other accounts"); };
+      const single = await refreshSubscriptions(store, null, {
+        geminiOnly: true, forceGemini: true, forceClaude: true, now,
+        readers: { gemini: async () => reading, claude: unexpected, codex: unexpected, openrouter: unexpected, openrouterKeys: unexpected },
+      });
+      expect(single).toMatchObject({ gemini: reading, claude: null, codex: null, openrouter: null });
       // Stored under "antigravity", never "gemini".
       expect(store.providerLimits().filter(one => one.provider === "antigravity").length).toBe(3);
       expect(store.providerLimits().filter(one => one.provider === "gemini")).toEqual([]);

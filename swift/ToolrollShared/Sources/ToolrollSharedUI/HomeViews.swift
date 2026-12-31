@@ -231,7 +231,7 @@ public struct HomeDecisionLabel: View {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 switch fact.level {
                 case .failed: Image(systemName: Vocabulary.Marks.failed.sf).foregroundStyle(DesignTokens.statusFailed).accessibilityHidden(true)
-                case .warning: WorkStatusSymbol(.needs)
+                case .warning: Image(systemName: "exclamationmark.triangle").foregroundStyle(DesignTokens.statusNeeds).accessibilityHidden(true)
                 case .waiting: WorkStatusSymbol(.neutral)
                 case .passed: Image(systemName: Vocabulary.Marks.passed.sf).foregroundStyle(DesignTokens.statusDone).accessibilityHidden(true)
                 }

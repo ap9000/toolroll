@@ -1,5 +1,5 @@
 import { detachedWork } from "../remote-run.js";
-import { CLAUDE_EFFORTS } from "../claude-efforts.js";
+import { CLAUDE_EFFORTS, claudeEfforts } from "../claude-efforts.js";
 import { COMPUTER_ACCESS } from "../launch-access.js";
 import { personEnv } from "../program-folders.js";
 /**
@@ -23,6 +23,7 @@ import { createContainer, currentContainment, type Container } from "../containm
 import { isEgressRefusalText } from "../egress.js";
 import { cleanLiveText, HIDDEN_LINE, HIDDEN_TARGET, isWebSearchToolName, liveSecretHit } from "../live-records.js";
 import { currentMachineId } from "../machine-identity.js";
+import { localClaudeModels } from "../local-models.js";
 import { GEMINI_AGY_MODELS, knownGeminiModel, parseAgyCatalog, readCapturedAgyCatalog, stripAgyTier, type AgyCatalogModel } from "../model-catalog.js";
 import { isOwnEnv } from "../names.js";
 import { parsePiJsonlLine } from "../pi-rpc.js";
@@ -380,13 +381,17 @@ export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedi
       for (const r of store.handle.prepare("SELECT id, name, context FROM model_seen WHERE source = 'claude' ORDER BY last_seen_at DESC LIMIT 12").all() as Array<{ id: string; name: string; context: number | null }>) {
         if (!r.id || seen.has(r.id)) continue;
         seen.add(r.id);
-        claudeModels.push({ provider: "claude", id: r.id, label: r.name?.trim() || prettyClaudeLabel(r.id), efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: typeof r.context === "number" && r.context > 0 ? r.context : 200_000 });
+        claudeModels.push({ provider: "claude", id: r.id, label: r.name?.trim() || prettyClaudeLabel(r.id), efforts: [...claudeEfforts(r.id, CLAUDE_EFFORTS)], defaultEffort: "high", contextWindow: typeof r.context === "number" && r.context > 0 ? r.context : 200_000 });
       }
     } catch { /* ignore */ }
   }
   const codexModels = codexSubscriptionModels(homeDir);
   const piModels = readPiConfiguredModels(homeDir);
-  return [...claudeModels, ...codexModels, ...geminiAgyModels(store), ...piModels];
+  const local = localClaudeModels(homeDir).map(({ value: id, label }) =>
+    claudeModels.find(model => model.id === id) ?? {
+      provider: "claude" as const, id, label, efforts: [...claudeEfforts(id, CLAUDE_EFFORTS)], defaultEffort: "high", contextWindow: null,
+    });
+  return [...local, ...claudeModels.filter(model => !local.some(one => one.id === model.id)), ...codexModels, ...geminiAgyModels(store), ...piModels];
 }
 /** The models Direct Chat's own Gemini (`agy -p`) offers: agy's catalogue from the last check, else the
  * known list. Ids are base ids; a turn adds the effort (resolveAgyModelForEffort). */

@@ -644,6 +644,71 @@ describe("ACP authenticate handshake (Antigravity oauth-personal)", () => {
     expect(pick4).toMatchObject({ method: "session/set_config_option", params: { configId: "model", value: "gemini-4-neon" } });
   });
 
+  test("splits an effort-suffixed model id into base model and separate thought_level configOption when offered", () => {
+    const modelOption = (current: string) => ({
+      id: "model", name: "Model", category: "model", type: "select", currentValue: current,
+      options: [
+        { value: "gemini-4-neon", name: "Gemini Neon" },
+        { value: "gemini-4-carbon", name: "Gemini Carbon" },
+      ],
+    });
+    const effortOption = (current: string) => ({
+      id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: current,
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+        { value: "xhigh", name: "Extra" },
+      ],
+    });
+
+    // When thought_level is already at the suffixed effort ("high"), sets base model and prompts immediately.
+    const alreadyHigh = createAcpConversation({
+      cwd: "<work>", prompt: "say ok", model: "gemini-4-neon-high",
+      expect: { name: "Antigravity ACP Server", version: "1.6.7" },
+      authMethod: "oauth-personal",
+    });
+    const [init1] = sent(alreadyHigh.start());
+    const [auth1] = sent(alreadyHigh.receive(answer(init1!.id, { ...AGY_INIT, agentInfo: { name: "Antigravity ACP Server", version: "1.6.7" } })).send);
+    const [open1] = sent(alreadyHigh.receive(answer(auth1!.id, {})).send);
+    const [pick1] = sent(alreadyHigh.receive(answer(open1!.id, { sessionId: "s-agy-split-1", configOptions: [modelOption("gemini-4-neon"), effortOption("high")] })).send);
+    expect(pick1).toMatchObject({ method: "session/set_config_option", params: { sessionId: "s-agy-split-1", configId: "model", value: "gemini-4-neon" } });
+    const [prompt1] = sent(alreadyHigh.receive(answer(pick1!.id, { configOptions: [modelOption("gemini-4-neon"), effortOption("high")] })).send);
+    expect(prompt1).toMatchObject({ method: "session/prompt", params: { sessionId: "s-agy-split-1" } });
+    alreadyHigh.receive(answer(prompt1!.id, { stopReason: "end_turn" }));
+    expect(alreadyHigh.phase()).toBe("ended");
+
+    // When thought_level differs from the suffixed effort ("xhigh" vs "high"), switches thought_level before prompting.
+    const switchEffort = createAcpConversation({
+      cwd: "<work>", prompt: "say ok", model: "gemini-4-neon-xhigh",
+      expect: { name: "Antigravity ACP Server", version: "1.6.7" },
+      authMethod: "oauth-personal",
+    });
+    const [init2] = sent(switchEffort.start());
+    const [auth2] = sent(switchEffort.receive(answer(init2!.id, { ...AGY_INIT, agentInfo: { name: "Antigravity ACP Server", version: "1.6.7" } })).send);
+    const [open2] = sent(switchEffort.receive(answer(auth2!.id, {})).send);
+    const [pickModel2] = sent(switchEffort.receive(answer(open2!.id, { sessionId: "s-agy-split-2", configOptions: [modelOption("gemini-4-neon"), effortOption("high")] })).send);
+    expect(pickModel2).toMatchObject({ method: "session/set_config_option", params: { configId: "model", value: "gemini-4-neon" } });
+    const [pickEffort2] = sent(switchEffort.receive(answer(pickModel2!.id, { configOptions: [modelOption("gemini-4-neon"), effortOption("high")] })).send);
+    expect(pickEffort2).toMatchObject({ method: "session/set_config_option", params: { configId: "thought_level", value: "xhigh" } });
+    const [prompt2] = sent(switchEffort.receive(answer(pickEffort2!.id, { configOptions: [modelOption("gemini-4-neon"), effortOption("xhigh")] })).send);
+    expect(prompt2).toMatchObject({ method: "session/prompt", params: { sessionId: "s-agy-split-2" } });
+
+    // Org allowlist is still checked against the exact resolved wire model id ("gemini-4-neon").
+    const refusedSplit = createAcpConversation({
+      cwd: "<work>", prompt: "say ok", model: "gemini-4-neon-high",
+      allowedModels: ["gemini-4-neon-high"],
+      expect: { name: "Antigravity ACP Server", version: "1.6.7" },
+      authMethod: "oauth-personal",
+    });
+    const [init3] = sent(refusedSplit.start());
+    const [auth3] = sent(refusedSplit.receive(answer(init3!.id, { ...AGY_INIT, agentInfo: { name: "Antigravity ACP Server", version: "1.6.7" } })).send);
+    const [open3] = sent(refusedSplit.receive(answer(auth3!.id, {})).send);
+    expect(refusedSplit.receive(answer(open3!.id, { sessionId: "s-agy-split-3", configOptions: [modelOption("gemini-4-neon"), effortOption("high")] })).send).toEqual([]);
+    expect(refusedSplit.phase()).toBe("failed");
+    expect(refusedSplit.failure()).toMatchObject({ kind: "model-unavailable", text: expect.stringContaining("gemini-4-neon") });
+  });
+
   test("aborts before prompt if setting effort changes or drops the confirmed sealed model", () => {
     const modelOption = (current: string) => ({
       id: "model", name: "Model", category: "model", type: "select", currentValue: current,

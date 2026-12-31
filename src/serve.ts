@@ -1744,7 +1744,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         let detected: AgentDetection, readiness: AgentReadiness[];
         try {
         detected = await detectAgents({
-          check,
+          store, check,
           installed: (binary, path) => status.installed(answerFor(binary), binary, path),
           trustProblem: async binary => status.display(answerFor(binary))?.problem ?? null,
           home: providerHome,

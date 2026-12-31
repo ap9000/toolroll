@@ -228,10 +228,21 @@ struct AgentsModelsView: View {
                 HStack(spacing: 12) {
                     AgentMark(id: agent.logo)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(agent.name)
-                        Text(agent.state == "signed-in" ? (agent.signIn == nil ? "Signed in" : "Sign-in stopped working")
-                             : agent.state == "signed-out" ? "Signed out" : "Sign-in unknown")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                        Text(agent.id == "antigravity" ? "Antigravity (Gemini)" : agent.name)
+                        if agent.state == "signed-in" && agent.signIn == nil {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(DesignTokens.statusDone)
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                                Text("Signed in")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text(agent.state == "signed-in" ? "Sign-in stopped working"
+                                 : agent.state == "signed-out" ? "Signed out" : "Sign-in unknown")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
                     }
                     if agent.signIn == "code" || agent.signIn == "link" {
                         Spacer(minLength: 0)
@@ -431,9 +442,13 @@ private struct ModelList: View {
         HStack {
             AgentMark(id: group.logo)
             Text(group.label)
-            if let agent = settings.agents.first(where: { $0.id == group.logo }) {
-                if agent.state == "signed-out" { Text("Signed out") }
-                if choice.role == "lead" && agent.state == "not-installed" {
+            let providers = settings.agents.filter {
+                $0.id == group.logo || (group.provider == "gemini-subscription" && $0.id == "antigravity")
+            }
+            let installed = providers.filter { $0.state != "not-installed" }
+            if !providers.isEmpty {
+                if !installed.isEmpty && installed.allSatisfy({ $0.state == "signed-out" }) { Text("Signed out") }
+                if choice.role == "lead" && installed.isEmpty {
                     Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
                 }
             }

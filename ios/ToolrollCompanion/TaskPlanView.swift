@@ -12,8 +12,19 @@ struct TaskPlanView: View {
 
     var body: some View {
         let plan = review
-        HomePlanTerms(version: terms.key, plan: plan, cardTitle: cardTitle,
-                      taskPage: cardTitle == nil ? overview(plan) : nil)
+        VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+            if cardTitle == nil {
+                DecisionRecommendationBanner(
+                    DecisionRecommendation.forPlanApproval(
+                        plan: plan,
+                        isDoneTask: cards.task.state == "done"
+                    ),
+                    compact: true
+                )
+            }
+            HomePlanTerms(version: terms.key, plan: plan, cardTitle: cardTitle,
+                          taskPage: cardTitle == nil ? overview(plan) : nil)
+        }
     }
 
     private func overview(_ plan: PlanReview) -> TaskPlanOverview {

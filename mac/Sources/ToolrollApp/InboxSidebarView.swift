@@ -397,51 +397,74 @@ public struct InboxSidebarView: View {
         let pending = store.leadChat.pendingProposals
         let active = max(store.liveFleetTiles.filter(\.isActive).count, store.runningRows.count)
         let waiting = store.automations?.automations.filter { $0.group == "needs" }.count ?? 0
-        navigationRow("Work", icon: "tray.full", count: pending, selected: store.workspaceMode == .workbench && store.isShowingWorkHome) {
+        let inWorkHome = store.workspaceMode == .workbench && store.isShowingWorkHome
+
+        navigationRow("For you", icon: "tray.full", count: store.needsCount, selected: inWorkHome && !store.showLeadConversation) {
             store.openWorkHome()
             Task { await store.refreshLeadChat() }
         }
-        .accessibilityLabel(pending > 0 ? "Work, \(pending) proposals" : "Work")
-        .help("Open Work")
-        navigationRow("Roadmap", icon: "rectangle.split.3x1", count: store.roadmapController.board?.totalCount ?? 0, selected: store.workspaceMode == .roadmap) {
-            if store.workspaceMode == .roadmap { store.workspaceMode = .workbench } else { store.openRoadmap() }
+        .accessibilityLabel(store.needsCount > 0 ? "For you, \(store.needsCount) needing attention" : "For you")
+        .help("Open For you")
+
+        navigationRow(
+            store.leadChat.leadName,
+            icon: "sparkles",
+            count: pending,
+            liveDot: store.leadIsWorking,
+            selected: inWorkHome && store.showLeadConversation
+        ) {
+            store.openLeadCanvas()
+            Task { await store.refreshLeadChat() }
         }
-        navigationRow("Archive", icon: "archivebox", count: store.archivedRows.count, selected: store.workspaceMode == .archive) {
-            if store.workspaceMode == .archive { store.workspaceMode = .workbench } else { store.openArchive() }
-        }
-        if store.decideController.isEnabled {
-            navigationRow("Swipe to decide", icon: "rectangle.stack", count: store.decideController.remainingCount, selected: store.workspaceMode == .decide) {
-                if store.workspaceMode == .decide { store.workspaceMode = .workbench } else { store.openDecideDeck() }
-            }
-        }
+        .accessibilityLabel(pending > 0 ? "\(store.leadChat.leadName), \(pending) proposals" : store.leadChat.leadName)
+        .help("Open \(store.leadChat.leadName) conversation")
+
         navigationRow("Agents", icon: "square.grid.2x2", count: active, selected: store.workspaceMode == .fleet) {
             store.toggleAgents()
         }
         .accessibilityLabel(active > 0 ? "Agents, \(active) active" : "Agents")
         .help(store.agentsHelp)
+
         navigationRow("Canvas", icon: "rectangle.on.rectangle", selected: store.workspaceMode == .canvas) {
             store.workspaceMode = store.workspaceMode == .canvas ? .workbench : .canvas
         }
         .help("Canvas (⌘3)")
+
         navigationRow("Workflows", icon: "clock.arrow.2.circlepath", count: waiting, selected: store.workspaceMode == .automations) {
             store.workspaceMode = store.workspaceMode == .automations ? .workbench : .automations
         }
         .accessibilityLabel(waiting > 0 ? "Workflows, \(waiting) waiting" : "Workflows")
+
+        if store.decideController.isEnabled {
+            navigationRow("Swipe to decide", icon: "rectangle.stack", count: store.decideController.remainingCount, selected: store.workspaceMode == .decide) {
+                if store.workspaceMode == .decide { store.workspaceMode = .workbench } else { store.openDecideDeck() }
+            }
+        }
+
+        navigationRow("Archive", icon: "archivebox", count: store.archivedRows.count, selected: store.workspaceMode == .archive) {
+            if store.workspaceMode == .archive { store.workspaceMode = .workbench } else { store.openArchive() }
+        }
     }
 
-    private func navigationRow(_ title: String, icon: String, count: Int = 0, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func navigationRow(_ title: String, icon: String, count: Int = 0, liveDot: Bool = false, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack {
+            HStack(spacing: 6) {
                 Label(title, systemImage: icon)
                     .fontWeight(selected ? .semibold : .regular)
                     .foregroundStyle(ToolrollPalette.ink)
                 Spacer()
+                if liveDot {
+                    Circle()
+                        .fill(ToolrollPalette.live)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
                 if count > 0 { Text("\(count)").foregroundStyle(ToolrollPalette.muted) }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+        .listRowBackground(selected ? (ToolrollPalette.isThemed ? ToolrollPalette.tintSoft : Color.accentColor.opacity(0.14)) : Color.clear)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -601,24 +624,36 @@ public struct InboxSidebarView: View {
                     Text(spend)
                     Divider()
                 }
-                Button("Project Settings…") {
+                Button {
                     store.openProjectSettings()
+                } label: {
+                    Label("Project Settings…", systemImage: "folder.badge.gearshape")
                 }
-                Button("Connect Remote Workspace…") {
+                Button {
                     store.showWorkspacePairing()
+                } label: {
+                    Label("Connect Remote Workspace…", systemImage: "network")
                 }
-                Button("Add Local Project…") {
+                Button {
                     store.isAddProjectSheetOpen = true
+                } label: {
+                    Label("Add Local Project…", systemImage: "folder.badge.plus")
                 }
-                Button("Permissions…") {
+                Button {
                     PermissionPanel.shared.show(store: store)
+                } label: {
+                    Label("Permissions…", systemImage: "lock.shield")
                 }
-                Button("Connect a chat app…") {
+                Button {
                     store.showPhonePairing()
+                } label: {
+                    Label("Connect a Chat App…", systemImage: "iphone")
                 }
                 Divider()
-                Button("Refresh Workspace") {
+                Button {
                     Task { await store.refreshAll() }
+                } label: {
+                    Label("Refresh Workspace", systemImage: "arrow.clockwise")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -758,14 +793,36 @@ struct WorkspaceMenu: View {
                 }
             }
             Divider()
-            Button("Setup & Agents…") { store.showSettings(.agents) }
-            Button("Add Project…") { store.isAddProjectSheetOpen = true }
-            Button(store.activeProfile.isDemo ? "Leave demo and connect locally" : "Reconnect Local Toolroll") {
-                Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false) }
+            Button {
+                store.showSettings(.agents)
+            } label: {
+                Label("Setup & Agents…", systemImage: "cpu")
             }
-            Button("Connect Remote Workspace…") { store.showWorkspacePairing() }
-            Button("Connect a chat app…") { store.showPhonePairing() }
-            Button("Appearance…") { store.showSettings(.appearance) }
+            Button {
+                store.isAddProjectSheetOpen = true
+            } label: {
+                Label("Add Project…", systemImage: "folder.badge.plus")
+            }
+            Button {
+                Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false) }
+            } label: {
+                Label(store.activeProfile.isDemo ? "Leave Demo & Connect Locally" : "Reconnect Local Toolroll", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Button {
+                store.showWorkspacePairing()
+            } label: {
+                Label("Connect Remote Workspace…", systemImage: "network")
+            }
+            Button {
+                store.showPhonePairing()
+            } label: {
+                Label("Connect a Chat App…", systemImage: "iphone")
+            }
+            Button {
+                store.showSettings(.appearance)
+            } label: {
+                Label("Appearance…", systemImage: "paintbrush")
+            }
         } label: {
             HStack(spacing: 7) {
                 ToolrollBrandMark(height: 16)
@@ -934,6 +991,7 @@ private struct SidebarInsetCardWrapper: ViewModifier {
                 .background(ToolrollPalette.ground.ignoresSafeArea())
         } else {
             content
+                .background(ToolrollPalette.isThemed ? ToolrollPalette.ground.ignoresSafeArea() : Color.clear.ignoresSafeArea())
         }
     }
 }
@@ -1029,7 +1087,7 @@ struct SidebarInsetRow: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         .background(
-            isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
+            isSelected ? (ToolrollPalette.isThemed ? ToolrollPalette.tintSoft : Color.accentColor.opacity(0.14)) : Color.clear,
             in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
         )
         .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)

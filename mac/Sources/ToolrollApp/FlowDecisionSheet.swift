@@ -84,7 +84,7 @@ struct FlowDecisionSheet: View {
                             }
                         }
                         if card.ask != .none { controls }
-                    }.disabled(sending).padding(DesignTokens.spaceMd).frame(maxWidth: .infinity).background(DesignTokens.surfaceWindow)
+                    }.disabled(sending).padding(DesignTokens.spaceMd).frame(maxWidth: .infinity).background(ToolrollPalette.ground)
                 }
             } else if skillSize {
                 ScrollView { decisionBody }
@@ -92,7 +92,7 @@ struct FlowDecisionSheet: View {
                 decisionBody
             }
         }
-        .background(DesignTokens.surfaceWindow)
+        .background(ToolrollPalette.ground)
         .frame(minWidth: skillSize ? 820 : nil, idealWidth: skillSize ? 960 : nil,
                minHeight: skillSize ? 560 : nil, idealHeight: skillSize ? 680 : nil)
         .task(id: session.id) { await readSkill() }

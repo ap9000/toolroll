@@ -1585,6 +1585,9 @@ private struct HomeWorkComposer: View {
     @State private var sending = false
     @State private var problem: String?
     @State private var plan: SendSetup?
+    @State private var swarmRoster = SwarmRoster()
+    @State private var showSwarmRoster = false
+    @State private var swarmChoices: [SwarmModelChoice] = []
     @State private var modelProblem: String?
     @State private var receipt: String?
     @State private var receiptProject: String?
@@ -1593,7 +1596,14 @@ private struct HomeWorkComposer: View {
         let lanes = PhoneLiveShelf(app: app).feed.agents
         let scope = app.chatScope
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-            HomeAgents(lanes) { lane, note in
+            HomeAgents(lanes, open: { lane in
+                switch lane.thread {
+                case .task(let id):
+                    openRun("/t/" + id)
+                case .direct(let id):
+                    chat.openThread(.direct(id), from: .work)
+                }
+            }) { lane, note in
                 guard scope == app.chatScope, app.canRunActions, PhoneLiveShelf(app: app).feed.agents.contains(where: { $0.id == lane.id && $0.thread == lane.thread && $0.task == lane.task })
                 else { throw CompanionMacRoutingError.notActive }
                 switch lane.thread {
@@ -1624,6 +1634,22 @@ private struct HomeWorkComposer: View {
             VStack(spacing: 0) {
                 // The largest text keeps the choices on Send's own line, so the cards keep the screen.
                 let slim = typeSize.isAccessibilitySize
+                if let q = SlashCommandItem.query(in: chat.homeDraft) {
+                    let matches = SlashCommandItem.filter(SlashCommandItem.homeCommands(includeWorkspace: false), query: q)
+                    if !matches.isEmpty {
+                        SlashCommandMenu(items: matches, onSelect: { item in
+                            switch item.name {
+                            case "swarm": mode = "swarm"
+                            case "goal": mode = "task"
+                            case "workflow": mode = "workflow"
+                            case "task": mode = "task"
+                            default: break
+                            }
+                            chat.homeDraft = ""
+                            promptFocused = true
+                        })
+                    }
+                }
                 if !slim { projectPicker.disabled(sending) }
                 if mode == "workflow", let form, let project = form.project {
                     TaskWorkflowField(form.workflows, project: project, source: app.taskSource(form.projects), customize: nil)
@@ -1631,7 +1657,7 @@ private struct HomeWorkComposer: View {
                         .disabled(sending)
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
-                    TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
+                    TextField(mode == "lead" ? "Ask the Lead…" : (mode == "swarm" || mode == "crew") ? "Describe the swarm…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
                         // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
                         .composerInput(lines: slim ? 2 : 4, focus: $focused).accessibilityIdentifier("work.prompt")
                         .onChange(of: focused) { promptFocused = focused }
@@ -1658,7 +1684,7 @@ private struct HomeWorkComposer: View {
                     .layoutPriority(1)
                     .accessibilityLabel("Send").accessibilityIdentifier("home.send")
                     .disabled(!app.canRunActions || chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (mode != "lead" && (!canStartWork || form?.verified != true)) ||
+                              (mode != "lead" && mode != "swarm" && mode != "crew" && (!canStartWork || form?.verified != true)) ||
                               (mode == "workflow" && form?.preset == nil))
                 }.disabled(sending)
             }
@@ -1696,6 +1722,48 @@ private struct HomeWorkComposer: View {
     @ViewBuilder private func modelChip(_ scope: String?) -> some View {
         if mode == "lead" && (app.supportsModels || app.isDemoMode) {
             PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: !promptFocused, told: { modelProblem = $0 }, short: promptFocused || !chat.homeDraft.isEmpty)
+        } else if mode == "swarm" || mode == "crew" {
+            Button {
+                showSwarmRoster = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.3")
+                        .font(.caption.weight(.semibold))
+                    Text(swarmRoster.chipTitle(defaultLead: nil, defaultWorker: nil, defaultReviewer: nil))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(ToolrollTheme.ink)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 32)
+                .background(DesignTokens.surfaceRaised, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Swarm roster")
+            .sheet(isPresented: $showSwarmRoster) {
+                SwarmRosterPanel(
+                    roster: $swarmRoster,
+                    choices: swarmChoices,
+                    onClose: { showSwarmRoster = false }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .task {
+                    guard swarmChoices.isEmpty else { return }
+                    if let settings = try? await app.agentSettings(project: "all", check: false) {
+                        swarmChoices = settings.catalog.flatMap { group in
+                            group.options.map { option in
+                                SwarmModelChoice(
+                                    provider: group.provider,
+                                    providerLabel: group.label,
+                                    model: option.value,
+                                    title: option.title
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1714,12 +1782,44 @@ private struct HomeWorkComposer: View {
         receipt = nil
         receiptProject = nil
         problem = nil
-        let text = chat.homeDraft
+        let raw = chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = chat.homeDraft
+        if raw.hasPrefix("/") {
+            let parts = raw.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            let cmd = parts.first.map { String($0).lowercased() } ?? ""
+            let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            switch cmd {
+            case "swarm":
+                mode = "swarm"
+                if rest.isEmpty { chat.homeDraft = ""; sending = false; promptFocused = true; return }
+                text = rest
+                chat.homeDraft = rest
+            case "goal", "task":
+                mode = "task"
+                if rest.isEmpty { chat.homeDraft = ""; sending = false; promptFocused = true; return }
+                text = rest
+                chat.homeDraft = rest
+            case "workflow":
+                mode = "workflow"
+                chat.homeDraft = rest
+                if rest.isEmpty { sending = false; promptFocused = true; return }
+                text = rest
+            default:
+                break
+            }
+        }
         Task {
             defer { sending = false }
             guard scope == app.chatScope else { return }
-            if mode == "lead" {
-                problem = await chat.askFromHome(text, setup: plan)
+            if mode == "lead" || mode == "swarm" || mode == "crew" {
+                let isSwarm = mode == "swarm" || mode == "crew"
+                let finalText: String
+                if isSwarm, let directive = swarmRoster.promptDirective(), !text.contains(directive) {
+                    finalText = "\(directive)\n\n\(text)"
+                } else {
+                    finalText = text
+                }
+                problem = await chat.askFromHome(finalText, setup: plan ?? (isSwarm ? .both : nil))
                 guard problem == nil else { return }
                 plan = nil
                 receipt = ""

@@ -398,13 +398,32 @@ struct NativeMarkdownView: View {
 
     private func inlineText(_ raw: String) -> Text {
         if var attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
+            var composed = Text("")
+            var hasInlineIcon = false
             for run in attr.runs {
-                if run.inlinePresentationIntent?.contains(.code) == true {
+                let isCode = run.inlinePresentationIntent?.contains(.code) == true
+                if isCode {
                     attr[run.range].font = .system(size: max(11.5, bodyFontSize - 1), design: .monospaced)
                     attr[run.range].backgroundColor = Color.white.opacity(0.08)
                 }
+                let runText = String(attr[run.range].characters)
+                var prefix: Text?
+                if !renderingImage {
+                    if let link = run.link {
+                        let target = link.isFileURL ? link.path : runText
+                        prefix = FileTypeIcon.inlinePrefix(for: target, size: max(12, bodyFontSize - 0.5))
+                    } else if isCode && FileTypeDescriptor.looksLikeFileReference(runText) {
+                        prefix = FileTypeIcon.inlinePrefix(for: runText, size: max(12, bodyFontSize - 1))
+                    }
+                }
+                if let prefix {
+                    hasInlineIcon = true
+                    composed = composed + prefix + Text(AttributedString(attr[run.range]))
+                } else {
+                    composed = composed + Text(AttributedString(attr[run.range]))
+                }
             }
-            return Text(attr)
+            return hasInlineIcon ? composed : Text(attr)
         }
         return Text(raw)
     }

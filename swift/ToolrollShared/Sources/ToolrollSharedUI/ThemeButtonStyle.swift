@@ -125,10 +125,15 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
                 .tint(pair.fill)
         } else {
             Button(role: configuration.role, action: configuration.trigger) {
-                label.background(plain ? Color.clear : pair.fill, in: shape)
+                label
             }
-            .buttonStyle(PressFeedback())
-            .opacity(env.isEnabled || busy ? 1 : 0.48)
+            .buttonStyle(TactileButtonChrome(
+                role: configuration.role == .destructive ? .stop : role,
+                fill: plain ? Color.clear : pair.fill,
+                shape: shape,
+                plain: plain,
+                enabled: env.isEnabled || busy
+            ))
         }
     }
 
@@ -142,9 +147,9 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
             .padding(.horizontal, 12)
             .frame(minWidth: 44, maxWidth: expand && !(role == .secondary && inline) ? .infinity : nil, minHeight: compact ? 44 : 52)
             #else
-            .font(.system(size: compact ? 11.5 : 12.5, weight: role == .primary ? .semibold : .medium))
-            .padding(.horizontal, compact ? 9 : 12)
-            .padding(.vertical, compact ? 4.5 : 6)
+            .font(.system(size: compact ? 12 : 12.5, weight: role == .primary ? .semibold : .medium))
+            .padding(.horizontal, compact ? 11 : 13)
+            .padding(.vertical, compact ? 5.5 : 6.5)
             #endif
             .opacity(busy ? 0 : 1)
             .overlay { if busy { ProgressView().controlSize(.small).tint(text) } }
@@ -154,15 +159,43 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
     }
 }
 
-private struct PressFeedback: ButtonStyle {
+private struct TactileButtonChrome: ButtonStyle {
+    let role: ButtonTheme.Role
+    let fill: Color
+    let shape: AnyShape
+    let plain: Bool
+    let enabled: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.toolrollScrolling) private var scrolling
     @State private var hovered = false
+
     func makeBody(configuration: Configuration) -> some View {
-        let opacity = configuration.isPressed ? 0.72 : hovered ? 0.91 : 1
-        return configuration.label
-            .opacity(opacity)
-            .animation(reduced || scrolling ? nil : .easeOut(duration: DesignTokens.motionFast), value: opacity)
+        let pressed = configuration.isPressed && enabled
+        let borderOpacity: Double = {
+            if plain { return 0 }
+            switch role {
+            case .primary: return enabled ? 0.16 : 0.08
+            case .secondary: return hovered && enabled ? 0.22 : 0.12
+            case .stop: return hovered && enabled ? 0.34 : 0.22
+            }
+        }()
+        let borderColor: Color = role == .primary ? .white : (role == .stop ? DesignTokens.diffRemoved : .primary)
+        configuration.label
+            .background {
+                if !plain {
+                    shape.fill(fill)
+                    if hovered && enabled && !pressed {
+                        shape.fill(Color.primary.opacity(role == .primary ? 0.06 : 0.055))
+                    }
+                    shape.stroke(borderColor.opacity(borderOpacity), lineWidth: 0.75)
+                } else if hovered && enabled {
+                    shape.fill(Color.primary.opacity(0.06))
+                }
+            }
+            .scaleEffect(pressed && !reduced ? 0.985 : 1)
+            .opacity(enabled ? (pressed ? 0.82 : 1) : 0.45)
+            .animation(reduced || scrolling ? nil : .easeOut(duration: DesignTokens.motionFast), value: hovered)
+            .animation(reduced || scrolling ? nil : .easeOut(duration: 0.08), value: pressed)
             .onHover { hovered = $0 }
     }
 }

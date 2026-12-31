@@ -144,6 +144,11 @@ describe("Billing in Check agent (B8)", () => {
       expect(okBody).toMatchObject({ ok: true, billing: "subscription" });
       expect(store.agentFor("antigravity", GEMINI_NEON, "laptop").billing).toBe("subscription");
       expect(store.acpCheck(okBody.id)).toMatchObject({ provider: "antigravity", model: GEMINI_NEON, runner: "laptop", repo, state: "pending" });
+      const repeat = await app.postAttest({ provider: "antigravity", model: GEMINI_NEON, runner: "laptop", repo, billing: "metered" });
+      expect(repeat.status).toBe(409);
+      expect(JSON.parse(repeat.body).error).toContain("already in progress");
+      expect(store.agentFor("antigravity", GEMINI_NEON, "laptop").billing).toBe("subscription");
+      expect(store.acpChecksFor("antigravity")).toHaveLength(1);
     } finally {
       await app.close();
     }

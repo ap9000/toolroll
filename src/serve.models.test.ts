@@ -17,7 +17,7 @@ import { pickerModels } from "./browser/models/model-options.js";
 import { launchOf } from "./acp-attest.js";
 import { register } from "./runner.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -72,6 +72,20 @@ const rows = () => store.listPhaseConfig(INSTALLATION_SCOPE).map(one => `${one.p
 
 test("Lead effort belongs to one model and scope, with a fresh operator proof and a safe fallback", async () => {
   leadModels(dir);
+  const cache = join(dir, ".claude", "cache", "model-catalog");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, "active-cc.json"), JSON.stringify({ catalog: { config: { models: [
+    { id: "claude-fable-5-2", name: "Fable 5.2" }, { id: "claude-test-9", disabled: true },
+  ] } } }));
+  const state = join(dir, ".local", "state", "opencode");
+  mkdirSync(state, { recursive: true });
+  const recent = { providerID: "openrouter", modelID: "deepseek/deepseek-v4.1-flash" };
+  writeFileSync(join(state, "model.json"), JSON.stringify({ recent: [recent] }));
+  const index = join(dir, ".cache", "opencode");
+  mkdirSync(index, { recursive: true });
+  writeFileSync(join(index, "models.json"), JSON.stringify({ openrouter: { models: {
+    "deepseek/deepseek-v4-pro": {}, "unrelated/other": {},
+  } } }));
   const cookie = await login("alex", password);
   const { csrf } = await page(cookie);
   const read = async (scope: string) => JSON.parse((await serverRequest(server, "/engine/models?lead=1&scope=" + encodeURIComponent(scope), { host, cookie })).body).lead;
@@ -87,6 +101,12 @@ test("Lead effort belongs to one model and scope, with a fresh operator proof an
   };
   const original = await roles("");
   expect(original).toContainEqual({ value: astra, label });
+  expect(original).toContainEqual({ value: "claude-fable-5-2", label: "Claude Fable 5.2" });
+  expect(original.some(one => one.value === "claude-test-9")).toBe(false);
+  expect(original.some(one => one.value === "openrouter/deepseek/deepseek-v4.1-flash")).toBe(true);
+  expect(original.some(one => one.value === "openrouter/deepseek/deepseek-v4-pro")).toBe(true);
+  expect(original.some(one => one.value === "openrouter/unrelated/other")).toBe(false);
+  expect(chatModels(store).some(one => one.provider === "opencode")).toBe(false);
   const named = await roles("?names=1");
   expect(named).toContainEqual({ value: astra, label, name: astra });
   expect(named.map(({ value, label }) => ({ value, label }))).toEqual(original);
@@ -97,6 +117,11 @@ test("Lead effort belongs to one model and scope, with a fresh operator proof an
       { value: astra, label, name: astra, efforts: ["low", "high", "persistent"] });
     expect(initial.catalog.find((one: { provider: string }) => one.provider === provider).options).toContainEqual(
       expect.objectContaining({ value: "gpt-6.2-astra", earlier: true, efforts: ["high"] }));
+    expect(initial.catalog.find((one: { provider: string }) => one.provider === "claude-subscription").options)
+      .toContainEqual(expect.objectContaining({ value: "claude-fable-5-2" }));
+    const geminiOptions = initial.catalog.find((one: { provider: string }) => one.provider === "gemini-subscription").options;
+    expect(geminiOptions).toContainEqual(expect.objectContaining({ value: "gemini-4-neon", label: "Gemini 4 Neon" }));
+    expect(geminiOptions).toContainEqual(expect.objectContaining({ value: "gemini-helium", label: "Gemini Helium" }));
     const save = (digest: string, effort: string, proof = password, pair = lead) => post({ cookie }, "/settings/models/agent",
       new URLSearchParams({ csrf, scope, digest, lead: pair, "lead-effort": effort, password: proof }));
     expect((await save(initial.digest, "persistent", "")).location).toContain("problem=");

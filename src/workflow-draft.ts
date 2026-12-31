@@ -5,7 +5,7 @@ import { startJobChat } from "./task-setup.js";
 import { planChanges, usesChat, workflowCardData } from "./workflow-card-data.js";
 import { jobOutside, outsideLines, outsideOf } from "./workflow-outside.js";
 import { createHash } from "node:crypto";
-import { buildTargetsOf, type HandoffReadyAgent } from "./agent-handoff.js";
+import { workflowTargetsOf, type HandoffReadyAgent } from "./agent-handoff.js";
 import { pathOf } from "./contracts/contract.js";
 import { dynamicRequest, workflowDraft, type WorkflowBlock, type WorkflowDraft, type WorkflowJob } from "./contracts/workflow-draft.js";
 import { reachableWithout, unreached } from "./flow-reach.js";
@@ -161,7 +161,7 @@ export function prepareDynamic(store: Store, repo: string, name: string, raw: un
       state: { revision: change.flow.revision, compiled: change.card.outputs["__approved"]!, chatButton: change.button },
       title: change.button + " crew chat for " + flowReviewLabel(name), terms, chatUpdate: request.chatUpdate };
   }
-  const result = compileWorkflowDraft(request.draft, buildTargetsOf(store, repo));
+  const result = compileWorkflowDraft(request.draft, workflowTargetsOf(store, repo));
   if (!result.ok) throw Error(result.errors.map(e => e.path + " · " + e.message).join("\n"));
   const terms = [...(request.fallback ? ["The draft didn’t work. Review this preset instead."] : []), flowReviewDetails(request.goal), ...draftTerms(request.draft)];
   if (request.setup) {

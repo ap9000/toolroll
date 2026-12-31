@@ -116,7 +116,7 @@ export function acpTurnFailure(
   idleTimeoutMs = ACP_TURN_IDLE_TIMEOUT_MS,
 ): string {
   const agent = ACP_AGENTS[spec.provider], env = acpParse(stdout), why = env.diagnostic ?? "";
-  if (result.notFound) return `${agent.name} isn't where it was checked any more. Check it again: run \`toolroll agents check ${spec.provider} --model ${spec.model}\`.`;
+  if (result.notFound) return `${agent.name} isn't where it was checked any more. Enable it again in Settings → Agents on this computer.`;
   if (result.timedOut) {
     const minutes = Math.round(idleTimeoutMs / 60_000);
     const seconds = Math.max(1, Math.round(idleTimeoutMs / 1_000));
@@ -124,8 +124,8 @@ export function acpTurnFailure(
     return `${agent.name} made no progress for ${window} and was stopped. Send your message again to retry.`;
   }
   const ended: Readonly<Record<string, string>> = {
-    "auth-required": `${agent.name} wants you to sign in: run \`${agent.signIn}\`, then send your message again.`,
-    identity: `${agent.name} isn't the one that was checked (${why}). Check it again: run \`toolroll agents check ${spec.provider} --model ${spec.model}\`.`,
+    "auth-required": `Sign in to ${agent.name} in Settings → Agents on your Mac, then resend your message.`,
+    identity: `${agent.name} isn't the one that was checked (${why}). Enable it again in Settings → Agents on this computer.`,
     "model-unavailable": `${agent.name} couldn't use ${spec.model} (${why}). Choose another of its models, or check it again.`,
     protocol: `${agent.name} sent something Toolroll couldn't read (${why}), so the turn stopped.`,
     max_tokens: `${agent.name} hit its output limit before it finished.`,
@@ -280,12 +280,12 @@ export async function runAcpTurn(
   const livePolicy = store?.orgPolicy() ?? null;
   store?.close();
   if (live === null || live.id !== turn.attestationId || !live.models.includes(turn.model)) {
-    return end({ kind: "failed", message: `${agent.name}'s check was revoked or replaced before this turn started, so nothing was started. Check it again: run \`toolroll agents check ${turn.provider} --model ${turn.model}\`.` }, 1);
+    return end({ kind: "failed", message: `${agent.name}'s check was revoked or replaced before this turn started, so nothing was started. Enable it again in Settings → Agents on this computer.` }, 1);
   }
   const policyRefusal = livePolicy === null ? null : agentRefusal(livePolicy, turn.provider, turn.model);
   if (policyRefusal !== null) return end({ kind: "failed", message: policyRefusal }, 1);
   const verified = verifyLaunch(turn.launch);
-  if (!verified.ok) return end({ kind: "failed", message: `${agent.name} changed since it was checked, so nothing was started. Check it again: run \`toolroll agents check ${turn.provider} --model ${turn.model}\`.` }, 1);
+  if (!verified.ok) return end({ kind: "failed", message: `${agent.name} changed since it was checked, so nothing was started. Enable it again in Settings → Agents on this computer.` }, 1);
   const result = await runAcpSession(turn.launch.file, [...turn.launch.prefix, ...turn.argv], {
     cwd: turn.cwd,
     idleTimeoutMs,

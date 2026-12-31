@@ -111,10 +111,20 @@ public extension ThemeColors {
 #if os(macOS)
 public extension ThemeColors {
     /// Local workspace overrides leave the terminal, syntax and action palettes intact.
-    func withSurfaces(window: Color, cell: Color, raised: Color, field: Color) -> Self {
-        Self(tint: tint, surfaceContent: surfaceContent,
-             terminalBackground: terminalBackground, terminalForeground: terminalForeground,
-             terminalCursor: terminalCursor, terminalSelection: terminalSelection, terminalAnsi: terminalAnsi,
+    func withSurfaces(
+        window: Color,
+        cell: Color,
+        raised: Color,
+        field: Color,
+        content: Color? = nil,
+        tint: Color? = nil,
+        terminalBackground: Color? = nil,
+        terminalForeground: Color? = nil
+    ) -> Self {
+        Self(tint: tint ?? self.tint, surfaceContent: content ?? surfaceContent,
+             terminalBackground: terminalBackground ?? self.terminalBackground,
+             terminalForeground: terminalForeground ?? self.terminalForeground,
+             terminalCursor: tint ?? terminalCursor, terminalSelection: terminalSelection, terminalAnsi: terminalAnsi,
              syntaxKeyword: syntaxKeyword, syntaxString: syntaxString, syntaxNumber: syntaxNumber,
              syntaxComment: syntaxComment, syntaxFunction: syntaxFunction,
              surfaceWindow: window, surfaceCell: cell, surfaceRaised: raised, surfaceField: field, buttons: buttons)

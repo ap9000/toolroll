@@ -188,6 +188,18 @@ const EFFORT_OPTION_IDS = new Set(["effort", "reasoning_effort", "thought_level"
 const EFFORT_OPTION_CATEGORIES = new Set(["thought_level", "reasoning", "effort"]);
 const MODEL_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
 
+/** Whether an attested offered-model list covers `requested`: exact match, or `<base>-(low|medium|high|xhigh|max)`
+ * when `base` is offered (matching `resolveAcpTarget`'s split onto a separate effort configOption). When
+ * `confirmedModel` is supplied (as in `publishAcpCheck`), the split is accepted only for that exact confirmed base. */
+export function acpModelMatches(requested: string, offered: readonly string[], confirmedModel?: string | null): boolean {
+  if (offered.includes(requested)) return true;
+  const match = MODEL_EFFORT_SUFFIX.exec(requested);
+  if (match === null) return false;
+  const base = requested.slice(0, match.index);
+  if (base === "" || !offered.includes(base)) return false;
+  return confirmedModel === undefined ? true : confirmedModel === base;
+}
+
 /** An ACP select configOption carrying reasoning/thinking effort, if advertised. */
 function effortOffer(result: Record<string, unknown>): { id: string; offered: string[]; current: string | null } | null {
   const options = result["configOptions"];
@@ -211,15 +223,39 @@ function pickEffortChoice(effort: EffortLevel, offered: readonly string[]): stri
   return null;
 }
 
-/** For agents like Antigravity (`agy acp`) that expose effort as offered model variants (`gemini-4-neon-high`),
- * pick the exact offered `<model>-<effort>` variant when no separate effort configOption is advertised. */
-function resolveAcpTargetModel(requested: string, effort: EffortLevel | null | undefined, offeredModels: readonly string[], hasEffortOption: boolean): string {
-  if (effort == null || hasEffortOption || MODEL_EFFORT_SUFFIX.test(requested)) return requested;
-  const candidates = effort === "max" ? [`${requested}-max`, `${requested}-xhigh`] : [`${requested}-${effort}`];
-  for (const candidate of candidates) {
-    if (offeredModels.includes(candidate)) return candidate;
+type ResolvedAcpTarget = { model: string; effort: EffortLevel | null };
+
+/** Match a requested model + optional effort against the agent's advertised `configOptions`:
+ * - When no separate effort option exists and `effort` is given, pick an offered `<model>-<effort>` variant.
+ * - When a separate effort option exists (`thought_level`, etc.) and the caller asked for an effort-suffixed id
+ *   (`gemini-4-neon-high`) that is not directly offered, split it into the offered base model + effort value. */
+function resolveAcpTarget(
+  requested: string,
+  effort: EffortLevel | null | undefined,
+  offeredModels: readonly string[],
+  effOpt: { id: string; offered: string[]; current: string | null } | null,
+): ResolvedAcpTarget {
+  if (effOpt === null) {
+    if (effort != null && !MODEL_EFFORT_SUFFIX.test(requested)) {
+      const candidates = effort === "max" ? [`${requested}-max`, `${requested}-xhigh`] : [`${requested}-${effort}`];
+      for (const candidate of candidates) {
+        if (offeredModels.includes(candidate)) return { model: candidate, effort: null };
+      }
+    }
+    return { model: requested, effort: null };
   }
-  return requested;
+  if (!offeredModels.includes(requested)) {
+    const match = MODEL_EFFORT_SUFFIX.exec(requested);
+    if (match !== null) {
+      const base = requested.slice(0, match.index);
+      const suffixEffort = match[1] as EffortLevel;
+      const desiredEffort = effort ?? suffixEffort;
+      if (base !== "" && offeredModels.includes(base) && pickEffortChoice(desiredEffort, effOpt.offered) !== null) {
+        return { model: base, effort: desiredEffort };
+      }
+    }
+  }
+  return { model: requested, effort: effort ?? null };
 }
 
 /** Authorize the exact resolved wire model id against the organisation allowlist (null/omitted: unrestricted). */
@@ -486,6 +522,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
   let mechanism: AcpModelMechanism | null = null;
   let offered: string[] = [];
   let targetModel: string = options.model;
+  let effectiveEffort: EffortLevel | null = options.effort ?? null;
   let targetEffort: { id: string; value: string } | null = null;
   let nextId = 0;
   /** Set once the plane asked the prompt to stop: from then on every permission request is answered "cancelled". */
@@ -610,11 +647,14 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       }
       keep({ type: "acp.session", sessionId: resumeId, loaded: true });
       const offer = result !== null && isRecord(result) ? modelOffer(result) : null;
-      const effOpt = result !== null && isRecord(result) && options.effort ? effortOffer(result) : null;
+      const effOpt = result !== null && isRecord(result) ? effortOffer(result) : null;
       targetModel = options.model;
+      effectiveEffort = options.effort ?? null;
       if (offer !== null) {
         mechanism = offer.mechanism;
-        targetModel = resolveAcpTargetModel(options.model, options.effort, offer.offered, effOpt !== null);
+        const resolved = resolveAcpTarget(options.model, options.effort, offer.offered, effOpt);
+        targetModel = resolved.model;
+        effectiveEffort = resolved.effort;
         offered = offer.offered.filter(one => one.length <= 200).slice(0, ACP_OFFERED_CAP);
         if (offer.offered.includes(targetModel) && !offered.includes(targetModel)) offered.push(targetModel);
         keep({ type: "acp.offered", models: offered });
@@ -666,8 +706,10 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       const offer = modelOffer(result);
       if (offer === null) return fail("model-unavailable", "the agent offers no way to choose a model");
       mechanism = offer.mechanism;
-      const effOpt = options.effort ? effortOffer(result) : null;
-      targetModel = resolveAcpTargetModel(options.model, options.effort, offer.offered, effOpt !== null);
+      const effOpt = effortOffer(result);
+      const resolved = resolveAcpTarget(options.model, options.effort, offer.offered, effOpt);
+      targetModel = resolved.model;
+      effectiveEffort = resolved.effort;
       // An agent can offer many hundreds (OpenCode lists every model of every provider it knows): kept bounded, and
       // the model asked for is always among them when offered.
       offered = offer.offered.filter(one => one.length <= 200).slice(0, ACP_OFFERED_CAP);
@@ -699,9 +741,9 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
     if (chosen === null || chosen.mechanism !== "config-option" || chosen.current !== targetModel) return fail("model-unavailable", `the agent did not make ${targetModel} current`);
     if (mechanism === null) mechanism = chosen.mechanism;
     keep({ type: "acp.model", model: targetModel, mechanism });
-    if (options.effort) {
+    if (effectiveEffort !== null) {
       const effOpt = effortOffer(result);
-      const picked = effOpt === null ? null : pickEffortChoice(options.effort, effOpt.offered);
+      const picked = effOpt === null ? null : pickEffortChoice(effectiveEffort, effOpt.offered);
       if (effOpt !== null && picked !== null) {
         if (effOpt.current === picked) {
           keep({ type: "acp.effort", configId: effOpt.id, effort: picked });
@@ -903,6 +945,8 @@ export type AcpEnvelope = {
   terminal: { failed: true; text: string | null; code: string } | null;
   /** The models the agent offered at session/new (the conformance check records them). */
   offered: string[];
+  /** The exact wire model confirmed via `session/set_config_option` (`acp.model`), or null if not yet confirmed. */
+  confirmedModel: string | null;
   /** Who the agent said it is at initialize. */
   agent: { name: string; version: string } | null;
   /** The prompt's stop reason, when it answered with one. */
@@ -938,6 +982,7 @@ export function acpParse(stdout: string): AcpEnvelope {
   let terminals = 0;
   let failure: { kind: string; text: string } | null = null;
   let offered: string[] = [];
+  let confirmedModel: string | null = null;
   let agent: AcpEnvelope["agent"] = null;
   let exit: AcpEnvelope["exit"] = null;
   for (const raw of stdout.split("\n")) {
@@ -972,6 +1017,8 @@ export function acpParse(stdout: string): AcpEnvelope {
       }
     } else if (type === "acp.offered" && Array.isArray(event["models"])) {
       offered = event["models"].filter((one): one is string => typeof one === "string").slice(0, ACP_OFFERED_CAP + 1);
+    } else if (type === "acp.model" && typeof event["model"] === "string") {
+      confirmedModel = event["model"];
     } else if (type === "acp.exit" && typeof event["how"] === "string" && ["eof", "term", "kill", "self", "error"].includes(event["how"])) {
       exit = { how: event["how"] as NonNullable<AcpEnvelope["exit"]>["how"], leftover: event["leftover"] === true, timedOut: event["timedOut"] === true };
     } else if (type === "acp.denied" && denied.length < ACP_DENIED_CAP) {
@@ -1014,6 +1061,7 @@ export function acpParse(stdout: string): AcpEnvelope {
     diagnostic: diagnostic === "" ? null : diagnostic,
     terminal: success || code === null ? null : { failed: true, text: diagnostic === "" ? null : diagnostic, code },
     offered,
+    confirmedModel,
     exit,
     agent,
     stop: terminals === 1 ? stop : null,
