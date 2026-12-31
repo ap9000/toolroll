@@ -32,7 +32,7 @@ export function chatToolRoute(provider: DirectChatProvider): ChatToolRoute {
   if (provider === "claude" || provider === "codex" || provider === "pi" || provider === "openrouter") return { via: provider };
   if (isAcpChatProvider(provider)) return { via: provider };
   // A Gemini chat gets them inside Toolroll's sandbox once Gemini is checked here (agent-thread/gemini-chat.ts).
-  if (provider === "gemini") return { notYet: "Project tools need local services and a checked Gemini model. Run `toolroll agents check antigravity --model gemini-4-neon`, then choose a model it offers." };
+  if (provider === "gemini") return { notYet: "Gemini is chatting without project tools. Check Antigravity in Settings → Agents and local services in the project’s network settings." };
   const unknown: never = provider;
   throw new Error(`No tool route for ${String(unknown)}.`);
 }

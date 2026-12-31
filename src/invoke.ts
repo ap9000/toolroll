@@ -28,6 +28,7 @@ import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./n
 import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
 import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, resolvedEffort, softDenial, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
+import { acpModelMatches } from "./acp-client.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
 import { launchFromJson, verifyLaunch } from "./acp-attest.js";
@@ -723,7 +724,7 @@ export async function invokeAgent(
     } else {
       if (acpAttestation === null) return refuse(`${name} isn't checked on ${run.runner} — run \`toolroll agents check ${spec.provider}\` there`);
       if (invocation.phase !== "build" && invocation.phase !== "repair") return refuse(`${name} builds and repairs only`);
-      if (spec.model === null || !acpAttestation.models.includes(spec.model)) return refuse(`${name} didn't offer ${spec.model ?? "a model"} when it was checked — check it again, or choose one it offered`);
+      if (spec.model === null || !acpModelMatches(spec.model, acpAttestation.models)) return refuse(`${name} didn't offer ${spec.model ?? "a model"} when it was checked — check it again, or choose one it offered`);
     }
     if (invocation.maxBudgetUsd !== undefined) return refuse(`${name} can't hold a dollar cap, so it doesn't run capped work (budget-unenforceable)`);
     // The billing the run was admitted under must be for the model about to be chosen.

@@ -156,19 +156,19 @@ final class SmokeUITests: XCTestCase {
                     XCTAssertTrue(app.staticTexts["result.ask"].firstMatch.waitForExistence(timeout: 15))
                     XCTAssertFalse(app.buttons["task.complete"].exists)
                     if state != "review-running" {
-                        app.buttons["Decide"].firstMatch.tap()
+                        app.buttons["Review issue"].firstMatch.tap()
                         XCTAssertTrue(app.buttons["Send back to fix"].firstMatch.waitForExistence(timeout: 5))
                         if state == "two-findings" {
                             XCTAssertTrue(app.navigationBars["Decision 1 of 2"].exists)
                             let reason = app.descendants(matching: .any)["finding.reason"].firstMatch
                             reason.tap()
                             reason.typeText("Messages still arrive during a long reply.")
-                            app.buttons["Close as is"].tap()
+                            app.buttons["Waive issue"].tap()
                             XCTAssertTrue(app.navigationBars["Decision 2 of 2"].waitForExistence(timeout: 5))
                         } else if state == "gone-finding" {
                             XCTAssertTrue(app.buttons["Close as outdated"].isEnabled)
                         }
-                    } else { XCTAssertFalse(app.buttons["Decide"].exists) }
+                    } else { XCTAssertFalse(app.buttons["Review issue"].exists) }
                 }
                 keep(app, "fixture-" + state + "-" + scheme)
                 if state == "decide-finding" {
@@ -897,7 +897,7 @@ final class SmokeUITests: XCTestCase {
         prompt.tap(); XCUIDevice.shared.press(.home); app.activate()
         if app.buttons["Dismiss keyboard"].exists { app.buttons["Dismiss keyboard"].tap() }
         check("keyboard-up-left-the-app")
-        for name in ["Threads", "Lead", "Roadmap"] where tabs.buttons[name].exists {
+        for name in ["Threads", "Lead"] where tabs.buttons[name].exists {
             tabs.buttons[name].tap(); tabs.buttons["For you"].tap(); row.tap(); back()
         }
         check("tabs-then-task")
@@ -917,7 +917,13 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
         XCTAssertTrue(tabs.buttons["Threads"].wait(for: \.isSelected, toEqual: true, timeout: 5))
-        for name in ["For you", "Lead", "Roadmap", "For you"] {
+        XCTAssertFalse(tabs.buttons["Roadmap"].exists)
+        app.openRoadmap()
+        let back = app.buttons["Back to For you"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(tabs.buttons["For you"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        for name in ["For you", "Lead", "For you"] {
             tabs.buttons[name].tap()
             XCTAssertTrue(tabs.buttons[name].wait(for: \.isSelected, toEqual: true, timeout: 5), name)
             // Long enough for a late change from the thread behind to land.
@@ -1018,7 +1024,7 @@ final class SmokeUITests: XCTestCase {
             app.navigationBars["Conversations"].buttons["Done"].tap()
 
             // Roadmap list quick actions: pin order, long-press menu, archive, Show archived, restore.
-            app.tabBars.buttons["Roadmap"].tap()
+            app.openRoadmap()
             let elements = app.descendants(matching: .any)
             let second = elements["roadmap.row.rm_demo_3"].firstMatch
             let first = elements["roadmap.row.rm_demo_2"].firstMatch

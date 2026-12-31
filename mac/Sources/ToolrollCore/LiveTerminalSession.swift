@@ -93,6 +93,9 @@ public final class LiveTerminalSession {
     public private(set) var isRendering: Bool = false
     public private(set) var renderRevision: Int = 0
     public private(set) var lastAttachedAt: Date?
+    public private(set) var detectedSignInURL: URL?
+    public private(set) var needsSignInCodePrompt: Bool = false
+    public private(set) var detectedDeviceCode: String?
 
     private var surface: any TerminalSurfaceProtocol
     private var socketConnection: (any TerminalSocketConnection)?
@@ -123,6 +126,22 @@ public final class LiveTerminalSession {
     private var backlogged = false
     private var outputSignal: AsyncStream<Void>.Continuation?
     private(set) var isSetup = false
+    private var setupOutputBuffer = ""
+    private static let setupOutputCap = 16 * 1024
+    private nonisolated static let allowedSignInHosts: Set<String> = [
+        "accounts.google.com",
+        "claude.ai",
+        "console.anthropic.com",
+        "auth.openai.com",
+        "chatgpt.com",
+        "github.com",
+        "accounts.x.ai",
+        "x.ai",
+        "console.x.ai",
+        "cursor.com",
+        "authenticator.cursor.sh",
+        "opencode.ai",
+    ]
     private var account: String?
     private var wakeObserver: Task<Void, Never>?
     private var retryClient: ToolrollClient?
@@ -321,6 +340,10 @@ public final class LiveTerminalSession {
         isDemoMode = false
         self.account = account
         isSetup = setup
+        setupOutputBuffer = ""
+        detectedSignInURL = nil
+        needsSignInCodePrompt = false
+        detectedDeviceCode = nil
         retryClient = setup ? nil : client
         retryCount = 0
         open(request)
@@ -508,6 +531,10 @@ public final class LiveTerminalSession {
         isRendering = false
         takeoverArmed = false
         inputFullWarning = false
+        setupOutputBuffer = ""
+        detectedSignInURL = nil
+        needsSignInCodePrompt = false
+        detectedDeviceCode = nil
         surface.clear()
         surface.suspendRendering()
         cursorRow = 0
@@ -546,6 +573,10 @@ public final class LiveTerminalSession {
         isRendering = false
         takeoverArmed = false
         inputFullWarning = false
+        setupOutputBuffer = ""
+        detectedSignInURL = nil
+        needsSignInCodePrompt = false
+        detectedDeviceCode = nil
         surface.clear()
         surface.suspendRendering()
         cursorRow = 0
@@ -626,6 +657,18 @@ public final class LiveTerminalSession {
 
     private var canType: Bool {
         canHoldLease && surface.hasInputFocus
+    }
+
+    @discardableResult
+    public func submitSignInCode(_ rawCode: String) -> Bool {
+        guard isSetup, canType else { return false }
+        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 1024,
+              !trimmed.unicodeScalars.contains(where: { $0.value < 0x21 || $0.value == 0x7F }) else {
+            return false
+        }
+        userInput(trimmed + "\r")
+        return true
     }
 
     private func userInput(_ text: String) {
@@ -858,8 +901,132 @@ public final class LiveTerminalSession {
 
     func feedBytes(_ data: Data) {
         guard case .streaming = phase, isAttached && isRendering, !data.isEmpty else { return }
+        if isSetup, let chunk = String(data: data, encoding: .utf8) {
+            setupOutputBuffer.append(chunk)
+            if setupOutputBuffer.utf8.count > Self.setupOutputCap {
+                setupOutputBuffer = String(setupOutputBuffer.suffix(Self.setupOutputCap / 2))
+            }
+            if detectedSignInURL == nil, let found = Self.extractSignInURL(from: setupOutputBuffer) {
+                detectedSignInURL = found
+            }
+            if !needsSignInCodePrompt && Self.detectsCodePrompt(in: setupOutputBuffer) {
+                needsSignInCodePrompt = true
+            }
+            if detectedDeviceCode == nil, let code = Self.extractDeviceCode(from: setupOutputBuffer) {
+                detectedDeviceCode = code
+            }
+        }
         surface.feed(data)
         syncSurface()
+    }
+
+    private nonisolated static func stripANSI(_ rawOutput: String) -> String {
+        let withoutOSC = rawOutput.replacingOccurrences(
+            of: "\u{001B}\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)",
+            with: "",
+            options: .regularExpression
+        )
+        return withoutOSC.replacingOccurrences(
+            of: "\u{001B}\\[[0-9;?]*[A-Za-z]",
+            with: "",
+            options: .regularExpression
+        )
+    }
+
+    public nonisolated static func detectsCodePrompt(in rawOutput: String) -> Bool {
+        let plain = stripANSI(rawOutput).lowercased()
+        return plain.contains("paste code here")
+            || plain.contains("enter authorization code")
+            || plain.contains("authorization code:")
+            || plain.contains("enter the code")
+    }
+
+    public nonisolated static func extractDeviceCode(from rawOutput: String) -> String? {
+        let lines = stripANSI(rawOutput)
+            .components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let urlIdx = lines.firstIndex(where: { $0.contains("auth.openai.com") || $0.contains("github.com/login/device") }) else {
+            return nil
+        }
+        guard urlIdx + 1 < lines.count else { return nil }
+        let codeRegex = try? NSRegularExpression(pattern: "^[A-Z0-9]{4}-[A-Z0-9]{4,6}$")
+        for line in lines[(urlIdx + 1)...].dropLast() {
+            let range = NSRange(line.startIndex..., in: line)
+            if codeRegex?.firstMatch(in: line, range: range) != nil {
+                return line
+            }
+        }
+        return nil
+    }
+
+    public nonisolated static func extractSignInURL(from rawOutput: String) -> URL? {
+        if let oscRegex = try? NSRegularExpression(pattern: "\u{001B}\\]8;[^;\u{0007}\u{001B}]*;(https://[^\u{0007}\u{001B}\\s]+)(?:\u{0007}|\u{001B}\\\\)") {
+            let range = NSRange(rawOutput.startIndex..., in: rawOutput)
+            for match in oscRegex.matches(in: rawOutput, range: range) {
+                if let urlRange = Range(match.range(at: 1), in: rawOutput),
+                   let url = validatedSignInURL(String(rawOutput[urlRange])) {
+                    return url
+                }
+            }
+        }
+        let plain = stripANSI(rawOutput)
+        let rawLines = plain.components(separatedBy: "\n")
+        for (idx, rawLine) in rawLines.enumerated() {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("https://") else { continue }
+            var combined = line
+            var nextIdx = idx + 1
+            var terminated = false
+            while nextIdx < rawLines.count {
+                let nextRaw = rawLines[nextIdx].replacingOccurrences(of: "\r", with: "")
+                let trimmedNext = nextRaw.trimmingCharacters(in: .whitespaces)
+                let isContinuation = !nextRaw.isEmpty
+                    && nextRaw.first?.isWhitespace != true
+                    && !trimmedNext.contains(" ")
+                    && !trimmedNext.hasPrefix("http")
+                if isContinuation {
+                    combined.append(trimmedNext)
+                    nextIdx += 1
+                } else {
+                    terminated = true
+                    break
+                }
+            }
+            guard terminated else { continue }
+            while let last = combined.last, ".,);]".contains(last) {
+                combined.removeLast()
+            }
+            if let url = validatedSignInURL(combined) {
+                return url
+            }
+        }
+        guard let lineRegex = try? NSRegularExpression(pattern: "(https://[^\\s<>\"'\\r\\n]+)(?=[\\r\\n]|\\s)") else {
+            return nil
+        }
+        let range = NSRange(plain.startIndex..., in: plain)
+        for match in lineRegex.matches(in: plain, range: range) {
+            guard let urlRange = Range(match.range(at: 1), in: plain) else { continue }
+            var candidate = String(plain[urlRange])
+            while let last = candidate.last, ".,);]".contains(last) {
+                candidate.removeLast()
+            }
+            if let url = validatedSignInURL(candidate) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func validatedSignInURL(_ text: String) -> URL? {
+        guard text.count >= 24, text.count <= 4096,
+              !text.unicodeScalars.contains(where: { $0.value < 0x21 || $0.value == 0x7F }),
+              let url = URL(string: text),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              allowedSignInHosts.contains(host) else {
+            return nil
+        }
+        return url
     }
 
     private func bindSurfaceCallbacks() {

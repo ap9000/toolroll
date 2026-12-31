@@ -13,25 +13,7 @@ struct StandaloneTerminalThreadView: View {
 
         VStack(spacing: 0) {
             if !isSplitSecondary, let notice = store.notice {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(notice.message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Button {
-                        store.notice = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(ToolrollPalette.raised)
+                WorkbenchNoticeBanner(store: store, notice: notice, horizontalPadding: 14)
                 HairlineDivider()
             }
 

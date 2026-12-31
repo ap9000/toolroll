@@ -6400,13 +6400,17 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     if (!/Start with Claude/.test(await start.innerText())) throw new Error(`the Start button reads ${await start.innerText()}`);
     await pickerShots(on, "1-new-chat");
 
-    // Each agent that can't chat yet says why, with its fix, when it's picked.
+    // Each agent that can't chat yet says why, with its in-app Settings link, when it's picked.
     for (const agent of inventory.filter(one => !one.chat.ready)) {
       await pick(agent.id);
       const fix = on.locator("[data-direct-chat-provider-fix]");
       await waitFor(fix, `${agent.id}'s fix`, { timeoutMs: 10_000, seen: () => saysNow(on) });
       const said = (await fix.innerText()).replace(/\s+/g, " ");
-      if (!said.includes(agent.chat.reason) || (agent.chat.fix !== null && !said.includes(agent.chat.fix))) throw new Error(`${agent.id}'s fix reads "${said}", not "${agent.chat.reason}" and "${agent.chat.fix}"`);
+      const expectedHref = agent.chat.mark === "check it first" ? "/settings/models#check-agent" : "/settings/agents#providers";
+      const linkHref = await fix.locator("a").getAttribute("href");
+      if (!said.includes(agent.chat.reason) || !said.includes("Open settings") || linkHref !== expectedHref) {
+        throw new Error(`${agent.id}'s fix reads "${said}" (href=${linkHref}), not "${agent.chat.reason}" with Open settings (${expectedHref})`);
+      }
       if (await start.isEnabled()) throw new Error(`Start is offered for ${agent.id}, which can't chat yet`);
       if (await on.locator("[data-direct-chat-model-select]").isEnabled()) throw new Error(`${agent.id}'s models can be chosen before it can chat`);
     }

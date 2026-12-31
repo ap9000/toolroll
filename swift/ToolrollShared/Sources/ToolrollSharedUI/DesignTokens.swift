@@ -44,10 +44,10 @@ public enum DesignTokens {
     #else
     public static let textTertiary = Color(uiColor: .tertiaryLabel)
     #endif
-    public static let textNeeds = asset("textNeeds", light: 0x805300, dark: 0xffd60a)
-    public static let textWorking = asset("textWorking", light: 0x0058bd, dark: 0x83c2ff)
-    public static let textDone = asset("textDone", light: 0x1c6b34, dark: 0x5fd47c)
-    public static let textFailed = asset("textFailed", light: 0xa42b0c, dark: 0xffb4a8)
+    public static let textNeeds = asset("textNeeds", light: 0x7d4f08, dark: 0xe2b25e)
+    public static let textWorking = asset("textWorking", light: 0x1f53a6, dark: 0x86b3f5)
+    public static let textDone = asset("textDone", light: 0x1a6439, dark: 0x6ece96)
+    public static let textFailed = asset("textFailed", light: 0x9f2b22, dark: 0xef948d)
     #if os(macOS)
     public static let separator = Color(nsColor: .separatorColor)
     #else
@@ -78,10 +78,10 @@ public enum DesignTokens {
     #else
     public static let focus = Color(uiColor: .systemBlue)
     #endif
-    public static let statusNeeds = Color.yellow
-    public static let statusWorking = Color.blue
-    public static let statusDone = Color.green
-    public static let statusFailed = Color.red
+    public static let statusNeeds = asset("statusNeeds", light: 0xc2821c, dark: 0xd8a24a)
+    public static let statusWorking = asset("statusWorking", light: 0x2d64b8, dark: 0x6397e8)
+    public static let statusDone = asset("statusDone", light: 0x247a47, dark: 0x67c790)
+    public static let statusFailed = asset("statusFailed", light: 0xc43e33, dark: 0xe87a72)
     #if os(macOS)
     public static let statusNeutral = Color(nsColor: .tertiaryLabelColor)
     #else
@@ -570,4 +570,30 @@ public enum Vocabulary {
         public static let helpWhatsNew = "What's new"
         public static let helpFeedback = "Report a problem"
     }
+}
+
+public struct StudioPresetToken: Sendable, Equatable {
+    public let name, base, paper, ground, raised, fill, ink, muted, line, selection, chatBubble, live, success, warning, danger, tint: String
+}
+public struct AccentSwatchToken: Sendable, Equatable {
+    public let name, hex: String
+}
+public extension DesignTokens {
+    static let studioPresets: [StudioPresetToken] = [
+        StudioPresetToken(name: "Obsidian", base: "dark", paper: "#12141a", ground: "#0b0d11", raised: "#1b1e27", fill: "#161922", ink: "#edf0f7", muted: "#8f98ab", line: "#262b38", selection: "#263654", chatBubble: "#181c26", live: "#6397e8", success: "#67c790", warning: "#d8a24a", danger: "#e87a72", tint: "#6397e8"),
+        StudioPresetToken(name: "Espresso", base: "dark", paper: "#1c1714", ground: "#130f0d", raised: "#26201b", fill: "#201a16", ink: "#f2ebe3", muted: "#a69788", line: "#332a24", selection: "#3d2f22", chatBubble: "#231d18", live: "#78a6d8", success: "#77c28e", warning: "#d8a24a", danger: "#e07b6e", tint: "#d8a24a"),
+        StudioPresetToken(name: "Nordic Slate", base: "dark", paper: "#1e242e", ground: "#161b23", raised: "#27303d", fill: "#222936", ink: "#e8eef5", muted: "#95a3b8", line: "#323d4f", selection: "#2a3d57", chatBubble: "#232b38", live: "#7aa8d8", success: "#7cc49b", warning: "#dcb16c", danger: "#df7e78", tint: "#7aa8d8"),
+        StudioPresetToken(name: "Rose Pine", base: "dark", paper: "#1f1d2e", ground: "#171522", raised: "#26233a", fill: "#221f33", ink: "#e0def4", muted: "#908caa", line: "#34304d", selection: "#3a3154", chatBubble: "#26233a", live: "#9ccfd8", success: "#7cc49b", warning: "#f6c177", danger: "#eb6f92", tint: "#c4a7e7"),
+        StudioPresetToken(name: "Forest Mono", base: "dark", paper: "#141d18", ground: "#0d1410", raised: "#1c2821", fill: "#17221c", ink: "#e7f1ec", muted: "#8ea69a", line: "#27382f", selection: "#213a2d", chatBubble: "#19241e", live: "#67c790", success: "#67c790", warning: "#d4b062", danger: "#e07a73", tint: "#67c790"),
+        StudioPresetToken(name: "Warm Paper", base: "light", paper: "#fcfaf5", ground: "#f3efe6", raised: "#eae4d7", fill: "#f7f4ec", ink: "#1f1c18", muted: "#6d665c", line: "#ddd6c7", selection: "#dbe6f5", chatBubble: "#f0ebe0", live: "#2d64b8", success: "#247a47", warning: "#b87a16", danger: "#c43e33", tint: "#2d64b8"),
+    ]
+    static let accentSwatches: [AccentSwatchToken] = [
+        AccentSwatchToken(name: "Cobalt", hex: "#6397e8"),
+        AccentSwatchToken(name: "Emerald", hex: "#67c790"),
+        AccentSwatchToken(name: "Amber", hex: "#d8a24a"),
+        AccentSwatchToken(name: "Iris", hex: "#9b87f5"),
+        AccentSwatchToken(name: "Coral", hex: "#e87a72"),
+        AccentSwatchToken(name: "Rose", hex: "#e07aa8"),
+        AccentSwatchToken(name: "Slate", hex: "#8ea0b8"),
+    ]
 }

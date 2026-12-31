@@ -74,6 +74,20 @@ test("a check is claimed by one watch, one at a time per runner, and publishes i
   expect(store.claimAcpCheck(RUNNER, WATCH, T0)?.id).toBe(second);
 });
 
+test("publishAcpCheck accepts an effort-suffixed requested model only when the exact confirmed base model is offered", () => {
+  const id = store.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon-high", by: "alex" }, T0);
+  expect(store.claimAcpCheck(RUNNER, WATCH, T0)?.id).toBe(id);
+  const [, two] = runs(id);
+  expect(store.passAcpCheckStep(id, 2, two, T0)).toBe(true);
+  const baseAttestation = { ...attestation, provider: "antigravity" as const, models: ["gemini-4-neon", "gemini-4-carbon"] };
+  // Without the confirmed base model (or with a mismatched confirmed model), refuses.
+  expect(store.publishAcpCheck(id, baseAttestation, T0)).toBe(false);
+  expect(store.publishAcpCheck(id, baseAttestation, T0, "gemini-4-carbon")).toBe(false);
+  // With the exact confirmed base model from step 1, publishes cleanly.
+  expect(store.publishAcpCheck(id, baseAttestation, T0, "gemini-4-neon")).toBe(true);
+  expect(store.acpAttestationFor("antigravity", RUNNER)?.models).toEqual(["gemini-4-neon", "gemini-4-carbon"]);
+});
+
 test("an expired check, or one whose watch no longer holds its lease, can't consume, pass or publish — and is recovered", () => {
   const id = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "opencode/big-pickle", by: "alex" }, T0);
   expect(store.claimAcpCheck(RUNNER, WATCH, T0)).not.toBeNull();

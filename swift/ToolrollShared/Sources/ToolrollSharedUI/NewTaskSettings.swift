@@ -129,19 +129,29 @@ public struct TaskWorkflowField: View {
                     HStack(spacing: DesignTokens.spaceSm) {
                         ForEach(choices) { item in
                             let selected = item.id == selection.selected
+                            let fill: Color = selected ? colors.tint.opacity(0.14) : colors.surfaceField
+                            let stroke: Color = selected ? colors.tint.opacity(0.55) : DesignTokens.separator.opacity(0.45)
                             Button {
                                 selection.unavailable = false
                                 selection.selected = item.id
                             } label: {
                                 HStack(spacing: DesignTokens.spaceXs) {
-                                    if selected { Image(systemName: "checkmark") }
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(colors.tint)
+                                    }
                                     Text(verbatim: item.label).lineLimit(1)
                                 }
-                                .font(DesignTokens.typeCallout)
+                                .font(DesignTokens.typeCallout.weight(selected ? .medium : .regular))
+                                .foregroundStyle(selected ? DesignTokens.textPrimary : DesignTokens.textSecondary)
                                 .padding(.horizontal, DesignTokens.spaceMd)
                                 .frame(minHeight: rowHeight)
-                                .background(selected ? colors.surfaceRaised : colors.surfaceField,
-                                            in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+                                .background(fill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+                                        .strokeBorder(stroke, lineWidth: selected ? 1 : 0.75)
+                                }
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)

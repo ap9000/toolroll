@@ -415,6 +415,8 @@ test.each(LEAD_TOOL_SCHEMAS.map(one => [one.name, one.inputSchema as Shape] as c
 
 test("a request in a person's words finds each tool that moved, and tidying", () => {
   for (const [asked, name] of [
+    ["make a clickable mockup", "page_create"], ["project tracker", "page_list"], ["update dashboard", "page_write"],
+    ["track project progress", "page_create"], ["update design preview", "page_write"],
     ["put away old tasks", "tidy_preview"], ["put this at the top of the queue", "propose_next"], ["reserve this for codex", "propose_reserve"],
     ["let it go again", "propose_unhold"], ["cancel this task", "propose_cancel"], ["what is next in the queue", "queue"], ["rewrite the plan", "propose_scope"],
     ["use another model for this", "propose_agents"], ["which model builds this", "get_agents"], ["repair the lockfile", "propose_dependency_repair"],

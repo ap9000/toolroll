@@ -54,6 +54,8 @@ public enum TeamFilter: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
+    case launcher = "Surfaces"
+    case browser = "Browser"
     case artifact = "Artifact"
     case diff = "Diff"
     case terminal = "Terminal"
@@ -115,6 +117,7 @@ public struct ModelPick: Equatable, Sendable, Identifiable {
 public enum NoticeAction: Equatable, Sendable {
     case restore(taskId: String)
     case restoreAll(taskIds: [String])
+    case signIn
 }
 
 public struct PendingTerminalStart: Equatable, Sendable, Identifiable {
@@ -315,6 +318,7 @@ public final class WorkbenchStore {
     public var isSidebarVisible: Bool = true {
         didSet { if !activeProfile.isDemo { preferences.set(isSidebarVisible, forKey: "toolroll.sidebarVisible") } }
     }
+    public var isBottomTerminalOpen: Bool = false
     public var isInspectorVisible: Bool = false {
         didSet {
             if !activeProfile.isDemo { preferences.set(isInspectorVisible, forKey: "toolroll.inspectorVisible") }
@@ -814,7 +818,7 @@ public final class WorkbenchStore {
         activeAgentSetupTerminalId.flatMap { terminalStore.session(for: $0) }
     }
 
-    var drawerVisible: Bool { isInspectorVisible && inspectorTab == .terminal && !isSetupOpen }
+    var drawerVisible: Bool { (isBottomTerminalOpen || (isInspectorVisible && inspectorTab == .terminal)) && !isSetupOpen }
     var drawerSessionId: String? {
         guard let id = drawerTerminalId, id != activeAgentSetupTerminalId,
               !canvasTerminalIds.contains(id), !terminalStore.paneOwnedTerminalIds.contains(id),
@@ -1446,6 +1450,7 @@ public final class WorkbenchStore {
     }
 
     public func finishAgentSetupAndRecheck() async {
+        let signedIntoGemini = activeAgentSetupSession?.program == "antigravity"
         activeAgentSetupTitle = nil
         if let setupId = activeAgentSetupTerminalId {
             terminalStore.remove(terminalId: setupId)
@@ -1454,14 +1459,19 @@ public final class WorkbenchStore {
         guard let client else { return }
         busyLabel = "Rechecking agents…"
         defer { busyLabel = nil }
-        if let updated = try? await client.checkAgents(project: pickerProject) {
-            agentsRead = updated
-        } else if let updated = try? await client.fetchAgents(project: pickerProject) {
-            agentsRead = updated
-        }
-        if let mods = try? await client.fetchModels() {
-            modelsRead = mods
-        }
+        if signedIntoGemini { await refreshGeminiAccount() }
+        guard self.client === client else { return }
+        await refreshAgentChoices()
+    }
+
+    private func refreshAgentChoices() async {
+        guard let client else { return }
+        let project = pickerProject
+        let updated = try? await client.checkAgents(project: project)
+        guard self.client === client, pickerProject == project else { return }
+        if let updated { agentsRead = updated }
+        await refreshSetupState()
+        if let project, self.client === client { try? await refreshDirectChatPicker(project: project) }
     }
 
     private var canvasTargetProject: String {
@@ -2603,9 +2613,6 @@ public final class WorkbenchStore {
         useLeadForNextChat = false
         defaultChatProvider = provider
         defaultChatModelId = modelId
-        if let offer = agentsRead.chatOffer(for: provider), let reason = offer.reason {
-            notice = WorkbenchNotice(kind: .info, message: [reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
-        }
         let allowed = directChatAvailableEfforts(provider: provider, modelId: modelId)
         if let effort, allowed.contains(effort) {
             defaultChatEffort = effort
@@ -3512,6 +3519,13 @@ public final class WorkbenchStore {
                 guard self.client === client, self.chats === chats, !deletingChatThreadIds.contains(threadId) else { return }
                 if reply.queued == true {
                     chats.queuedTerminalMessagesByThread[threadId] = reply.queuedFollowUp?.prompt ?? prompt
+                } else if let slash = reply.slashCommand {
+                    if slash.opensInTerminal == true {
+                        if !isBottomTerminalOpen { toggleBottomTerminal() }
+                    }
+                    if slash.reviewPath != nil {
+                        Task { await refreshLeadChat() }
+                    }
                 } else {
                     chats.running.insert(threadId)
                 }
@@ -4582,6 +4596,7 @@ public final class WorkbenchStore {
             let read = try await client.fetchModels()
             guard self.client === client else { return }
             modelsRead = read
+            if let project = pickerProject { try? await refreshDirectChatPicker(project: project) }
         } catch {
             guard self.client === client else { return }
             modelChangeError = error.localizedDescription
@@ -5492,6 +5507,7 @@ public final class WorkbenchStore {
 
     private func applyWorkRows(_ rows: WorkRowsResponse) {
         if workRowsResponse != rows { workRowsResponse = rows }
+        loadCachedGeminiSubscription()
     }
 
     public func refreshAll() async {
@@ -5581,13 +5597,45 @@ public final class WorkbenchStore {
             guard self.client === client, !Task.isCancelled else { return }
             await deliverNotifications()
         } catch {
+            let isAuthFailure = Self.isSignInError(error)
             if self.client === client, pageDrafts === drafts, localSessionCookie?.value == cookie,
                error as? ToolrollClientError == .unauthenticated {
                 resetPageDrafts()
             }
             guard self.client === client, order == needsOrder else { return }
-            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            if isAuthFailure && isLocalSession {
+                if await connectToLocalConsoleIfAvailable(silent: true) {
+                    return
+                }
+                guard self.client === client, order == needsOrder else { return }
+            }
+            notice = WorkbenchNotice(
+                kind: .refusal,
+                message: error.localizedDescription,
+                action: isAuthFailure ? .signIn : nil
+            )
         }
+    }
+
+    static func isSignInError(_ error: Error) -> Bool {
+        if let clientError = error as? ToolrollClientError {
+            switch clientError {
+            case .unauthenticated, .fullSignInNeeded:
+                return true
+            case .httpStatus(401, _), .httpStatus(403, _):
+                return messageSuggestsSignIn(clientError.localizedDescription)
+            case .refused(let text):
+                return messageSuggestsSignIn(text)
+            default:
+                return false
+            }
+        }
+        return messageSuggestsSignIn(error.localizedDescription)
+    }
+
+    static func messageSuggestsSignIn(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("sign in again") || lower.contains("session ended") || lower.contains("your access changed")
     }
 
     func refreshWorkList(includeFleet: Bool = true) async {
@@ -5816,15 +5864,23 @@ public final class WorkbenchStore {
             liveFleetTiles = [tile]
             return
         }
-        guard let client else { liveFleetUnavailable = true; return }
+        guard let client else {
+            if !isAutoConnectingLocal { liveFleetUnavailable = true }
+            return
+        }
         isLoadingLiveFleet = true
         defer { isLoadingLiveFleet = false }
-        let fleet = try? await client.fetchAgentsLive(usage: usage)
-        guard self.client === client, !Task.isCancelled else { return }
-        if usage { usageTiles = fleet?.tiles ?? [] }
-        if let fleet {
+        do {
+            let fleet = try await client.fetchAgentsLive(usage: usage)
+            guard self.client === client, !Task.isCancelled else { return }
+            if usage { usageTiles = fleet.tiles }
             applyLiveFleetResponse(LiveFleetResponse(version: fleet.version, tiles: fleet.tiles.map(\.withoutUsage)))
-        } else {
+        } catch is CancellationError {
+            return
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            return
+        } catch {
+            guard self.client === client, !Task.isCancelled else { return }
             liveFleetUnavailable = true
         }
     }
@@ -6815,8 +6871,12 @@ public final class WorkbenchStore {
 
     func openNewTerminal(project: String?) {
         guard supportsProjectTerminals, !isSetupOpen else { return }
+        let targetProject = (project?.isEmpty == false ? project : nil)
+            ?? selectedRow?.project
+            ?? selectedProject
         presentStandalone(id: nil)
-        terminalDraftProject = project ?? ""
+        terminalDraftProject = targetProject ?? ""
+        autoStartShellIfReady(project: targetProject, threadKey: nil)
     }
 
     private func presentStandalone(id: String?) {
@@ -6872,6 +6932,106 @@ public final class WorkbenchStore {
         isInspectorVisible = true
         drawerFocused = true
         detachHiddenTerminals()
+    }
+
+    var currentTerminalContextProjectPath: String? {
+        if workspaceMode == .canvas, let root = canvasProjectRoot, !root.isEmpty {
+            return root
+        }
+        if workspaceMode == .workbench {
+            if let chat = selectedChatThread {
+                if let path = resolvedProjectPath(for: chat.projectName) { return path }
+            }
+            if let row = selectedRow, let path = resolvedProjectPath(for: row.project) {
+                return path
+            }
+        }
+        if let path = resolvedProjectPath(for: activeProject ?? selectedProject) {
+            return path
+        }
+        return terminalProjects(matching: nil).first
+    }
+
+    var currentTerminalContextProjectName: String? {
+        if workspaceMode == .canvas, !canvasProjectName.isEmpty {
+            return canvasProjectName
+        }
+        if workspaceMode == .workbench {
+            if let chat = selectedChatThread { return chat.projectName }
+            if let row = selectedRow { return row.project }
+        }
+        return activeProject ?? selectedProject ?? terminalProject
+    }
+
+    public func toggleBottomTerminal() {
+        if isBottomTerminalOpen {
+            closeBottomTerminal()
+        } else {
+            isBottomTerminalOpen = true
+            drawerFocused = true
+            Task { await ensureBottomTerminalForCurrentContext() }
+        }
+    }
+
+    public func openDockedBrowser() {
+        sharedBrowserSender = sender
+        notifier.discardTap()
+        inspectorTab = .browser
+        isInspectorVisible = true
+    }
+
+    public func openSurfaceLauncher() {
+        inspectorTab = .launcher
+        isInspectorVisible = true
+    }
+
+    public func closeBottomTerminal() {
+        isBottomTerminalOpen = false
+        if !(isInspectorVisible && inspectorTab == .terminal) {
+            drawerFocused = false
+        }
+        detachHiddenTerminals()
+    }
+
+    public func ensureBottomTerminalForCurrentContext() async {
+        guard isBottomTerminalOpen, !isSetupOpen else { return }
+
+        if workspaceMode == .workbench, selectedChatThreadId == nil, let taskId = selectedTaskId,
+           (!isLocalSession || taskBuildRun(taskId) != nil) {
+            drawerTaskId = taskId
+            if let existing = taskTerminalId(taskId),
+               !canvasTerminalIds.contains(existing),
+               !terminalStore.paneOwnedTerminalIds.contains(existing) {
+                drawerTerminalId = existing
+                await reattachTerminal(id: existing, makeActive: false)
+                return
+            }
+            drawerTerminalId = nil
+            await startTerminalForCurrentContext(program: "shell", threadKey: TerminalSessionStore.taskThreadKey(taskId))
+            return
+        }
+
+        drawerTaskId = nil
+        let targetPath = currentTerminalContextProjectPath
+        if let targetPath, let existing = terminalStore.summariesById.values.first(where: {
+            $0.endedAt == nil && $0.task == nil && $0.repo == targetPath
+                && !canvasTerminalIds.contains($0.id)
+                && !terminalStore.paneOwnedTerminalIds.contains($0.id)
+        }) {
+            drawerTerminalId = existing.id
+            await reattachTerminal(id: existing.id, makeActive: false)
+            return
+        }
+        if let currentId = drawerSessionId,
+           let currentSummary = terminalSummary(forId: currentId),
+           currentSummary.endedAt == nil,
+           targetPath == nil || currentSummary.repo == targetPath {
+            return
+        }
+        if let targetPath, supportsProjectTerminals || activeProfile.isDemo {
+            drawerTerminalId = nil
+            await startTerminalForCurrentContext(program: "shell", projectOverride: targetPath, threadKey: "drawer")
+        }
     }
 
     func showTaskDrawer(_ task: String, program: String = "shell") {
@@ -7717,7 +7877,13 @@ public final class WorkbenchStore {
         guard !isSetupOpen, pendingTerminalStart == nil, supportsProjectTerminals,
               terminalStore.canStartNewTerminal else { return }
         let matches = terminalProjects(matching: project)
-        guard matches.count == 1, let resolved = matches.first else { return }
+        let resolved: String? = {
+            if matches.count == 1 { return matches.first }
+            if let active = resolvedProjectPath(for: project ?? activeProject ?? selectedProject),
+               matches.contains(active) { return active }
+            return matches.first
+        }()
+        guard let resolved else { return }
         Task {
             await self.startTerminalForCurrentContext(
                 program: "shell",
@@ -7733,7 +7899,7 @@ public final class WorkbenchStore {
               terminalStore.canStartNewTerminal,
               let pane = paneWorkspace.allLeaves.first(where: { $0.id == paneId }) else { return }
         let matches = terminalProjects(matching: paneTerminalProject(pane))
-        guard matches.count == 1 else { return }
+        guard !matches.isEmpty else { return }
         Task {
             await self.startPaneTerminal(paneId: paneId)
         }
@@ -9488,10 +9654,26 @@ public final class WorkbenchStore {
             if case .passed = limit.resetState(now: Date()) { return true }
             return false
         }
-        let missingGemini = geminiSubscription == nil
-        guard hasStale || missingGemini else { return }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let age = geminiSubscription.flatMap { formatter.date(from: $0.observedAt) }.map { -$0.timeIntervalSinceNow }
+        let needsGemini = age.map { $0 < 0 || $0 >= 15 * 60 } ?? true
+        guard hasStale || needsGemini else { return }
         didAutoRefreshUsage = true
-        Task { await refreshSubscriptionUsage(silent: true) }
+        Task {
+            guard let client, isLocalSession, !activeProfile.isDemo else { return }
+            if hasStale { await refreshSubscriptionUsage(silent: true) }
+            else { await refreshGeminiAccount() }
+            guard self.client === client else { return }
+            await refreshAgentChoices()
+        }
+    }
+
+    private func refreshGeminiAccount() async {
+        guard let client, isLocalSession, !activeProfile.isDemo, let path = resolvedLocalDatabasePath else { return }
+        let result = await SubscriptionUsageBridge.refreshAll(databasePath: path, geminiOnly: true)
+        guard self.client === client, path == resolvedLocalDatabasePath, result.ok else { return }
+        if let status = result.gemini { geminiSubscription = status }
     }
 
     public func refreshSubscriptionUsage(silent: Bool = false) async {

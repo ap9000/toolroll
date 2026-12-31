@@ -1248,7 +1248,7 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "no-check", "check",
   // agent --request: wait until the person approves or declines the filed request in Toolroll.app.
   "wait",
-  "live",
+  "live", "gemini-only",
   // task log --sub: read subagent helper stream.
   "sub",
   // card --list: list registered declarative panels.
@@ -14378,12 +14378,13 @@ async function projectDeleteCommand(positional: readonly string[], flags: Map<st
 /** `spend [--month YYYY-MM] [--csv]` (v105): what agent work cost in a month, by project, person, subagent and model. */
 async function spendCommand(flags: Map<string, string | true>, context: Context): Promise<number> {
   const command = "spend";
-  for (const name of flags.keys()) if (!["month", "csv", "live", "db", "json", "project"].includes(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a spend option.`, EXIT.usage);
+  for (const name of flags.keys()) if (!["month", "csv", "live", "gemini-only", "db", "json", "project"].includes(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a spend option.`, EXIT.usage);
   const month = text(flags, "month") === undefined ? monthOf(context.clock()) : monthNamed(text(flags, "month") ?? null);
   if (month === null) return fail(context.write, context.json, command, "usage", "Use spend --month YYYY-MM.", EXIT.usage);
   if (flags.has("live") && currentActor()?.grok === true) return fail(context.write, context.json, command, "grok-forbidden", "Grok Bot can only read saved spend summaries; --live is not allowed.", EXIT.refused);
+  if (flags.has("gemini-only") && !flags.has("live")) return fail(context.write, context.json, command, "usage", "--gemini-only needs --live.", EXIT.usage);
   const refreshed = flags.has("live")
-    ? await refreshSubscriptions(context.store, context.databaseFile, { forceClaude: true, forceGemini: true, now: context.clock() })
+    ? await refreshSubscriptions(context.store, context.databaseFile, { geminiOnly: flags.has("gemini-only"), forceClaude: !flags.has("gemini-only"), forceGemini: true, now: context.clock() })
     : null;
   const gemini = refreshed?.gemini ?? readStoredGeminiStatus(context.databaseFile);
   const allowed = context.principal?.lens ?? grokLensOf(context.store);

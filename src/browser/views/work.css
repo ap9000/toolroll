@@ -139,6 +139,9 @@
 }
 .so-card-deck { min-width: 0; }
 .so-card-pager { display: flex; align-items: center; gap: var(--tr-space-sm); font: var(--tr-type-footnote); font-variant-numeric: tabular-nums; color: var(--tr-text-secondary); margin-bottom: var(--tr-space-sm); }
+.so-card-jump { position: relative; display: inline-flex; align-items: center; min-height: 44px; padding-inline: var(--tr-space-sm); color: var(--tr-text-primary); border-radius: var(--tr-radius-sm); white-space: nowrap; }
+.so-card-jump select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.so-card-jump:focus-within { outline: 2px solid var(--tr-tint-action); }
 .so-card-pager .so-card-next .k-i { transform: rotate(180deg); }
 .so-work-cards { overflow: clip; background: var(--tr-surface-cell); border-radius: var(--tr-radius-card); }
 .so-work-slide { min-width: 0; padding: var(--tr-space-xl); overflow-wrap: anywhere; }

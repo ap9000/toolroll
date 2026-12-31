@@ -204,11 +204,16 @@ struct SetupSections: View {
 extension AgentRow {
     enum SetupAction { case install, signIn }
 
+    var needsEnable: Bool {
+        state != "not-installed" && state != "signed-out" &&
+            (build?.mark == "check it first" || (chat?.ready == false && chat?.mark == "check it first"))
+    }
+
     var setupAction: SetupAction? {
         guard !ready else { return nil }
         switch state {
         case "not-installed" where setup.canInstall && setup.install != nil: return .install
-        case "signed-out" where setup.canSignIn: return .signIn
+        case "signed-out" where setup.canSignIn, "unknown" where setup.canSignIn: return .signIn
         default: return nil
         }
     }
@@ -487,6 +492,8 @@ struct AgentsSection: View {
     @Bindable var store: WorkbenchStore
     private var showMoreAgents: Bool { store.expandAgentSetup }
     @State private var confirmingInstallAgent: AgentRow?
+    @State private var checkingAgent: AgentRow?
+    @State private var keyingAgent: AgentRow?
     @State private var searchRole: String?
     @State private var showingOverrides = false
 
@@ -547,15 +554,25 @@ struct AgentsSection: View {
             }
         }
 
-        if let title = store.activeAgentSetupTitle {
-            Section(title) {
-                if let setupSession = store.activeAgentSetupSession {
-                    TerminalSurfaceHostView(session: setupSession)
-                        .frame(height: 200)
+        Color.clear.frame(height: 0)
+            .sheet(isPresented: Binding(
+                get: { store.activeAgentSetupTitle != nil },
+                set: { open in
+                    if !open && store.activeAgentSetupTitle != nil {
+                        Task { await store.finishAgentSetupAndRecheck() }
+                    }
                 }
-                Button("Check status") { Task { await store.finishAgentSetupAndRecheck() } }
+            )) {
+                if let title = store.activeAgentSetupTitle {
+                    AgentSetupSheet(store: store, title: title)
+                }
             }
-        }
+            .sheet(item: $checkingAgent) { agent in
+                CheckAgentSheet(store: store, agent: agent)
+            }
+            .sheet(item: $keyingAgent) { agent in
+                AddProviderKeySheet(store: store, agent: agent)
+            }
     }
 
     private func roleMenu(_ role: ModelRoleSummary) -> some View {
@@ -578,49 +595,519 @@ struct AgentsSection: View {
             HStack(spacing: 12) {
                 ProviderBrandGlyph(provider: agent.id)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.name).font(.body.weight(.semibold))
+                    Text(agent.id == "antigravity" ? "Antigravity (Gemini)" : agent.name).font(.body.weight(.semibold))
                     if agent.state == "not-installed" && !agent.ready {
                         Label(detail(agent), systemImage: Vocabulary.Status.notInstalled.sf)
                             .font(.callout).foregroundStyle(.secondary)
+                    } else if agent.ready || agent.state == "signed-in" {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(ToolrollPalette.success)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                            Text(detail(agent)).font(.callout).foregroundStyle(.secondary)
+                        }
                     } else {
                         Text(detail(agent)).font(.callout).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                switch agent.setupAction {
-                case .signIn:
-                    Button("Sign in") { runSetup("sign-in", agent: agent) }
+                HStack(spacing: 8) {
+                    if agent.needsEnable && !store.activeProfile.isDemo {
+                        Button("Enable") {
+                            checkingAgent = agent
+                        }
                         .fixedSize()
-                        .accessibilityLabel("Sign in to \(agent.name)")
-                case .install:
-                    Button(confirming ? "Cancel" : "Install") {
-                        confirmingInstallAgent = confirming ? nil : agent
+                        .accessibilityLabel("Enable \(agent.name)")
                     }
-                    .fixedSize()
-                    .accessibilityLabel(confirming ? "Cancel installing \(agent.name)" : "Install \(agent.name)")
-                case nil:
-                    EmptyView()
+                    if agent.id == "openrouter" && agent.state == "signed-out" && !store.activeProfile.isDemo {
+                        Button("Add key") {
+                            keyingAgent = agent
+                        }
+                        .fixedSize()
+                        .accessibilityLabel("Add API key for \(agent.name)")
+                    }
+                    switch agent.setupAction {
+                    case .signIn:
+                        Button("Sign in") { runSetup("sign-in", agent: agent) }
+                            .fixedSize()
+                            .accessibilityLabel("Sign in to \(agent.name)")
+                    case .install:
+                        Button(confirming ? "Cancel" : "Install") {
+                            confirmingInstallAgent = confirming ? nil : agent
+                        }
+                        .fixedSize()
+                        .accessibilityLabel(confirming ? "Cancel installing \(agent.name)" : "Install \(agent.name)")
+                    case nil:
+                        EmptyView()
+                    }
                 }
             }
             if confirming, agent.setupAction == .install, let command = agent.setup.install {
-                Text(command).font(.callout.monospaced()).textSelection(.enabled)
-                Button("Confirm install") {
-                    confirmingInstallAgent = nil
-                    runSetup("install", agent: agent)
+                HStack(spacing: 10) {
+                    Text("Install \(agent.name) automatically on this Mac.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Confirm install") {
+                        confirmingInstallAgent = nil
+                        runSetup("install", agent: agent)
+                    }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .help(command)
+                    .accessibilityLabel("Confirm installing \(agent.name)")
                 }
-                .accessibilityLabel("Confirm installing \(agent.name)")
             }
         }
         .padding(.vertical, 2)
     }
 
     private func detail(_ agent: AgentRow) -> String {
-        if !agent.ready, let next = agent.next, !next.isEmpty { return next }
         if agent.ready || agent.state == "signed-in" {
-            guard let how = agent.how, !how.isEmpty else { return "Signed in" }
-            return how.prefix(1).uppercased() + how.dropFirst() + " · signed in"
+            return agent.needsEnable ? "Signed in · Not enabled for tasks" : "Signed in"
         }
-        if agent.state == "signed-out" { return agent.setup.key ?? agent.setup.note ?? "Signed out" }
-        return agent.setup.note ?? agent.next ?? (agent.state == "not-installed" ? Vocabulary.Status.notInstalled.word : "Status unknown")
+        if agent.id == "openrouter" && agent.state == "signed-out" {
+            return "API key required"
+        }
+        if agent.state == "signed-out" { return "Signed out" }
+        return agent.state == "not-installed" ? Vocabulary.Status.notInstalled.word : "Needs setup"
+    }
+}
+
+private struct AgentSetupSheet: View {
+    @Bindable var store: WorkbenchStore
+    let title: String
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var showSetupTerminal = false
+    @State private var openedSignInURL: URL?
+    @State private var copiedSignInLink = false
+    @State private var signInCode = ""
+    @State private var signInCodeSent = false
+    @State private var copiedDeviceCode = false
+
+    private var setupSession: LiveTerminalSession? { store.activeAgentSetupSession }
+
+    var body: some View {
+        let wantsCode = setupSession?.needsSignInCodePrompt == true
+        let deviceCode = setupSession?.detectedDeviceCode
+        let signInURL = setupSession?.detectedSignInURL
+
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                if let program = setupSession?.program, !program.isEmpty {
+                    ProviderBrandGlyph(provider: program, size: 26)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(DesignTokens.typeTitle2)
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(wantsCode
+                         ? (signInCodeSent ? "Verifying your code…" : "Paste the code from your browser below to finish signing in.")
+                         : deviceCode != nil
+                             ? "Enter this one-time code on the sign-in page in your browser."
+                             : signInURL != nil
+                                 ? "Finish signing in in your browser — keep this sheet open so sign-in completes."
+                                 : "Starting sign-in… your browser will open automatically as soon as the link is ready.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                ProgressView().controlSize(.small)
+            }
+
+            if let deviceCode {
+                HStack(spacing: 10) {
+                    Text(deviceCode)
+                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+                        .textSelection(.enabled)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(deviceCode, forType: .string)
+                        copiedDeviceCode = true
+                    } label: {
+                        Label(copiedDeviceCode ? "Copied" : "Copy code", systemImage: copiedDeviceCode ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if wantsCode, let setupSession {
+                HStack(spacing: 8) {
+                    SecureField("Paste code from browser…", text: $signInCode)
+                        .toolrollField()
+                        .accessibilityLabel("Sign-in code")
+                        .onSubmit { submitCode(to: setupSession) }
+                    Button("Submit code") { submitCode(to: setupSession) }
+                        .buttonStyle(KitButtonStyle(.primary, compact: true))
+                        .disabled(signInCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+
+            if let signInURL {
+                HStack(spacing: 8) {
+                    Button {
+                        NSWorkspace.shared.open(signInURL)
+                    } label: {
+                        Label("Open sign-in page", systemImage: "safari")
+                    }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(signInURL.absoluteString, forType: .string)
+                        copiedSignInLink = true
+                    } label: {
+                        Label(copiedSignInLink ? "Copied link" : "Copy link", systemImage: copiedSignInLink ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if let setupSession {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        showSetupTerminal.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: showSetupTerminal ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(showSetupTerminal ? "Hide terminal output" : "Show terminal output")
+                                .font(.footnote)
+                        }
+                        .foregroundStyle(ToolrollPalette.muted)
+                    }
+                    .buttonStyle(.plain)
+
+                    if showSetupTerminal {
+                        TerminalSurfaceHostView(session: setupSession)
+                            .frame(height: 180)
+                            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+                    }
+                }
+                .onChange(of: setupSession.detectedSignInURL, initial: true) { _, next in
+                    guard let next, openedSignInURL != next else { return }
+                    openedSignInURL = next
+                    copiedSignInLink = false
+                    signInCodeSent = false
+                    NSWorkspace.shared.open(next)
+                }
+                .onChange(of: setupSession.isExited) { _, exited in
+                    if exited {
+                        finish()
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { finish() }
+                    .buttonStyle(KitButtonStyle(.ghost))
+                    .keyboardShortcut(.cancelAction)
+                Button("I’ve signed in") { finish() }
+                    .buttonStyle(KitButtonStyle(wantsCode ? .ghost : .primary))
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+        .workspaceBackground()
+    }
+
+    private func submitCode(to session: LiveTerminalSession) {
+        if session.submitSignInCode(signInCode) {
+            signInCode = ""
+            signInCodeSent = true
+        }
+    }
+
+    private func finish() {
+        dismiss()
+        Task { await store.finishAgentSetupAndRecheck() }
+    }
+}
+
+struct CheckAgentSheet: View {
+    @Bindable var store: WorkbenchStore
+    let agent: AgentRow
+    @Environment(\.dismiss) private var dismiss
+    @State private var model: String
+    @State private var billing = ""
+    private let project: String?
+    @State private var password: String = ""
+    @State private var needsPassword = false
+    @State private var showOptions = false
+    @State private var busy = false
+    @State private var errorText: String?
+    @State private var statusText: String?
+
+    init(store: WorkbenchStore, agent: AgentRow) {
+        self.store = store
+        self.agent = agent
+        let selected = store.pickerProject
+        let matches = store.projectsRead?.projects.filter { $0.name == selected || $0.path == selected } ?? []
+        project = matches.count == 1 ? matches.first?.path : nil
+        let suggested = Self.suggestedModels(for: agent.id, store: store).first ?? ""
+        _model = State(initialValue: suggested)
+        _showOptions = State(initialValue: suggested.isEmpty)
+    }
+
+    private static func suggestedModels(for id: String, store: WorkbenchStore) -> [String] {
+        let role = store.modelsRead.roles.first { $0.key == "build" }
+        let offered = role?.choices.first { $0.provider == id }?.models.map(\.value) ?? []
+        if !offered.isEmpty { return offered }
+        let provider = AgentChatProvider(rawValue: id == "antigravity" ? "gemini" : id)
+        let direct = store.directChatModels(for: provider).map(\.modelId)
+        if id == "antigravity" {
+            let base = "gemini-4-neon"
+            return [base] + direct.filter { $0 != base }
+        }
+        return direct
+    }
+
+    var body: some View {
+        let suggestions = Self.suggestedModels(for: agent.id, store: store)
+        let displayName = agent.id == "antigravity" ? "Antigravity (Gemini)" : agent.name
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                ProviderBrandGlyph(provider: agent.id, size: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Enable \(displayName)")
+                        .font(DesignTokens.typeTitle2)
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(project.map { "Runs two tests in a temporary copy of \($0). Your provider may charge for them." }
+                         ?? "Select a project before enabling this agent.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if busy {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if needsPassword && statusText == nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Toolroll password")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    SecureField("Enter your Toolroll password", text: $password)
+                        .toolrollField()
+                        .disabled(busy)
+                        .onSubmit { startCheck() }
+                }
+            }
+
+            if let errorText {
+                Text(errorText)
+                    .font(.callout)
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let statusText {
+                HStack(spacing: 8) {
+                    Image(systemName: "clock")
+                    Text(statusText)
+                        .font(.callout)
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            DisclosureGroup("Model & billing", isExpanded: $showOptions) {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Model ID", text: $model)
+                        .toolrollField()
+                        .accessibilityLabel("Model to test")
+                    if !suggestions.isEmpty {
+                        Picker("Suggested models", selection: $model) {
+                            if !suggestions.contains(model) { Text("Custom model").tag(model) }
+                            ForEach(suggestions, id: \.self) { id in
+                                Text(id).tag(id)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    Picker("Billing", selection: $billing) {
+                        Text("Keep current").tag("")
+                        Text("Subscription").tag("subscription")
+                        Text("Metered API").tag("metered")
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.top, 8)
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(ToolrollPalette.muted)
+            .disabled(busy || statusText != nil)
+
+            if !showOptions && !model.isEmpty {
+                Text(model).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if !billing.isEmpty {
+                Text(billing == "subscription"
+                     ? "This declares the model covered by a subscription. Per-run dollar caps won’t apply."
+                     : "This sets metered billing for this model on this runner.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                Spacer()
+                Button(statusText == nil ? "Cancel" : "Done") { dismiss() }
+                    .buttonStyle(KitButtonStyle(.ghost))
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
+
+                if statusText == nil {
+                    Button(busy ? "Enabling…" : "Enable") { startCheck() }
+                        .buttonStyle(KitButtonStyle(.primary))
+                        .keyboardShortcut(.return, modifiers: [.command])
+                        .disabled(busy || project == nil || model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (needsPassword && password.isEmpty))
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .workspaceBackground()
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func startCheck() {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, statusText == nil, !trimmed.isEmpty, let project, let client = store.client else { return }
+        busy = true
+        errorText = nil
+        Task {
+            defer { busy = false }
+            do {
+                let message = try await client.attestAgent(provider: agent.id, model: trimmed, project: project, billing: billing, password: password)
+                guard store.client === client else { return }
+                statusText = message
+                password = ""
+                await store.refreshSetupState()
+            } catch ToolrollClientError.passwordRequired(let msg) {
+                needsPassword = true
+                errorText = msg
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct AddProviderKeySheet: View {
+    @Bindable var store: WorkbenchStore
+    let agent: AgentRow
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var apiKey = ""
+    @State private var password = ""
+    @State private var busy = false
+    @State private var statusText: String?
+    @State private var errorText: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                ProviderBrandGlyph(provider: agent.id, size: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Connect \(agent.name)")
+                        .font(DesignTokens.typeTitle2)
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Stores your \(agent.name) API key in Toolroll’s local vault and verifies it immediately.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("API key")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(ToolrollPalette.muted)
+                SecureField(agent.id == "gemini" ? "AIza…" : "sk-or-v1-…", text: $apiKey)
+                    .toolrollField()
+                    .accessibilityLabel("API key")
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Toolroll password")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(ToolrollPalette.muted)
+                SecureField("Enter your Toolroll password", text: $password)
+                    .toolrollField()
+                    .accessibilityLabel("Toolroll password")
+                    .onSubmit { saveKey() }
+            }
+
+            if let errorText {
+                Text(errorText)
+                    .font(.callout)
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let statusText {
+                HStack(spacing: 8) {
+                    Image(systemName: "clock")
+                    Text(statusText)
+                        .font(.callout)
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button(statusText == nil ? "Cancel" : "Done") { dismiss() }
+                    .buttonStyle(KitButtonStyle(.ghost))
+                    .keyboardShortcut(.cancelAction)
+
+                if statusText == nil {
+                    Button(busy ? "Saving…" : "Save & verify") { saveKey() }
+                        .buttonStyle(KitButtonStyle(.primary))
+                        .keyboardShortcut(.return, modifiers: [.command])
+                        .disabled(busy || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .workspaceBackground()
+    }
+
+    private func saveKey() {
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !password.isEmpty, let client = store.client else { return }
+        busy = true
+        errorText = nil
+        Task {
+            defer { busy = false }
+            do {
+                let message = try await client.saveProviderKey(provider: agent.id, value: trimmed, password: password)
+                apiKey = ""
+                password = ""
+                statusText = message
+                store.notice = WorkbenchNotice(kind: .info, message: message)
+                await store.refreshAll()
+                await store.refreshSubscriptionUsage(silent: true)
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
     }
 }

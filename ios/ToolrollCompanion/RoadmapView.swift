@@ -102,7 +102,7 @@ struct RoadmapRowActions<Actions: View>: ViewModifier {
     }
 }
 
-// MARK: - iPhone 3rd Tab: Roadmap (Grouped List + Swipe Actions + Board Pager + Quick-Add)
+// MARK: - iPhone Roadmap (Grouped List + Swipe Actions + Board Pager + Quick-Add)
 
 struct RoadmapView: View {
     let appState: CompanionAppState
@@ -268,48 +268,63 @@ struct RoadmapView: View {
         }
     }
 
-    private var headerBar: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Text("Roadmap")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(ToolrollTheme.ink)
-                    .accessibilityIdentifier("roadmap.title")
-                Spacer()
-                Picker("Layout", selection: $layout) {
-                    Image(systemName: "list.bullet").tag(RoadmapLayoutMode.list)
-                        .accessibilityLabel("List")
-                    Image(systemName: "rectangle.split.3x1").tag(RoadmapLayoutMode.board)
-                        .accessibilityLabel("Board")
+    private var boardTitle: some View {
+        HStack(spacing: 2) {
+            if !showQuickAdd {
+                Button { appState.leadChat.selectTab(.work) } label: {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 96)
-                .accessibilityIdentifier("roadmap.layout.picker")
+                .accessibilityLabel("Back to For you")
+            }
+            Text("Roadmap").font(.title2.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
+                .accessibilityIdentifier("roadmap.title")
+        }
+    }
 
+    private var boardActions: some View {
+        HStack(spacing: 4) {
+            Picker("Layout", selection: $layout) {
+                Image(systemName: "list.bullet").tag(RoadmapLayoutMode.list)
+                    .accessibilityLabel("List")
+                Image(systemName: "rectangle.split.3x1").tag(RoadmapLayoutMode.board)
+                    .accessibilityLabel("Board")
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 96)
+            .accessibilityIdentifier("roadmap.layout.picker")
+
+            Button {
+                dismissKeyboard()
+                showDisplaySheet = true
+            } label: {
+                Image(systemName: hasActiveFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .font(.title3)
+                    .foregroundStyle(ToolrollTheme.ink)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .accessibilityLabel("Display and filter")
+            .accessibilityIdentifier("roadmap.filter.button")
+
+            if state.value?.canEdit ?? appState.canRunActions {
                 Button {
-                    dismissKeyboard()
-                    showDisplaySheet = true
+                    showQuickAdd = true
                 } label: {
-                    Image(systemName: hasActiveFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    Image(systemName: "plus.circle.fill")
                         .font(.title3)
-                        .foregroundStyle(ToolrollTheme.ink)
+                        .foregroundStyle(appearance.tint)
                 }
                 .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("Display and filter")
-                .accessibilityIdentifier("roadmap.filter.button")
+                .accessibilityLabel("New roadmap item")
+                .accessibilityIdentifier("roadmap.add.button")
+            }
+        }
+    }
 
-                if state.value?.canEdit ?? appState.canRunActions {
-                    Button {
-                        showQuickAdd = true
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(appearance.tint)
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .accessibilityLabel("New roadmap item")
-                    .accessibilityIdentifier("roadmap.add.button")
-                }
+    private var headerBar: some View {
+        VStack(spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) { boardTitle.fixedSize(); Spacer(minLength: 0); boardActions.fixedSize() }
+                VStack(alignment: .leading, spacing: 0) { boardTitle; boardActions }
             }
 
             HStack(spacing: 8) {

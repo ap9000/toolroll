@@ -23,6 +23,7 @@ import { ownerMode, ownerModeSetting } from "./owner-mode.js";
 import { deliverPendingLeadPlanNotes, leadPlanApprovalSetting, leadPlanEvidenceMatches, leadPlanSealStillStands, leadPlanWithinSavedSettings, withdrawLeadPlanApprovals } from "./lead-plan-approval.js";
 import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
 import { piBillingOf } from "./pi-build.js";
+import { acpModelMatches } from "./acp-client.js";
 import { ACP_CONFORMANCE_VERSION, launchFromJson, type AcpLaunch } from "./acp-attest.js";
 import { reclaimDatabase } from "./database-reclaim.js";
 import { adoptPluginBundles, pluginBundlesShapeProblem, V197_STEPS } from "./plugin-bundles-schema.js";
@@ -10411,12 +10412,13 @@ export class Store {
    * owned by its live watch, with both steps used, bound and passed, and both their runs finished as agent-check
    * refusals — and the attestation is recorded. Anything else publishes nothing.
    */
-  publishAcpCheck(id: number, attestation: Omit<AcpAttestation, "id" | "recordedAt" | "conformanceVersion">, now: Date): boolean {
+  publishAcpCheck(id: number, attestation: Omit<AcpAttestation, "id" | "recordedAt" | "conformanceVersion">, now: Date, confirmedModel: string | null = null): boolean {
     const at = now.toISOString();
     return this.transact(() => {
-      // The attestation must be for this request's agent and runner, and offer the model it was checked on.
+      // The attestation must be for this request's agent and runner, and offer the model it was checked on
+      // (or the exact base model confirmed on step 1 when the agent splits effort into a separate configOption).
       const request = this.acpCheck(id);
-      if (request === null || request.provider !== attestation.provider || request.runner !== attestation.runner || !attestation.models.includes(request.model)) return false;
+      if (request === null || request.provider !== attestation.provider || request.runner !== attestation.runner || !acpModelMatches(request.model, attestation.models, confirmedModel)) return false;
       const moved = Number(this.runSql(`UPDATE acp_check_request SET state = 'passed', finished_at = ?, result = 'passed' WHERE id = ? AND state = 'running' AND expires_at > ? AND ${Store.WATCH_LIVE} AND steps_used = 2 AND
                                          step1_passed = 1 AND step2_passed = 1 AND conformance_version = ? AND (SELECT COUNT(*) FROM run r WHERE r.id IN (step1_run, step2_run) AND r.task_ref = acp_check_request.task_ref AND r.outcome =
                                          'refused' AND r.reason = 'agent-check' AND r.finished_at IS NOT NULL) = 2`, at, id, at, at, ACP_CONFORMANCE_VERSION).changes);

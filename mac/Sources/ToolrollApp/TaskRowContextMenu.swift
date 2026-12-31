@@ -18,41 +18,91 @@ struct TaskRowMenuItems: View {
 
     @ViewBuilder private var bulkItems: some View {
         let rows = store.bulkSelectedRows
-        Button("Archive \(rows.count) Tasks") { Task { [sender = store.sender] in await store.archiveTasks(rows, from: sender) } }
-            .disabled(!store.canArchiveTasks || rows.isEmpty)
-        Button("Clear Selection") { store.bulkSelection = [] }
+        Button {
+            Task { [sender = store.sender] in await store.archiveTasks(rows, from: sender) }
+        } label: {
+            Label("Archive \(rows.count) Tasks", systemImage: "archivebox")
+        }
+        .disabled(!store.canArchiveTasks || rows.isEmpty)
+        Button {
+            store.bulkSelection = []
+        } label: {
+            Label("Clear Selection", systemImage: "xmark.circle")
+        }
     }
 
     @ViewBuilder private var singleItems: some View {
-        Button("Open") { Task { await store.selectTask(row.id) } }
-        Button("Open in Browser") { store.openTaskInBrowser(taskId: row.id) }
-        Divider()
-        if store.canArchiveTasks {
-            Button(row.status == .running ? "Stop & Archive" : "Archive") {
-                Task { [sender = store.sender] in await store.archiveTask(row, from: sender) }
-            }
-        } else {
-            Button("Archive in Browser…") { store.openTaskInBrowser(taskId: row.id) }
+        Button {
+            Task { await store.selectTask(row.id) }
+        } label: {
+            Label("Open", systemImage: "arrow.up.forward.app")
         }
-        if isCancellable && !store.canArchiveTasks {
-            Button("Cancel in Browser…") { store.openTaskInBrowser(taskId: row.id) }
-        } else if isCancellable {
-            Button("Cancel Task…", role: .destructive) {
-                Task { [sender = store.sender] in await store.prepareCancel(taskId: row.id, alsoArchive: false, from: sender) }
+        Button {
+            Task {
+                await store.selectTask(row.id)
+                store.isInspectorVisible = true
+                store.inspectorTab = .diff
             }
-            Button("Cancel & Archive…", role: .destructive) {
-                Task { [sender = store.sender] in await store.prepareCancel(taskId: row.id, alsoArchive: true, from: sender) }
-            }
-            .disabled(!store.canArchiveTasks)
+        } label: {
+            Label("View Changes", systemImage: "doc.text.magnifyingglass")
+        }
+        Button {
+            store.askTaskLead(row)
+        } label: {
+            Label("Ask the Lead", systemImage: "bubble.left.and.text.bubble.right")
+        }
+        Button {
+            store.openTaskInBrowser(taskId: row.id)
+        } label: {
+            Label("Open in Browser", systemImage: "safari")
         }
         if isCancellable {
             Divider()
-            Button("Change Models…") {
+            Button {
                 Task { await store.openTaskModelPicker(taskId: row.id) }
+            } label: {
+                Label("Change Models…", systemImage: "cpu")
             }
         }
         Divider()
-        Button("Copy Task ID") { copyToPasteboard(row.id) }
+        Button {
+            copyToPasteboard(row.id)
+        } label: {
+            Label("Copy Task ID", systemImage: "doc.on.doc")
+        }
+        Divider()
+        if store.canArchiveTasks {
+            Button {
+                Task { [sender = store.sender] in await store.archiveTask(row, from: sender) }
+            } label: {
+                Label(row.status == .running ? "Stop & Archive" : "Archive", systemImage: row.status == .running ? "stop.circle" : "archivebox")
+            }
+        } else {
+            Button {
+                store.openTaskInBrowser(taskId: row.id)
+            } label: {
+                Label("Archive in Browser…", systemImage: "archivebox")
+            }
+        }
+        if isCancellable && !store.canArchiveTasks {
+            Button {
+                store.openTaskInBrowser(taskId: row.id)
+            } label: {
+                Label("Cancel in Browser…", systemImage: "xmark.circle")
+            }
+        } else if isCancellable {
+            Button(role: .destructive) {
+                Task { [sender = store.sender] in await store.prepareCancel(taskId: row.id, alsoArchive: false, from: sender) }
+            } label: {
+                Label("Cancel Task…", systemImage: "xmark.circle")
+            }
+            Button(role: .destructive) {
+                Task { [sender = store.sender] in await store.prepareCancel(taskId: row.id, alsoArchive: true, from: sender) }
+            } label: {
+                Label("Cancel & Archive…", systemImage: "trash")
+            }
+            .disabled(!store.canArchiveTasks)
+        }
     }
 }
 
@@ -61,12 +111,28 @@ struct ArchivedRowMenuItems: View {
     let row: WorkRow
 
     var body: some View {
-        Button("Open") { Task { await store.selectTask(row.id) } }
-        Button("Restore") { Task { [sender = store.sender] in await store.restoreTask(taskId: row.id, from: sender) } }
-            .disabled(!store.canArchiveTasks)
-        Button("Open in Browser") { store.openTaskInBrowser(taskId: row.id) }
+        Button {
+            Task { await store.selectTask(row.id) }
+        } label: {
+            Label("Open", systemImage: "arrow.up.forward.app")
+        }
+        Button {
+            Task { [sender = store.sender] in await store.restoreTask(taskId: row.id, from: sender) }
+        } label: {
+            Label("Restore", systemImage: "arrow.uturn.backward")
+        }
+        .disabled(!store.canArchiveTasks)
+        Button {
+            store.openTaskInBrowser(taskId: row.id)
+        } label: {
+            Label("Open in Browser", systemImage: "safari")
+        }
         Divider()
-        Button("Copy Task ID") { copyToPasteboard(row.id) }
+        Button {
+            copyToPasteboard(row.id)
+        } label: {
+            Label("Copy Task ID", systemImage: "doc.on.doc")
+        }
     }
 }
 
@@ -74,10 +140,20 @@ struct CliThreadMenuItems: View {
     let thread: LocalCliThread
 
     var body: some View {
-        Button("Copy Resume Command") { copyToPasteboard(thread.resumeCommand) }
-        Button("Copy Session ID") { copyToPasteboard(thread.sessionId) }
-        Button("Reveal in Finder") {
+        Button {
+            copyToPasteboard(thread.resumeCommand)
+        } label: {
+            Label("Copy Resume Command", systemImage: "terminal")
+        }
+        Button {
+            copyToPasteboard(thread.sessionId)
+        } label: {
+            Label("Copy Session ID", systemImage: "doc.on.doc")
+        }
+        Button {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: thread.filePath)])
+        } label: {
+            Label("Reveal in Finder", systemImage: "folder")
         }
     }
 }
@@ -86,16 +162,77 @@ struct NoticeActionButton: View {
     let store: WorkbenchStore
     let notice: WorkbenchNotice
 
+    private var effectiveAction: NoticeAction? {
+        if let action = notice.action { return action }
+        if notice.kind == .refusal && WorkbenchStore.messageSuggestsSignIn(notice.message) {
+            return .signIn
+        }
+        return nil
+    }
+
     var body: some View {
-        if let action = notice.action {
-            Button("Undo") {
+        if let action = effectiveAction {
+            switch action {
+            case .restore, .restoreAll:
+                Button("Undo") {
+                    store.notice = nil
+                    Task { [sender = store.sender] in await store.performNoticeAction(action, from: sender) }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.ink)
+            case .signIn:
+                Button(store.isLocalSession ? "Sign in" : "Reconnect") {
+                    store.notice = nil
+                    Task { [sender = store.sender] in await store.performNoticeAction(action, from: sender) }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .fixedSize()
+            }
+        }
+    }
+}
+
+struct WorkbenchNoticeBanner: View {
+    @Bindable var store: WorkbenchStore
+    let notice: WorkbenchNotice
+    var horizontalPadding: CGFloat = 20
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if notice.kind == .refusal {
+                StatusGlyph(.failed, animate: false, size: 15)
+            } else {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .accessibilityHidden(true)
+            }
+            Text(notice.message)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(ToolrollPalette.ink)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            NoticeActionButton(store: store, notice: notice)
+            Button {
                 store.notice = nil
-                Task { [sender = store.sender] in await store.performNoticeAction(action, from: sender) }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(ToolrollPalette.ink)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss notice")
         }
+        .padding(.horizontal, horizontalPadding)
+        .padding(.vertical, 9)
+        .background(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.10) : Color.clear)
+        .workspaceStrip(ToolrollPalette.raised)
     }
 }
 

@@ -539,10 +539,10 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
               {item.head !== null && <input type="hidden" name="head" value={item.head} />}
               {item.scopeDigest !== null && <input type="hidden" name="scope_digest" value={item.scopeDigest} />}
               <p className="meta finding-close-terms">Round {item.round}{item.head === null ? " · Applies to this task" : <> · Build #{item.runId} · Commit <code>{item.head.slice(0, 8)}</code> · Scope <code className="break-all">{item.scopeDigest}</code></>}</p>
-              <KField label="Close note">
+              <KField label="Why is it safe to proceed?">
                 {({ id, describedBy, invalid }) => <KInput id={id} aria-describedby={describedBy || undefined} aria-invalid={invalid || undefined} type="text" name="note" required />}
               </KField>
-              <KButton type="submit" label={item.closeLabel ?? "Close"} />
+              <KButton type="submit" label={item.closeLabel ?? "Waive issue"} />
             </PostForm>}
             {item.canResend && <PostForm action={`${c.taskHref}/follow-through`} className="finding-resend-form">
               <input type="hidden" name="act" value="resend" />

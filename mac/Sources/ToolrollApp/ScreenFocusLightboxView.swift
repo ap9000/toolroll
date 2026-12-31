@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 import enum ToolrollShared.CanvasNote
 import UniformTypeIdentifiers
 import WebKit
@@ -59,6 +60,7 @@ struct ScreenFocusLightboxView: View {
     @State private var routeDraft: String = ""
     @State private var isEditingRoute: Bool = false
     @State private var copiedFeedback: String? = nil
+    @State private var isInspectorOpen: Bool = false
 
     private var boardIndex: Int? {
         store.canvasArtboards.firstIndex(where: { $0.id == board.id })
@@ -134,15 +136,21 @@ struct ScreenFocusLightboxView: View {
                     stageArea
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    HairlineDivider(vertical: true)
+                    if isInspectorOpen {
+                        HairlineDivider(vertical: true)
 
-                    inspectorRail
-                        .frame(width: 356)
+                        inspectorRail
+                            .frame(width: 296)
+                    }
                 }
             }
-            .frame(maxWidth: 1320, maxHeight: 840)
-            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .padding(24)
+            .frame(maxWidth: 1400, maxHeight: 880)
+            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+            )
+            .padding(16)
         }
         .onExitCommand {
             if isEditingRoute {
@@ -343,6 +351,28 @@ struct ScreenFocusLightboxView: View {
             .accessibilityLabel("Remove screen")
 
             Button {
+                withAnimation(.easeOut(duration: DesignTokens.motionFast)) {
+                    isInspectorOpen.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 12, weight: .medium))
+                    if !pinsOnScreen.isEmpty {
+                        Text("\(pinsOnScreen.count)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    }
+                }
+                .foregroundStyle(isInspectorOpen ? ToolrollPalette.ink : ToolrollPalette.muted)
+                .padding(.horizontal, pinsOnScreen.isEmpty ? 6 : 8)
+                .frame(height: 24)
+                .toolrollHoverSurface(cornerRadius: 6, isSelected: isInspectorOpen)
+            }
+            .buttonStyle(.plain)
+            .help(isInspectorOpen ? "Hide feedback panel" : "Show feedback panel")
+            .accessibilityLabel(isInspectorOpen ? "Hide feedback panel" : "Show feedback panel")
+
+            Button {
                 onClose()
             } label: {
                 Image(systemName: "xmark")
@@ -496,6 +526,21 @@ struct ScreenFocusLightboxView: View {
                         }
                         .onEnded { _ in dragStartPan = pan }
                 )
+
+                if !isInspectorOpen, let pt = pinnedPoint, !isStylePopoverOpen, !isContextMenuOpen {
+                    let pinX = stageOriginX + pt.x * renderW
+                    let pinY = stageOriginY + pt.y * renderH
+                    let cardW: CGFloat = 316
+                    let popX = min(max(cardW / 2 + 16, pinX), max(cardW / 2 + 16, geo.size.width - cardW / 2 - 16))
+                    let placeBelow = pinY < geo.size.height * 0.56
+                    let popY = placeBelow
+                        ? min(geo.size.height - 96, pinY + 86)
+                        : max(96, pinY - 86)
+                    floatingPinComposer
+                        .frame(width: cardW)
+                        .position(x: popX, y: popY)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                }
 
                 if viewMode == .live, let el = selectedElement {
                     let elTopY = stageOriginY + CGFloat(el.rectYFrac) * renderH
@@ -1463,14 +1508,123 @@ struct ScreenFocusLightboxView: View {
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
+    private var floatingPinComposer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                if let el = selectedElement {
+                    Text(el.displayName)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .lineLimit(1)
+                } else if let pt = pinnedPoint {
+                    Text("Pinned · \(Int(pt.x * 100))%, \(Int(pt.y * 100))%")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.muted)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    pinnedPoint = nil
+                    selectedElement = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss pin")
+            }
+
+            TextField(
+                selectedKind == .options ? "Describe options to explore…" : "Describe the change or fix…",
+                text: $taskPrompt,
+                axis: .vertical
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5))
+            .foregroundStyle(ToolrollPalette.ink)
+            .lineLimit(2...5)
+
+            HStack(spacing: 6) {
+                Menu {
+                    Button { selectedKind = .change } label: {
+                        Label("UI Change", systemImage: selectedKind == .change ? "checkmark" : "slider.horizontal.3")
+                    }
+                    Button { selectedKind = .options } label: {
+                        Label("Options (A/B/C/D)", systemImage: selectedKind == .options ? "checkmark" : "square.grid.2x2")
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(selectedKind == .options ? "Options" : "UI Change")
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+
+                Menu {
+                    Button { planFirst = true } label: {
+                        Label("Plan first", systemImage: planFirst ? "checkmark" : "list.bullet.clipboard")
+                    }
+                    Button { planFirst = false } label: {
+                        Label("Just code", systemImage: !planFirst ? "checkmark" : "bolt")
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(planFirst ? "Plan" : "Code")
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+
+                Spacer(minLength: 0)
+
+                Button {
+                    askLead()
+                } label: {
+                    Text("Ask Lead")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ToolrollPalette.muted)
+                }
+                .buttonStyle(.plain)
+                .disabled(isSavingPin || isAsking || taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button(selectedKind == .options ? "Options" : "Create") {
+                    submitFromFocus(fileImmediately: true)
+                }
+                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .fixedSize()
+                .keyboardShortcut(.return, modifiers: [.command])
+                .disabled(!canSubmitTask)
+            }
+            .transformEnvironment(\.toolrollThemeColors) { $0.buttons.set("buttons.shape", "rounded") }
+        }
+        .padding(12)
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.42), radius: 18, y: 8)
+    }
+
     private var inspectorRail: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 11) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("Edit and create task")
-                            .font(.headline)
-                            .foregroundStyle(ToolrollPalette.muted)
+                        Text("Feedback")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.ink)
                         Spacer()
                         Text("\(Int(store.canvasViewport.logicalWidth))×\(Int(store.canvasViewport.logicalHeight))")
                             .font(.system(size: 10.5, design: .monospaced))
@@ -1483,29 +1637,99 @@ struct ScreenFocusLightboxView: View {
                         quickIntentChipsSection(for: el)
                     }
 
-                    Picker("", selection: $selectedKind) {
-                        Text("UI Change").tag(CanvasPinKind.change)
-                        Text("Options (A/B/C/D)").tag(CanvasPinKind.options)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField(
+                            selectedKind == .options
+                                ? "Describe 2–4 visual options to explore…"
+                                : (activeLiveEdits.isEmpty
+                                    ? "Describe the change or fix…"
+                                    : "Optional note (\(activeLiveEdits.count) live edit(s) attached)…"),
+                            text: $taskPrompt,
+                            axis: .vertical
+                        )
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .lineLimit(3...7)
 
-                    TextField(
-                        selectedKind == .options
-                            ? "Ask Toolroll to propose 2–4 visual options for this area…"
-                            : (activeLiveEdits.isEmpty
-                                ? "Describe the visual change, copy tweak, or fix…"
-                                : "Optional note (your \(activeLiveEdits.count) live edit(s) attach automatically)…"),
-                        text: $taskPrompt,
-                        axis: .vertical
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(3...7)
+                        HStack(spacing: 6) {
+                            Menu {
+                                Button {
+                                    selectedKind = .change
+                                } label: {
+                                    Label("UI Change", systemImage: selectedKind == .change ? "checkmark" : "slider.horizontal.3")
+                                }
+                                Button {
+                                    selectedKind = .options
+                                } label: {
+                                    Label("Options (A/B/C/D)", systemImage: selectedKind == .options ? "checkmark" : "square.grid.2x2")
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(selectedKind == .options ? "Options" : "UI Change")
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3.5)
+                                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+
+                            Menu {
+                                Button {
+                                    planFirst = true
+                                } label: {
+                                    Label("Plan first", systemImage: planFirst ? "checkmark" : "list.bullet.clipboard")
+                                }
+                                Button {
+                                    planFirst = false
+                                } label: {
+                                    Label("Just code", systemImage: !planFirst ? "checkmark" : "bolt")
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(planFirst ? "Plan first" : "Just code")
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3.5)
+                                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+
+                            Spacer(minLength: 0)
+
+                            Button {
+                                submitFromFocus(fileImmediately: false)
+                            } label: {
+                                Image(systemName: "bookmark")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(canSubmitTask ? ToolrollPalette.muted : ToolrollPalette.muted.opacity(0.4))
+                                    .frame(width: 24, height: 24)
+                                    .toolrollHoverSurface(cornerRadius: 5)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canSubmitTask)
+                            .help("Save draft pin")
+                            .accessibilityLabel("Save draft")
+                        }
+                    }
                     .padding(10)
-                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
+                    )
 
                     if let message = CanvasNote.notice(pinBody) {
                         Text(message)
@@ -1514,38 +1738,29 @@ struct ScreenFocusLightboxView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    Picker("", selection: $planFirst) {
-                        Text("Plan first").tag(true)
-                        Text("Just code").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-
                     HStack(spacing: 8) {
-                        Button("Save draft") {
-                            submitFromFocus(fileImmediately: false)
-                        }
-                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                        .disabled(!canSubmitTask)
-
-                        Spacer()
-
                         Button {
                             askLead()
                         } label: {
                             Label("Ask Lead", systemImage: "bubble.left")
+                                .lineLimit(1)
                         }
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                        .fixedSize()
                         .disabled(isSavingPin || isAsking || taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .help("Ask the Lead about this, with what you selected; the answer opens beside the canvas")
+
+                        Spacer(minLength: 4)
 
                         Button(selectedKind == .options ? "Request options" : "Create task") {
                             submitFromFocus(fileImmediately: true)
                         }
-                        .buttonStyle(KitButtonStyle(.primary))
+                        .buttonStyle(KitButtonStyle(.primary, compact: true))
+                        .fixedSize()
                         .keyboardShortcut(.return, modifiers: [.command])
                         .disabled(!canSubmitTask)
                     }
+                    .transformEnvironment(\.toolrollThemeColors) { $0.buttons.set("buttons.shape", "rounded") }
 
                     if let askProblem {
                         Label(askProblem, systemImage: "exclamationmark.triangle")
@@ -1554,7 +1769,7 @@ struct ScreenFocusLightboxView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(15)
+                .padding(14)
 
                 if !activeLiveEdits.isEmpty {
                     HairlineDivider()
@@ -1565,19 +1780,24 @@ struct ScreenFocusLightboxView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("On this screen")
-                            .font(.headline)
-                            .foregroundStyle(ToolrollPalette.muted)
+                        Text("Pins")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.ink)
+                        if !pinsOnScreen.isEmpty {
+                            Text("\(pinsOnScreen.count)")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(ToolrollPalette.muted)
+                        }
                         Spacer()
                     }
-                    .padding(.horizontal, 15)
+                    .padding(.horizontal, 14)
                     .padding(.top, 12)
 
                     if pinsOnScreen.isEmpty {
-                        Text("No feedback pinned on \(board.route) yet. Click any element to inspect, tweak live, or describe what to change.")
+                        Text("Click anywhere on the screen to pin feedback.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(ToolrollPalette.muted)
-                            .padding(.horizontal, 15)
+                            .padding(.horizontal, 14)
                             .padding(.bottom, 16)
                     } else {
                         LazyVStack(spacing: 8) {
@@ -1960,9 +2180,6 @@ struct ScreenFocusLightboxView: View {
                 }
             }
 
-            if pin.layoutUnknown {
-                Text("Layout unknown").font(.caption).foregroundStyle(ToolrollPalette.muted)
-            }
             Text(pin.body)
                 .font(.system(size: 12))
                 .foregroundStyle(ToolrollPalette.ink)
@@ -1972,10 +2189,14 @@ struct ScreenFocusLightboxView: View {
                let thumb = CanvasThumbnailCache.shared.image(atPath: path, maxPixelDimension: 420) {
                 Image(nsImage: thumb)
                     .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: 84, alignment: .leading)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: 72)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(ToolrollPalette.line, lineWidth: 0.75)
+                    )
             }
         }
         .padding(10)

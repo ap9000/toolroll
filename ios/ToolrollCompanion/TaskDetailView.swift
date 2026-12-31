@@ -1076,19 +1076,31 @@ struct TaskDetailView: View {
         if let reason = cards.acceptAlwaysAsks, reason == .protectedWork {
             RiskBanner(reason: reason, paths: cards.passkey?.protectedPaths ?? [], verb: "Accepting")
         }
-        let blockers = (cards.review?.accept?.blockers ?? []).filter { $0 != cards.resultAsk?.sentence }
-        // "All 42 checks passed": with a result run, the evidence section says it (openable once the check's output
-        // arrives), so it shows once.
+        let allBlockers = cards.review?.accept?.blockers ?? []
+        let blockers = allBlockers.filter { $0 != cards.resultAsk?.sentence }
+        let handoff = appState.result(taskId).value?.handoff
+        let recommendation = DecisionRecommendation.forResultReview(
+            blockers: allBlockers,
+            checksFailed: cards.review?.checksFailed == true,
+            risks: handoff?.risks ?? [],
+            notDone: handoff?.notDone ?? [],
+            summary: writtenConclusion ?? whatChanged(cards) ?? "",
+            diffFileCount: diff.value?.files.count ?? 0,
+            canSendBack: revisionTarget(cards) != nil
+        )
+        if cards.review != nil || cards.resultAsk != nil {
+            DecisionRecommendationBanner(recommendation)
+        }
         let passed = cards.passedChecks
         if cards.review?.checksFailed == true {
             ResultFailureCard(failure: ResultFailure(resultEvidence?.checks),
                               command: cards.cards?.first { $0.key == .checks && $0.state == .stuck && $0.sentence.contains(" failed · ") }?.sentence,
                               others: blockers.filter { !$0.hasPrefix("Checks failed") })
-        } else if !blockers.isEmpty {
+        } else if blockers.count > 1 {
             VStack(alignment: .leading, spacing: 6) {
-                Label(blockers.count == 1 ? "1 problem to know about" : "\(blockers.count) problems to know about", systemImage: "exclamationmark.circle")
+                Label("More to know about", systemImage: "exclamationmark.circle")
                     .font(.subheadline.weight(.semibold))
-                ForEach(Array(blockers.enumerated()), id: \.offset) { _, line in
+                ForEach(Array(blockers.dropFirst().enumerated()), id: \.offset) { _, line in
                     markdownText(line).font(.footnote)
                 }
             }
@@ -1320,6 +1332,16 @@ struct TaskDetailView: View {
         return SendBackTarget(run: run, source: source)
     }
 
+    private func reviewIssueButton(_ request: StepRecovery) -> some View {
+        Button("Review issue") {
+            answered = 0
+            decisionReason = steps.value?.resultAsk?.changed ?? ""
+            deciding = request
+        }
+        .buttonStyle(ThemeButtonStyle())
+        .disabled(appState.actionInFlight || !appState.canRunActions || steps.failure != nil)
+    }
+
     private func decisionSheet(_ cards: StepCards, _ request: StepRecovery, _ one: StepFinding) -> some View {
         let changed = cards.resultAsk?.changed
         let count = answered + cards.decisions.count
@@ -1353,7 +1375,7 @@ struct TaskDetailView: View {
                 }
                 TextField("Reason for closing", text: $decisionReason, axis: .vertical)
                     .accessibilityIdentifier("finding.reason")
-                Button(changed == nil ? "Close as is" : "Close as outdated") {
+                Button(changed == nil ? "Waive issue" : "Close as outdated") {
                     var edit = TaskRecovery(request)
                     edit.note = reason
                     let scope = appState.chatScope
@@ -1377,14 +1399,14 @@ struct TaskDetailView: View {
                 .buttonStyle(ThemeButtonStyle(changed == nil ? .secondary : .primary))
                 .disabled(reason.isEmpty)
             } footer: {
-                Text("Closing keeps this version and resolves this finding.")
+                Text("This resolves the issue without changing the build or completing the task.")
             }
             .disabled(appState.actionInFlight || !appState.canRunActions || steps.failure != nil)
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(count > 1 ? "Decision \(answered + 1) of \(count)" : "Does this need a fix?")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { deciding = nil } } }
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Keep open") { deciding = nil } } }
     }
 
     private func sideOfFinding(_ name: String, _ words: String) -> some View {
@@ -2184,7 +2206,24 @@ struct TaskDetailView: View {
             }.buttonStyle(ThemeButtonStyle())
         } else if let request = cards.recovery, request.kind != "plan" && needsPasskeySetup {
             ApprovalsNeedPasskeyCard(appState: appState)
+        } else if let request = cards.recovery, request.kind == "finding",
+                  cards.resultAsk?.act == "decide", FindingPin(request) != nil,
+                  cards.decisions.contains(where: { $0.id == request.finding }) {
+            reviewIssueButton(request)
         } else if let request = cards.recovery {
+            if let prompt = request.fixPrompt {
+                Button("Ask for a fix") {
+                    guard steps.value?.recovery == request, steps.failure == nil else { return }
+                    let lead = appState.leadChat
+                    lead.open(.task(taskId), title: title)
+                    if !lead.draft.contains(prompt) {
+                        lead.draft = [lead.draft, prompt].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    }
+                }
+                .buttonStyle(ThemeButtonStyle(.secondary))
+                .accessibilityHint("Opens an editable message in the task’s Lead chat.")
+                .disabled(appState.actionInFlight || !appState.canRunActions || steps.failure != nil)
+            }
             TaskRecoveryButton(request) { edited in
                 Task {
                     if await appState.recoverTask(edited, on: taskId) { actionSuccessCount += 1 }
@@ -2217,6 +2256,10 @@ struct TaskDetailView: View {
         } else if cards.scopedRelease != nil && needsPasskeySetup {
             ApprovalsNeedPasskeyCard(appState: appState)
         } else if let held = cards.scopedRelease {
+            DecisionRecommendationBanner(
+                DecisionRecommendation.forHold(reason: held.reason),
+                compact: true
+            )
             Button {
                 Task {
                     if await appState.respond(TaskResponse(task: cards.task.id, hold: held.id, digest: held.digest), on: taskId) {
@@ -2233,6 +2276,10 @@ struct TaskDetailView: View {
         } else if cards.holdReason == "quota" || cards.holdReason == "rule" {
             recoveryAction
         } else if let stopped = cards.planStopped {
+            DecisionRecommendationBanner(
+                DecisionRecommendation.forFailure(failedInARow: 1, canRetry: true),
+                compact: true
+            )
             Button {
                 Task {
                     if await appState.planTaskAgain(taskId: cards.task.id, incident: stopped.incident, on: taskId) { actionSuccessCount += 1 }
@@ -2245,6 +2292,14 @@ struct TaskDetailView: View {
             .accessibilityIdentifier("task.plan")
 
         } else if let retry = cards.retry {
+            DecisionRecommendationBanner(
+                DecisionRecommendation.forFailure(
+                    failedInARow: cards.failure?.failedInARow ?? 1,
+                    canRetry: true,
+                    suggestion: cards.failure?.suggestion
+                ),
+                compact: true
+            )
             CardActionRow {
                 Button("With note") {
                     retryTarget = cards.retry
@@ -2447,7 +2502,17 @@ struct TaskDetailView: View {
         let until = unlockedUntil(alwaysAsks: alwaysAsks)
         let ask = steps.value?.resultAsk
         let review = steps.value?.review
-        let act = ask?.act ?? (review?.checksFailed == true ? "fix" : review?.cannotAccept == true ? "wait" : "accept")
+        let hasBlockers = !(review?.accept?.blockers.isEmpty ?? true)
+        let handoff = appState.result(taskId).value?.handoff
+        let unblockKind = hasBlockers
+            ? DecisionRecommendation.detectUnblockKind(
+                blockers: review?.accept?.blockers ?? [],
+                notDone: handoff?.notDone ?? [],
+                risks: handoff?.risks ?? [],
+                summary: writtenConclusion ?? ""
+            )
+            : .none
+        let act = ask?.act ?? ((review?.checksFailed == true || hasBlockers) ? "fix" : review?.cannotAccept == true ? "wait" : "accept")
         let revision = steps.value.flatMap { revisionTarget($0) }
         if !isDemoDone, let cards = steps.value {
             if appState.isOffline { pausedBar }
@@ -2455,9 +2520,7 @@ struct TaskDetailView: View {
             else if needsPasskeySetup && ResultAsk.requiresPasskeySetup(act) {
                 ApprovalsNeedPasskeyCard(appState: appState)
             } else {
-                if ask == nil, let line = review?.accept?.blockers.first {
-                    caption(line).accessibilityIdentifier("review.effect")
-                } else if act == "accept", let review, !review.cannotAccept {
+                if act == "accept", let review, !review.cannotAccept {
                     caption(alwaysAsks?.caption ?? "Marks the task complete without publishing.")
                         .accessibilityIdentifier("review.effect")
                 }
@@ -2497,16 +2560,17 @@ struct TaskDetailView: View {
                     } else if act == "wait" {
                         Spacer()
                         if let run = cards.liveRun { Button("Watch live output") { liveSheet = LiveSheet(run: run) } }
+                    } else if act == "fix", unblockKind == .agentAuth || unblockKind == .both {
+                        Button("Enable Gemini & keys") { recoverySettings = .agents }
+                            .buttonStyle(ThemeButtonStyle())
+                    } else if act == "fix", unblockKind == .projectPermissions {
+                        Button("Project permissions") { recoverySettings = .projects }
+                            .buttonStyle(ThemeButtonStyle())
                     } else if act == "fix", !replacesSendBack, let review = revision {
-                        Button("Send back to fix") { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
+                        Button("Request changes") { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
                             .buttonStyle(ThemeButtonStyle())
                     } else if act == "decide", let request = cards.recovery {
-                        Button("Decide") {
-                            answered = 0
-                            decisionReason = ask?.changed ?? ""
-                            deciding = request
-                        }
-                        .buttonStyle(ThemeButtonStyle())
+                        reviewIssueButton(request)
                     } else if let ask, ["review", "checks"].contains(act) {
                         Button(ask.label) {
                             let scope = appState.chatScope

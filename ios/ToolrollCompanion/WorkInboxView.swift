@@ -1,4 +1,5 @@
 import SwiftUI
+import enum ToolrollShared.SendSetup
 import UIKit
 import ToolrollCompanionCore
 import enum ToolrollShared.HostBadgePolicy
@@ -695,12 +696,16 @@ struct WorkInboxView: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if !appState.isTerminal {
-                HomeCrewTitleSlot(count: appState.needsCount) {
+                HomeCrewTitleSlot {
                     promptFocused = false
                     appState.leadChat.open(.lead)
                 }
                 PagesButton(app: appState).accessibilityLabel("Pages")
                 Menu("More", systemImage: "ellipsis") {
+                    Button("Roadmap", systemImage: "rectangle.split.3x1") {
+                        promptFocused = false
+                        appState.leadChat.selectTab(.roadmap)
+                    }
                     if canStartWork { Button("New task", systemImage: "square.and.pencil", action: startTask) }
                     if allowsSelection {
                         Button("Select", systemImage: "checkmark.circle") { selection.enter() }
@@ -1579,6 +1584,10 @@ private struct HomeWorkComposer: View {
     @State private var form: NewTaskModel?
     @State private var sending = false
     @State private var problem: String?
+    @State private var plan: SendSetup?
+    @State private var swarmRoster = SwarmRoster()
+    @State private var showSwarmRoster = false
+    @State private var swarmChoices: [SwarmModelChoice] = []
     @State private var modelProblem: String?
     @State private var receipt: String?
     @State private var receiptProject: String?
@@ -1587,7 +1596,14 @@ private struct HomeWorkComposer: View {
         let lanes = PhoneLiveShelf(app: app).feed.agents
         let scope = app.chatScope
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-            HomeAgents(lanes) { lane, note in
+            HomeAgents(lanes, open: { lane in
+                switch lane.thread {
+                case .task(let id):
+                    openRun("/t/" + id)
+                case .direct(let id):
+                    chat.openThread(.direct(id), from: .work)
+                }
+            }) { lane, note in
                 guard scope == app.chatScope, app.canRunActions, PhoneLiveShelf(app: app).feed.agents.contains(where: { $0.id == lane.id && $0.thread == lane.thread && $0.task == lane.task })
                 else { throw CompanionMacRoutingError.notActive }
                 switch lane.thread {
@@ -1618,6 +1634,22 @@ private struct HomeWorkComposer: View {
             VStack(spacing: 0) {
                 // The largest text keeps the choices on Send's own line, so the cards keep the screen.
                 let slim = typeSize.isAccessibilitySize
+                if let q = SlashCommandItem.query(in: chat.homeDraft) {
+                    let matches = SlashCommandItem.filter(SlashCommandItem.homeCommands(includeWorkspace: false), query: q)
+                    if !matches.isEmpty {
+                        SlashCommandMenu(items: matches, onSelect: { item in
+                            switch item.name {
+                            case "swarm": mode = "swarm"
+                            case "goal": mode = "task"
+                            case "workflow": mode = "workflow"
+                            case "task": mode = "task"
+                            default: break
+                            }
+                            chat.homeDraft = ""
+                            promptFocused = true
+                        })
+                    }
+                }
                 if !slim { projectPicker.disabled(sending) }
                 if mode == "workflow", let form, let project = form.project {
                     TaskWorkflowField(form.workflows, project: project, source: app.taskSource(form.projects), customize: nil)
@@ -1625,12 +1657,12 @@ private struct HomeWorkComposer: View {
                         .disabled(sending)
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
-                    TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
+                    TextField(mode == "lead" ? "Ask the Lead…" : (mode == "swarm" || mode == "crew") ? "Describe the swarm…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
                         // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
-                        .focused($focused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
+                        .composerInput(lines: slim ? 2 : 4, focus: $focused).accessibilityIdentifier("work.prompt")
                         .onChange(of: focused) { promptFocused = focused }
                         .onChange(of: promptFocused) { focused = promptFocused }
-                        .lineLimit(1...(slim ? 2 : 4)).padding(.vertical, slim ? 0 : DesignTokens.spaceXs)
+                        .padding(.vertical, slim ? 0 : DesignTokens.spaceXs)
                         .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
                     if promptFocused {
                         Button { promptFocused = false } label: {
@@ -1642,15 +1674,17 @@ private struct HomeWorkComposer: View {
                     if canStartWork { HomeModes(chosen).layoutPriority(slim ? 1 : 0) }
                     if slim { projectPicker.lineLimit(1).homeControlSize("Project") }
                     Spacer(minLength: 0)
-                    modelChip(scope).layoutPriority(1)
+                    if mode == "lead", promptFocused || !chat.homeDraft.isEmpty { PlanAndCrewMenu(plan: $plan).layoutPriority(1) }
+                    modelChip(scope).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                     Button { send(scope) } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
+                        ComposerSendIcon(busy: sending)
                     }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                     .layoutPriority(1)
                     .accessibilityLabel("Send").accessibilityIdentifier("home.send")
                     .disabled(!app.canRunActions || chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (mode != "lead" && (!canStartWork || form?.verified != true)) ||
+                              (mode != "lead" && mode != "swarm" && mode != "crew" && (!canStartWork || form?.verified != true)) ||
                               (mode == "workflow" && form?.preset == nil))
                 }.disabled(sending)
             }
@@ -1658,6 +1692,8 @@ private struct HomeWorkComposer: View {
             .composerFill()
             .accessibilityElement(children: .contain).accessibilityIdentifier("composer.box")
         }
+        .onChange(of: chat.homeDraft.isEmpty) { if chat.homeDraft.isEmpty { plan = nil } }
+        .onChange(of: scope) { plan = nil }
         .onAppear { app.shelfHosts += 1 }
         .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
         .task(id: [mode, String(canStartWork)]) {
@@ -1677,6 +1713,7 @@ private struct HomeWorkComposer: View {
     /// A tap on Task or Workflow with nothing written yet goes straight to writing. Nothing else opens the keyboard.
     private var chosen: Binding<String> {
         Binding(get: { mode }, set: {
+            plan = nil
             mode = $0
             if $0 != "lead", chat.homeDraft.isEmpty { promptFocused = true }
         })
@@ -1684,7 +1721,49 @@ private struct HomeWorkComposer: View {
 
     @ViewBuilder private func modelChip(_ scope: String?) -> some View {
         if mode == "lead" && (app.supportsModels || app.isDemoMode) {
-            PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: true, told: { modelProblem = $0 })
+            PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: !promptFocused, told: { modelProblem = $0 }, short: promptFocused || !chat.homeDraft.isEmpty)
+        } else if mode == "swarm" || mode == "crew" {
+            Button {
+                showSwarmRoster = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.3")
+                        .font(.caption.weight(.semibold))
+                    Text(swarmRoster.chipTitle(defaultLead: nil, defaultWorker: nil, defaultReviewer: nil))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(ToolrollTheme.ink)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 32)
+                .background(DesignTokens.surfaceRaised, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Swarm roster")
+            .sheet(isPresented: $showSwarmRoster) {
+                SwarmRosterPanel(
+                    roster: $swarmRoster,
+                    choices: swarmChoices,
+                    onClose: { showSwarmRoster = false }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .task {
+                    guard swarmChoices.isEmpty else { return }
+                    if let settings = try? await app.agentSettings(project: "all", check: false) {
+                        swarmChoices = settings.catalog.flatMap { group in
+                            group.options.map { option in
+                                SwarmModelChoice(
+                                    provider: group.provider,
+                                    providerLabel: group.label,
+                                    model: option.value,
+                                    title: option.title
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1703,13 +1782,46 @@ private struct HomeWorkComposer: View {
         receipt = nil
         receiptProject = nil
         problem = nil
-        let text = chat.homeDraft
+        let raw = chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = chat.homeDraft
+        if raw.hasPrefix("/") {
+            let parts = raw.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            let cmd = parts.first.map { String($0).lowercased() } ?? ""
+            let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            switch cmd {
+            case "swarm":
+                mode = "swarm"
+                if rest.isEmpty { chat.homeDraft = ""; sending = false; promptFocused = true; return }
+                text = rest
+                chat.homeDraft = rest
+            case "goal", "task":
+                mode = "task"
+                if rest.isEmpty { chat.homeDraft = ""; sending = false; promptFocused = true; return }
+                text = rest
+                chat.homeDraft = rest
+            case "workflow":
+                mode = "workflow"
+                chat.homeDraft = rest
+                if rest.isEmpty { sending = false; promptFocused = true; return }
+                text = rest
+            default:
+                break
+            }
+        }
         Task {
             defer { sending = false }
             guard scope == app.chatScope else { return }
-            if mode == "lead" {
-                problem = await chat.askFromHome(text)
+            if mode == "lead" || mode == "swarm" || mode == "crew" {
+                let isSwarm = mode == "swarm" || mode == "crew"
+                let finalText: String
+                if isSwarm, let directive = swarmRoster.promptDirective(), !text.contains(directive) {
+                    finalText = "\(directive)\n\n\(text)"
+                } else {
+                    finalText = text
+                }
+                problem = await chat.askFromHome(finalText, setup: plan ?? (isSwarm ? .both : nil))
                 guard problem == nil else { return }
+                plan = nil
                 receipt = ""
             } else if let form {
                 let words = HomeTaskPrompt(text)
@@ -2012,6 +2124,7 @@ struct WorkRowCard: View, Equatable {
     var host: String? = nil
     let offline: Bool
     @Environment(\.showsStaleData) private var stale
+    var linkedSummary: String?
     var archived = false
     var notificationPreferences: NotificationStatePreferences = .default
 
@@ -2023,6 +2136,7 @@ struct WorkRowCard: View, Equatable {
             && lhs.defaultHost == rhs.defaultHost
             && lhs.host == rhs.host
             && lhs.offline == rhs.offline
+            && lhs.linkedSummary == rhs.linkedSummary
             && lhs.archived == rhs.archived
             && lhs.notificationPreferences == rhs.notificationPreferences
     }
@@ -2052,7 +2166,7 @@ struct WorkRowCard: View, Equatable {
         let compactAge = cached != nil ? "" : RepoPill.compactAge(row.age)
         let hostBadge = HostBadgePolicy.nonDefaultHost(host: host, defaultHost: defaultHost)
         let unread = !isArchived && row.isUnread
-        let summaryText = summary
+        let summaryText = summary == linkedSummary ? "" : summary
         let preview = cached?.state ?? (isArchived ? "Archived" : (liveTile?.fileOverlap ?? row.fileOverlap ?? summaryText))
 
         ThreadRowLabel(mark: (row.threadAgent ?? liveTile?.provider)?.lowercased(), title: row.title, unread: unread,

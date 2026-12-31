@@ -39,12 +39,14 @@ struct ChatComposer: View {
     var onSendAnyway: () -> Void = {}
     var focusRequest = 0
     var focusChanged: (Bool) -> Void = { _ in }
+    var setupThread: String?
+    var everyone: (() -> Void)?
     var onSetup: ((SendSetup) -> Void)?
     let onSend: () -> Void
+    @State private var plan: SendSetup?
     @State private var voice = VoiceInputController()
     @FocusState private var focused: Bool
     @Environment(\.toolrollThemeColors) private var colors
-    @Environment(\.toolrollAppearance) private var appearance
     @ScaledMetric(relativeTo: .body) private var arrowSize: CGFloat = 32
 
     private var count: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
@@ -66,11 +68,31 @@ struct ChatComposer: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
                 }
+                // Keep the same field mounted while the recipient changes so the keyboard stays up.
+                if setupThread != nil { messageField.padding(.horizontal, DesignTokens.spaceMd) }
                 HStack(alignment: .bottom, spacing: 4) {
                     if canAttach {
                         ComposerAttachMenu(photosLeft: photosLeft, filesLeft: filesLeft, onAttach: onAttach)
                     }
-                    messageField
+                    if let everyone {
+                        Menu {
+                            Button("Message only the Lead", action: everyone)
+                        } label: {
+                            ViewThatFits(in: .horizontal) {
+                                Label("Everyone", systemImage: "person.2").font(.subheadline).fixedSize()
+                                Image(systemName: "person.2")
+                            }
+                            .frame(minWidth: DesignTokens.targetTouch, minHeight: DesignTokens.targetTouch)
+                        }
+                        .accessibilityLabel("Send to everyone")
+                        .accessibilityIdentifier("composer.everyone")
+                        Spacer(minLength: 0)
+                    } else if onSetup != nil {
+                        PlanAndCrewMenu(plan: $plan)
+                        Spacer(minLength: 0)
+                    } else if setupThread != nil {
+                        Spacer(minLength: 0)
+                    } else { messageField }
                     VoiceInputButton(controller: voice, text: $text)
                     if let onStop, stopBesideSend || (count == 0 && attachments.isEmpty) { stopButton(onStop) }
                     if stopBesideSend || onStop == nil || count > 0 || !attachments.isEmpty {
@@ -87,19 +109,7 @@ struct ChatComposer: View {
                                 action(choice)
                             } }
                         ) {
-                            Group {
-                                if uploading && canSend {
-                                    ProgressView().controlSize(.small).tint(ToolrollTheme.muted)
-                                } else {
-                                    Image(systemName: "arrow.up")
-                                        .font(.system(size: min(arrowSize, 56) * 0.47, weight: .bold))
-                                        .foregroundStyle(sendable ? appearance.onTint : ToolrollTheme.muted)
-                                }
-                            }
-                            .frame(width: min(arrowSize, 56), height: min(arrowSize, 56))
-                            .background(Circle().fill(sendable ? appearance.tint : colors.surfaceRaised))
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                            ComposerSendIcon(busy: uploading && canSend)
                         }
                         .buttonStyle(.plain)
                         .disabled(!sendable)
@@ -126,6 +136,9 @@ struct ChatComposer: View {
                     .padding(.horizontal, 6)
             }
         }
+        .onChange(of: setupThread) { plan = nil }
+        .onChange(of: text.isEmpty) { if text.isEmpty { plan = nil } }
+        .onChange(of: onSetup == nil) { if onSetup == nil { plan = nil } }
         .onChange(of: focusRequest) { _, _ in focused = true }
         .onChange(of: focused) { _, value in focusChanged(value) }
         .onDisappear {
@@ -134,12 +147,8 @@ struct ChatComposer: View {
     }
 
     private var messageField: some View {
-        TextField(placeholder, text: $text, axis: .vertical)
-            .textFieldStyle(.plain)
-            .lineLimit(1...6)
-            .font(DesignTokens.typeBody)
-            .foregroundStyle(ToolrollTheme.ink)
-            .focused($focused)
+        TextField(everyone == nil ? placeholder : "Message…", text: $text, axis: .vertical)
+            .composerInput(lines: 6, focus: $focused)
             .accessibilityLabel(placeholder.hasPrefix("Message") ? placeholder : "Message")
             .accessibilityIdentifier("Message")
             .markingKey(question?.mark)
@@ -177,7 +186,83 @@ struct ChatComposer: View {
         guard sendable else { return }
         if voice.isListening { voice.stop() }
         focused = false
-        onSend()
+        if let plan, let onSetup { onSetup(plan) } else { onSend() }
+    }
+}
+
+struct ComposerSendIcon: View {
+    let busy: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollAppearance) private var appearance
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32
+
+    var body: some View {
+        let side = min(size, 56)
+        Group {
+            if busy {
+                ProgressView().controlSize(.small).tint(ToolrollTheme.muted)
+            } else {
+                Image(systemName: "arrow.up").font(.system(size: side * 0.47, weight: .bold))
+                    .foregroundStyle(enabled ? appearance.onTint : ToolrollTheme.muted)
+            }
+        }
+        .frame(width: side, height: side)
+        .background(Circle().fill(enabled && !busy ? appearance.tint : colors.surfaceRaised))
+        .frame(minWidth: DesignTokens.targetTouch, minHeight: DesignTokens.targetTouch)
+        .contentShape(Rectangle())
+    }
+}
+
+extension View {
+    func composerInput(lines: Int, focus: FocusState<Bool>.Binding) -> some View {
+        textFieldStyle(.plain)
+            .lineLimit(1...lines)
+            .font(DesignTokens.typeBody)
+            .foregroundStyle(ToolrollTheme.ink)
+            .focused(focus)
+    }
+}
+
+struct PlanAndCrewMenu: View {
+    @Binding var plan: SendSetup?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var title: String {
+        switch plan {
+        case .both: "Workflow + crew"
+        case .drafted: "Workflow"
+        case .crew: "Crew chat"
+        case .automatic: "Auto"
+        case nil: "Plan & crew"
+        }
+    }
+    var body: some View {
+        Menu {
+            ForEach(SendSetup.allCases) { item in
+                Button {
+                    plan = item
+                } label: {
+                    Text(item == .both ? "Workflow + crew" : item.label)
+                    Text(item.detail)
+                    if item == plan { Image(systemName: "checkmark") }
+                }
+            }
+            if plan != nil { Button("Use default") { plan = nil } }
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: DesignTokens.spaceXs) {
+                    Text(title).font(.subheadline.weight(.medium))
+                    Image(systemName: "chevron.down").font(.caption)
+                }.fixedSize()
+                Image(systemName: plan == nil ? "person.2" : "person.2.fill")
+            }
+            .frame(minWidth: DesignTokens.targetTouch, minHeight: DesignTokens.targetTouch)
+            .contentShape(Rectangle())
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: plan)
+        }
+        .accessibilityLabel("Plan and crew")
+        .accessibilityValue(plan == nil ? "Default" : title)
+        .accessibilityIdentifier("composer.plan")
     }
 }
 
@@ -283,9 +368,7 @@ struct InlineComposer: View {
         layout {
             if !stacked, let cancel { cancelButton(cancel) }
             TextField(prompt, text: $text, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...(liveWatch ? watchLines : size == .compact || stacked ? 2 : 5))
-                .focused($focused)
+                .composerInput(lines: liveWatch ? watchLines : size == .compact || stacked ? 2 : 6, focus: $focused)
                 .accessibilityLabel(label ?? prompt)
                 .accessibilityIdentifier(fieldIdentifier ?? identifier.map { "\($0).input" } ?? (label ?? prompt))
                 .padding(.vertical, 11)
@@ -301,12 +384,7 @@ struct InlineComposer: View {
                 Group {
                     if cancel == nil {
                         Button(action: submit) {
-                            Image(systemName: "arrow.up.circle.fill").font(.title)
-                                .dynamicTypeSize(...(liveWatch ? DynamicTypeSize.xxxLarge : .accessibility5))
-                                .opacity(busy ? 0 : 1)
-                                .overlay { if busy { ProgressView() } }
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
+                            ComposerSendIcon(busy: busy)
                         }
                     } else {
                         Button(action, action: submit)

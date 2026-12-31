@@ -8,19 +8,49 @@ public struct NewWorkCanvasView: View {
     @Bindable var store: WorkbenchStore
 
     enum ComposeMode: String, CaseIterable, Identifiable {
-        case chat = "Chat"
-        case planFirst = "Plan first"
-        case justCode = "Just code"
-        case askLead = "Ask Lead"
+        case chat = "Thread"
+        case lead = "Lead"
+        case crew = "Swarm"
+        case workflow = "Workflow"
+        case task = "Task"
+
         var id: String { rawValue }
+
+        var icon: String {
+            switch self {
+            case .chat: "bubble.left.and.text.bubble.right"
+            case .lead: "sparkles"
+            case .crew: "person.3"
+            case .workflow: "list.bullet.indent"
+            case .task: "checkmark.circle"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .chat: "Start a regular interactive chat thread in this project."
+            case .lead: "Coordinate work across repos or let Lead pick the best setup."
+            case .crew: "Drafted multi-agent steps with agents collaborating as a swarm."
+            case .workflow: "Run a saved project workflow or draft custom steps."
+            case .task: "Plan before building in an isolated worktree."
+            }
+        }
     }
 
-    @State private var mode: ComposeMode = .chat
+    @AppStorage("toolroll.mac.newWorkMode") private var storedModeRaw: String = ComposeMode.chat.rawValue
+    private var mode: ComposeMode {
+        get { ComposeMode(rawValue: storedModeRaw) ?? .chat }
+        nonmutating set { storedModeRaw = newValue.rawValue }
+    }
     @State private var isWorkspaceWide: Bool = false
     @State private var isModelPickerOpen: Bool = false
     @State private var isDropTargeted: Bool = false
     @State private var isComposerDropTargeted: Bool = false
+    @State private var workflows = TaskWorkflowSelection()
     @FocusState private var promptFocused: Bool
+    @State private var slashIndex: Int = 0
+    @State private var slashDismissed: String? = nil
+    @State private var swarmRoster = SwarmRoster()
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -36,13 +66,17 @@ public struct NewWorkCanvasView: View {
         return store.activeProject ?? store.selectedProject ?? store.allProjects.first
     }
 
+    private var workflowProject: String? {
+        store.resolvedProjectPath(for: resolvedProject) ?? resolvedProject
+    }
+
     private var activeProjectLabel: String {
         resolvedProject ?? "Workspace"
     }
 
     private var activeModelName: String {
-        if mode == .askLead { return "Central Lead" }
-        let key = (mode == .planFirst) ? "plan" : "build"
+        if mode == .lead || mode == .crew { return store.leadChat.leadName }
+        let key = (mode == .task || mode == .workflow) ? "plan" : "build"
         if let role = store.modelsRead.roles.first(where: { $0.key == key }), !role.selectedName.isEmpty {
             return role.selectedName
         }
@@ -52,25 +86,7 @@ public struct NewWorkCanvasView: View {
     public var body: some View {
         VStack(spacing: 0) {
             if let notice = store.notice {
-                HStack(spacing: 8) {
-                    Image(systemName: notice.kind == .refusal ? "xmark.circle.fill" : "info.circle")
-                    Text(notice.message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
-                    NoticeActionButton(store: store, notice: notice)
-                    Spacer()
-                    Button {
-                        store.notice = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.muted)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .workspaceStrip(ToolrollPalette.raised)
+                WorkbenchNoticeBanner(store: store, notice: notice)
                 HairlineDivider()
             }
 
@@ -79,15 +95,25 @@ public struct NewWorkCanvasView: View {
                     Spacer(minLength: 48)
 
                     VStack(spacing: 16) {
-                        Text(mode == .chat || mode == .askLead ? "New conversation" : "New task")
+                        Text(mode == .chat ? "New thread" : mode == .crew ? "New swarm" : mode == .workflow ? "New workflow" : "New work")
                             .font(.title2.weight(.semibold))
+                            .foregroundStyle(ToolrollPalette.ink)
 
-                        VStack(alignment: .leading, spacing: 10) {
-                            if mode == .askLead {
-                                LeadComposerControls(store: store, draft: \.newWork)
+                        if !newWorkSlashMatches.isEmpty {
+                            SlashCommandMenu(
+                                items: newWorkSlashMatches,
+                                selectedIndex: slashIndex,
+                                onSelect: { applyNewWorkSlashCommand($0) },
+                                onDismiss: { slashDismissed = composer.text }
+                            )
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        }
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            if mode == .lead || mode == .crew {
                                 LeadSendRecovery(store: store)
                             }
-                            if mode != .askLead || store.leadChat.canSend || store.activeProfile.isDemo, let problem = composer.problem {
+                            if (mode != .lead && mode != .crew) || store.leadChat.canSend || store.activeProfile.isDemo, let problem = composer.problem {
                                 Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                             }
                             if !composer.attachments.isEmpty {
@@ -96,44 +122,111 @@ public struct NewWorkCanvasView: View {
                                 }
                             }
 
-                            TextField(
-                                promptPlaceholder,
-                                text: store.newWorkDraft.text,
-                                axis: .vertical
-                            )
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 14))
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .lineLimit(3...8)
-                            .focused($promptFocused)
-                            .draftHistory(store: store, thread: "new-work", focused: promptFocused, draft: store.newWorkDraft)
-                            .onSubmit {
-                                submit()
+                            ZStack(alignment: .topLeading) {
+                                if composer.text.isEmpty {
+                                    Text(promptPlaceholder)
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(ToolrollPalette.muted.opacity(0.8))
+                                        .padding(.horizontal, 5)
+                                        .padding(.top, composer.attachments.isEmpty ? 4 : 0)
+                                        .allowsHitTesting(false)
+                                }
+                                TextField(
+                                    "",
+                                    text: store.newWorkDraft.text,
+                                    axis: .vertical
+                                )
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 14))
+                                .foregroundStyle(ToolrollPalette.ink)
+                                .lineLimit(3...8)
+                                .focused($promptFocused)
+                                .accessibilityLabel(promptPlaceholder)
+                                .draftHistory(store: store, thread: "new-work", focused: promptFocused, draft: store.newWorkDraft)
+                                .onChange(of: composer.text) { _, next in
+                                    slashIndex = 0
+                                    if next != slashDismissed { slashDismissed = nil }
+                                }
+                                .onKeyPress(.downArrow) {
+                                    guard !newWorkSlashMatches.isEmpty else { return .ignored }
+                                    slashIndex = (slashIndex + 1) % newWorkSlashMatches.count
+                                    return .handled
+                                }
+                                .onKeyPress(.upArrow) {
+                                    guard !newWorkSlashMatches.isEmpty else { return .ignored }
+                                    slashIndex = (slashIndex - 1 + newWorkSlashMatches.count) % newWorkSlashMatches.count
+                                    return .handled
+                                }
+                                .onKeyPress(.tab) {
+                                    guard !newWorkSlashMatches.isEmpty else { return .ignored }
+                                    let safe = max(0, min(slashIndex, newWorkSlashMatches.count - 1))
+                                    applyNewWorkSlashCommand(newWorkSlashMatches[safe])
+                                    return .handled
+                                }
+                                .onKeyPress(.escape) {
+                                    guard !newWorkSlashMatches.isEmpty else { return .ignored }
+                                    slashDismissed = composer.text
+                                    return .handled
+                                }
+                                .onSubmit {
+                                    if !newWorkSlashMatches.isEmpty {
+                                        let safe = max(0, min(slashIndex, newWorkSlashMatches.count - 1))
+                                        applyNewWorkSlashCommand(newWorkSlashMatches[safe])
+                                    } else {
+                                        submit()
+                                    }
+                                }
+                                .padding(.horizontal, 4)
+                                .padding(.top, composer.attachments.isEmpty ? 4 : 0)
                             }
-                            .padding(.horizontal, 4)
-                            .padding(.top, composer.attachments.isEmpty ? 4 : 0)
 
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 8) {
-                                    attachButton
-                                    modePicker
-                                    Spacer(minLength: 8)
-                                    modelPickerButton
-                                    sendButton
-                                }
+                            if mode == .workflow, let project = workflowProject {
+                                TaskWorkflowField(workflows, project: project, source: store.taskSource, customize: nil)
+                                    .task(id: project) { await workflows.load(store.taskSource, project: project) }
+                            }
 
-                                VStack(spacing: 8) {
-                                    HStack(spacing: 8) {
-                                        attachButton
-                                        modePicker
-                                        Spacer()
-                                    }
-                                    HStack {
-                                        modelPickerButton
-                                        Spacer()
-                                        sendButton
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(ComposeMode.allCases) { item in
+                                        let selected = mode == item
+                                        Button {
+                                            mode = item
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Image(systemName: item.icon)
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(selected ? ToolrollPalette.tint : ToolrollPalette.muted)
+                                                Text(item.rawValue)
+                                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                                    .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                                                    .lineLimit(1)
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .frame(height: 28)
+                                            .background(
+                                                selected ? ToolrollPalette.tint.opacity(0.14) : ToolrollPalette.field,
+                                                in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+                                            )
+                                            .overlay {
+                                                RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+                                                    .strokeBorder(
+                                                        selected ? ToolrollPalette.tint.opacity(0.55) : ToolrollPalette.line.opacity(0.45),
+                                                        lineWidth: selected ? 1 : 0.75
+                                                    )
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityAddTraits(selected ? .isSelected : [])
                                     }
                                 }
+                            }
+
+                            HStack(spacing: 8) {
+                                attachButton
+                                Spacer(minLength: 8)
+                                modelPickerButton
+                                sendButton
                             }
                         }
                         .padding(14)
@@ -141,8 +234,8 @@ public struct NewWorkCanvasView: View {
                         .overlay(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .strokeBorder(
-                                    isComposerDropTargeted ? ToolrollPalette.live : Color.clear,
-                                    style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                                    isComposerDropTargeted ? ToolrollPalette.live : Color.primary.opacity(0.12),
+                                    style: isComposerDropTargeted ? StrokeStyle(lineWidth: 1.5, dash: [5, 4]) : StrokeStyle(lineWidth: 0.75)
                                 )
                         )
                         .shadow(color: Color.black.opacity(0.24), radius: 14, y: 4)
@@ -161,11 +254,11 @@ public struct NewWorkCanvasView: View {
                             projectFolderMenu
                                 .disabled(composer.isSending)
                             Spacer(minLength: 8)
-                            if mode == .planFirst || mode == .justCode {
-                                Text(mode == .planFirst ? "Review the plan before building" : "Build immediately in a separate worktree")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
+                            Text(mode.subtitle)
+                                .font(.callout)
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         .padding(.horizontal, 4)
 
@@ -184,7 +277,7 @@ public struct NewWorkCanvasView: View {
                         launchEntryPointsStrip
                             .padding(.top, 6)
                     }
-                    .frame(maxWidth: 620)
+                    .frame(maxWidth: 640)
                     .padding(.horizontal, 28)
 
                     Spacer(minLength: 60)
@@ -252,28 +345,26 @@ public struct NewWorkCanvasView: View {
         switch mode {
         case .chat:
             return "Chat interactively with \(store.defaultChatProvider.displayName) in \(activeProjectLabel)…"
-        case .planFirst:
+        case .task:
             return "Describe the outcome, constraints, or visual change to plan…"
-        case .justCode:
-            return "Describe the change to build straight in an isolated worktree…"
-        case .askLead:
-            return "Ask Lead to coordinate across repos, review work, or restyle your workspace…"
+        case .workflow:
+            return "Describe what this workflow should accomplish…"
+        case .crew:
+            return "Describe the research or build work for a multi-agent swarm…"
+        case .lead:
+            return "Ask Lead to coordinate work, launch a swarm, or review across repos…"
         }
-    }
-
-    private var modePicker: some View {
-        Picker("Mode", selection: $mode) {
-            ForEach(ComposeMode.allCases) { item in Text(item.rawValue).tag(item) }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .fixedSize()
     }
 
     @ViewBuilder
     private var modelPickerButton: some View {
         if mode == .chat {
             ChatModelMenu(store: store)
+        } else if mode == .crew {
+            MacSwarmRosterChip(store: store, roster: $swarmRoster)
+        } else if mode == .lead, store.modelsRead.canChange {
+            let scope = store.activeProfile.isDemo ? "installation" : (workflowProject ?? "installation")
+            MacLeadModel(store: store, scope: scope, onDemand: true).equatable().id(scope).id(store.accountMark)
         } else {
             rolePickerButton
         }
@@ -284,9 +375,7 @@ public struct NewWorkCanvasView: View {
             isModelPickerOpen.toggle()
         } label: {
             HStack(spacing: 5) {
-                if mode == .askLead {
-                    ToolrollBrandMark(height: 20)
-                } else if let id = store.modelsRead.roles.first(where: { $0.key == (mode == .planFirst ? "plan" : "build") })?.providerID {
+                if let id = store.modelsRead.roles.first(where: { $0.key == "plan" })?.providerID {
                     ProviderBrandGlyph(provider: id, size: 20)
                 }
                 Text(activeModelName)
@@ -303,10 +392,10 @@ public struct NewWorkCanvasView: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .popover(isPresented: $isModelPickerOpen, arrowEdge: .top) {
+        .popover(isPresented: $isModelPickerOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
             ModelPickerPopover(
                 store: store,
-                initialRoleKey: mode == .planFirst ? "plan" : "build",
+                initialRoleKey: "plan",
                 onDismiss: { isModelPickerOpen = false }
             )
         }
@@ -326,7 +415,9 @@ public struct NewWorkCanvasView: View {
     }
 
     private var canSubmit: Bool {
-        !composer.isSending && !composer.isEmpty && (mode != .askLead || store.leadChat.canSend || store.activeProfile.isDemo)
+        if composer.isSending || composer.isEmpty { return false }
+        if (mode == .lead || mode == .crew) && !store.leadChat.canSend && !store.activeProfile.isDemo { return false }
+        return true
     }
 
     private var sendButton: some View {
@@ -335,18 +426,17 @@ public struct NewWorkCanvasView: View {
         } label: {
             Image(systemName: "arrow.up")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(ToolrollPalette.inverseInk)
+                .foregroundStyle(canSubmit ? ToolrollPalette.onTint : ToolrollPalette.muted)
                 .frame(width: 28, height: 28)
                 .background(
                     canSubmit
-                        ? ToolrollPalette.ink
-                        : ToolrollPalette.muted.opacity(0.32),
+                        ? ToolrollPalette.tint
+                        : ToolrollPalette.raised,
                     in: Circle()
                 )
         }
         .buttonStyle(.plain)
         .accessibilityLabel(composer.isSending ? "Sending" : composer.problem == nil ? "Send" : "Retry")
-        .sendSetupMenu(mode == .chat ? nil : { submit(setup: $0) })
         .disabled(!canSubmit)
     }
 
@@ -462,7 +552,7 @@ public struct NewWorkCanvasView: View {
                     Image(systemName: "arrow.right")
                         .font(.system(size: 10, weight: .semibold))
                 }
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(ToolrollPalette.tint)
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 8)
@@ -527,24 +617,32 @@ public struct NewWorkCanvasView: View {
                 Image(systemName: "terminal")
                     .font(.system(size: 11.5))
                     .foregroundStyle(ToolrollPalette.muted)
-                Text(compact ? "Terminal" : "New terminal").lineLimit(1).fixedSize()
+                Text(compact ? "Terminal" : "New terminal")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
+        .toolrollGlassCapsule(interactive: true)
+        .fixedSize()
         .disabled(!store.supportsProjectTerminals)
-        .help("New terminal")
+        .help("Open a new terminal in \(activeProjectLabel)")
     }
 
     private func leadEntryPill(compact: Bool) -> some View {
         Button {
-            store.isInspectorVisible = true
-            store.inspectorTab = .lead
+            store.openLeadCanvas()
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "text.bubble")
+                Image(systemName: "sparkles")
                     .font(.system(size: 11.5))
                     .foregroundStyle(ToolrollPalette.muted)
-                Text(compact ? "Lead" : "Ask Lead")
+                Text(compact ? "Lead" : "Open Lead")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1)
@@ -562,10 +660,86 @@ public struct NewWorkCanvasView: View {
         .buttonStyle(.plain)
         .toolrollGlassCapsule(interactive: true)
         .fixedSize()
-        .help("Open Central Lead to coordinate across repos or customize your workspace (⌘L)")
+        .help("Open Lead conversation (⌘L)")
+    }
+
+    private var newWorkSlashMatches: [SlashCommandItem] {
+        guard slashDismissed != composer.text,
+              let q = SlashCommandItem.query(in: composer.text) else { return [] }
+        return SlashCommandItem.filter(SlashCommandItem.homeCommands(includeWorkspace: true), query: q)
+    }
+
+    private func applyNewWorkSlashCommand(_ item: SlashCommandItem) {
+        slashDismissed = nil
+        slashIndex = 0
+        switch item.name {
+        case "terminal":
+            composer.text = ""
+            if !store.isBottomTerminalOpen { store.toggleBottomTerminal() }
+        case "canvas":
+            composer.text = ""
+            store.openCanvas(for: resolvedProject)
+        case "agents":
+            composer.text = ""
+            store.openLiveFleet()
+        case "settings":
+            composer.text = ""
+            ToolrollWindowCoordinator.shared.openSettingsWindow?()
+        case "new":
+            composer.text = ""
+            store.isNewTaskSheetOpen = true
+        case "swarm":
+            mode = .crew
+            composer.text = ""
+            promptFocused = true
+        case "goal", "task":
+            mode = .task
+            composer.text = ""
+            promptFocused = true
+        case "workflow":
+            mode = .workflow
+            composer.text = ""
+            promptFocused = true
+        case "chat":
+            mode = .chat
+            composer.text = ""
+            promptFocused = true
+        default:
+            composer.text = "/\(item.name) "
+            promptFocused = true
+        }
     }
 
     private func submit(setup: SendSetup? = nil) {
+        let raw = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.hasPrefix("/") {
+            let parts = raw.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            let cmd = parts.first.map { String($0).lowercased() } ?? ""
+            let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            switch cmd {
+            case "terminal", "canvas", "agents", "settings", "new":
+                applyNewWorkSlashCommand(SlashCommandItem(name: cmd, description: "", kind: .workspace))
+                return
+            case "swarm":
+                mode = .crew
+                composer.text = rest
+                if rest.isEmpty { promptFocused = true; return }
+            case "goal", "task":
+                mode = .task
+                composer.text = rest
+                if rest.isEmpty { promptFocused = true; return }
+            case "workflow":
+                mode = .workflow
+                composer.text = rest
+                if rest.isEmpty { promptFocused = true; return }
+            case "chat":
+                mode = .chat
+                composer.text = rest
+                if rest.isEmpty { promptFocused = true; return }
+            default:
+                break
+            }
+        }
         guard canSubmit else { return }
         let project = resolvedProject
         switch mode {
@@ -575,12 +749,20 @@ public struct NewWorkCanvasView: View {
             Task {
                 draft.wrappedValue.finish(sent, await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, requestID: sent.key, from: sender))
             }
-        case .askLead:
-            store.isInspectorVisible = true
-            store.inspectorTab = .lead
+        case .lead:
+            store.openLeadCanvas()
             store.submitLeadDraft(store.newWorkDraft, project: project, setup: setup)
-        case .planFirst, .justCode:
-            store.submitTaskDraft(store.newWorkDraft, project: project, planFirst: mode == .planFirst && (setup == nil || setup == .automatic), setup: setup)
+        case .crew:
+            if let directive = swarmRoster.promptDirective(), !store.chats.newWork.text.contains(directive) {
+                store.chats.newWork.text = "\(directive)\n\n\(store.chats.newWork.text)"
+            }
+            store.openLeadCanvas()
+            store.submitLeadDraft(store.newWorkDraft, project: project, setup: setup ?? .both)
+        case .workflow:
+            let preset = workflows.ready(workflowProject) ? workflows.preset : nil
+            store.submitTaskDraft(store.newWorkDraft, project: workflowProject ?? project, planFirst: false, preset: preset, setup: preset == nil ? (setup ?? .drafted) : setup)
+        case .task:
+            store.submitTaskDraft(store.newWorkDraft, project: project, planFirst: true, setup: setup)
         }
     }
 }

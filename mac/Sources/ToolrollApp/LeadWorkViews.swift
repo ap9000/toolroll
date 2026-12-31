@@ -359,6 +359,7 @@ struct LeadTranscript: View {
     let crew: CrewChatModel
     let wide: Bool
     var shelf: MacShelfPane? = nil
+    var bottomInset: CGFloat = 0
     @State private var memory = LeadThreadMemory()
     @State private var scroll = ScrollState()
     @State private var pages = CanvasPageSession()
@@ -491,7 +492,7 @@ struct LeadTranscript: View {
                         }
                     }
                     CrewPageEnd(crew)
-                    Color.clear.frame(height: bottom).id(Self.end)
+                    Color.clear.frame(height: bottom + bottomInset).id(Self.end)
                 }
                 .environment(\.newestLeadTasks, memory.newestTasks(messages))
                 .environment(crew)
@@ -518,28 +519,26 @@ struct LeadTranscript: View {
                 if showsJump {
                     Button { toEnd(proxy) } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 13, weight: .semibold))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(ToolrollPalette.ink)
-                            if hasNewReply {
-                                Text(crew.active ? "New messages" : "New reply")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(ToolrollPalette.ink)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
+                            Text(hasNewReply ? (crew.active ? "New messages" : "New reply") : "Scroll to end")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.ink)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        .padding(.horizontal, hasNewReply ? 16 : 0)
-                        .frame(minWidth: 44, minHeight: 44)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .toolrollGlassCapsule(interactive: true)
                     .fixedSize()
-                    .help(hasNewReply ? (crew.active ? "New messages" : "New reply") : "Jump to latest")
-                    .accessibilityLabel(hasNewReply ? (crew.active ? "New messages" : "New reply") : "Jump to latest")
+                    .help(hasNewReply ? (crew.active ? "New messages" : "New reply") : "Scroll to end")
+                    .accessibilityLabel(hasNewReply ? (crew.active ? "New messages" : "New reply") : "Scroll to end")
                     .padding(.top, 4)
-                    .padding(.bottom, 4)
+                    .padding(.bottom, 10 + bottomInset)
                     .frame(maxWidth: .infinity)
                     .transition(.opacity)
                 }

@@ -50,7 +50,7 @@ extension WorkbenchStore {
         let installed = Set(agentsRead.agents.filter { $0.ready || $0.state == "signed-in" }.map(\.id))
         if isLocalSession {
             for id in ["claude", "codex", "antigravity"] where !list.contains(where: { $0.provider == id }) {
-                if id == "antigravity" && (key == "review" || (!installed.contains(id) && !Self.hasExecutable("agy"))) {
+                if id == "antigravity" && (key == "plan" || key == "review" || (!installed.contains(id) && !Self.hasExecutable("agy"))) {
                     continue
                 }
                 let provider = id == "antigravity" ? AgentChatProvider.gemini : AgentChatProvider(rawValue: id)
@@ -103,9 +103,9 @@ struct ChatModelMenu: View {
                 Section(offer.title) {
                     if !offer.ready || store.directChatModels(for: provider).isEmpty {
                         Button {
-                            store.notice = WorkbenchNotice(kind: .info, message: [offer.reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
+                            store.showSettings(.agents)
                         } label: {
-                            ModelMenuLabel(provider: provider.id, title: offer.title)
+                            ModelMenuLabel(provider: provider.id, title: "Set up \(offer.label)…")
                         }
                     }
                     if offer.ready {

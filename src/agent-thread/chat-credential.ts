@@ -42,7 +42,6 @@ export type PlanLoginProof = ((provider: string, binary: string, omitEnv: readon
 const NAME: Record<"claude" | "codex", string> = { claude: "Claude", codex: "Codex" };
 /** The agents whose Direct Chat runs inside Toolroll's sandbox (fence.ts directChatCliFence), the only ones a key is handed to. */
 const KEY_CHAT_AGENTS: ReadonlySet<string> = new Set(["claude", "codex"]);
-const SIGN_IN: Record<"claude" | "codex", string> = { claude: "run `claude`, then /login", codex: "run `codex login`" };
 
 /** The most of a sign-in or configuration file Toolroll reads; a larger one is refused, never checked in part. */
 const CONFIG_MAX_BYTES = 2_000_000;
@@ -234,7 +233,7 @@ export async function directChatCredentialOf(agent: "claude" | "codex", input: {
   if (!configured.ok || configured.credential.source !== "subscription" || input.planLogin === null) return configured;
   // In the turn's own clone, so the CLI reads the same settings layers the turn will (a project's .claude/settings.json).
   const live = await input.planLogin(agent, input.binary, [], input.env, input.cwd);
-  if (live !== "subscription") return { ok: false, problem: `Toolroll couldn't confirm ${NAME[agent]} is signed in to a plan here${live === "api-key" ? " (it's signed in another way)" : ""}, so this chat wasn't started. Sign in with your plan (${SIGN_IN[agent]}), or set ${NAME[agent]} to its API key in Settings → Agents.` };
+  if (live !== "subscription") return { ok: false, problem: `Toolroll couldn't confirm ${NAME[agent]} is signed in to a plan here${live === "api-key" ? " (it's signed in another way)" : ""}, so this chat wasn't started. In Settings → Agents, sign in with your plan or select API key billing for ${NAME[agent]}.` };
   return configured;
 }
 

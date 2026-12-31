@@ -26,6 +26,7 @@ public struct HomePlanTerms: View {
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
     }
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.toolrollThemeColors) private var colors
 
     public init(version: String, plan: PlanReview, waiting: String? = nil, cardTitle: String? = nil,
                 taskPage: TaskPlanOverview? = nil) {
@@ -261,12 +262,12 @@ public struct HomePlanTerms: View {
             #if os(macOS)
             .background(DesignTokens.textPrimary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
             #endif
-            .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: 16))
+            .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func symbol(_ name: String) -> some View {
         Image(systemName: name).font(.body).frame(width: iconWidth)
-            .foregroundStyle(DesignTokens.tint).accessibilityHidden(true)
+            .foregroundStyle(colors.tint).accessibilityHidden(true)
     }
 
     private func icon(_ title: String) -> String {
@@ -353,6 +354,7 @@ public struct HomePlanActions<Approve: View>: View {
     @State private var draft = ""
     @FocusState private var focused: Bool
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.toolrollThemeColors) private var colors
 
     private var noteAxis: Axis {
         #if os(macOS)
@@ -375,7 +377,7 @@ public struct HomePlanActions<Approve: View>: View {
                 TextField("What should change?", text: $draft, axis: noteAxis)
                     .textFieldStyle(.plain).lineLimit(1...5).modifier(NoteFocus(focus: $focused))
                     .padding(.horizontal, DesignTokens.spaceMd).frame(minHeight: homeTarget)
-                    .background(DesignTokens.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+                    .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
                     .accessibilityIdentifier("home.plan.note")
                 FeedbackCount(note)
             }

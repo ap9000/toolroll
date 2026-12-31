@@ -199,6 +199,20 @@ extension WorkbenchStore {
         switch action {
         case .restore(let taskId): await restoreTask(taskId: taskId, from: sender)
         case .restoreAll(let taskIds): await restoreTasks(taskIds, from: sender)
+        case .signIn:
+            if isLocalSession {
+                if await connectToLocalConsoleIfAvailable(silent: false) {
+                    return
+                }
+                if pendingLocalConsole != nil || passwordSet == true {
+                    signInProblem = nil
+                    isSignInSheetOpen = true
+                } else {
+                    showSettings(.computers)
+                }
+            } else {
+                showWorkspacePairing()
+            }
         }
     }
 

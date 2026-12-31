@@ -166,36 +166,43 @@ public struct LiveFleetView: View {
             fleetHeader
             HairlineDivider()
 
-            if displayedTiles.isEmpty {
-                emptyFleetView
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: gridColumns, spacing: 14) {
-                        ForEach(displayedTiles) { tile in
-                            LiveFleetCard(
-                                store: store,
-                                tile: tile,
-                                steerDraft: Binding(
-                                    get: { store.chats.fleetNotes[tile.id] ?? "" },
-                                    set: { store.chats.fleetNotes[tile.id] = $0 }
-                                ),
-                                onSubmitSteer: { note in
-                                    let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard !trimmed.isEmpty, !tile.taskId.isEmpty else { return }
-                                    let sender = store.sender, chats = sender.chats
-                                    store.act {
-                                        chats.fleetNotes[tile.id] = ""
-                                        let sent = await store.steerTask(taskId: tile.taskId, note: trimmed, from: sender)
-                                        if !sent, chats.fleetNotes[tile.id] == "" { chats.fleetNotes[tile.id] = trimmed }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if !displayedTiles.isEmpty {
+                        LazyVGrid(columns: gridColumns, spacing: 14) {
+                            ForEach(displayedTiles) { tile in
+                                LiveFleetCard(
+                                    store: store,
+                                    tile: tile,
+                                    steerDraft: Binding(
+                                        get: { store.chats.fleetNotes[tile.id] ?? "" },
+                                        set: { store.chats.fleetNotes[tile.id] = $0 }
+                                    ),
+                                    onSubmitSteer: { note in
+                                        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        guard !trimmed.isEmpty, !tile.taskId.isEmpty else { return }
+                                        let sender = store.sender, chats = sender.chats
+                                        store.act {
+                                            chats.fleetNotes[tile.id] = ""
+                                            let sent = await store.steerTask(taskId: tile.taskId, note: trimmed, from: sender)
+                                            if !sent, chats.fleetNotes[tile.id] == "" { chats.fleetNotes[tile.id] = trimmed }
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
+                    } else {
+                        emptyFleetView
                     }
-                    .padding(20)
+
+                    installedAgentsOverview
                 }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(ToolrollPalette.ground)
         .watchSessionUsage(scope: usageScope) {
             guard let client = store.client else { return [:] }
@@ -207,23 +214,66 @@ public struct LiveFleetView: View {
             }
             return readings
         }
-        .task {
-            await store.refreshLiveFleet()
+        .task(id: store.client.map(ObjectIdentifier.init)) {
+            await store.refreshLiveFleet(pushed: true)
         }
     }
 
     private var fleetHeader: some View {
         HStack(spacing: 10) {
+            Text("Agents")
+                .font(DesignTokens.typeTitle2)
+                .foregroundStyle(ToolrollPalette.ink)
+                .accessibilityAddTraits(.isHeader)
+
             if activeCount > 0 {
                 StatusChip(tone: .running, label: "\(activeCount) active")
             }
+
             if let project = store.selectedProject {
-                Text(project).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(project)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .lineLimit(1)
+                    Button {
+                        store.selectedProject = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(ToolrollPalette.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show all projects")
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(ToolrollPalette.field, in: Capsule())
             }
+
             Spacer()
-            Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.refreshLiveFleet(pushed: true) } }
-                .disabled(store.isLoadingLiveFleet)
-            Button("Done") { store.workspaceMode = .workbench }
+
+            Button {
+                Task { await store.refreshLiveFleet(pushed: true) }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+            .disabled(store.isLoadingLiveFleet)
+
+            Button {
+                store.showSettings(.agents)
+            } label: {
+                Label("Configure", systemImage: "slider.horizontal.3")
+            }
+            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+
+            Button {
+                store.isNewTaskSheetOpen = true
+            } label: {
+                Label("New task", systemImage: "plus")
+            }
+            .buttonStyle(KitButtonStyle(.primary, compact: true))
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
@@ -231,19 +281,117 @@ public struct LiveFleetView: View {
 
     @ViewBuilder private var emptyFleetView: some View {
         if store.isLoadingLiveFleet {
-            ProgressView("Loading agents…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Checking active runs…")
+                    .font(.callout)
+                    .foregroundStyle(ToolrollPalette.muted)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
+                    .strokeBorder(ToolrollPalette.line.opacity(0.45), lineWidth: 0.75)
+            }
         } else if store.liveFleetUnavailable {
-            ContentUnavailableView("Couldn’t load agents", systemImage: "exclamationmark.triangle",
-                                   description: Text("Check your connection, then choose Refresh."))
+            HStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(ToolrollPalette.warning)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Couldn’t load live runs")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(ToolrollPalette.ink)
+                    Text("Check your connection, then refresh.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollPalette.muted)
+                }
+                Spacer()
+                Button("Refresh") { Task { await store.refreshLiveFleet(pushed: true) } }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+            }
+            .padding(16)
+            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
+                    .strokeBorder(ToolrollPalette.line.opacity(0.45), lineWidth: 0.75)
+            }
         } else {
-            ContentUnavailableView {
-                Label("No agents working", systemImage: Vocabulary.Symbols.agents)
-            } actions: {
+            HStack(spacing: 14) {
+                Image(systemName: Vocabulary.Symbols.agents)
+                    .font(.system(size: 20))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .frame(width: 38, height: 38)
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("No agents working right now")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.ink)
+                    Text(store.selectedProject.map { "Nothing active in \($0)." } ?? "Start a task, swarm, or direct chat to see live agent runs here.")
+                        .font(.callout)
+                        .foregroundStyle(ToolrollPalette.muted)
+                }
+                Spacer(minLength: 12)
                 if store.selectedProject != nil {
-                    Button("Show all projects") { store.selectedProject = nil }
-                } else {
-                    Button("Back to Home") { store.openWorkHome() }
+                    Button("All projects") { store.selectedProject = nil }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                }
+                Button("Start work") { store.isNewTaskSheetOpen = true }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+            }
+            .padding(16)
+            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
+                    .strokeBorder(ToolrollPalette.line.opacity(0.45), lineWidth: 0.75)
+            }
+        }
+    }
+
+    @ViewBuilder private var installedAgentsOverview: some View {
+        let installed = store.agentsRead.agents.filter { $0.ready || $0.state != "not-installed" }
+        if !installed.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Available on this Mac")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Spacer()
+                    Button("Manage in Settings") { store.showSettings(.agents) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(ToolrollPalette.tint)
+                }
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 340), spacing: 10)], spacing: 10) {
+                    ForEach(installed) { agent in
+                        let isReady = agent.ready || agent.state == "signed-in"
+                        HStack(spacing: 10) {
+                            ProviderBrandGlyph(provider: agent.id, size: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(agent.id == "antigravity" ? "Antigravity (Gemini)" : agent.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(ToolrollPalette.ink)
+                                    .lineLimit(1)
+                                Text(isReady ? (agent.how?.capitalized ?? "Ready") : (agent.chat?.mark?.capitalized ?? "Needs setup"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            StatusGlyph(tone: isReady ? .finished : .needs, size: 14)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+                                .strokeBorder(ToolrollPalette.line.opacity(0.45), lineWidth: 0.75)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { store.showSettings(.agents) }
+                    }
                 }
             }
         }

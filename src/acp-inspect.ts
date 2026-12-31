@@ -186,7 +186,7 @@ export type RunnerPathOptions = {
  */
 export function runnerPathOf(options: RunnerPathOptions = {}): string {
   const env = options.env ?? process.env;
-  if (envValue(env, "SERVICE_DIGEST") !== undefined) return personPath(env);
+  if (envValue(env, "SERVICE_DIGEST") !== undefined || envValue(env, "USE_PROCESS_PATH") === "1") return personPath(env);
   const home = options.home ?? env["HOME"] ?? homedir();
   return daemonPathOf(options.platform ?? process.platform, home) ?? personPath(env);
 }

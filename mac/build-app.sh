@@ -192,7 +192,14 @@ fi
 GHOSTTY_BUNDLE_NAME="$(basename "${ghostty_bundles[0]}")"
 ditto "${ghostty_bundles[0]}" "$RESOURCES_DIR/$GHOSTTY_BUNDLE_NAME"
 
-if [[ ! -f "$RESOURCES_DIR/THIRD_PARTY_NOTICES.md" || ! -f "$RESOURCES_DIR/$GHOSTTY_BUNDLE_NAME/Info.plist" || ! -f "$RESOURCES_DIR/$GHOSTTY_BUNDLE_NAME/terminfo/67/ghostty" ]]; then
+GHOSTTY_BUNDLE_DIR="$RESOURCES_DIR/$GHOSTTY_BUNDLE_NAME"
+HAS_GHOSTTY_RESOURCES=0
+if [[ -f "$GHOSTTY_BUNDLE_DIR/Info.plist" && -f "$GHOSTTY_BUNDLE_DIR/terminfo/67/ghostty" ]]; then
+  HAS_GHOSTTY_RESOURCES=1
+elif [[ -f "$GHOSTTY_BUNDLE_DIR/Contents/Info.plist" && -f "$GHOSTTY_BUNDLE_DIR/Contents/Resources/terminfo/67/ghostty" ]]; then
+  HAS_GHOSTTY_RESOURCES=1
+fi
+if [[ ! -f "$RESOURCES_DIR/THIRD_PARTY_NOTICES.md" || "$HAS_GHOSTTY_RESOURCES" -ne 1 ]]; then
   echo "error: packaged resources verification failed in $RESOURCES_DIR" >&2
   exit 1
 fi

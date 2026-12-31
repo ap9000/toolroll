@@ -54,11 +54,12 @@ public enum SubscriptionUsageBridge {
         return envelope.gemini
     }
 
-    public static func refreshAll(databasePath: String?) async -> (ok: Bool, gemini: GeminiSubscriptionStatus?, message: String?) {
+    public static func refreshAll(databasePath: String?, geminiOnly: Bool = false) async -> (ok: Bool, gemini: GeminiSubscriptionStatus?, message: String?) {
         guard let bin = BackgroundServiceBridge.locateToolrollBinary() else {
             return (false, nil, "toolroll CLI not found.")
         }
         var args = ["spend", "--live", "--json"]
+        if geminiOnly { args.append("--gemini-only") }
         if let databasePath, !databasePath.isEmpty {
             args.append(contentsOf: ["--db", databasePath])
         }
@@ -80,8 +81,10 @@ public enum SubscriptionUsageBridge {
                 proc.arguments = arguments
                 let home = FileManager.default.homeDirectoryForCurrentUser.path
                 var env = ProcessInfo.processInfo.environment
-                let extra = "\(home)/.local/bin:\(home)/.gemini/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-                env["PATH"] = [extra, env["PATH"]].compactMap { $0 }.joined(separator: ":")
+                env.removeValue(forKey: "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                env.removeValue(forKey: "AGY_ACP_FORCE_FILE_STORAGE")
+                env.removeValue(forKey: "AGY_ACP_FORCE_FILE_TOKEN_STORAGE")
+                env["PATH"] = LocalDaemonBootstrapper.enrichedPATH(base: env["PATH"], home: home)
                 proc.environment = env
 
                 let outPipe = Pipe()

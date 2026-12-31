@@ -3,27 +3,32 @@ import ToolrollShared
 
 public struct LeadPageLabel: View {
     let page: LeadPage
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var items: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+    }
     @Environment(\.toolrollThemeColors) private var colors
     public init(_ page: LeadPage) { self.page = page }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: page.title ?? "Page").font(.body.weight(.semibold)).lineLimit(1)
+            Text(verbatim: page.title ?? "Page").font(.body.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             if page.latest == true {
-                HStack(spacing: 4) {
-                    Text(verbatim: page.action ?? "").lineLimit(1)
-                    Text(verbatim: "· " + (page.actor ?? "Lead"))
+                items {
+                    Text(verbatim: page.action ?? "").lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    Text(verbatim: (typeSize.isAccessibilitySize ? "" : "· ") + (page.actor ?? "Lead"))
                     if let stamp = page.at, let time = try? Date(stamp, strategy: .iso8601.time(includingFractionalSeconds: true)) {
                         Text(time, style: .time)
                     }
                 }.font(.footnote).foregroundStyle(.secondary)
                 if let options = page.options, !options.isEmpty {
-                    HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
                         ForEach(options) { option in
                             let picked = option.key == page.chosenOption
-                            Text(verbatim: option.key + " " + option.title + (picked ? " ✓" : ""))
+                            Text(verbatim: option.key + " · " + option.title + (picked ? " ✓" : ""))
                                 .fontWeight(picked ? .semibold : .regular)
-                                .lineLimit(1)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         }
                     }.font(.subheadline)
                 }
@@ -77,12 +82,14 @@ public struct LeadPageWindow: Sendable {
 }
 
 public struct LeadPageRows<Row: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let refs: [LeadPageRef]
     @Binding var window: LeadPageWindow
     let row: (LeadPage) -> Row
     let inactive: Bool
     let undo: (@MainActor (LeadPage) async throws -> Void)?
     @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.self) private var env
     @State private var pending: Int?
     @State private var failure: String?
     @State private var expanded = false
@@ -103,11 +110,13 @@ public struct LeadPageRows<Row: View>: View {
                 Group {
                     if page?.deleted == true { Text("This page was deleted.").foregroundStyle(.secondary) }
                     else if let page, page.slug != nil, page.project != nil {
-                        HStack(spacing: 0) {
+                        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                        layout {
                             row(page)
                             if page.undone == true {
                                 Text("Undone").fixedSize().foregroundStyle(.secondary).padding(.horizontal, 12)
                             } else if let undo, window.canEdit, page.undoFields != nil {
+                                let pair = colors.buttons.pair(.secondary, accent: env.toolrollButtonAccent, cell: colors.surfaceField, in: env)
                                 Button {
                                     pending = page.id
                                     Task { @MainActor in
@@ -122,9 +131,16 @@ public struct LeadPageRows<Row: View>: View {
                                         } catch { failure = "Couldn’t undo this edit. Try again." }
                                     }
                                 } label: {
-                                    Text("Undo").fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                    Label("Undo", systemImage: "arrow.uturn.backward")
+                                        .labelStyle(.titleAndIcon)
+                                        .font(.footnote.weight(.semibold))
+                                        .fixedSize()
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .foregroundStyle(pair.text)
+                                        .background(pair.fill, in: colors.buttons.outline)
+                                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 8)
+                                .buttonStyle(.plain).padding(.horizontal, 10)
                                 .disabled(inactive || pending != nil)
                                 .accessibilityIdentifier("lead.undo.\(page.id)")
                             }

@@ -76,6 +76,11 @@ public struct TaskCockpitView: View {
     @State private var confirmIrreversible: CockpitIrreversibleConfirmation? = nil
     @State private var acceptedAnswer: AcceptedAnswer?
     @State private var stepUpPrompt: PasswordRequest<CockpitApproval>? = nil
+    @State private var inPlaceKeyAgent: AgentRow? = nil
+    @State private var inPlaceCheckAgent: AgentRow? = nil
+    @State private var followUpText: String = ""
+    @State private var followUpToLead: Bool = false
+    @FocusState private var followUpFocused: Bool
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -158,6 +163,10 @@ public struct TaskCockpitView: View {
             followUpDrafts.removeAll()
             selectedEvidenceShot = nil
             confirmIrreversible = nil
+            inPlaceKeyAgent = nil
+            inPlaceCheckAgent = nil
+            followUpText = ""
+            followUpToLead = false
             stepUpPrompt = nil
             acceptedAnswer = nil
         }
@@ -219,6 +228,12 @@ public struct TaskCockpitView: View {
                     await approve(prompt.subject, password: pw, on: prompt.pressed)
                 }
             )
+        }
+        .sheet(item: $inPlaceKeyAgent) { agent in
+            AddProviderKeySheet(store: store, agent: agent)
+        }
+        .sheet(item: $inPlaceCheckAgent) { agent in
+            CheckAgentSheet(store: store, agent: agent)
         }
         .alert(
             confirmIrreversible.map { "“\($0.option.label)” can't be undone" } ?? "Confirm answer",
@@ -369,7 +384,11 @@ public struct TaskCockpitView: View {
                 .background { TaskProposalReader(store: store, task: row.id, reads: proposalReads, cards: $proposals) }
                 if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
                     if store.taskChat.loaded { chatActions(row, proxy: proxy) } else { taskShelf }
-                    if hasComposer { composerBar(taskId: row.id) }
+                    if hasComposer {
+                        composerBar(taskId: row.id)
+                    } else {
+                        taskFollowUpComposerBar(row: row)
+                    }
                 }
             }
         }
@@ -419,6 +438,14 @@ public struct TaskCockpitView: View {
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 } else {
+                    if let prompt = request.fixPrompt {
+                        Button("Ask for a fix") {
+                            guard store.stepCards?.recovery == request else { return }
+                            store.prepareLeadPrompt(prompt)
+                        }
+                        .disabled(!store.workDraft.isEmpty || store.workDraft.isSending || store.busyLabel != nil)
+                        .help(store.workDraft.isEmpty ? "Open a draft in Lead chat" : "Finish your existing draft first")
+                    }
                     TaskRecoveryButton(request) { edited in
                         Task { [sender = store.sender] in await store.recoverTask(edited, from: sender) }
                     }
@@ -515,26 +542,38 @@ public struct TaskCockpitView: View {
     }
 
     private func chatActions(_ row: WorkRow, proxy: ScrollViewProxy) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             if store.stepCards?.cards.isEmpty == false || store.selectedLiveRunId != nil {
-                Button("Live output") {
+                Button {
                     showAgentWorkLog = true
                     liveOutput = true
+                } label: {
+                    Label("Live output", systemImage: "waveform.path.ecg")
                 }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
             if store.taskChat.newest != nil {
-                Button("Latest messages") {
+                Button {
                     store.setChatFollowing(true)
                     proxy.scrollTo("chat-bottom", anchor: .bottom)
+                } label: {
+                    Label("Latest messages", systemImage: "arrow.down.to.line")
                 }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
             Spacer(minLength: 4)
             if let run = store.stepCards?.liveRun {
                 liveRunControlButtons(runId: run)
             } else {
-                Button("Ask the Lead") { store.askTaskLead(row) }
+                Button {
+                    store.askTaskLead(row)
+                } label: {
+                    Label("Ask the Lead", systemImage: "bubble.left.and.text.bubble.right")
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
         }
+        .transformEnvironment(\.toolrollThemeColors) { $0.buttons.set("buttons.shape", "rounded") }
         .fixedSize(horizontal: false, vertical: true)
         .pageColumn().padding(.vertical, DesignTokens.spaceSm)
         .sheet(isPresented: $liveOutput) {
@@ -617,10 +656,10 @@ public struct TaskCockpitView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("task.bar")
-        .padding(.vertical, DesignTokens.spaceSm)
+        .padding(.vertical, 6)
         .pageColumn()
         .background(ToolrollPalette.codeBg)
     }
@@ -899,26 +938,7 @@ public struct TaskCockpitView: View {
     }
 
     private func inPlaceNoticeBar(_ notice: WorkbenchNotice) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: notice.kind == .refusal ? "xmark.circle.fill" : "info.circle")
-            Text(notice.message)
-                .font(.system(size: 12))
-                .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
-                .textSelection(.enabled)
-            NoticeActionButton(store: store, notice: notice)
-            Spacer()
-            Button {
-                store.notice = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-            .buttonStyle(.plain)
-        }
-        .pageColumn()
-        .padding(.vertical, 8)
-        .workspaceStrip(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.raised)
+        WorkbenchNoticeBanner(store: store, notice: notice)
     }
 
     private func hasLivingOverviewBody(_ overview: TaskOverviewResponse) -> Bool {
@@ -1236,8 +1256,13 @@ public struct TaskCockpitView: View {
             .map { [$0.label, $0.sentence].filter { !$0.isEmpty }.joined(separator: " — ") }
         let plan = PlanReview(reading: card.reading, terms: card.terms, fallbackSteps: fallback, changed: planChanges, task: card.task, latestRun: store.stepCards?.latestRun)
         let pin = store.linkedCanvasPins(forTaskId: row.id, projectName: row.project).first
+        let planRecommendation = DecisionRecommendation.forPlanApproval(
+            plan: plan,
+            isDoneTask: store.stepCards?.task.state == "done"
+        )
         return VStack(alignment: .leading, spacing: 12) {
             HomePlanTerms(version: card.digest ?? "", plan: plan)
+            DecisionRecommendationBanner(planRecommendation, compact: true)
             if let pin, let image = resolvePinnedPreviewImage(pin: pin, projectName: row.project) {
                 PinnedScreenPreviewCard(routeLabel: pin.isAppPin ? pin.artboardRoute : pin.artboardPath,
                                         image: image, pinXFrac: pin.xFrac, pinYFrac: pin.yFrac) {
@@ -1402,10 +1427,26 @@ public struct TaskCockpitView: View {
     private func scoutReportSection(row: WorkRow, result: TaskResultResponse, report: TaskResultReport) -> some View {
         return VStack(alignment: .leading, spacing: 16) {
             let attention = store.taskAttention(row)
-            Text(attention.merge?.label ?? (attention.review != nil ? "Ready to review" : "Research report")).font(.headline)
+            let reportBlockers = attention.review?.accept.blockers ?? []
+            let reportRec = DecisionRecommendation.forResultReview(
+                blockers: reportBlockers,
+                mergeLabel: attention.merge?.label,
+                acceptLabel: "Accept report",
+                canSendBack: attention.review != nil
+            )
+            HStack(spacing: 7) {
+                if attention.card == "review-card" {
+                    recommendationStatusDot(reportRec.tone)
+                }
+                Text(attention.card == "review-card" ? reportRec.statusTitle : (attention.merge?.label ?? "Research report"))
+                    .font(.headline)
+            }
             if attention.card == "review-card" {
                 let review = attention.review
-                if let review, !review.accept.blockers.isEmpty { reviewBlockersGroup(review.accept.blockers) }
+                DecisionRecommendationBanner(reportRec)
+                if reportBlockers.count > 1 {
+                    reviewBlockersGroup(Array(reportBlockers.dropFirst()))
+                }
                 reviewActions(row, review: review, label: "Accept report")
             }
 
@@ -1542,6 +1583,20 @@ public struct TaskCockpitView: View {
         .reviewSurface()
     }
 
+    private func recommendationStatusDot(_ tone: DecisionRecommendation.Tone) -> some View {
+        let color: Color
+        switch tone {
+        case .positive: color = DesignTokens.statusDone
+        case .caution: color = DesignTokens.statusNeeds
+        case .warning: color = DesignTokens.statusFailed
+        case .neutral: color = DesignTokens.tint
+        }
+        return Circle()
+            .fill(color)
+            .frame(width: 8, height: 8)
+            .accessibilityHidden(true)
+    }
+
     private func codeResultSection(row: WorkRow, result: TaskResultResponse) -> some View {
         let attention = store.taskAttention(row)
         let review = attention.review
@@ -1549,19 +1604,85 @@ public struct TaskCockpitView: View {
         let diffFileCount = store.diffResponse?.totals?.files ?? store.diffResponse?.files.count ?? 0
         let diffAdded = store.diffResponse?.totals?.added ?? store.diffResponse?.files.compactMap(\.added).reduce(0, +) ?? 0
         let diffRemoved = store.diffResponse?.totals?.removed ?? store.diffResponse?.files.compactMap(\.removed).reduce(0, +) ?? 0
-        let hasCheckDetails = (result.handoff.map { !$0.verification.isEmpty || !$0.followUps.isEmpty } ?? false) || result.screenshots.count > 2
+        let handoff = result.handoff
+        let recommendation = DecisionRecommendation.forResultReview(
+            blockers: blockers,
+            checksFailed: store.stepCards?.task.state == "failed" || row.status == .failed,
+            risks: handoff?.risks ?? [],
+            notDone: handoff?.notDone ?? [],
+            summary: result.summaryWords,
+            mergeLabel: attention.merge?.label,
+            diffFileCount: diffFileCount,
+            canSendBack: review != nil
+        )
+        let checks = row.checkSummary(steps: store.stepCards)
+        let checkLine = DecisionRecommendation.deduplicatedCheckLabel(checks.label, blockers: blockers)
+        let secondaryItemCount: Int = {
+            guard let handoff else { return 0 }
+            let counts = [
+                handoff.changes.count,
+                handoff.decisions.count,
+                handoff.risks.count,
+                handoff.notDone.count,
+                handoff.verification.count,
+                handoff.followUps.count,
+            ]
+            return counts.reduce(0, +)
+        }()
+        let hasDetails = secondaryItemCount > 0 || result.screenshots.count > 2
 
         return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(attention.merge?.label ?? (review != nil ? "Ready to review" : row.word)).font(.headline)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    if review != nil || attention.merge != nil {
+                        recommendationStatusDot(recommendation.tone)
+                    }
+                    Text(review != nil || attention.merge != nil ? recommendation.statusTitle : row.word)
+                        .font(.headline)
+                    Spacer(minLength: 8)
+                    if diffFileCount > 0 {
+                        HStack(spacing: 5) {
+                            Text("\(diffFileCount) file\(diffFileCount == 1 ? "" : "s")")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(ToolrollPalette.muted)
+                            Text("+\(diffAdded) −\(diffRemoved)")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(ToolrollPalette.muted)
+                            DiffStatPips(
+                                additions: diffAdded,
+                                deletions: diffRemoved,
+                                successColor: ToolrollPalette.success,
+                                dangerColor: ToolrollPalette.danger,
+                                neutralColor: ToolrollPalette.line
+                            )
+                        }
+                    }
+                }
+
                 if review != nil || result.reviewSummary?.isEmpty == false {
                     Text(result.summaryWords)
                         .font(.system(size: 13))
                         .foregroundStyle(ToolrollPalette.ink.opacity(0.88))
                         .lineSpacing(3.5)
+                        .lineLimit(showReviewDetails ? nil : 4)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+
+            if review != nil || attention.merge != nil {
+                DecisionRecommendationBanner(recommendation)
+            }
+
+            if let checkLine, !checkLine.isEmpty {
+                Text(checkLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if blockers.count > 1 {
+                reviewBlockersGroup(Array(blockers.dropFirst()))
             }
 
             TaskBeforeAfterProofLoader(
@@ -1581,104 +1702,69 @@ public struct TaskCockpitView: View {
                 }
             }
 
-            if let handoff = result.handoff, !handoff.changes.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(handoff.changes.prefix(5), id: \.self) { line in
-                        HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Text("•")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.muted)
-                            Text(ApprovalPlanDigest.cleanFaceText(line))
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
-                                .lineSpacing(3)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
+            reviewActions(
+                row,
+                review: review,
+                unblockKind: recommendation.unblockKind,
+                unmetTags: recommendation.unmetTags
+            )
 
-            HStack(spacing: 8) {
-                let checks = row.checkSummary(steps: store.stepCards)
-                Text(checks.label).font(DesignTokens.typeCallout)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if !store.taskChat.loaded && diffFileCount > 0 {
-                    Text("·")
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Text("\(diffFileCount) file\(diffFileCount == 1 ? "" : "s")")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Text("·")
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Text("+\(diffAdded) −\(diffRemoved)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    DiffStatPips(
-                        additions: diffAdded,
-                        deletions: diffRemoved,
-                        successColor: ToolrollPalette.success,
-                        dangerColor: ToolrollPalette.danger,
-                        neutralColor: ToolrollPalette.line
-                    )
-                }
-
-                Spacer(minLength: 6)
-
-                if hasCheckDetails {
+            if hasDetails {
+                VStack(alignment: .leading, spacing: 10) {
+                    HairlineDivider()
                     Button {
                         withAnimation(reduceMotion ? nil : WorkspaceThemeEngine.shared.snappyAnimation) {
                             showReviewDetails.toggle()
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 6) {
                             Image(systemName: showReviewDetails ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text("Details & checks")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(secondaryItemCount > 0
+                                 ? "Details, decisions & checks (\(secondaryItemCount))"
+                                 : "Details & checks")
+                                .font(.system(size: 12, weight: .medium))
+                            Spacer()
                         }
                         .foregroundStyle(ToolrollPalette.muted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 2)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .toolrollHoverSurface(cornerRadius: 5, isSelected: false)
-                }
-            }
 
-            if !blockers.isEmpty {
-                reviewBlockersGroup(blockers)
-            }
-
-            if let handoff = result.handoff {
-                if !handoff.decisions.isEmpty {
-                    handoffBulletGroup(title: "Decisions", items: handoff.decisions)
-                }
-                if !handoff.risks.isEmpty {
-                    handoffBulletGroup(title: "Risks and caveats", items: handoff.risks)
-                }
-                if !handoff.notDone.isEmpty {
-                    handoffBulletGroup(title: "Not done", items: handoff.notDone)
-                }
-            }
-
-            if showReviewDetails {
-                VStack(alignment: .leading, spacing: 10) {
-                    HairlineDivider()
-                    if let handoff = result.handoff, !handoff.verification.isEmpty {
-                        handoffBulletGroup(title: "Verification", items: handoff.verification)
-                    }
-                    if let handoff = result.handoff, !handoff.followUps.isEmpty {
-                        handoffBulletGroup(title: "Follow-ups", items: handoff.followUps)
-                    }
-                    if result.screenshots.count > 2 {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(result.screenshots) { shot in
-                                    TaskEvidenceThumb(store: store, caption: shot.caption, urlPath: shot.url) {
-                                        selectedEvidenceShot = TaskEvidenceShotPreview(caption: shot.caption, urlPath: shot.url)
+                    if showReviewDetails {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if let handoff {
+                                if !handoff.changes.isEmpty {
+                                    handoffBulletGroup(
+                                        title: "What changed",
+                                        items: handoff.changes.map(ApprovalPlanDigest.cleanFaceText)
+                                    )
+                                }
+                                if !handoff.decisions.isEmpty {
+                                    handoffBulletGroup(title: "Decisions", items: handoff.decisions)
+                                }
+                                if !handoff.risks.isEmpty {
+                                    handoffBulletGroup(title: "Risks and caveats", items: handoff.risks)
+                                }
+                                if !handoff.notDone.isEmpty {
+                                    handoffBulletGroup(title: "Not done", items: handoff.notDone)
+                                }
+                                if !handoff.verification.isEmpty {
+                                    handoffBulletGroup(title: "Verification", items: handoff.verification)
+                                }
+                                if !handoff.followUps.isEmpty {
+                                    handoffBulletGroup(title: "Follow-ups", items: handoff.followUps)
+                                }
+                            }
+                            if result.screenshots.count > 2 {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 10) {
+                                        ForEach(result.screenshots) { shot in
+                                            TaskEvidenceThumb(store: store, caption: shot.caption, urlPath: shot.url) {
+                                                selectedEvidenceShot = TaskEvidenceShotPreview(caption: shot.caption, urlPath: shot.url)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1686,8 +1772,6 @@ public struct TaskCockpitView: View {
                     }
                 }
             }
-
-            reviewActions(row, review: review)
         }
         .reviewSurface()
     }
@@ -1741,14 +1825,68 @@ public struct TaskCockpitView: View {
     }
 
     private func resultReviewCard(row: WorkRow, review: TaskReview?) -> some View {
+        let attention = store.taskAttention(row)
+        let blockers = review?.accept.blockers ?? []
         let diffFileCount = store.diffResponse?.totals?.files ?? store.diffResponse?.files.count ?? 0
         let diffAdded = store.diffResponse?.totals?.added ?? store.diffResponse?.files.compactMap(\.added).reduce(0, +) ?? 0
         let diffRemoved = store.diffResponse?.totals?.removed ?? store.diffResponse?.files.compactMap(\.removed).reduce(0, +) ?? 0
+        let recommendation = DecisionRecommendation.forResultReview(
+            blockers: blockers,
+            checksFailed: store.stepCards?.task.state == "failed" || row.status == .failed,
+            summary: store.taskResult?.summaryWords ?? "",
+            mergeLabel: attention.merge?.label,
+            diffFileCount: diffFileCount,
+            canSendBack: review != nil
+        )
+        let checkLine = DecisionRecommendation.deduplicatedCheckLabel(
+            row.checkSummary(steps: store.stepCards).label,
+            blockers: blockers
+        )
 
         return VStack(alignment: .leading, spacing: 12) {
-            Text(store.taskAttention(row).merge?.label ?? "Ready to review").font(.headline)
+            HStack(alignment: .center, spacing: 8) {
+                recommendationStatusDot(recommendation.tone)
+                Text(recommendation.statusTitle).font(.headline)
+                Spacer(minLength: 8)
+                if diffFileCount > 0 {
+                    HStack(spacing: 5) {
+                        Text("\(diffFileCount) file\(diffFileCount == 1 ? "" : "s")")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                        Text("+\(diffAdded) −\(diffRemoved)")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(ToolrollPalette.muted)
+                        DiffStatPips(
+                            additions: diffAdded,
+                            deletions: diffRemoved,
+                            successColor: ToolrollPalette.success,
+                            dangerColor: ToolrollPalette.danger,
+                            neutralColor: ToolrollPalette.line
+                        )
+                    }
+                }
+            }
+
             if let result = store.taskResult {
-                Text(result.summaryWords).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(result.summaryWords)
+                    .font(.system(size: 13))
+                    .foregroundStyle(ToolrollPalette.ink.opacity(0.88))
+                    .lineSpacing(3.5)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            DecisionRecommendationBanner(recommendation)
+
+            if let checkLine, !checkLine.isEmpty {
+                Text(checkLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if blockers.count > 1 {
+                reviewBlockersGroup(Array(blockers.dropFirst()))
             }
 
             TaskBeforeAfterProofLoader(
@@ -1759,47 +1897,73 @@ public struct TaskCockpitView: View {
                 onPinNote: { sendBackOpen = true; sendBackFocused = true }
             )
 
-            HStack(spacing: 8) {
-                let checks = row.checkSummary(steps: store.stepCards)
-                Text(checks.label).font(DesignTokens.typeCallout)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if !store.taskChat.loaded && diffFileCount > 0 {
-                    Text("·")
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Text("\(diffFileCount) file\(diffFileCount == 1 ? "" : "s")")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Text("·")
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Text("+\(diffAdded) −\(diffRemoved)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    DiffStatPips(
-                        additions: diffAdded,
-                        deletions: diffRemoved,
-                        successColor: ToolrollPalette.success,
-                        dangerColor: ToolrollPalette.danger,
-                        neutralColor: ToolrollPalette.line
-                    )
-                }
-
-                Spacer()
-            }
-
-            if let review, !review.accept.blockers.isEmpty {
-                reviewBlockersGroup(review.accept.blockers)
-            }
-
-            reviewActions(row, review: review)
+            reviewActions(
+                row,
+                review: review,
+                unblockKind: recommendation.unblockKind,
+                unmetTags: recommendation.unmetTags
+            )
         }
         .reviewSurface()
     }
 
-    @ViewBuilder private func reviewActions(_ row: WorkRow, review: TaskReview?, label: String = "Accept") -> some View {
+    private var readyGeminiAgent: AgentRow? {
+        store.agentsRead.agents.first {
+            ($0.id == "antigravity" || $0.id == "gemini") && $0.ready
+        }
+    }
+
+    private var enableableGeminiAgent: AgentRow? {
+        store.agentsRead.agents.first {
+            $0.id == "antigravity" && !$0.ready && $0.state != "not-installed"
+        }
+    }
+
+    private func inPlaceKeyAgentRow(for row: WorkRow) -> AgentRow {
+        if let gemini = store.agentsRead.agents.first(where: { $0.id == "gemini" }) {
+            return gemini
+        }
+        if let openrouter = store.agentsRead.agents.first(where: { $0.id == "openrouter" }) {
+            return openrouter
+        }
+        return AgentRow(
+            id: "gemini",
+            name: "Gemini",
+            state: "signed-out",
+            how: nil,
+            signIn: nil,
+            ready: false,
+            next: nil,
+            setup: AgentSetup()
+        )
+    }
+
+    private func delegateUnblockToGemini(_ row: WorkRow, unmetTags: [String]) {
+        let reqText = unmetTags.isEmpty
+            ? "the blocked artwork/visual requirements"
+            : "the unmet requirements (\(unmetTags.joined(separator: ", ")))"
+        let prompt = "Start a follow-up build or revision on \(row.title) (/t/\(row.id)) using our enabled Gemini provider to complete \(reqText) per the saved brief in the task branch, then re-verify."
+        store.askTaskLead(row, quote: prompt)
+        store.submitLeadDraft(store.leadTabDraft, text: prompt, project: row.project, setup: nil)
+    }
+
+    @ViewBuilder private func reviewActions(
+        _ row: WorkRow,
+        review: TaskReview?,
+        label: String = "Accept",
+        unblockKind: DecisionRecommendation.UnblockKind = .none,
+        unmetTags: [String] = []
+    ) -> some View {
         let hasDraft = store.chats.taskSendBackNotes[row.id]?.isEmpty == false
         let editing = sendBackOpen || hasDraft
         let hasDiff = store.diffResponse?.files.isEmpty == false
+        let diffAlreadyOpen = store.isInspectorVisible && store.inspectorTab == .diff
+        let blockers = review?.accept.blockers ?? []
+        let hasUnblockCTA = unblockKind != .none
+        let needsAuthUnblock = unblockKind == .agentAuth || unblockKind == .both
+        let canUseReadyGemini = needsAuthUnblock && readyGeminiAgent != nil
+        let enableTarget = needsAuthUnblock && !canUseReadyGemini ? enableableGeminiAgent : nil
+        let requestChangesIsPrimary = !hasUnblockCTA && !blockers.isEmpty && review != nil
         if editing, let review { sendBackField(for: row.id, review: review) }
         let merge = store.taskAttention(row).merge != nil
         let decision = store.resultDecision(for: row)
@@ -1808,28 +1972,66 @@ public struct TaskCockpitView: View {
            store.taskResult?.report != nil || reason != row.checkSummary(steps: store.stepCards).label {
             Text(verbatim: reason).fixedSize(horizontal: false, vertical: true)
         }
-        if review != nil || merge || hasDiff {
+        if review != nil || merge || hasUnblockCTA || (hasDiff && !diffAlreadyOpen) {
             OverviewActionFlowLayout(spacing: DesignTokens.spaceSm) {
-                if hasDiff {
-                    Button("View diff") {
+                if canUseReadyGemini {
+                    Button {
+                        delegateUnblockToGemini(row, unmetTags: unmetTags)
+                    } label: {
+                        Label("Finish with Gemini", systemImage: "sparkles")
+                    }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                } else if let enableTarget {
+                    Button {
+                        inPlaceCheckAgent = enableTarget
+                    } label: {
+                        Label("Enable Gemini", systemImage: "checkmark.seal")
+                    }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                }
+                if needsAuthUnblock {
+                    Button {
+                        inPlaceKeyAgent = inPlaceKeyAgentRow(for: row)
+                    } label: {
+                        Label("Provide API key", systemImage: "key")
+                    }
+                    .buttonStyle(KitButtonStyle((canUseReadyGemini || enableTarget != nil) ? .ghost : .primary, compact: true))
+                }
+                if unblockKind == .projectPermissions || unblockKind == .both {
+                    Button {
+                        store.openProjectSettings(projectName: row.project)
+                    } label: {
+                        Label("Project permissions", systemImage: "lock.shield")
+                    }
+                    .buttonStyle(KitButtonStyle(unblockKind == .projectPermissions ? .primary : .ghost, compact: true))
+                }
+                if hasDiff && !diffAlreadyOpen {
+                    Button {
                         store.isInspectorVisible = true
                         store.inspectorTab = .diff
+                    } label: {
+                        Label("View diff", systemImage: "doc.text.magnifyingglass")
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 if review != nil || merge {
                     if !hasDraft && review != nil {
-                        Button(editing ? "Close note" : "Change") {
+                        Button {
                             sendBackOpen.toggle()
                             sendBackFocused = sendBackOpen
+                        } label: {
+                            Label(
+                                editing ? "Close note" : "Request changes",
+                                systemImage: editing ? "xmark" : "pencil"
+                            )
                         }
-                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                        .buttonStyle(KitButtonStyle(requestChangesIsPrimary && !editing ? .primary : .ghost, compact: true))
                         .keyboardShortcut(editing ? nil : KeyboardShortcut(.return, modifiers: [.command, .shift]))
                     }
                     if case .blocked = decision { EmptyView() } else {
                         acceptButton(row, label: label)
-                            .buttonStyle(KitButtonStyle(.primary, compact: true))
-                            .keyboardShortcut(.return, modifiers: [.command])
+                            .buttonStyle(KitButtonStyle((requestChangesIsPrimary || hasUnblockCTA) ? .ghost : .primary, compact: true))
+                            .keyboardShortcut((requestChangesIsPrimary || hasUnblockCTA) ? nil : KeyboardShortcut(.return, modifiers: [.command]))
                     }
                 }
             }
@@ -1961,22 +2163,21 @@ public struct TaskCockpitView: View {
 
     private func planStoppedCard(_ stopped: PlanStopped) -> some View {
         let hasTechnical = !(stopped.agentSaid ?? []).isEmpty
+        let rec = DecisionRecommendation.forFailure(failedInARow: 1, canRetry: stopped.again != nil)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
+                recommendationStatusDot(rec.tone)
                 Text("Needs attention").font(.headline)
                 Spacer()
             }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(ApprovalPlanDigest.cleanFaceText(stopped.line))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Your main branch wasn't changed. Work so far is saved.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
+            Text(ApprovalPlanDigest.cleanFaceText(stopped.line))
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(ToolrollPalette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            DecisionRecommendationBanner(rec, compact: true)
 
             if hasTechnical {
                 Button {
@@ -2020,7 +2221,7 @@ public struct TaskCockpitView: View {
                 Button("Open Live") {
                     store.setTaskViewMode(.terminal)
                 }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                .buttonStyle(KitButtonStyle(stopped.again == nil ? .primary : .ghost, compact: true))
                 Button("Discard") {
                     Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
                 }
@@ -2038,13 +2239,21 @@ public struct TaskCockpitView: View {
     private func failureCard(_ failure: TaskFailure) -> some View {
         let hasTechnical = !(failure.agentSaid ?? []).isEmpty
         let cleanHeadline = ApprovalPlanDigest.cleanFaceText(failure.line)
-        let safeLine = failure.suggestion.flatMap {
+        let suggestion = failure.suggestion.flatMap {
             let clean = ApprovalPlanDigest.cleanFaceText($0)
             return clean.isEmpty ? nil : clean
-        } ?? "Your main branch wasn't changed. Work so far is saved."
+        }
+        let canRetry = store.stepCards?.retry != nil || store.stepCards?.plan != nil
+        let rec = DecisionRecommendation.forFailure(
+            failedInARow: failure.failedInARow,
+            canRetry: canRetry,
+            suggestion: suggestion
+        )
+        let liveIsPrimary = rec.action == .inspectLive
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
+                recommendationStatusDot(rec.tone)
                 Text("Needs attention").font(.headline)
                 if failure.failedInARow > 1 {
                     Text("After \(failure.failedInARow) tries")
@@ -2054,16 +2263,12 @@ public struct TaskCockpitView: View {
                 Spacer()
             }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(cleanHeadline)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(safeLine)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(cleanHeadline)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(ToolrollPalette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            DecisionRecommendationBanner(rec, compact: true)
 
             if hasTechnical {
                 Button {
@@ -2101,19 +2306,19 @@ public struct TaskCockpitView: View {
                     Button("Retry") {
                         Task { [sender = store.sender] in await store.retrySelectedTask(from: sender) }
                     }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .buttonStyle(KitButtonStyle(liveIsPrimary ? .ghost : .primary, compact: true))
                     .disabled(store.busyLabel != nil)
                     .accessibilityIdentifier("task.retry")
                 } else if store.stepCards?.plan != nil {
                     Button("Retry") {
                         Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
                     }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .buttonStyle(KitButtonStyle(liveIsPrimary ? .ghost : .primary, compact: true))
                 }
                 Button("Open Live") {
                     store.setTaskViewMode(.terminal)
                 }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                .buttonStyle(KitButtonStyle(liveIsPrimary ? .primary : .ghost, compact: true))
                 Button("Discard") {
                     Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
                 }
@@ -2129,21 +2334,15 @@ public struct TaskCockpitView: View {
     }
 
     private func heldBanner(_ held: TaskHold) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let rec = DecisionRecommendation.forHold(reason: ApprovalPlanDigest.cleanFaceText(held.reason))
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
+                recommendationStatusDot(rec.tone)
                 Text("Paused").font(.headline)
                 Spacer()
             }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(ApprovalPlanDigest.cleanFaceText(held.reason))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Your main branch wasn't changed. Work so far is saved.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
+            DecisionRecommendationBanner(rec, compact: true)
 
             HStack(spacing: 8) {
                 Button("Release hold") {
@@ -3259,6 +3458,92 @@ public struct TaskCockpitView: View {
         store.chats.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
     }
 
+    private func taskFollowUpComposerBar(row: WorkRow) -> some View {
+        let review = store.taskAttention(row).review
+        let sendsRevision = review != nil && !followUpToLead
+        let trimmed = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let canSend = !trimmed.isEmpty && !sendingFeedback && store.busyLabel == nil && (!sendsRevision || FeedbackNote(trimmed).canSend)
+        let placeholder = sendsRevision
+            ? "Reply to request changes or tell the task what to do next…"
+            : "Message Lead about this task, delegate a subagent, or ask a question…"
+
+        let submit: () -> Void = {
+            guard canSend else { return }
+            if sendsRevision, let review {
+                let message = trimmed
+                let sender = store.sender
+                sendingFeedback = true
+                Task {
+                    defer { sendingFeedback = false }
+                    guard store.selectedTaskId == row.id, store.client === sender.client,
+                          await store.sendBackSelectedResult(note: message, from: sender, expected: review),
+                          store.still(sender) != nil, store.selectedTaskId == row.id else { return }
+                    followUpText = ""
+                }
+            } else {
+                let message = trimmed
+                store.askTaskLead(row, quote: message)
+                store.submitLeadDraft(store.leadTabDraft, text: "About \(row.title) (/t/\(row.id)) — \(message)", project: row.project, setup: nil)
+                followUpText = ""
+            }
+        }
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(placeholder, text: $followUpText, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(DesignTokens.typeBody)
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .lineLimit(1...5)
+                    .focused($followUpFocused)
+                    .frame(minWidth: 120, minHeight: 24)
+                    .padding(.vertical, 2)
+                    .onSubmit(submit)
+
+                if review != nil {
+                    Button {
+                        followUpToLead.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: sendsRevision ? "pencil" : "sparkles")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(sendsRevision ? "Revise" : "Ask Lead")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(ToolrollPalette.raised, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(sendsRevision ? "Sends your reply as a task revision (click to switch to Lead)" : "Sends your reply to Lead (click to switch to task revision)")
+                }
+
+                Button(action: submit) {
+                    if sendingFeedback {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                }
+                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .accessibilityLabel(sendsRevision ? "Send revision" : "Ask Lead")
+                .disabled(!canSend)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.composer, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.composer, style: .continuous)
+                .strokeBorder(ToolrollPalette.line.opacity(0.65), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.18), radius: 10, y: 3)
+        .pageColumn()
+        .padding(.bottom, 10)
+    }
+
     private func composerBar(taskId: String) -> some View {
         let taskAttachments = steerAttachments(for: taskId)
         let draft = store.chats.taskSteerDrafts[taskId] ?? ComposerDraft()
@@ -3338,7 +3623,7 @@ public struct TaskCockpitView: View {
                 .buttonStyle(.plain)
                 .contentShape(Capsule())
                 .fixedSize()
-                .popover(isPresented: $isModelPickerOpen, arrowEdge: .top) {
+                .popover(isPresented: $isModelPickerOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
                     ModelPickerPopover(store: store, initialRoleKey: modelPickerInitialRole, taskId: taskId, onDismiss: { isModelPickerOpen = false })
                 }
 

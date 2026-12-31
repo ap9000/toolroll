@@ -62,19 +62,149 @@ public final class WorkspaceThemeEngine {
         }
     }
 
-    public func apply(theme: String? = nil, listSide: String? = nil) {
+    public func apply(
+        theme: String? = nil,
+        listSide: String? = nil,
+        density: String? = nil,
+        reducedMotion: Bool? = nil
+    ) {
         if preview {
             if let theme { config.activeTheme = theme }
             if let listSide { config.listSide = listSide }
+            if let density { config.density = density }
+            if let reducedMotion { config.reducedMotion = reducedMotion }
             return
         }
-        WorkspaceThemeStore.savePreferences(theme: theme, listSide: listSide)
+        WorkspaceThemeStore.savePreferences(theme: theme, density: density, listSide: listSide, reducedMotion: reducedMotion)
         reload()
+    }
+
+    public func setColorOverride(key: String, value: String?) {
+        if preview {
+            var ov = config.colorOverrides ?? CustomThemePalette(name: "overrides")
+            applyOverrideValue(&ov, key: key, value: value)
+            config.colorOverrides = ov
+            return
+        }
+        WorkspaceThemeStore.saveColorOverride(key: key, value: value)
+        reload()
+    }
+
+    public func clearColorOverrides() {
+        if preview {
+            config.colorOverrides = nil
+            return
+        }
+        WorkspaceThemeStore.clearColorOverrides()
+        reload()
+    }
+
+    public func applyStudioPreset(_ preset: CustomThemePalette) {
+        let slug = WorkspaceThemeStore.sanitizeThemeSlug(preset.name)
+        var next = appearance.value
+        next.theme = "system"
+        next.scheme = preset.base == "light" ? "light" : "dark"
+        appearance.change(next)
+        if preview {
+            var saved = preset
+            saved.name = slug
+            config.savedThemes[slug] = saved
+            config.activeTheme = slug
+            config.colorOverrides = nil
+            return
+        }
+        WorkspaceThemeStore.clearColorOverrides()
+        WorkspaceThemeStore.saveCustomTheme(preset)
+        WorkspaceThemeStore.savePreferences(theme: slug)
+        reload()
+    }
+
+    public func selectCustomTheme(named slug: String) {
+        let baseScheme = config.savedThemes[slug]?.base
+        var next = appearance.value
+        next.theme = "system"
+        if baseScheme == "light" || baseScheme == "dark" {
+            next.scheme = baseScheme ?? "auto"
+        }
+        appearance.change(next)
+        if preview {
+            config.activeTheme = slug
+            config.colorOverrides = nil
+            return
+        }
+        WorkspaceThemeStore.clearColorOverrides()
+        WorkspaceThemeStore.savePreferences(theme: slug)
+        reload()
+    }
+
+    public func saveCurrentAsTheme(name: String) {
+        let slug = WorkspaceThemeStore.sanitizeThemeSlug(name)
+        guard !slug.isEmpty else { return }
+        var palette = config.effectiveCustomPalette ?? CustomThemePalette(name: slug, base: appearance.value.scheme == "light" ? "light" : "dark")
+        palette.name = slug
+        if preview {
+            config.savedThemes[slug] = palette
+            config.activeTheme = slug
+            config.colorOverrides = nil
+            return
+        }
+        WorkspaceThemeStore.saveCustomTheme(palette)
+        WorkspaceThemeStore.clearColorOverrides()
+        WorkspaceThemeStore.savePreferences(theme: slug)
+        reload()
+    }
+
+    public func deleteCustomTheme(named slug: String) {
+        if preview {
+            config.savedThemes.removeValue(forKey: slug)
+            if config.activeTheme == slug { config.activeTheme = "system" }
+            return
+        }
+        WorkspaceThemeStore.deleteCustomTheme(named: slug)
+        if config.activeTheme == slug {
+            WorkspaceThemeStore.savePreferences(theme: "system")
+        }
+        reload()
+    }
+
+    public func importThemeTOML(_ raw: String) -> CustomThemePalette? {
+        if preview {
+            let normalized = raw.contains("[themes.") ? raw : "[themes.imported]\n\(raw)"
+            guard let pal = WorkspaceThemeStore.parse(toml: normalized).savedThemes.values.first else { return nil }
+            applyStudioPreset(pal)
+            return pal
+        }
+        guard let imported = WorkspaceThemeStore.importThemeTOML(raw) else { return nil }
+        reload()
+        selectCustomTheme(named: imported.name)
+        return imported
+    }
+
+    private func applyOverrideValue(_ pal: inout CustomThemePalette, key: String, value: String?) {
+        switch key {
+        case "ground": pal.ground = value
+        case "paper": pal.paper = value
+        case "raised": pal.raised = value
+        case "fill": pal.fill = value
+        case "ink": pal.ink = value
+        case "muted": pal.muted = value
+        case "line": pal.line = value
+        case "tint": pal.tint = value
+        case "selection": pal.selection = value
+        case "chat-bubble": pal.chatBubble = value
+        case "live": pal.live = value
+        case "success": pal.success = value
+        case "warning": pal.warning = value
+        case "danger": pal.danger = value
+        default:
+            if let value { pal.buttons.set(key, value) }
+        }
     }
 
     public func resetAppearance() {
         appearance.change(AppearancePreference())
-        apply(listSide: "left")
+        clearColorOverrides()
+        apply(theme: "system", listSide: "left", density: "comfortable", reducedMotion: false)
     }
 
     var reducedMotion: Bool {
@@ -146,7 +276,7 @@ public enum ToolrollPalette {
     static var isThemed: Bool {
         if theme != .system { return true }
         guard let custom else { return false }
-        return [custom.ground, custom.paper, custom.raised, custom.fill].contains { WorkspaceThemeStore.parseHex($0) != nil }
+        return [custom.ground, custom.paper, custom.raised, custom.fill, custom.tint].contains { WorkspaceThemeStore.parseHex($0) != nil }
     }
 
     static var colors: ThemeColors {
@@ -155,10 +285,18 @@ public enum ToolrollPalette {
     }
 
     nonisolated static func applying(_ custom: CustomThemePalette, to base: ThemeColors) -> ThemeColors {
-        var colors = base.withSurfaces(window: themed(custom, \.ground, base.surfaceWindow),
-                          cell: themed(custom, \.paper, base.surfaceCell),
-                          raised: themed(custom, \.raised, base.surfaceRaised),
-                          field: themed(custom, \.fill, base.surfaceField))
+        let windowColor = themed(custom, \.ground, base.surfaceWindow)
+        let cellColor = themed(custom, \.paper, base.surfaceCell)
+        var colors = base.withSurfaces(
+            window: windowColor,
+            cell: cellColor,
+            raised: themed(custom, \.raised, base.surfaceRaised),
+            field: themed(custom, \.fill, base.surfaceField),
+            content: cellColor,
+            tint: themed(custom, \.tint, base.tint),
+            terminalBackground: windowColor,
+            terminalForeground: themed(custom, \.ink, base.terminalForeground)
+        )
         colors.buttons.merge(custom.buttons)
         return colors
     }
@@ -204,32 +342,80 @@ public enum ToolrollPalette {
     public static var danger: Color { pick(\.danger, DesignTokens.statusFailed) }
     public static var warning: Color { pick(\.warning, DesignTokens.statusNeeds) }
     public static var tint: Color {
-        WorkspaceThemeEngine.shared.appearance.value.accentChoice == .theme ? base.tint : WorkspaceThemeEngine.shared.appearance.value.action
+        if let hex = custom?.tint, let color = Color(themeHex: hex) { return color }
+        return WorkspaceThemeEngine.shared.appearance.value.accentChoice == .theme ? base.tint : WorkspaceThemeEngine.shared.appearance.value.action
     }
     public static var onTint: Color {
+        if let hex = custom?.tint, let rgb = WorkspaceThemeStore.parseHex(hex) {
+            let lum = ToolrollColor.relativeLuminance(r: rgb.r, g: rgb.g, b: rgb.b)
+            return lum > 0.36 ? Color.black : Color.white
+        }
         let choice = WorkspaceThemeEngine.shared.appearance.value.accentChoice
         return choice == .ink || (choice == .theme && theme != .system) ? base.surfaceWindow : DesignTokens.tintOnAction
     }
     public static var tintSoft: Color {
         tint.opacity(0.16)
     }
-    public static var codeBg: Color { base.surfaceContent }
+    public static var codeBg: Color { colors.surfaceContent }
     public static var composer: Color { isThemed ? field : DesignTokens.surfaceRaised }
     public static var selection: Color { pick(\.selection, WorkspaceThemeEngine.shared.appearance.value.accentChoice == .system ? DesignTokens.selection : tintSoft) }
-    public static var chatBubble: Color { pick(\.chatBubble, theme == .system ? raised : base.surfaceContent) }
+    public static var chatBubble: Color { pick(\.chatBubble, theme == .system ? raised : colors.surfaceContent) }
     public static var chatBubbleInk: Color { pick(\.chatBubbleInk, ink) }
     public static var chatBubbleBorder: Color { .clear }
-    static var terminal: ThemeColors { base }
+    static var terminal: ThemeColors { colors }
     static var card: AnyShapeStyle { isThemed ? AnyShapeStyle(paper) : AnyShapeStyle(.background) }
+}
+
+private struct WindowChromeThemeBridge: NSViewRepresentable {
+    let isThemed: Bool
+    let backgroundColor: Color
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { apply(to: view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { apply(to: nsView.window) }
+    }
+
+    private func apply(to window: NSWindow?) {
+        guard let window else { return }
+        if isThemed {
+            window.isOpaque = true
+            window.backgroundColor = NSColor(backgroundColor)
+            window.titlebarAppearsTransparent = true
+        } else {
+            window.backgroundColor = .windowBackgroundColor
+            window.titlebarAppearsTransparent = false
+        }
+    }
+}
+
+private struct WorkspaceThemeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        let _ = WorkspaceThemeEngine.shared.config
+        let _ = WorkspaceThemeEngine.shared.appearance.value
+        let themed = ToolrollPalette.isThemed
+        let ground = ToolrollPalette.ground
+        content
+            .environment(\.toolrollThemeColors, ToolrollPalette.colors)
+            .environment(\.toolrollButtonAccent, ToolrollPalette.tint)
+            .environment(\.toolrollThemedSurfaces, themed)
+            .environment(\.toolrollSecondary, ToolrollPalette.muted)
+            .tint(ToolrollPalette.tint)
+            .background(
+                WindowChromeThemeBridge(isThemed: themed, backgroundColor: ground)
+                    .allowsHitTesting(false)
+            )
+    }
 }
 
 @MainActor
 extension View {
     func workspaceTheme() -> some View {
-        environment(\.toolrollThemeColors, ToolrollPalette.colors)
-            .environment(\.toolrollButtonAccent, ToolrollPalette.tint)
-            .environment(\.toolrollThemedSurfaces, ToolrollPalette.isThemed)
-            .environment(\.toolrollSecondary, ToolrollPalette.muted)
+        modifier(WorkspaceThemeModifier())
     }
 
     func workspaceBackground() -> some View {

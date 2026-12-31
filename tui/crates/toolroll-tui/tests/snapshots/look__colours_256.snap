@@ -1,6 +1,5 @@
 ---
 source: crates/toolroll-tui/tests/look.rs
-assertion_line: 205
 expression: "themed(ThemeName::Dark, Depth::Ansi256, None)"
 ---
  Toolroll   shop   $1.84 today · plan 62%                                ◐ 2 working    2 need you  
@@ -58,16 +57,16 @@ b = fg 256:255 bg 256:234 bold
 c = fg 256:255 bg 256:235 bold
 d = fg 256:250 bg 256:234
 e = fg 256:111 bg 256:237
-f = fg 256:220 bg 256:234 bold reversed
+f = fg 256:179 bg 256:234 bold reversed
 g = fg 256:255 bg 256:236
 h = fg 256:255 bg 256:236 bold
 i = fg 256:250 bg 256:235
 j = fg 256:255 bg 256:237 bold
-k = fg 256:220 bg 256:236 bold
+k = fg 256:179 bg 256:236 bold
 l = fg 256:250 bg 256:236
 m = fg 256:255 bg 256:237
 n = fg 256:250 bg 256:237 bold
-o = fg 256:77 bg 256:237
+o = fg 256:78 bg 256:237
 p = fg 256:250 bg 256:237
 q = fg 256:111 bg 256:236
-r = fg 256:77 bg 256:236
+r = fg 256:78 bg 256:236

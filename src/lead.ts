@@ -1,3 +1,4 @@
+import { workflowTargetsOf } from "./agent-handoff.js";
 import { LeadHeard } from "./lead-heard.js";
 import { leadCrewTools } from "./crew/lead.js";
 import { EVERYONE_NOTE } from "./crew/everyone.js";
@@ -1009,6 +1010,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const repo = scope.kind === "project" ? scope.key : scope.kind === "task" ? store.lookupRef(scope.key)?.repo : who.repos.length === 1 ? who.repos[0] : null;
     const { setup: chosen } = readSetup(store, drafting.setup.planning, drafting.setup.communication, repo && who.repos.includes(repo) ? { actor: who.name, repo } : undefined);
     if (chosen) drafting.setup = { ...drafting.setup, ...chosen };
+    const availableTargets = workflowTargetsOf(store, repo && who.repos.includes(repo) ? repo : null);
+    if (availableTargets.length > 0) {
+      document += "\nAvailable workflow agents: " + availableTargets.map(t => `${t.id} (${t.models.slice(0, 12).join(", ")})`).join(" · ");
+    }
   }
   if (dynamic && drafting.setup && !drafting.chat) {
     const preset = drafting.setup.planning === "preset" || drafting.setup.planning === "auto" && drafting.setup.communication === "crew";

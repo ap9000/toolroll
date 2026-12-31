@@ -487,8 +487,11 @@ public struct WorkflowSheet: View {
         if let rows = review.rows, !rows.isEmpty, rows.allSatisfy({
             ["fact", "note", "step", "change"].contains($0.kind) || ($0.kind == "branch" && $0.routes != nil && $0.after != nil)
         }) {
-            let facts = rows.filter { $0.kind == "fact" || $0.kind == "note" || $0.kind == "change" }
             let steps = rows.filter { $0.kind == "step" || $0.kind == "branch" }
+            let facts = rows.filter { row in
+                if row.kind == "fact", row.label == "First step", row.text == steps.first?.label { return false }
+                return row.kind == "fact" || row.kind == "note" || row.kind == "change"
+            }
             Section {
                 ForEach(facts.indices, id: \.self) { i in
                     VStack(alignment: .leading, spacing: 4) {
@@ -505,7 +508,10 @@ public struct WorkflowSheet: View {
                                 Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(verbatim: steps[i].label).font(.body.weight(.medium))
-                                    Text(verbatim: steps[i].text).font(.footnote).foregroundStyle(.secondary)
+                                    let next = i + 1 < steps.count ? "Then → \(steps[i + 1].label)." : "Then done"
+                                    if steps[i].kind != "step" || steps[i].text != next || steps[i].routes != nil || steps[i].after != nil {
+                                        Text(verbatim: steps[i].text).font(.footnote).foregroundStyle(.secondary)
+                                    }
                                     if let routes = steps[i].routes {
                                         ForEach(routes.indices, id: \.self) { j in
                                             let route = routes[j]

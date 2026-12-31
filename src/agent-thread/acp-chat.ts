@@ -41,23 +41,20 @@ export const acpChatDefaultModel = (store: Pick<Store, "listRunners" | "acpAttes
 export type AcpChatAdmission = { ok: true; attestation: AcpAttestation } | { ok: false; error: string };
 
 /**
- * Whether an ACP agent may chat on `model` now, in plain words with the command that fixes a refusal. Every condition
+ * Whether an ACP agent may chat on `model` now, in plain words with the in-app path to fix a refusal. Every condition
  * is read here, at the moment of use: a check revoked or replaced, a launcher or interpreter changed since the check,
  * or a model it didn't offer starts nothing.
  */
 export function admitAcpChat(store: Pick<Store, "listRunners" | "acpAttestationFor">, provider: AcpProviderId, model: string): AcpChatAdmission {
   const name = ACP_AGENTS[provider].name;
-  // The fix, as a command a person can run: with the model they chose, or with `<model>` and a sentence saying what goes there.
-  const check = (again: boolean) => model !== "" && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/.test(model)
-    ? `Check it ${again ? "again" : "first"}: run \`toolroll agents check ${provider} --model ${model}\`.`
-    : `Check it ${again ? "again" : "first"}: run \`toolroll agents check ${provider} --model <model>\`. Pick one of its models.`;
+  const check = (again: boolean) => `Enable it${again ? " again" : ""} in Settings → Agents.`;
   const attestation = localAcpAttestation(store, provider);
   if (attestation === null) return { ok: false, error: `${name} hasn't passed its one-time check on this computer, so it can't chat yet. ${check(false)}` };
   if (attestation.provider !== provider) return { ok: false, error: `${name}'s check is for another agent, so nothing was started. ${check(true)}` };
   const verified = verifyLaunch(attestation.launch);
   if (!verified.ok) return { ok: false, error: `${name} changed since it was checked (${verified.problem.replace(/ — check the agent again$/, "")}), so nothing was started. ${check(true)}` };
   if (attestation.models.length === 0) return { ok: false, error: `${name} offered no models when it was checked, so it can't chat. ${check(true)}` };
-  if (model === "" || !attestation.models.includes(model)) return { ok: false, error: `${name} didn't offer ${model === "" ? "that model" : model} when it was checked. Choose one it offered, or ${check(true).replace(/^Check/, "check")}` };
+  if (model === "" || !attestation.models.includes(model)) return { ok: false, error: `${name} didn't offer ${model === "" ? "that model" : model} when it was checked. Choose one it offered, or ${check(true).replace(/^Enable/, "enable")}` };
   return { ok: true, attestation };
 }
 

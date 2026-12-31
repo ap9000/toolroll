@@ -157,6 +157,11 @@ describe("ACP and Antigravity model catalog options", () => {
         { value: "gemini-4-neon", label: "gemini-4-neon", isNew: false },
         { value: "gemini-4-preview", label: "gemini-4-preview", isNew: false },
       ]);
+      const bridge = openStore(dbPath);
+      try {
+        recordAgyCatalog([{ id: "gemini-hydrogen", label: "Gemini Hydrogen" }], bridge);
+        expect(modelOptions(store, "antigravity", T0)[0]?.value).toBe("gemini-hydrogen");
+      } finally { bridge.close(); }
     } finally {
       store.close();
     }
@@ -165,7 +170,7 @@ describe("ACP and Antigravity model catalog options", () => {
     const reopened = openStore(dbPath);
     try {
       expect(modelOptions(reopened, "antigravity", T0).map(one => one.value)).toEqual([
-        "gemini-4-neon-low", "gemini-4-neon-high", "gemini-4-carbon", "gemini-4-neon", "gemini-4-preview",
+        "gemini-hydrogen", "gemini-4-neon", "gemini-4-preview",
       ]);
     } finally {
       reopened.close();

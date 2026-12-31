@@ -40,7 +40,7 @@ import { authPauseOf, liftAuthPause } from "./provider-auth.js";
 import { isProviderId, validModelId } from "./provider.js";
 import {
   buildHandoffBrief,
-  buildTargetsOf,
+  workflowTargetsOf,
   configuredModelNamed,
   executeTaskHandoff,
   extractHandoffIntent,
@@ -2820,7 +2820,7 @@ function workflowOrchestrateAction(): ActionSpec {
       if (!isProviderId(sAgent)) throw Error(`Step ${i + 1}: "${sAgent}" isn't an agent Toolroll can build with.`);
       if (sModel !== null && !validModelId(sModel)) throw Error(`Step ${i + 1}: invalid model id.`);
       // Each stage runs on one of the project's configured builders, so no stage is filed that can't start.
-      const builder = buildTargetsOf(store, repo).find(one => one.id === sAgent);
+      const builder = workflowTargetsOf(store, repo).find(one => one.id === sAgent);
       if (builder === undefined) throw Error(`Step ${i + 1}: ${sAgent} isn't set up to build in this project. Add it in Settings → Models, or pick another agent.`);
       if (sModel !== null && configuredModelNamed(builder, sModel) === null) throw Error(`Step ${i + 1}: ${builder.name} builds with ${builder.models.join(" or ")} here, not ${sModel}.`);
       if (scanForSecrets(sTitle).length > 0 || scanForSecrets(sInstr).length > 0) throw Error(`Step ${i + 1}: cannot contain credentials.`);
@@ -2935,7 +2935,7 @@ function workflowOrchestrateAction(): ActionSpec {
         { replace: true },
       );
       const ref = store.lookupRef(filed.id);
-      const builder = buildTargetsOf(store, repo).find(one => one.id === sAgent);
+      const builder = workflowTargetsOf(store, repo).find(one => one.id === sAgent);
       if (ref !== null && builder !== undefined && isProviderId(sAgent)) {
         // The stage's builder is a route override (configured choices only), never a pin: a person can still hand
         // the stage to another agent later.

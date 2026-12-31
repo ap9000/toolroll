@@ -14,7 +14,8 @@
  *   OpenCode      `opencode` on PATH (acp-inspect.ts: looked at, never run); whether its auth.json exists
  *   Qwen Code     `qwen` on PATH; whether ~/.qwen/oauth_creds.json exists
  *   Goose         `goose` on PATH; whether its config.yaml exists (written by `goose configure`)
- *   Cursor, Cline on PATH only: no offline sign-in check is known, so their sign-in reads "unknown"
+ *   Cursor        a saved CLI login or a verified local check (a keychain login leaves no file)
+ *   Antigravity   a verified local check or a recent account status from the subscription reader
  *
  * A login file is only stat()ed: never opened, so no token is ever read. A status command's output is read only by
  * signInFacts, which keeps fixed words (signed in or not, and how); nothing it printed is kept, shown or logged. Every
@@ -37,6 +38,7 @@ import { resolveExecutable } from "./attest.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { excludedFolders, statusBinaryDiagnosis, statusProbe, STATUS_TIMEOUT_MS, type StatusProbeOptions } from "./status-probe.js";
 import { platformAcl } from "./trusted-path.js";
+import { GEMINI_STALE_MS, readStoredGeminiStatus } from "./subscription-usage.js";
 import { agentTrustWords } from "./trust-repair.js";
 import { keyStatus, OWN_KEY_ENV, readAuthMode } from "./keys.js";
 import { createConnectionChecker, type ConnectionChecker, type ProviderConnection } from "./provider-connection.js";
@@ -97,7 +99,7 @@ const ACP_LOGIN: Readonly<Record<AcpProviderId, LoginCheck>> = {
   opencode: { kind: "file", path: (home, env) => join(xdg(env, "XDG_DATA_HOME", home, join(".local", "share")), "opencode", "auth.json"), how: "login file" },
   qwen: { kind: "file", path: home => join(home, ".qwen", "oauth_creds.json"), how: "login file" },
   goose: { kind: "file", path: (home, env) => join(xdg(env, "XDG_CONFIG_HOME", home, ".config"), "goose", "config.yaml"), how: "set up" },
-  cursor: { kind: "none" },
+  cursor: { kind: "check", how: "checked on this runner" },
   cline: { kind: "none" },
   antigravity: { kind: "check", how: "checked on this runner" },
   grok: { kind: "file", path: (home, env) => join(xdg(env, "GROK_HOME", home, ".grok"), "auth.json"), how: "login file" },
@@ -217,25 +219,41 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
       if (evidence !== undefined) acpValid.set(row.id, evidence.kind === "valid");
       const login = row.login;
       if (login.kind === "check") {
-        if (evidence !== undefined) {
-          if (evidence.kind === "valid") return out("signed-in", login.how);
-          if (evidence.kind === "stale") {
-            const date = /^\d{4}-\d{2}-\d{2}/.exec(evidence.recordedAt)?.[0] ?? evidence.recordedAt;
-            return out("unknown", `checked before (${date}) — check again`);
-          }
-          return out("unknown", "unknown — run Check agent");
+        if (evidence?.kind === "valid" || (evidence === undefined && options.acpChecked?.(row.id))) return out("signed-in", login.how);
+        if (evidence?.kind === "stale") {
+          const date = /^\d{4}-\d{2}-\d{2}/.exec(evidence.recordedAt)?.[0] ?? evidence.recordedAt;
+          return out("unknown", `checked before (${date}) — check again`);
         }
-        return options.acpChecked?.(row.id) ? out("signed-in", login.how) : out("unknown", "unknown — run Check agent");
+        if (row.id === "cursor") {
+          return present(join(home, ".cursor", "auth.json")) ? out("signed-in", "login file") : out("unknown");
+        }
+        // Display only. Never substitute an account observation for the runner's launch-bound check.
+        const dbFile = options.store?.databaseFile() ?? options.databaseFile;
+        const status = dbFile && dbFile !== ":memory:" ? readStoredGeminiStatus(dbFile) : null;
+        if (status?.provider === "antigravity" && status.connected === true) {
+          const age = clock().getTime() - Date.parse(status.observedAt);
+          if (age >= 0 && age <= GEMINI_STALE_MS) return out("signed-in", "Google account");
+        }
+        return out("unknown", "unknown — run Check agent");
       }
-      return login.kind === "file" ? present(login.path(home, env)) ? out("signed-in", login.how) : out("signed-out") : out("unknown");
+      if (login.kind === "file") {
+        const macLogin = row.id === "opencode" && !env["XDG_DATA_HOME"] && present(join(home, "Library", "Application Support", "opencode", "auth.json"));
+        return macLogin || present(login.path(home, env)) ? out("signed-in", login.how) : out("signed-out");
+      }
+      return evidence?.kind === "valid" ? out("signed-in", "checked on this runner") : out("unknown");
     }
     const installed = options.installed ? await options.installed(row.binary, path) : resolveExecutable(row.binary, path) !== null;
     // OpenRouter is there when its key is (it runs through Codex, so Codex must be too); without either, it isn't set up.
     if (row.login.kind === "key") return !installed ? out("not-installed") : keySet("openrouter", home, env) ? out("signed-in", "API key") : out("signed-out");
     if (row.login.kind === "gemini") {
       if (!installed) return out("not-installed");
-      if (readAuthMode("gemini", home) === "api-key") return keySet("gemini", home, env) ? out("signed-in", "API key") : { ...out("signed-out"), signIn: GEMINI_KEY_SIGN_IN };
-      return present(join(home, ".gemini", "oauth_creds.json")) ? out("signed-in", "Google account") : out("signed-out");
+      const hasGoogleLogin = present(join(home, ".gemini", "oauth_creds.json")) || present(join(home, ".gemini", "google_accounts.json"));
+      if (readAuthMode("gemini", home) === "api-key") {
+        if (keySet("gemini", home, env)) return out("signed-in", "API key");
+        if (hasGoogleLogin) return out("signed-in", "Google account");
+        return { ...out("signed-out"), signIn: GEMINI_KEY_SIGN_IN };
+      }
+      return hasGoogleLogin ? out("signed-in", "Google account") : out("signed-out");
     }
     if (row.login.kind === "pi") {
       if (!installed) return out("not-installed");
@@ -415,7 +433,7 @@ export const AGENT_SETUP: Readonly<Record<DetectedAgentId, AgentSetup>> = Object
   goose: { install: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash", installRun: null, signIn: ACP_AGENTS.goose.signIn,
     signInRun: { binary: "goose", args: ["configure"] }, key: null, check: ACP_CHECK("goose"), note: null },
   antigravity: { install: null, installRun: null, signIn: ACP_AGENTS.antigravity.signIn,
-    signInRun: { binary: "agy", args: ["acp", "--login"] }, key: null, check: ACP_CHECK("antigravity"),
+    signInRun: { binary: "agy", args: ["login"] }, key: null, check: ACP_CHECK("antigravity"),
     note: "Uses your Google account through the Antigravity CLI (`agy`). Run `agy install` if `agy` is not on PATH." },
   grok: { ...npm("@xai-official/grok"), signIn: ACP_AGENTS.grok.signIn, signInRun: { binary: "grok", args: ["login"] }, key: null, check: ACP_CHECK("grok"), note: null },
   copilot: { ...npm("@github/copilot"), signIn: ACP_AGENTS.copilot.signIn, signInRun: { binary: "copilot", args: [] }, key: null, check: ACP_CHECK("copilot"),
@@ -592,13 +610,13 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
   // Gemini before its check here chats in the Antigravity CLI's own sandbox (`agy -p`: macOS can't put it inside
   // Toolroll's), without project tools. It can chat, and the picker says how to run it inside Toolroll's sandbox.
   if (agent.id === "gemini" && facts.geminiLocalServices === false) {
-    return { supported: true, ready: true, mark: "tools need local services", reason: "Gemini chats without project tools when local services are blocked. To attach tools, check Gemini and allow local services in the project's network settings.", fix: null };
+    return { supported: true, ready: true, mark: "tools need local services", reason: "This project blocks local services. Gemini can chat without project tools.", fix: null };
   }
   if (agent.id === "gemini" && facts.geminiLocalServices === undefined && (facts.acpChatModels?.("antigravity") ?? []).length > 0) {
     return { supported: true, ready: true, mark: "project tools", reason: "Gemini's project tools depend on its check and the project's local services setting.", fix: null };
   }
   if (agent.id === "gemini" && (facts.acpChatModels?.("antigravity") ?? []).length === 0) {
-    return { supported: true, ready: true, mark: "check it first", reason: "Check Gemini once to use project tools in Direct Chat.", fix: AGENT_SETUP.antigravity.check };
+    return { supported: true, ready: true, mark: "chat only", reason: "To use project tools, enable Antigravity in Settings → Agents.", fix: null };
   }
   return READY;
 }

@@ -502,7 +502,7 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
     provider: request.provider, runner: job.runner, launch: JSON.parse(store.acpCheck(request.id)?.launchJson ?? "null"),
     agent: agentFacts, cliVersion: agentFacts.version, models: offeredModels, checks: [`conformance v${ACP_CONFORMANCE_VERSION}`, "isolation", "session-ok", "session-stop"],
     recordedBy: request.requestedBy,
-  }, clock()));
+  }, clock(), facts.confirmedModel));
   return published ? null : "the check couldn't be published (expired, or its watch lost the lease)";
 }
 

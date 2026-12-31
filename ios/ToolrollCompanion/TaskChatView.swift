@@ -1015,7 +1015,8 @@ private struct TaskChatFiles: View {
                 counts(additions, deletions)
             }
             ForEach(Array(files.enumerated()), id: \.offset) { _, file in
-                HStack {
+                HStack(spacing: 7) {
+                    FileTypeIcon(path: file.path, size: 13)
                     Text(verbatim: file.path).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
                     // A picture or another binary file has no counts.

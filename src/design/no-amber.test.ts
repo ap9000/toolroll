@@ -41,7 +41,7 @@ test("nothing outside the flow canvas zones names amber", () => {
 
 test("the Needs you status colour is token-driven and distinct from the other status roles", () => {
   const tokens = JSON.parse(readFileSync(join(SRC, "../design/tokens.json"), "utf8"));
-  expect(tokens.colors["status.needs"].apple).toBe("yellow");
+  expect(tokens.colors["status.needs"].apple).toBe("asset");
   expect(tokens.colors["status.needs"].web.light).toMatch(/^#[0-9a-f]{6}$/i);
   expect(tokens.colors["status.needs"].web.dark).toMatch(/^#[0-9a-f]{6}$/i);
   expect(tokens.webRoles.needs).toBe("var(--tr-text-primary)");

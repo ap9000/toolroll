@@ -416,26 +416,52 @@ private struct PageDocument<Footer: View>: View {
         }
     }
 
+    private var isInteractiveApp: Bool {
+        detail?.page.frontmatter.genre == "app"
+    }
+
     private var reader: some View {
-        VStack(spacing: 12) {
-            if let message, !app.isOffline { Text(message).font(.callout).frame(maxWidth: .infinity, alignment: .leading) }
+        Group {
             if let failure {
                 ContentUnavailableView {
                     Text(failure)
                 } actions: {
                     Button("Try again") { retry += 1 }.disabled(!app.canRunActions)
                 }
+                .padding(.horizontal)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if loading {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(pageTitle).font(.title2)
                     Text("Loading the latest version of this page in Canvas.\n\nLoading the selected option.")
                 }
                 .redacted(reason: .placeholder)
+                .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .accessibilityElement(children: .ignore).accessibilityLabel("Loading page")
+            } else if let detail, detail.page.frontmatter.genre == "app" {
+                VStack(spacing: 0) {
+                    if let message, !app.isOffline {
+                        Text(message)
+                            .font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal)
+                            .padding(.vertical, 8)
+                    }
+                    CanvasPageAppView(detail: detail) {
+                        try await guardedRead(detail, session: app.canvasSession, visible: { !history && activity == .reading }) {
+                            try await $0.pageApp(detail)
+                        }
+                    }
+                    .id(detail.project.id + detail.page.slug + detail.page.digest + app.canvasSession)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let detail {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let message, !app.isOffline {
+                            Text(message).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         if detail.page.frontmatter.status == "archived" {
                             Text("Archived").font(.footnote).foregroundStyle(.secondary)
                         }
@@ -459,16 +485,16 @@ private struct PageDocument<Footer: View>: View {
                         }
                     }
                     .frame(maxWidth: 680, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 24)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
                 }
                 .id("\(selection)-\(changes)")
             }
         }
-        .frame(maxWidth: 680)
-        .padding(.horizontal)
-        .safeAreaInset(edge: .bottom) {
-            if !loading && failure == nil {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !loading && failure == nil && !isInteractiveApp {
                 VStack(spacing: 8) {
                     if let detail {
                         PageOptions(options: detail.options, key: $selection)
@@ -482,13 +508,18 @@ private struct PageDocument<Footer: View>: View {
                     }
                     footer()
                 }
-                .padding(.horizontal)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
+                .overlay(alignment: .top) { Divider() }
             }
         }
         .background(colors.surfaceContent)
-        .navigationTitle(changes ? pageTitle : "")
+        .navigationTitle(changes || isInteractiveApp ? pageTitle : "")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done") { if activity == .reading { close() } }

@@ -107,7 +107,7 @@ describe("an ACP agent's check counts only on this computer's runner", () => {
       register(store, { name: "remote-mac", host: "other-mac.example.invalid", capacity: 2, repos: ["/repo"], now: T0, newToken: () => "tok-remote" });
       store.recordAcpAttestation({ provider: "antigravity", runner: "remote-mac", launch, agent: { name: "Antigravity", version: "1.5" }, cliVersion: "1.5",
         models: ["gemini-4-neon-high"], checks: ["session-ok", "session-stop"], recordedBy: "test" }, T0);
-      const detect = async () => ({ agents: [agent({ id: "antigravity", name: "Antigravity", state: "unknown", how: null, signIn: "agy acp --login", ready: false })] });
+      const detect = async () => ({ agents: [agent({ id: "antigravity", name: "Antigravity", state: "unknown", how: null, signIn: "agy login", ready: false })] });
       const options = { env: { PATH: dir, HOME: dir }, home: dir, store, detect, isExecutable: (f: string) => f === agy };
       const [only] = await providersReadiness(options);
       expect(only?.ready).toBe(false);

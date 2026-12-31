@@ -177,29 +177,47 @@ public struct LeadModelMenu: View, Equatable {
     #endif
 
     private var wholeChip: some View {
-        HStack(spacing: DesignTokens.spaceXs) {
+        HStack(spacing: DesignTokens.spaceXs + 2) {
             if caution != nil { Image(systemName: "exclamationmark.triangle").accessibilityHidden(true) }
-            if let current = displayed, !current.provider.isEmpty { CrewFace(id: current.provider, size: DesignTokens.spaceLg, maximum: Self.logoLimit(size)) }
+            if let current = displayed, !current.provider.isEmpty {
+                CrewFace(id: current.provider, size: DesignTokens.spaceLg, maximum: Self.logoLimit(size))
+            }
             #if os(iOS)
             if size.isAccessibilitySize {
                 Text(verbatim: value).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             } else {
-                HStack(spacing: 0) {
+                HStack(spacing: 4) {
                     Text(verbatim: name).lineLimit(1)
-                    if let effort { Text(verbatim: ", " + effort).lineLimit(1).layoutPriority(1) }
+                    if let effort {
+                        Text(verbatim: effort)
+                            .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
                 }
             }
             #else
-            Text(verbatim: value).lineLimit(size.isAccessibilitySize ? 2 : 1, reservesSpace: true)
+            HStack(spacing: 5) {
+                Text(verbatim: name)
+                    .foregroundStyle(DesignTokens.textPrimary)
+                    .lineLimit(size.isAccessibilitySize ? 2 : 1, reservesSpace: true)
+                if let effort {
+                    Text(verbatim: effort)
+                        .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                        .lineLimit(1)
+                }
+            }
             #endif
-            Image(systemName: "chevron.down").font(DesignTokens.typeCaption).accessibilityHidden(true)
         }
-        .font(DesignTokens.typeFootnote.weight(.medium))
-        .foregroundStyle(DesignTokens.textPrimary)
-        .padding(.horizontal, DesignTokens.spaceMd)
+        .font(DesignTokens.typeCallout.weight(.medium))
+        .padding(.horizontal, DesignTokens.spaceSm)
         .frame(minHeight: homeTarget)
-        .background(DesignTokens.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small))
-        .contentShape(Rectangle())
+        #if os(iOS)
+        .background(DesignTokens.surfaceRaised, in: Capsule())
+        #else
+        .background(open.wrappedValue ? DesignTokens.surfaceRaised : Color.clear, in: Capsule())
+        #endif
+        .contentShape(Capsule())
         .accessibilityShowsLargeContentViewer { Text("Lead model: " + value) }
     }
 
@@ -222,7 +240,7 @@ public struct LeadModelMenu: View, Equatable {
             #if os(iOS)
             .sheet(isPresented: open) { panel.presentationDragIndicator(.visible) }
             #else
-            .popover(isPresented: open) { panel }
+            .popover(isPresented: open, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) { panel }
             #endif
             if working && !noteInPanel { note }
         }
@@ -254,7 +272,7 @@ private struct LeadChoices: View {
     // A floating sheet scales its content down, including the touch targets.
     private let rowTarget = D.targetTouch + D.spaceXs
     #else
-    private let rowTarget = homeTarget
+    private let rowTarget: CGFloat = 34
     #endif
 
     private var current: LeadSelection? { menu.pending ?? menu.current }
@@ -286,19 +304,24 @@ private struct LeadChoices: View {
         let list = LeadModelList(menu.groups, current: menu.current, pending: menu.pending, expanded: expanded)
         let count = choosingEffort ? levels.count + 1 : list.rows.count + (list.more ? 1 : 0)
         let headerRows = menu.short ? 2 : 1
-        return CGFloat(max(3, count + extraRows + headerRows)) * rowTarget + D.space4xl
+        return CGFloat(max(3, count + extraRows + headerRows)) * (rowTarget + 2) + D.space4xl + 16
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+                .padding(.bottom, D.spaceXs)
+            Divider()
+                .opacity(0.6)
+                .padding(.bottom, D.spaceXs)
             GeometryReader { space in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 2) {
                         if menu.working && menu.noteInPanel { menu.note }
                         if let failure = menu.failure { problem(failure) }
                         choices(height: space.size.height).disabled(!enabled)
                     }
+                    .padding(.bottom, D.spaceSm)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -308,10 +331,10 @@ private struct LeadChoices: View {
         .buttonStyle(.plain)
         .font(D.typeBody)
         .foregroundStyle(D.textPrimary)
-        .padding(.horizontal, D.spaceLg)
+        .padding(.horizontal, D.spaceMd)
         .padding(.vertical, D.spaceSm)
         #if os(macOS)
-        .frame(width: 360, height: min(height, 520))
+        .frame(width: 310, height: min(height, 340))
         #else
         .padding(.top, D.spaceSm)
         .presentationBackground(D.surfaceContent)
@@ -455,16 +478,30 @@ private struct LeadChoices: View {
             choice.select(row.provider, row.model)
             choose(choice)
         } label: {
-            HStack(spacing: D.spaceMd) {
-                CrewFace(id: row.provider, size: D.spaceXl, maximum: LeadModelMenu.logoLimit(size))
+            HStack(spacing: D.spaceSm + 2) {
+                CrewFace(id: row.provider, size: 16, maximum: LeadModelMenu.logoLimit(size))
                 Text(verbatim: row.title)
+                    .font(D.typeCallout.weight(row.selected ? .semibold : .regular))
                     .lineLimit(size >= .xLarge ? nil : 1)
                     .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                if row.saving { Text("Saving").font(D.typeFootnote) }
-                else if row.selected { Image(systemName: "checkmark").font(D.typeHeadline).accessibilityHidden(true) }
+                if row.saving {
+                    Text("Saving")
+                        .font(D.typeFootnote)
+                        .foregroundStyle(D.textSecondaryOpaque)
+                } else if row.selected {
+                    Image(systemName: "checkmark")
+                        .font(D.typeFootnote.weight(.semibold))
+                        .foregroundStyle(D.tint)
+                        .accessibilityHidden(true)
+                }
             }
+            .padding(.horizontal, D.spaceSm)
+            .background(
+                row.selected ? D.surfaceRaised : Color.clear,
+                in: RoundedRectangle(cornerRadius: D.Radius.small, style: .continuous)
+            )
             .choiceLabel(row.spoken, height: rowTarget, padding: rowPadding)
         }
         .accessibilityValue(row.saving ? "Saving" : "")

@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollSharedUI
 import ToolrollShared
 import struct ToolrollSharedUI.ButtonTheme
 
@@ -21,6 +22,7 @@ public struct CustomThemePalette: Sendable, Equatable, Identifiable {
     public var success: String?
     public var warning: String?
     public var danger: String?
+    public var tint: String?
     public var buttons = ButtonTheme()
 
     public init(
@@ -40,7 +42,8 @@ public struct CustomThemePalette: Sendable, Equatable, Identifiable {
         live: String? = nil,
         success: String? = nil,
         warning: String? = nil,
-        danger: String? = nil
+        danger: String? = nil,
+        tint: String? = nil
     ) {
         self.name = name
         self.base = base
@@ -59,6 +62,7 @@ public struct CustomThemePalette: Sendable, Equatable, Identifiable {
         self.success = success
         self.warning = warning
         self.danger = danger
+        self.tint = tint
     }
 }
 
@@ -137,6 +141,7 @@ public struct WorkspaceAppearanceConfig: Sendable, Equatable {
             if let v = ov.warning { merged.warning = v }
             merged.buttons.merge(ov.buttons)
             if let v = ov.danger { merged.danger = v }
+            if let v = ov.tint { merged.tint = v }
         }
         return merged
     }
@@ -228,6 +233,7 @@ public enum WorkspaceThemeStore {
         density: String? = nil,
         listSide: String? = nil,
         showCosts: Bool? = nil,
+        reducedMotion: Bool? = nil,
         glassChrome: Bool? = nil,
         sidebarVibrancy: Bool? = nil,
         notifyAsks: Bool? = nil,
@@ -273,6 +279,7 @@ public enum WorkspaceThemeStore {
         if let density { upsertTopLevel("density", value: "\"\(density)\"") }
         if let listSide { upsertTopLevel("list_side", value: "\"\(listSide)\"") }
         if let showCosts { upsertTopLevel("show_costs", value: showCosts ? "true" : "false") }
+        if let reducedMotion { upsertTopLevel("reduced_motion", value: reducedMotion ? "true" : "false") }
         if let glassChrome { upsertSection("mac", key: "glass", value: glassChrome ? "true" : "false") }
         if let sidebarVibrancy { upsertSection("mac", key: "sidebar_vibrancy", value: sidebarVibrancy ? "true" : "false") }
         if let notifyAsks { upsertSection("notifications", key: "asks", value: notifyAsks ? "true" : "false") }
@@ -319,7 +326,153 @@ public enum WorkspaceThemeStore {
         case "success", "ok", "green": pal.success = value
         case "warning", "warn", "amber": pal.warning = value
         case "danger", "error", "red": pal.danger = value
+        case "tint": pal.tint = value
         default: pal.buttons.set(key, value)
+        }
+    }
+
+    public static let studioPresets: [CustomThemePalette] = DesignTokens.studioPresets.map { preset in
+        CustomThemePalette(
+            name: preset.name,
+            base: preset.base,
+            paper: preset.paper,
+            ground: preset.ground,
+            raised: preset.raised,
+            fill: preset.fill,
+            ink: preset.ink,
+            muted: preset.muted,
+            line: preset.line,
+            selection: preset.selection,
+            chatBubble: preset.chatBubble,
+            live: preset.live,
+            success: preset.success,
+            warning: preset.warning,
+            danger: preset.danger,
+            tint: preset.tint
+        )
+    }
+
+    public static func saveColorOverride(key: String, value: String?, to url: URL = configURL) {
+        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? "# Toolroll workspace appearance\n"
+        var lines = existing.components(separatedBy: "\n")
+        let header = "[colors]"
+        if let startIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == header }) {
+            let nextSection = lines[(startIdx + 1)...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[") }) ?? lines.count
+            let matchIdx = lines[(startIdx + 1)..<nextSection].firstIndex(where: {
+                let trimmed = $0.trimmingCharacters(in: .whitespaces)
+                return trimmed.hasPrefix("\(key) =") || trimmed.hasPrefix("\(key)=")
+            })
+            if let value, !value.isEmpty {
+                let renderedLine = "\(key) = \"\(value)\""
+                if let matchIdx {
+                    lines[matchIdx] = renderedLine
+                } else {
+                    lines.insert(renderedLine, at: nextSection)
+                }
+            } else if let matchIdx {
+                lines.remove(at: matchIdx)
+            }
+        } else if let value, !value.isEmpty {
+            if let last = lines.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.append("")
+            }
+            lines.append(header)
+            lines.append("\(key) = \"\(value)\"")
+        }
+        writeTOML(lines.joined(separator: "\n"), to: url)
+    }
+
+    public static func clearColorOverrides(to url: URL = configURL) {
+        removeSection("colors", to: url)
+    }
+
+    public static func saveCustomTheme(_ palette: CustomThemePalette, to url: URL = configURL) {
+        let slug = sanitizeThemeSlug(palette.name)
+        guard !slug.isEmpty else { return }
+        removeSection("themes.\(slug)", to: url)
+        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? "# Toolroll workspace appearance\n"
+        var lines = existing.components(separatedBy: "\n")
+        if let last = lines.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.append("")
+        }
+        lines.append(exportThemeTOML(palette, slug: slug))
+        writeTOML(lines.joined(separator: "\n"), to: url)
+    }
+
+    public static func deleteCustomTheme(named name: String, to url: URL = configURL) {
+        removeSection("themes.\(name)", to: url)
+    }
+
+    public static func sanitizeThemeSlug(_ raw: String) -> String {
+        let allowed = raw.lowercased().map { ch -> Character in
+            if ch.isLetter || ch.isNumber || ch == "-" || ch == "_" { return ch }
+            return "-"
+        }
+        return String(allowed)
+            .split(separator: "-")
+            .joined(separator: "-")
+    }
+
+    public static func exportThemeTOML(_ palette: CustomThemePalette, slug: String? = nil) -> String {
+        let name = slug ?? sanitizeThemeSlug(palette.name)
+        var out = ["[themes.\(name.isEmpty ? "custom" : name)]"]
+        out.append("base = \"\(palette.base)\"")
+        let pairs: [(String, String?)] = [
+            ("ground", palette.ground),
+            ("paper", palette.paper),
+            ("raised", palette.raised),
+            ("fill", palette.fill),
+            ("ink", palette.ink),
+            ("muted", palette.muted),
+            ("line", palette.line),
+            ("tint", palette.tint),
+            ("selection", palette.selection),
+            ("chat-bubble", palette.chatBubble),
+            ("live", palette.live),
+            ("success", palette.success),
+            ("warning", palette.warning),
+            ("danger", palette.danger),
+        ]
+        for (key, value) in pairs {
+            if let value, !value.isEmpty {
+                out.append("\(key) = \"\(value)\"")
+            }
+        }
+        if palette.buttons.shape != .capsule {
+            out.append("buttons.shape = \"\(palette.buttons.shape.rawValue)\"")
+        }
+        if palette.buttons.style != .solid {
+            out.append("buttons.style = \"\(palette.buttons.style.rawValue)\"")
+        }
+        return out.joined(separator: "\n")
+    }
+
+    public static func importThemeTOML(_ raw: String, into url: URL = configURL) -> CustomThemePalette? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = trimmed.contains("[themes.") ? trimmed : "[themes.imported]\n\(trimmed)"
+        let parsed = parse(toml: normalized)
+        guard let imported = parsed.savedThemes.values.first else { return nil }
+        saveCustomTheme(imported, to: url)
+        return imported
+    }
+
+    private static func removeSection(_ sectionName: String, to url: URL) {
+        guard let existing = try? String(contentsOf: url, encoding: .utf8) else { return }
+        var lines = existing.components(separatedBy: "\n")
+        let header = "[\(sectionName)]"
+        while let startIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == header }) {
+            let nextSection = lines[(startIdx + 1)...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[") }) ?? lines.count
+            lines.removeSubrange(startIdx..<nextSection)
+        }
+        writeTOML(lines.joined(separator: "\n"), to: url)
+    }
+
+    private static func writeTOML(_ rendered: String, to url: URL) {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try rendered.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
         }
     }
 

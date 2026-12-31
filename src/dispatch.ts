@@ -646,7 +646,7 @@ export function diagnoseTaskDispatch(
   if (routed !== null && isAcpProvider(routed) && available.every(one => store.acpAttestationFor(routed, one.name) === null)) {
     const name = ACP_AGENTS[routed].name;
     const where = available.length === 1 ? available[0]!.name : "any free builder";
-    return answer("agent-not-checked", "waiting", `${name} isn't checked`, `${name} isn't checked on ${where} — run \`toolroll agents check ${routed}\` there.`, { action: "repair-capability", role });
+    return answer("agent-not-checked", "waiting", `${name} isn't checked`, `${name} isn't enabled on ${where}. Open Settings → Agents on the builder to enable it.`, { action: "repair-capability", role });
   }
 
   if (role === "planner") {

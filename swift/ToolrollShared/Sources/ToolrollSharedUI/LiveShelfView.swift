@@ -505,10 +505,16 @@ public struct LiveShelfView: View {
         Button {
             if compact { dismissInput() } else { change { $0.expanded.toggle() } }
         } label: {
-            HStack(spacing: DesignTokens.spaceXs) {
+            HStack(spacing: DesignTokens.spaceSm) {
+                if model.live != nil {
+                    ActiveWorkRing(size: 13, lineWidth: 1.6, color: DesignTokens.statusWorking)
+                }
                 words.font(DesignTokens.typeFootnote).monospacedDigit()
                     .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                if let earliest = earliestRunningSince {
+                    LiveElapsedLabel(since: earliest, color: muted)
+                }
                 chevron.hidden()
             }
             .padding(.horizontal, LiveShelfView.inset)
@@ -533,6 +539,10 @@ public struct LiveShelfView: View {
         guard let asks = model.asks else { return Text(verbatim: model.summary) }
         let ask = Text(verbatim: asks).fontWeight(.medium).foregroundStyle(primary)
         return model.live.map { Text(verbatim: $0 + " · ") + ask } ?? ask
+    }
+
+    private var earliestRunningSince: Date? {
+        model.projects.flatMap(\.lanes).compactMap(\.runningSince).min()
     }
 
     private func projectRow(_ group: LiveShelfModel.Project) -> some View {

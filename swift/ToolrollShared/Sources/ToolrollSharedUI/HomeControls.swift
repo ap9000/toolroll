@@ -4,6 +4,7 @@ import ToolrollShared
 public struct HomeModes: View {
     @Binding var mode: String
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.toolrollThemeColors) private var colors
 
     public init(_ mode: Binding<String>) { _mode = mode }
 
@@ -38,7 +39,11 @@ public struct HomeModes: View {
         .homeControlSize("Send to " + mode.capitalized)
     }
 
-    private static let titles = ["Lead", "Task", "Workflow"]
+    #if os(macOS)
+    private static let titles = ["Lead", "Swarm", "Workflow", "Task", "Chat"]
+    #else
+    private static let titles = ["Lead", "Swarm", "Workflow", "Task"]
+    #endif
 
     private var modes: some View {
         ForEach(Self.titles, id: \.self) { title in
@@ -60,7 +65,7 @@ public struct HomeModes: View {
     private func chip<Label: View>(active: Bool, @ViewBuilder label: () -> Label) -> some View {
         HStack(spacing: DesignTokens.spaceXs) { label() }
             .font(DesignTokens.typeCallout.weight(active ? .semibold : .medium)).fixedSize()
-            .foregroundStyle(active ? DesignTokens.surfaceCell : DesignTokens.textPrimary)
+            .foregroundStyle(active ? colors.surfaceCell : DesignTokens.textPrimary)
             .padding(.horizontal, DesignTokens.spaceSm).padding(.vertical, DesignTokens.spaceXs)
             .background(active ? DesignTokens.textPrimary : .clear, in: Capsule())
             // Slimmer than what takes the tap, so the ink never touches the words above it.
@@ -78,38 +83,18 @@ public extension View {
 }
 
 public struct HomeCrewTitleSlot: View {
-    let count: Int?
     let open: () -> Void
 
-    public init(count: Int?, open: @escaping () -> Void) {
-        self.count = count
-        self.open = open
-    }
+    public init(open: @escaping () -> Void) { self.open = open }
 
     public var body: some View {
         Button(action: open) {
             Image(systemName: "person.3.fill")
                 .dynamicTypeSize(...DynamicTypeSize.large)
-                .padding(.trailing, (count ?? 0) > 0 ? DesignTokens.spaceSm : 0)
-                .padding(.top, (count ?? 0) > 0 ? DesignTokens.spaceSm : 0)
-                .frame(minWidth: homeTarget, minHeight: DesignTokens.targetDesktop)
-                .overlay(alignment: .topTrailing) {
-                    if let count, count > 0 {
-                        Text(count, format: .number)
-                            .font(DesignTokens.typeCaption.bold()).monospacedDigit()
-                            .dynamicTypeSize(...DynamicTypeSize.large)
-                            .fixedSize().padding(.horizontal, DesignTokens.spaceXs)
-                            .frame(minWidth: DesignTokens.spaceLg, minHeight: DesignTokens.spaceLg)
-                            .foregroundStyle(DesignTokens.statusOnNeeds)
-                            .background(DesignTokens.statusNeeds, in: Capsule())
-                            .padding(.top, DesignTokens.spaceXs)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .frame(minHeight: homeTarget)
+                .frame(minWidth: homeTarget, minHeight: homeTarget)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(count.map { "Crew, \($0) waiting" } ?? "Crew")
+        .accessibilityLabel("Crew")
         .accessibilityHint("Opens Lead chat")
         .accessibilityIdentifier("home.crew")
         .help("Crew · Open Lead chat")
@@ -126,17 +111,29 @@ private let homeLaneField = false
 #endif
 private let homeInset = DesignTokens.spaceMd
 
+private struct HomeSolidModifier: ViewModifier {
+    let radius: CGFloat
+    let field: Bool
+    @Environment(\.toolrollThemeColors) private var colors
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        content
+            .background(field ? colors.surfaceField : .clear, in: shape)
+            .background(colors.surfaceCell, in: shape)
+    }
+}
+
 public extension View {
     /// On iPhone the list scrolls under these, and the field fill alone lets its words show through.
     func homeSolid(_ radius: CGFloat, field: Bool = true) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius)
-        return background(field ? DesignTokens.surfaceField : .clear, in: shape)
-            .background(DesignTokens.surfaceCell, in: shape)
+        modifier(HomeSolidModifier(radius: radius, field: field))
     }
 }
 
 public struct HomeCalm: View {
     let lanes: [LiveShelfModel.Lane]
+    @Environment(\.toolrollThemeColors) private var colors
     public init(_ lanes: [LiveShelfModel.Lane]) { self.lanes = lanes }
 
     public var body: some View {
@@ -150,7 +147,7 @@ public struct HomeCalm: View {
             }
         }
         .padding(DesignTokens.spaceLg).frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
+        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
     }
 }
 
@@ -194,68 +191,185 @@ public struct HomeAgents: View {
     public typealias Lane = LiveShelfModel.Lane
     let lanes: [Lane]
     let send: @MainActor (Lane, String?) async throws -> String
+    let open: ((Lane) -> Void)?
     @State private var active: String?
     @State private var drafts: [String: String] = [:]
     @State private var message: String?
     @State private var busy = false
     @FocusState private var editing: Bool
 
-    public init(_ lanes: [Lane], send: @escaping @MainActor (Lane, String?) async throws -> String) {
+    private let compact: Bool
+    @State private var hidden = false
+    @Environment(\.toolrollThemeColors) private var colors
+
+    public init(
+        _ lanes: [Lane],
+        compact: Bool = false,
+        open: ((Lane) -> Void)? = nil,
+        send: @escaping @MainActor (Lane, String?) async throws -> String
+    ) {
         self.lanes = lanes
+        self.compact = compact
+        self.open = open
         self.send = send
+    }
+
+    private var earliestStart: Date? {
+        lanes.compactMap(\.runningSince).min()
+    }
+
+    private var summaryHeading: String {
+        if lanes.count == 1, let only = lanes.first {
+            return "Working · \(only.title)"
+        }
+        return "Working · \(lanes.count) agents"
     }
 
     public var body: some View {
         if !lanes.isEmpty {
-            VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: DesignTokens.spaceSm) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    ActiveWorkRing(size: 13, lineWidth: 1.6, color: DesignTokens.statusWorking)
+                    Text(verbatim: summaryHeading)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DesignTokens.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 6)
+                    if let earliestStart {
+                        LiveElapsedLabel(since: earliestStart, color: DesignTokens.textSecondary)
+                    }
+                    Button(hidden ? "Show" : "Hide") {
+                        hidden.toggle()
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(DesignTokens.textSecondary)
+                    .buttonStyle(.plain)
+                    if lanes.count == 1, let only = lanes.first {
+                        Button("Stop", role: .destructive) { act(only, nil) }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(DesignTokens.textPrimary)
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("agent.stop")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+
+                if !hidden || active != nil || busy || message != nil {
+                    VStack(alignment: .leading, spacing: 4) {
                         ForEach(lanes) { lane in
-                            Button {
-                                message = nil
-                                active = active == lane.id ? nil : lane.id
-                                if active == nil { editing = false }
-                            } label: {
-                                HStack(spacing: DesignTokens.spaceSm) {
-                                    AgentFace(agent: lane.provider, status: .working, size: DesignTokens.spaceLg, badge: false)
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading) {
-                                        Text(verbatim: lane.title).font(DesignTokens.typeCallout.weight(.medium))
-                                        Text(verbatim: lane.activity).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                                    }.lineLimit(1)
-                                }
-                                .frame(maxWidth: 220, minHeight: homeTarget, alignment: .leading)
-                                .padding(.horizontal, DesignTokens.spaceMd)
-                                .homeSolid(DesignTokens.Radius.field, field: homeLaneField)
-                            }
-                            .buttonStyle(.plain).homeControlSize(lane.title).accessibilityIdentifier("agent." + lane.id)
-                            .accessibilityLabel("Open running agent, " + lane.title + ", " + lane.activity)
-                            .accessibilityValue(lane.provider)
-                            .accessibilityAddTraits(active == lane.id ? .isSelected : [])
+                            subagentRow(lane)
                         }
                     }
-                }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize)
+                }
+
                 if let lane = lanes.first(where: { $0.id == active }) {
-                    HStack {
-                        Button("Stop", role: .destructive) { act(lane, nil) }.foregroundStyle(DesignTokens.statusFailed)
-                            .fixedSize().frame(minHeight: homeTarget).accessibilityIdentifier("agent.stop")
-                        TextField("Steer agent", text: Binding(get: { drafts[lane.id] ?? "" }, set: { drafts[lane.id] = $0 }))
+                    HStack(spacing: 8) {
+                        Button("Stop", role: .destructive) { act(lane, nil) }
+                            .foregroundStyle(DesignTokens.statusFailed)
+                            .fixedSize().frame(minHeight: homeTarget)
+                            .accessibilityIdentifier("agent.stop")
+                        TextField("Steer \(lane.title)…", text: Binding(get: { drafts[lane.id] ?? "" }, set: { drafts[lane.id] = $0 }))
                             .textFieldStyle(.plain).modifier(NoteFocus(focus: $editing, id: lane.id))
                             .accessibilityIdentifier("agent.note")
                             .padding(.horizontal, DesignTokens.spaceMd).frame(minHeight: homeTarget)
                             .homeSolid(DesignTokens.Radius.field)
                         Button("Send") { if let note = drafts[lane.id] { act(lane, note) } }
                             .disabled(drafts[lane.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .fixedSize().frame(minHeight: homeTarget).accessibilityIdentifier("agent.send")
-                    }.buttonStyle(.plain).foregroundStyle(DesignTokens.textPrimary)
-                        .padding(.horizontal, homeInset).homeSolid(DesignTokens.Radius.field, field: false)
+                            .fixedSize().frame(minHeight: homeTarget)
+                            .accessibilityIdentifier("agent.send")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DesignTokens.textPrimary)
+                    .padding(.horizontal, homeInset)
+                    .homeSolid(DesignTokens.Radius.field, field: false)
                 }
+
                 if let message {
-                    Text(verbatim: message).font(DesignTokens.typeCallout)
-                        .padding(.horizontal, homeInset).homeSolid(DesignTokens.Radius.field, field: false)
+                    Text(verbatim: message)
+                        .font(DesignTokens.typeCallout)
+                        .padding(.horizontal, homeInset)
+                        .homeSolid(DesignTokens.Radius.field, field: false)
                 }
-            }.disabled(busy)
+            }
+            .padding(.vertical, 4)
+            .disabled(busy)
         }
+    }
+
+    private func subagentRow(_ lane: Lane) -> some View {
+        HStack(spacing: 8) {
+            Text("└")
+                .font(.system(size: 12, weight: .regular, design: .monospaced))
+                .foregroundStyle(DesignTokens.textTertiary)
+                .padding(.leading, 4)
+                .accessibilityHidden(true)
+
+            Button {
+                message = nil
+                if let open {
+                    open(lane)
+                } else {
+                    active = active == lane.id ? nil : lane.id
+                    if active == nil { editing = false }
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    AgentFace(agent: lane.provider, status: .working, size: 16, badge: false)
+                        .accessibilityHidden(true)
+                    Text(verbatim: lane.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DesignTokens.textPrimary)
+                        .lineLimit(1)
+                    if !lane.activity.isEmpty {
+                        Text(verbatim: lane.activity)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(DesignTokens.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 6)
+                    Text("Running")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(DesignTokens.textWorking)
+                    if let since = lane.runningSince {
+                        LiveElapsedLabel(since: since, color: DesignTokens.textSecondary)
+                    }
+                    if open != nil {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(DesignTokens.textSecondary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("agent." + lane.id)
+            .accessibilityLabel("Open running agent, " + lane.title + ", " + lane.activity)
+            .accessibilityValue(lane.provider)
+            .accessibilityAddTraits(active == lane.id ? .isSelected : [])
+
+            Button {
+                message = nil
+                active = active == lane.id ? nil : lane.id
+                if active == nil { editing = false }
+            } label: {
+                Image(systemName: active == lane.id ? "xmark" : "ellipsis")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DesignTokens.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(active == lane.id ? "Close steer controls" : "Steer or stop \(lane.title)")
+        }
+        .padding(.horizontal, 6)
+        .background(colors.surfaceCell.opacity(0.6), in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
     }
 
     private func act(_ lane: Lane, _ note: String?) {
@@ -321,6 +435,7 @@ public struct HomeStack<Item: Identifiable & Equatable, Content: View>: View whe
     @State private var snapshot: [Item]?
     @State private var calm: [LiveShelfModel.Lane]?
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.toolrollThemeColors) private var colors
 
     public init(_ items: [Item], lanes: [LiveShelfModel.Lane], paused: Bool,
                 priority: @escaping (Item) -> HomePriority, @ViewBuilder card: @escaping (Item, Bool) -> Content) {
@@ -336,7 +451,7 @@ public struct HomeStack<Item: Identifiable & Equatable, Content: View>: View whe
         Group {
             if shown.isEmpty {
                 Section { HomeCalm(calm ?? lanes).transition(.opacity).selectionDisabled() }
-                    .listRowInsets(EdgeInsets()).listRowBackground(DesignTokens.surfaceCell)
+                    .listRowInsets(EdgeInsets()).listRowBackground(colors.surfaceCell)
             }
             ForEach(shown) { item in
                 card(item, shown.first?.id == item.id).transition(.opacity)

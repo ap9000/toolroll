@@ -12,9 +12,12 @@ extension WorkbenchStore {
     var visibleInspectorTabs: [InspectorTab] {
         if workspaceMode == .workbench, selectedTaskId != nil, !isSetupOpen {
             let tabs: [InspectorTab] = [.terminal, .diff]
+            if inspectorTab == .launcher { return tabs }
             return tabs.contains(inspectorTab) ? tabs : tabs + [inspectorTab]
         }
-        return InspectorTab.allCases.filter { $0 != .session || offersSessionInfo || inspectorTab == .session }
+        return InspectorTab.allCases.filter {
+            $0 != .launcher && ($0 != .session || offersSessionInfo || inspectorTab == .session)
+        }
     }
 
     var activeSessionInfoTarget: SessionInfoTarget? {

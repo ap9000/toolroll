@@ -42,10 +42,11 @@ export function personPath(env: Readonly<Record<string, string | undefined>> = p
   return path.slice(0, path.length - own.length) + (foldersOf(theirs).length === 0 ? own : theirs);
 }
 const OWN_SECRET = /^TOOLROLL_(?:REMOTE_TOKEN|SESSION_SECRET)$/;
+const AGY_FILE_STORAGE_OVERRIDE = /^AGY_(?:CLI|ACP)_FORCE_FILE(?:_TOKEN)?_STORAGE$/;
 /** The environment of every program inside the guard, whoever starts it: with the person's PATH, so it finds each tool
  * they have, and without a token of Toolroll's, a chat or vault variable, or what makes a program load other code. */
 export function personEnv<T extends Record<string, string | undefined>>(env: T): T {
-  const kept = Object.entries(withoutProtectedEnv(env)).filter(([name]) => name !== PERSON_PATH && name !== GUARD_DB && !TELEGRAM_TOKEN_ENVS.includes(name) && !OWN_SECRET.test(name) && !/^(?:LD_|DYLD_|BASH_FUNC_|SHELLOPTS$)/.test(name));
+  const kept = Object.entries(withoutProtectedEnv(env)).filter(([name]) => name !== PERSON_PATH && name !== GUARD_DB && !TELEGRAM_TOKEN_ENVS.includes(name) && !OWN_SECRET.test(name) && !AGY_FILE_STORAGE_OVERRIDE.test(name) && !/^(?:LD_|DYLD_|BASH_FUNC_|SHELLOPTS$)/.test(name));
   return { ...Object.fromEntries(kept), ...(env["PATH"] === undefined ? {} : { PATH: personPath(env) }) } as unknown as T;
 }
 

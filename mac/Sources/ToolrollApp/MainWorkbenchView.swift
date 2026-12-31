@@ -8,6 +8,8 @@ public struct MainWorkbenchView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var setupWasOpen = false
+    @AppStorage("toolroll.bottomTerminalHeight") private var bottomTerminalHeight: Double = 260
+    @State private var dragStartTerminalHeight: Double? = nil
     @Bindable var store: WorkbenchStore
 
     public init(store: WorkbenchStore) {
@@ -128,7 +130,11 @@ public struct MainWorkbenchView: View {
                             ? "Install \(pending.agentName ?? pending.program)"
                             : "Sign in to \(pending.agentName ?? pending.program)")),
                 message: pending.message,
-                confirmLabel: pending.directChatThreadId != nil ? "Open terminal" : "Start terminal",
+                confirmLabel: pending.directChatThreadId != nil
+                    ? "Open terminal"
+                    : (pending.agentSetupKind == "install"
+                        ? "Install"
+                        : (pending.agentSetupKind == "sign-in" ? "Sign in" : "Start terminal")),
                 onTouchID: nil,
                 onSubmitPassword: { pw in
                     await store.submitPendingTerminalStart(password: pw, request: pending.id)
@@ -172,7 +178,7 @@ public struct MainWorkbenchView: View {
         }
         .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
         .environment(\.toolrollInterface, WorkspaceThemeEngine.shared.appearance.value.style(reduced: reduceTransparency))
-        .tint(WorkspaceThemeEngine.shared.appearance.value.palette.accent(WorkspaceThemeEngine.shared.appearance.value.accentChoice))
+        .tint(ToolrollPalette.tint)
         .sheet(isPresented: Binding(get: { WorkspaceThemeEngine.shared.appearance.customizing }, set: { _ in })) {
             CustomizeLook(WorkspaceThemeEngine.shared.appearance)
         }
@@ -232,7 +238,7 @@ public struct MainWorkbenchView: View {
     private var workspace: some View {
         let isRightSidebar = WorkspaceThemeEngine.shared.config.isSidebarOnRight
         let leadingInset: CGFloat = store.isSidebarVisible && !isRightSidebar ? 4 : 10
-        let trailingInset: CGFloat = store.isSidebarVisible && isRightSidebar ? 4 : 10
+        let trailingInset: CGFloat = store.isInspectorVisible ? 4 : (store.isSidebarVisible && isRightSidebar ? 4 : 10)
         return VStack(spacing: 0) {
             if store.showPasswordNudge { SetPasswordBanner(store: store) }
             AgentRequestsBannerView(store: store)
@@ -314,13 +320,39 @@ public struct MainWorkbenchView: View {
                     }
                 }
             }
-            .frame(minWidth: MainWorkbenchView.mainPanelMinWidth, maxWidth: .infinity)
+            .frame(minWidth: MainWorkbenchView.mainPanelMinWidth, maxWidth: .infinity, maxHeight: .infinity)
             .modifier(FloatingWorkspaceCardWrapper(wrap: !usesSplitPaneCards, leading: leadingInset, trailing: trailingInset))
+
+            if store.isBottomTerminalOpen {
+                bottomTerminalDrawer
+            }
         }
         .background(ToolrollPalette.ground.ignoresSafeArea())
+        .onChange(of: store.selectedTaskId) { _, _ in
+            if store.isBottomTerminalOpen {
+                Task { await store.ensureBottomTerminalForCurrentContext() }
+            }
+        }
+        .onChange(of: store.activeProject) { _, _ in
+            if store.isBottomTerminalOpen {
+                Task { await store.ensureBottomTerminalForCurrentContext() }
+            }
+        }
+        .onChange(of: store.selectedProject) { _, _ in
+            if store.isBottomTerminalOpen {
+                Task { await store.ensureBottomTerminalForCurrentContext() }
+            }
+        }
+        .onChange(of: store.workspaceMode) { _, _ in
+            if store.isBottomTerminalOpen {
+                Task { await store.ensureBottomTerminalForCurrentContext() }
+            }
+        }
         .inspector(isPresented: $store.isInspectorVisible) {
             InspectorView(store: store)
                 .id(store.accountMark)
+                .modifier(FloatingWorkspaceCardWrapper(wrap: true, leading: 4, trailing: 10))
+                .background(ToolrollPalette.ground.ignoresSafeArea())
                 .inspectorColumnWidth(min: 320, ideal: 460, max: 860)
         }
         .navigationTitle(breadcrumbTitle)
@@ -343,7 +375,13 @@ public struct MainWorkbenchView: View {
                     chatTopBarLeading(chat)
                     chatTopBarTrailing(chat)
                 }
-                Button("Shared Browser (⌘⇧B)", systemImage: "globe") { store.isSharedBrowserSheetOpen.toggle() }
+                Button("Shared Browser (⌘⇧B)", systemImage: "globe") {
+                    if store.isInspectorVisible && store.inspectorTab == .browser {
+                        store.isInspectorVisible = false
+                    } else {
+                        store.openDockedBrowser()
+                    }
+                }
                 Button("Activity", systemImage: "waveform.path.ecg") { store.isActivityOpen.toggle() }
                     .help("Activity (⌘.)")
                     .popover(isPresented: $store.isActivityOpen, arrowEdge: .bottom) {
@@ -357,11 +395,57 @@ public struct MainWorkbenchView: View {
                     NotificationBellPopover(store: store)
                 }
                 Button("Command Palette (⌘K)", systemImage: "magnifyingglass") { store.isCommandPaletteOpen.toggle() }
+                Button("Show or Hide Terminal", systemImage: "rectangle.bottomthird.inset.filled") {
+                    store.toggleBottomTerminal()
+                }
+                .accessibilityValue(store.isBottomTerminalOpen ? "Showing" : "Hidden")
+                .help(store.isBottomTerminalOpen ? "Hide Terminal Drawer" : "Open Terminal in Current Directory")
                 Button("Show or Hide Inspector", systemImage: "sidebar.right") { store.isInspectorVisible.toggle() }
                     .accessibilityValue(store.isInspectorVisible ? "Showing" : "Hidden")
                     .help(diffBadge.map { "Changes: \($0)" } ?? "Show or Hide Inspector")
             }
         }
+    }
+
+    private var bottomTerminalDrawer: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                HairlineDivider()
+                Capsule()
+                    .fill(Color.primary.opacity(0.18))
+                    .frame(width: 34, height: 3)
+            }
+            .frame(height: 8)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = dragStartTerminalHeight ?? bottomTerminalHeight
+                        if dragStartTerminalHeight == nil { dragStartTerminalHeight = start }
+                        bottomTerminalHeight = min(560, max(160, start - value.translation.height))
+                    }
+                    .onEnded { _ in
+                        dragStartTerminalHeight = nil
+                    }
+            )
+
+            LiveTerminalPaneView(
+                store: store,
+                session: store.drawerSessionId.flatMap { store.terminalStore.session(for: $0) },
+                summary: store.terminalSummary(forId: store.drawerSessionId),
+                projectOverride: store.drawerTaskId == nil ? store.currentTerminalContextProjectName : store.selectedRow?.project,
+                threadKey: store.drawerTaskId.map(TerminalSessionStore.taskThreadKey) ?? "drawer",
+                onCloseDrawer: { store.closeBottomTerminal() }
+            )
+            .id(store.drawerTaskId ?? store.currentTerminalContextProjectPath ?? "bottom-drawer")
+        }
+        .frame(height: bottomTerminalHeight)
+        .frame(maxWidth: .infinity)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     @ViewBuilder private var homeOrOpening: some View {

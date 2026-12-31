@@ -160,7 +160,7 @@ struct RootTabs: View {
 
     var body: some View {
         let unread = appState.isOffline ? 0 : appState.unreadNeedsCount
-        TabView(selection: Binding(get: { chat.tab }, set: { chat.selectTab($0) })) {
+        TabView(selection: Binding(get: { chat.tab == .roadmap ? .work : chat.tab }, set: { chat.selectTab($0) })) {
             WorkInboxView(appState: appState)
                 .tabItem {
                     Label(Vocabulary.Phone.forYou, systemImage: (appState.needsCount ?? 0) > 0 ? "tray.full.fill" : "tray.full")
@@ -175,9 +175,12 @@ struct RootTabs: View {
             ThreadsView(app: appState, chat: chat)
                 .tabItem { Label(Vocabulary.Phone.threads, systemImage: "bubble.left.and.bubble.right") }
                 .tag(RootTab.threads)
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { chat.tab == .roadmap },
+            set: { if !$0 && chat.tab == .roadmap { chat.tab = .work } }
+        )) {
             RoadmapView(appState: appState)
-                .tabItem { Label(Vocabulary.Phone.roadmap, systemImage: "rectangle.split.3x1") }
-                .tag(RootTab.roadmap)
         }
         .background(TabAppearance(tab: chat.tab, reduceMotion: reduceMotion,
                                   returning: chat.tab == .threads && chat.returnTab != .threads ? chat : nil))
@@ -363,7 +366,7 @@ private struct TabAppearance: UIViewControllerRepresentable {
             let slide = CATransition()
             slide.type = reduced ? .fade : .push
             if !reduced {
-                let movingRight = tab == .roadmap || (tab == .threads && previous != .roadmap)
+                let movingRight = tab == .threads
                 slide.subtype = movingRight ? .fromRight : .fromLeft
             }
             slide.duration = reduced ? 0.16 : 0.30
@@ -1753,7 +1756,9 @@ private struct LeadComposerDock: View {
                     canStop: chat.canStopTurn,
                     focusRequest: focusRequest,
                     focusChanged: focusChanged,
-                    onSetup: box.agent == nil && box.sends ? { if chat.send(setup: $0) { crew.sentToCrew() } } : nil,
+                    setupThread: chat.thread.key,
+                    everyone: box.crew != nil && crew.choice == nil && crew.reach.count == 1 ? { crew.choose(.lead) } : nil,
+                    onSetup: box.agent == nil && box.crew == nil && box.sends ? { if chat.send(setup: $0) { crew.sentToCrew() } } : nil,
                     onSend: { send(box) }
                 )
                 .onChange(of: crew.chosen) { _, _ in focusRequest += 1 }

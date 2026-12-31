@@ -67,18 +67,37 @@ struct WorkHomeView: View {
     @State private var workflows = TaskWorkflowSelection()
     @State private var receipt: String?
     @State private var crew = CrewChatModel()
+    @State private var composerDockHeight: CGFloat = 120
+    @State private var homeSlashIndex: Int = 0
+    @State private var homeSlashDismissed: String? = nil
+    @State private var swarmRoster = SwarmRoster()
     private var workflowProject: String? { store.resolvedProjectPath(for: activeProject) ?? activeProject }
+    @State private var workingVisible = false
+    private func repeatsWorking(_ lanes: [LiveShelfModel.Lane]) -> Bool {
+        guard workingVisible, !lanes.isEmpty else { return false }
+        let tasks = Set((running + queued).map(\.id))
+        let chats = Set(activeChats.map(\.id))
+        return lanes.allSatisfy { lane in
+            switch lane.thread {
+            case .task(let id): tasks.contains(id)
+            case .direct(let id): chats.contains(id)
+            }
+        }
+    }
+
     private var agents: [LiveShelfModel.Lane] { MacLiveShelf(store: store).model.agents }
     @State private var reviews: [String: (key: [String], steps: StepCardsResponse, diff: ResultDiffResponse?, figure: HomeFigure?)] = [:]
 
     private enum ComposerGear: String {
         case lead
+        case crew
         case chat
         case task, workflow
     }
 
     private var currentGear: ComposerGear {
         switch store.preferredOrchestrationMode {
+        case "swarm", "crew": return .crew
         case "chat": return .chat
         case "task": return .task
         case "workflow": return .workflow
@@ -158,7 +177,7 @@ struct WorkHomeView: View {
                 homeCanvas
             }
         }
-        .background(ToolrollPalette.ground.opacity(0.45))
+        .background(ToolrollPalette.isThemed ? ToolrollPalette.ground : ToolrollPalette.ground.opacity(0.45))
         .shelfPane(store, store.primaryShelf, focused: quickPromptFocused)
         .onAppear {
             if let pending = store.pendingComposerDraft, !pending.isEmpty {
@@ -186,14 +205,17 @@ struct WorkHomeView: View {
                 Spacer(minLength: DesignTokens.spaceSm)
                 Text(store.leadChat.leadName).font(DesignTokens.typeHeadline).lineLimit(1).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: DesignTokens.spaceSm)
-                NewLeadTaskButton(store: store, draft: \.home).labelStyle(.iconOnly)
             }
             .pageColumn()
             .padding(.vertical, DesignTokens.spaceXs)
 
-            LeadTranscript(store: store, crew: crew, wide: true)
+            ZStack(alignment: .bottom) {
+                LeadTranscript(store: store, crew: crew, wide: true, bottomInset: composerDockHeight + 16)
 
-            composerDock
+                composerDock
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerDockHeight = max(84, $0) }
+                    .padding(.bottom, 10)
+            }
         }
     }
 
@@ -234,7 +256,15 @@ struct WorkHomeView: View {
                 if currentGear == .lead { MacShelfRow(store: store, lead: crewBox?.agent == nil) } else { MacLiveShelf(store: store).equatable() }
             }
             else {
-                HomeAgents(agents, send: agentAction)
+                let lanes = agents
+                HomeAgents(lanes, compact: repeatsWorking(lanes), open: { lane in
+                    switch lane.thread {
+                    case .direct(let id):
+                        store.splitPane(axis: .horizontal, content: .agentChat(threadId: id))
+                    case .task(let id):
+                        Task { await store.selectTask(id) }
+                    }
+                }, send: agentAction)
                     .id(store.accountMark)
                     .onAppear { store.mountedShelves += 1 }
                     .onDisappear { store.mountedShelves = max(0, store.mountedShelves - 1) }
@@ -261,7 +291,7 @@ struct WorkHomeView: View {
                     Text("For you").font(DesignTokens.typeLargeTitle).fixedSize().accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     projectSelectorMenu.frame(maxWidth: 160)
-                    HomeCrewTitleSlot(count: needsTotal) { store.openLeadCanvas() }
+                    HomeCrewTitleSlot { store.openLeadCanvas() }
                     Button {
                         if store.resolvedProjectPath(for: activeProject) != nil { showingPages = true }
                         else { store.openCanvas(for: activeProject) }
@@ -311,6 +341,11 @@ struct WorkHomeView: View {
                 }
                 if hasActiveWork {
                     activeRunsSection
+                        .onGeometryChange(for: Bool.self) { geometry in
+                            guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                            return viewport.minY <= 0 && viewport.maxY >= geometry.size.height
+                        } action: { workingVisible = $0 }
+                        .onDisappear { workingVisible = false }
                 }
                 if !recentContinuityChats.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -332,16 +367,19 @@ struct WorkHomeView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             .foregroundStyle(ToolrollPalette.ink)
-            .padding(.vertical, 26)
+            .padding(.top, 26)
+            .padding(.bottom, composerDockHeight + 30)
             .pageColumn()
         }
-        .background(DesignTokens.surfaceField)
+        .background(ToolrollPalette.isThemed ? ToolrollPalette.ground : DesignTokens.surfaceField)
         .homeTracking($interacting)
         .onReceive(NotificationCenter.default.publisher(for: NSText.didBeginEditingNotification)) { _ in editing = true }
         .onReceive(NotificationCenter.default.publisher(for: NSText.didEndEditingNotification)) { _ in editing = false }
         .onChange(of: store.accountMark) { receipt = nil; workflows = TaskWorkflowSelection() }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            composerDock.background(DesignTokens.surfaceField)
+        .overlay(alignment: .bottom) {
+            composerDock
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerDockHeight = max(84, $0) }
+                .padding(.bottom, 10)
         }
     }
 
@@ -390,27 +428,7 @@ struct WorkHomeView: View {
     }
 
     private func noticeBar(_ notice: WorkbenchNotice) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: notice.kind == .refusal ? "xmark.circle.fill" : "info.circle")
-            Text(notice.message)
-                .font(.system(size: 12))
-                .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
-            NoticeActionButton(store: store, notice: notice)
-            Spacer()
-            Button {
-                store.notice = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .workspaceStrip(ToolrollPalette.raised)
+        WorkbenchNoticeBanner(store: store, notice: notice)
     }
 
     private var discoveredReposHomeCard: some View {
@@ -468,7 +486,75 @@ struct WorkHomeView: View {
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet, style: .continuous))
     }
 
+    private var homeSlashMatches: [SlashCommandItem] {
+        guard homeSlashDismissed != store.workDraftText,
+              let q = SlashCommandItem.query(in: store.workDraftText) else { return [] }
+        return SlashCommandItem.filter(SlashCommandItem.homeCommands(includeWorkspace: true), query: q)
+    }
+
+    private func applyHomeSlashCommand(_ item: SlashCommandItem) {
+        homeSlashDismissed = nil
+        homeSlashIndex = 0
+        switch item.name {
+        case "terminal":
+            store.workDraftText = ""
+            if !store.isBottomTerminalOpen { store.toggleBottomTerminal() }
+        case "canvas":
+            store.workDraftText = ""
+            store.openCanvas(for: activeProject)
+        case "agents":
+            store.workDraftText = ""
+            store.openLiveFleet()
+        case "settings":
+            store.workDraftText = ""
+            ToolrollWindowCoordinator.shared.openSettingsWindow?()
+        case "new":
+            store.workDraftText = ""
+            store.isNewTaskSheetOpen = true
+        case "swarm":
+            store.preferredOrchestrationMode = "swarm"
+            store.workDraftText = ""
+            quickPromptFocused = true
+        case "goal":
+            store.preferredOrchestrationMode = "task"
+            store.workDraftPlanFirst = true
+            store.workDraftText = ""
+            quickPromptFocused = true
+        case "workflow":
+            store.preferredOrchestrationMode = "workflow"
+            store.workDraftText = ""
+            quickPromptFocused = true
+        case "task":
+            store.preferredOrchestrationMode = "task"
+            store.workDraftText = ""
+            quickPromptFocused = true
+        case "chat":
+            store.preferredOrchestrationMode = "chat"
+            store.workDraftText = ""
+            quickPromptFocused = true
+        default:
+            store.workDraftText = "/\(item.name) "
+            quickPromptFocused = true
+        }
+    }
+
     private var unifiedComposer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !homeSlashMatches.isEmpty {
+                SlashCommandMenu(
+                    items: homeSlashMatches,
+                    selectedIndex: homeSlashIndex,
+                    onSelect: { applyHomeSlashCommand($0) },
+                    onDismiss: { homeSlashDismissed = store.workDraftText }
+                )
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            unifiedComposerCard
+        }
+    }
+
+    private var unifiedComposerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let droppedFolder = store.pendingDroppedFolderURL {
                 DroppedFolderProjectBar(
@@ -508,29 +594,31 @@ struct WorkHomeView: View {
 
             if let crewBox { CrewRecipientLine(crew: crew, box: crewBox) }
 
-            messageLine
-            if !store.showLeadConversation {
-                HStack {
-                    HomeModes($store.preferredOrchestrationMode)
-                    if currentGear == .task { planFirstToggle }
-                    if currentGear == .chat { ChatModelMenu(store: store); chatEffortMenu }
-                    Spacer(minLength: 0)
-                    if currentGear == .lead, store.modelsRead.canChange {
-                        let scope = store.activeProfile.isDemo ? "installation" : (store.resolvedProjectPath(for: store.selectedProject) ?? "installation")
-                        MacLeadModel(store: store, scope: scope, onDemand: true).equatable().id(scope).id(store.accountMark)
-                    }
-                }
+            if store.showLeadConversation {
+                messageLine
+            } else {
+                homePromptField
+                homeToolbarRow
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .background(store.showLeadConversation ? ToolrollPalette.field : ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: store.workDraftAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill((store.showLeadConversation ? ToolrollPalette.field : ToolrollPalette.paper).opacity(0.72))
+            }
+        }
         .overlay {
-            if isComposerDropTargeted {
-                RoundedRectangle(cornerRadius: DesignTokens.radiusComposer, style: .continuous)
-                    .strokeBorder(ToolrollPalette.live)
-            }
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    isComposerDropTargeted ? ToolrollPalette.live : Color.primary.opacity(0.12),
+                    lineWidth: isComposerDropTargeted ? 1.5 : 0.75
+                )
         }
+        .shadow(color: Color.black.opacity(0.22), radius: 18, x: 0, y: 6)
         .onComposerPaste(isActive: !store.activeProfile.isDemo && quickPromptFocused) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
@@ -546,6 +634,102 @@ struct WorkHomeView: View {
                     appendUniqueAttachments(incoming, to: &box.wrappedValue.attachments)
                 }
             )
+        }
+    }
+
+    private var homePromptField: some View {
+        TextField(
+            currentGear == .lead ? crewBox?.placeholder ?? "Message Lead"
+                : currentGear == .crew ? "Describe the work for a multi-agent swarm…"
+                : currentGear == .chat ? "Message \(store.defaultChatProvider.displayName)…"
+                : "Describe the task…",
+            text: $store.workDraftText,
+            axis: .vertical
+        )
+        .textFieldStyle(.plain)
+        .font(.system(size: 14))
+        .foregroundStyle(ToolrollPalette.ink)
+        .lineLimit(1...6)
+        .focused($quickPromptFocused)
+        .accessibilityIdentifier("work.prompt")
+        .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
+        .onChange(of: store.workDraftText) { _, next in
+            homeSlashIndex = 0
+            if next != homeSlashDismissed { homeSlashDismissed = nil }
+        }
+        .onKeyPress(.downArrow) {
+            guard !homeSlashMatches.isEmpty else { return .ignored }
+            homeSlashIndex = (homeSlashIndex + 1) % homeSlashMatches.count
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            guard !homeSlashMatches.isEmpty else { return .ignored }
+            homeSlashIndex = (homeSlashIndex - 1 + homeSlashMatches.count) % homeSlashMatches.count
+            return .handled
+        }
+        .onKeyPress(.tab) {
+            guard !homeSlashMatches.isEmpty else { return .ignored }
+            let safe = max(0, min(homeSlashIndex, homeSlashMatches.count - 1))
+            applyHomeSlashCommand(homeSlashMatches[safe])
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            guard !homeSlashMatches.isEmpty else { return .ignored }
+            homeSlashDismissed = store.workDraftText
+            return .handled
+        }
+        .onSubmit {
+            if !homeSlashMatches.isEmpty {
+                let safe = max(0, min(homeSlashIndex, homeSlashMatches.count - 1))
+                applyHomeSlashCommand(homeSlashMatches[safe])
+            } else {
+                submitQuickPrompt()
+            }
+        }
+        .modifier(CrewDraftFollow(crew: crew, text: $store.workDraftText) { quickPromptFocused = true })
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+        .padding(.horizontal, 2)
+        .padding(.top, 2)
+    }
+
+    private var homeToolbarRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            ComposerAttachMenuButton(demoMode: store.activeProfile.isDemo, compact: true) { incoming in
+                appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
+            }
+
+            HomeModes($store.preferredOrchestrationMode)
+            if currentGear == .task { planFirstToggle }
+            if currentGear == .chat { ChatModelMenu(store: store); chatEffortMenu }
+
+            Spacer(minLength: 8)
+
+            if currentGear == .crew {
+                MacSwarmRosterChip(store: store, roster: $swarmRoster)
+            } else if currentGear == .lead, store.modelsRead.canChange {
+                let scope = store.activeProfile.isDemo ? "installation" : (store.resolvedProjectPath(for: store.selectedProject) ?? "installation")
+                MacLeadModel(store: store, scope: scope, onDemand: true).equatable().id(scope).id(store.accountMark)
+            }
+
+            if store.workDraft.isSending { working }
+
+            VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
+
+            let sendDisabled = (currentGear == .workflow && (!workflows.ready(workflowProject) || workflows.preset == nil))
+                || store.workDraft.isEmpty || store.workDraft.isSending
+                || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo) || crewBox?.sends == false
+            Button { submitQuickPrompt() } label: {
+                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+                    .frame(width: 30, height: 30)
+                    .foregroundStyle(sendDisabled ? ToolrollPalette.muted : ToolrollPalette.onTint)
+                    .background(sendDisabled ? ToolrollPalette.raised : ToolrollPalette.tint, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("home.send")
+            .accessibilityLabel(submitLabel)
+            .help(submitLabel)
+            .sendSetupMenu(currentGear == .chat || crewBox?.agent != nil || crewBox?.crew != nil ? nil : { submitQuickPrompt(setup: $0) })
+            .disabled(sendDisabled)
         }
     }
 
@@ -568,7 +752,39 @@ struct WorkHomeView: View {
             .focused($quickPromptFocused)
             .accessibilityIdentifier("work.prompt")
             .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
-            .onSubmit { submitQuickPrompt() }
+            .onChange(of: store.workDraftText) { _, next in
+                homeSlashIndex = 0
+                if next != homeSlashDismissed { homeSlashDismissed = nil }
+            }
+            .onKeyPress(.downArrow) {
+                guard !homeSlashMatches.isEmpty else { return .ignored }
+                homeSlashIndex = (homeSlashIndex + 1) % homeSlashMatches.count
+                return .handled
+            }
+            .onKeyPress(.upArrow) {
+                guard !homeSlashMatches.isEmpty else { return .ignored }
+                homeSlashIndex = (homeSlashIndex - 1 + homeSlashMatches.count) % homeSlashMatches.count
+                return .handled
+            }
+            .onKeyPress(.tab) {
+                guard !homeSlashMatches.isEmpty else { return .ignored }
+                let safe = max(0, min(homeSlashIndex, homeSlashMatches.count - 1))
+                applyHomeSlashCommand(homeSlashMatches[safe])
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                guard !homeSlashMatches.isEmpty else { return .ignored }
+                homeSlashDismissed = store.workDraftText
+                return .handled
+            }
+            .onSubmit {
+                if !homeSlashMatches.isEmpty {
+                    let safe = max(0, min(homeSlashIndex, homeSlashMatches.count - 1))
+                    applyHomeSlashCommand(homeSlashMatches[safe])
+                } else {
+                    submitQuickPrompt()
+                }
+            }
             .modifier(CrewDraftFollow(crew: crew, text: $store.workDraftText) { quickPromptFocused = true })
             .frame(minWidth: 120)
             .composerLine()
@@ -609,7 +825,7 @@ struct WorkHomeView: View {
             .accessibilityIdentifier("home.send")
             .accessibilityLabel(submitLabel)
             .help(submitLabel)
-            .sendSetupMenu(currentGear == .chat || crewBox?.agent != nil ? nil : { submitQuickPrompt(setup: $0) })
+            .sendSetupMenu(currentGear == .chat || crewBox?.agent != nil || crewBox?.crew != nil ? nil : { submitQuickPrompt(setup: $0) })
             .disabled(sendDisabled)
             .composerLine()
         }
@@ -631,7 +847,14 @@ struct WorkHomeView: View {
     private var submitLabel: String {
         switch currentGear {
         case .lead:
+            if let box = crewBox {
+                if box.crew != nil { return "Everyone" }
+                if box.agent != nil { return box.placeholder ?? "Message agent" }
+                if !box.sends { return "Choose recipient" }
+            }
             return "Ask \(store.leadChat.leadName)"
+        case .crew:
+            return "Start swarm"
         case .chat:
             return "Chat"
         case .workflow: return "Start workflow"
@@ -641,7 +864,12 @@ struct WorkHomeView: View {
     }
 
     @ViewBuilder private var composerMenuItems: some View {
-        if store.showLeadConversation { Button("Ask the lead") { store.preferredOrchestrationMode = "lead" } }
+        if store.showLeadConversation {
+            Button("Ask the lead") {
+                store.preferredOrchestrationMode = "lead"
+                if crew.active || crew.choice != nil { crew.choose(.lead) }
+            }
+        }
         Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
         if store.showLeadConversation { Button("New task") { store.preferredOrchestrationMode = "task" } }
         Button("Manage workflows…") { store.isWorkflowListOpen = true }
@@ -658,7 +886,7 @@ struct WorkHomeView: View {
     }
 
     private var gearSwitch: some View {
-        Menu { composerMenuItems } label: { Text(submitLabel).lineLimit(1) }
+        Menu { composerMenuItems } label: { Text(crewBox?.agent == nil ? submitLabel : "Agent").lineLimit(1) }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .accessibilityLabel("Send to")
@@ -791,18 +1019,25 @@ struct WorkHomeView: View {
                     compactLimitItem(limit)
                 }
 
-                if let gemini, !perProvider.contains(where: { $0.provider == "gemini" }) {
-                    HStack(spacing: 5) {
-                        ProviderBrandGlyph(provider: "gemini", size: 20)
-                        Text("Gemini")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.muted)
-                        StatusGlyph(tone: gemini.connected ? .finished : .unknown)
-                        Text(gemini.connected ? (gemini.topModel ?? "Connected") : "Off")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(gemini.connected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                            .lineLimit(1)
+                if let gemini, !perProvider.contains(where: { $0.provider == "gemini" || $0.provider == "antigravity" }) {
+                    Button {
+                        store.showSettings(.agents)
+                    } label: {
+                        HStack(spacing: 5) {
+                            ProviderBrandGlyph(provider: "antigravity", size: 20)
+                            Text("Antigravity")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.muted)
+                            StatusGlyph(tone: gemini.connected ? .finished : .unknown)
+                            Text(gemini.connected ? (gemini.topModel ?? "Connected") : "Settings")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(gemini.connected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                                .lineLimit(1)
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help(gemini.connected ? (gemini.topModel ?? "Gemini connected") : "Manage Antigravity in Settings")
                 }
 
                 if let spend {
@@ -865,6 +1100,7 @@ struct WorkHomeView: View {
                 .frame(width: 28, height: 3.5)
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
         .help("\(limit.providerLabel) \(limit.windowLabel): \(stale ? "Checking…" : "\(percent)% used")")
     }
 
@@ -1038,7 +1274,7 @@ struct WorkHomeView: View {
                     .padding(.horizontal, DesignTokens.spaceLg).padding(.bottom, DesignTokens.spaceXs)
             }
         }
-        .background(!visible && row.need?.question != nil ? DesignTokens.surfaceQuestion : DesignTokens.surfaceCell,
+        .background(!visible && row.need?.question != nil ? DesignTokens.surfaceQuestion : ToolrollPalette.paper,
                     in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
         .task(id: detailsKey + [String(visible)]) { if review { await loadEvidence(row, key: detailsKey, hero: visible) } }
     }
@@ -1235,6 +1471,54 @@ struct WorkHomeView: View {
     private func submitQuickPrompt(setup: SendSetup? = nil) {
         let project = activeProject
         receipt = nil
+        let raw = store.workDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.hasPrefix("/") {
+            let parts = raw.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            let cmd = parts.first.map { String($0).lowercased() } ?? ""
+            let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            switch cmd {
+            case "terminal", "canvas", "agents", "settings", "new":
+                applyHomeSlashCommand(SlashCommandItem(name: cmd, description: "", kind: .workspace))
+                return
+            case "swarm":
+                store.preferredOrchestrationMode = "swarm"
+                if rest.isEmpty { store.workDraftText = ""; quickPromptFocused = true; return }
+                store.workDraftText = rest
+                store.submitLeadDraft(store.homeDraft, project: project, setup: setup ?? .both, onSent: { receipt = "" })
+                return
+            case "goal":
+                store.preferredOrchestrationMode = "task"
+                store.workDraftPlanFirst = true
+                if rest.isEmpty { store.workDraftText = ""; quickPromptFocused = true; return }
+                store.workDraftText = rest
+                store.submitTaskDraft(store.homeDraft, project: project, planFirst: true, preset: nil, setup: setup, onFiled: { receipt = $0 })
+                return
+            case "task":
+                store.preferredOrchestrationMode = "task"
+                if rest.isEmpty { store.workDraftText = ""; quickPromptFocused = true; return }
+                store.workDraftText = rest
+                store.submitTaskDraft(store.homeDraft, project: project, planFirst: store.workDraftPlanFirst, preset: nil, setup: setup, onFiled: { receipt = $0 })
+                return
+            case "workflow":
+                store.preferredOrchestrationMode = "workflow"
+                store.workDraftText = rest
+                quickPromptFocused = true
+                return
+            case "chat":
+                store.preferredOrchestrationMode = "chat"
+                if rest.isEmpty { store.workDraftText = ""; quickPromptFocused = true; return }
+                store.workDraftText = rest
+                let sender = store.sender, chats = sender.chats
+                guard let sent = chats.home.begin(destination: store.chatDestination(project)) else { return }
+                Task {
+                    let outcome = await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, requestID: sent.key, fromHome: true, from: sender)
+                    chats.home.finish(sent, outcome)
+                }
+                return
+            default:
+                break
+            }
+        }
         switch currentGear {
         case .lead:
             guard let box = crewBox else {
@@ -1242,6 +1526,11 @@ struct WorkHomeView: View {
                 return
             }
             crew.send(box, setup: setup, draft: store.homeDraft, store: store, project: project) { receipt = "" }
+        case .crew:
+            if let directive = swarmRoster.promptDirective(), !store.workDraftText.contains(directive) {
+                store.workDraftText = "\(directive)\n\n\(store.workDraftText)"
+            }
+            store.submitLeadDraft(store.homeDraft, project: project, setup: setup ?? .both, onSent: { receipt = "" })
         case .task, .workflow:
             let workflow = currentGear == .workflow
             guard !workflow || (workflows.ready(workflowProject) && workflows.preset != nil) else { return }

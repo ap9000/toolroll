@@ -1,6 +1,5 @@
 ---
 source: crates/toolroll-tui/tests/look.rs
-assertion_line: 191
 expression: "themed(ThemeName::Terminal, Depth::TrueColor, Some(Rgb(255, 255, 255)))"
 ---
  Toolroll   shop   $1.84 today · plan 62%                                ◐ 2 working    2 need you  
@@ -58,7 +57,7 @@ b = fg terminal bg #ededed bold
 c = fg terminal bg #ebebeb bold
 d = fg #58585f bg #ededed
 e = fg #0058bd bg #e0ebf7
-f = fg #eab308 bg #1d1d1f bold reversed
+f = fg #c2821c bg #1d1d1f bold reversed
 g = fg terminal bg terminal
 h = fg terminal bg terminal bold
 i = fg #58585f bg #ebebeb

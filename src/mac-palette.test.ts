@@ -23,7 +23,8 @@ test.each([
   const viaPalette = line.includes(`colors.${token} }`) && new RegExp(`${token}: DesignTokens\\.${token}\\b`).test(generated);
   expect(direct || viaPalette, `${name} reads DesignTokens.${token} under the System theme`).toBe(true);
   const { apple, web } = colors[role];
-  const expression = typeof apple === "string" ? `Color.${apple}`
+  const expression = apple === "asset" ? `asset("${token}", light: 0x${web.light.slice(1)}, dark: 0x${web.dark.slice(1)})`
+    : typeof apple === "string" ? `Color.${apple}`
     : typeof apple.mac === "object" ? `ToolrollColor.dynamic(light: 0x${apple.mac.light.slice(1)}, dark: 0x${apple.mac.dark.slice(1)})`
     : `Color(nsColor: .${apple.mac})`;
   expect(generated).toContain(`public static let ${token} = ${expression}`);

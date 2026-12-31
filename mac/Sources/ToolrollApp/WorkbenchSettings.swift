@@ -134,6 +134,7 @@ struct WorkbenchSettings: View {
             .listStyle(.sidebar)
             .workspaceList()
             .navigationSplitViewColumnWidth(min: 204, ideal: 220, max: 268)
+            .toolbar(removing: .sidebarToggle)
         } detail: {
             detail
                 .frame(minWidth: 460)

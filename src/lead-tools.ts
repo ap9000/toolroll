@@ -107,7 +107,7 @@ import { parseContract, toModelSchema, type ContractResult } from "./contracts/c
 import { mergeChecklistOf } from "./merge-checklist.js";
 import { answerMap } from "./code-map-read.js";
 import { requestRefresh } from "./code-map-store.js";
-import { buildTargetsOf } from "./agent-handoff.js";
+import { workflowTargetsOf } from "./agent-handoff.js";
 import { compileWorkflowDraft, presetDraft } from "./workflow-draft.js";
 import { dynamicOrchestration, LEAD_TOOL_INPUTS, LEAD_TOOL_READ_INPUTS, LEAD_TOOL_OPTIONS, LEAD_TOOL_OUTPUTS, reportToolOutput, type LeadToolInput, type LeadToolName } from "./contracts/lead-tools.js";
 import { flowCardHref, flowDefinitionOf } from "./flow-engine.js";
@@ -801,6 +801,10 @@ export const LEAD_CORE_TOOLS: ReadonlySet<string> = new Set([
 
 /** Words a deferred tool is found by, beyond its name and description. */
 const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
+  page_list: ["mockup", "wireframe", "prototype", "project tracker", "dashboard", "design mock", "design preview", "track project progress"],
+  page_create: ["mockup", "wireframe", "prototype", "project tracker", "dashboard", "design mock", "design preview", "track project progress"],
+  page_read: ["mockup", "prototype", "wireframe", "tracker", "dashboard", "design preview", "track project progress"],
+  page_write: ["revise mockup", "update tracker", "update dashboard", "update prototype", "revise wireframe", "update design preview"],
   tidy_preview: ["tidy", "clean up", "cleanup", "put away", "archive", "old tasks", "stale", "clutter"],
   get_brief: ["brief", "catch up", "overview", "everything", "project knowledge"],
   get_project_activity: ["activity", "elapsed", "how long", "revisions", "cost", "backlog", "history", "throughput"],
@@ -3422,11 +3426,15 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_create: {
-    description: "32 KB per call. Create a Page (docs/pages/<slug>.md). For app, send one offline <html>...</html> body with inline scripts and styles. No links, forms, external files or live data. Replace it whole with page_write. For longer text pages use page_edit. For slides use ## headings and open Present on the Page. For saved screens open Screens on a design, spec or user-journey Page. Pass thread_id or task_id to attach it to that Direct Chat thread or task. For a dashboard use the blocks in page_write. To export, open the Page card and choose More, then Save HTML or PDF. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
+    description: "Create a Page (docs/pages/<slug>.md, 32 KB per call). For app send offline <html>...</html> with inline scripts/styles. No links, forms, external files or live data. Label mock data. Replace via page_write. Use page_edit for long text. Slides: ## headings, then Present. Saved screens: Screens on design, spec or user-journey Pages. Attach via thread_id (Direct Chat) or task_id. Live tracker: roadmap without body. Revise the same Page. Export via More → Save HTML or PDF. Give rationale; you’re recorded as writer. Chat shows the card. Don’t paste text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
-      const made = createPage(project, args.slug, { ...pageFields(args), ...pageWriter(ctx, project, args.rationale) });
+      const tracker = args.genre === "roadmap" && args.body === undefined ? {
+        body: ["## Current tasks", "[[live:tasks limit=8]]", "## Pull requests and checks", "[[live:pr-ci limit=5]]",
+          "## Roadmap", "[[roadmap:board=global view=list]]", "## Project decisions", "[[live:memory limit=5]]"].join("\n\n"),
+      } : {};
+      const made = createPage(project, args.slug, { ...tracker, ...pageFields(args), ...pageWriter(ctx, project, args.rationale) });
       return made.ok ? { ok: true, body: { ...pageDetail(ctx, project, made.page), said: `Created page ${made.page.slug}.` } } : { ok: false, message: made.message };
     },
   },
@@ -4199,7 +4207,7 @@ export const dynamicTool = (changeChat = false): LeadToolSchema => changeChat ? 
   inputSchema: toModelSchema(chatSuggestion),
 } : ({
   name: "orchestrate_workflow",
-  description: "Draft one workflow for this job. Give a one-line reason for the planning and chat choices and the signals you used. For other setups give an estimated cost in millionths of a dollar only if known, otherwise null. Use only the project’s configured agents and exact model names. Choose a preset and specify the whole draft. Steps run in order unless goesTo names a later step. A person chooses branches, when to stop repeating and whether to accept the result. Fan out over an earlier report’s items. Crew messages are context only.",
+  description: "Draft one workflow for this job. Give a one-line reason for the planning and chat choices and the signals you used. For other setups give an estimated cost in millionths of a dollar only if known, otherwise null. Use only the project’s configured or attested agents and exact model names (match casual user model names like 'deepseek' or 'opencode' to the closest available target). Choose a preset and specify the whole draft. Steps run in order unless goesTo names a later step. A person chooses branches, when to stop repeating and whether to accept the result. For multi-agent research or fan-out requests, use a report step that lists items followed by a fan-out step (with crew chat when collaboration is helpful). Crew messages are context only.",
   inputSchema: toModelSchema(dynamicOrchestration),
 });
 
@@ -4219,7 +4227,7 @@ function orchestrateDraft(ctx: LeadToolContext, args: Record<string, unknown>): 
   const { imported } = ctx.workflowDrafting!;
   const { name: title, goal } = imported ?? { name: root.data.title, goal: root.data.goal }, repo = repoPathOf(ctx.who, root.data.repo);
   if (!repo || !ctx.store.accountCanAccess(ctx.who.name, repo)) return { ok: false, message: "Choose an available project." };
-  const targets = buildTargetsOf(ctx.store, repo);
+  const targets = workflowTargetsOf(ctx.store, repo);
   const { setup: requestedSetup, reason } = ctx.workflowDrafting!;
   const choice = readSetup(ctx.store, requestedSetup?.planning, requestedSetup?.communication, { actor: ctx.who.name, repo });
   if (choice.problem) return { ok: false, message: choice.problem };
