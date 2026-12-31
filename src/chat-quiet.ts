@@ -221,13 +221,13 @@ export function enqueueEveningDigests(store: Store, now: Date, root?: string): n
   let queued = 0;
   for (const person of store.eveningDigestPeople()) {
     if (person.digestAt > time || (person.digestOn !== null && person.digestOn >= day)) continue;
-    store.transact(() => {
+    if (store.transact(() => {
       if (!store.claimEveningDigestDay(person.account, day)) return;
       const body = eveningDigestText(store, person.account, now, root);
       if (body === null) return;
-      if (store.enqueueNotification({ dedupeKey: `digest:evening:${person.account}:${day}`, kind: "evening-digest", subject: "Evening digest", body,
-        link: "/", source: { installation: true }, recipient: person.account }, now)) queued++;
-    });
+      return store.enqueueNotification({ dedupeKey: `digest:evening:${person.account}:${day}`, kind: "evening-digest", subject: "Evening digest", body,
+        link: "/", source: { installation: true }, recipient: person.account }, now);
+    })) queued++;
   }
   return queued;
 }

@@ -598,12 +598,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       if (method !== "task.stop" && method !== "task.archive" && method !== "task.restore" && method !== "task.delete")
         authorize(principal, method, params, ref.repo, task, defer);
       return act({ who, task, ref, now: runtime.clock(), key, defer });
-    }, method === "task.result.retry" && fields["kind"] === "review" ? () => {
-      const run = Number(fields["run"]);
-      if (store.getRun(run)?.taskRef !== ref.id) return;
-      const retry = canRetryBuildReview(store, run);
-      if (retry) store.askAboutReview(run, retry.passKind);
-    } : undefined);
+    });
     return { task, ref, who, replay, commit };
   }
 

@@ -21,7 +21,7 @@ import {
 } from "./chat-delivery-state.js";
 import type { ChatEvent } from "./chat-delivery-state.js";
 import {
-  askAboutTap, planRoomMessages, processChatEvent, runChatAction, settleChatActionFollowUp, splitChatText,
+  planRoomMessages, processChatEvent, runChatAction, settleChatActionFollowUp, splitChatText,
   type ChatActionEffect, type ChatDeliveryOptions,
 } from "./chat-delivery.js";
 import { triggerConfigOf } from "./flow-triggers.js";
@@ -44,6 +44,7 @@ import { flowDoneCard } from "./flow-result-card.js";
 import { cleanFlowMessage, fitFlowMessage } from "./flow-items.js";
 import { FLOW_CHOOSE_KEY, FLOW_SEND_KEY, flowChoiceAt, flowSendTail } from "./flow-send.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
+import { SaveChanged } from "./asked-first.js";
 import { isDatabaseBusy } from "./db-tuning.js";
 import { writerFree } from "./loop-yield.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "./lead.js";
@@ -1167,7 +1168,8 @@ export async function drainTelegramUpdates(
         if (typeof id !== "number" || !Number.isSafeInteger(id)) return;
         offset = id + 1; continue;
       }
-      await processUpdate(context, update.value, owner, generation);
+      try { await processUpdate(context, update.value, owner, generation); }
+      catch (error) { if (error instanceof SaveChanged) return; throw error; }
       offset = update.value.update_id + 1;
     }
   }
@@ -1182,7 +1184,10 @@ export async function drainTelegramInbox(
   let applied = 0;
   for (const queued of context.state.inbox(context.botId, PAGE_BUDGET * 100)) {
     const update = parseTelegramUpdate(queued.payload);
-    if (update.ok && update.value.update_id === queued.updateId) await processUpdate(context, update.value, owner, generation);
+    if (update.ok && update.value.update_id === queued.updateId) {
+      try { await processUpdate(context, update.value, owner, generation); }
+      catch (error) { if (error instanceof SaveChanged) break; throw error; }
+    }
     else if (!update.ok) context.report.problems.push(`a pushed update couldn't be read: ${update.issues.map(issue => issue.line).join("; ")}`);
     context.state.dropInbox(queued.updateId);
     applied++;
@@ -1193,18 +1198,19 @@ export async function drainTelegramInbox(
 
 async function processUpdate(context: Context, update: Update, owner: string, generation: number): Promise<void> {
   context.projects = update.message !== undefined ? await enrolledForMessage(context, update) : await projectsForTap(context, update);
-  const { effects, followUps, deliveryOpts } = applyUpdate(context, update);
+  const { effects, followUps, deliveryOpts, report } = applyUpdate(context, update);
   for (const effect of effects.splice(0)) {
-    try { await effect(); } catch { context.report.problems.push(`a telegram edit/ack failed for update ${update.update_id}`); }
+    try { await effect(); } catch { report.problems.push(`a telegram edit/ack failed for update ${update.update_id}`); }
   }
   if (deliveryOpts !== null) {
     for (const followUp of followUps) {
       await settleChatActionFollowUp(deliveryOpts, followUp);
       for (const effect of effects.splice(0)) {
-        try { await effect(); } catch { context.report.problems.push(`a telegram edit/ack failed for update ${update.update_id}`); }
+        try { await effect(); } catch { report.problems.push(`a telegram edit/ack failed for update ${update.update_id}`); }
       }
     }
   }
+  Object.assign(context.report, report);
   context.store.advanceBridgeCursor(context.botId, owner, generation, update.update_id, context.clock());
 }
 
@@ -1237,43 +1243,22 @@ async function projectsForTap(context: Context, update: Update): Promise<readonl
   try { return await context.readProjects(); } catch { return null; }
 }
 
-function applyUpdate(context: Context, update: Update): {
+function applyUpdate(outer: Context, update: Update): {
+  report: Context["report"];
   effects: Effect[];
   followUps: Array<ReturnType<typeof runChatAction>>;
   deliveryOpts: ChatDeliveryOptions | null;
 } {
-  const effects: Effect[] = [];
-  const followUps: Array<ReturnType<typeof runChatAction>> = [];
-  let deliveryOpts: ChatDeliveryOptions | null = null;
-  const tap = update.callback_query;
-  const ask = () => {
-    if (!tap?.from || !tap.message?.chat || !tap.data || !context.projects) return;
-    const owner = context.store.liveTelegramBindingFor(context.botId, String(tap.from.id));
-    const binding = owner && context.state.bindingById(owner.id);
-    if (binding) askAboutTap(context.store, context.state, binding, tap.data, String(tap.message.chat.id), String(tap.message.message_id),
-      telegramConversationRepos(context.store, binding.approver, context.projects), context.clock(), context.conversation?.evidenceRoot);
-  };
-  const save = () => {
-    effects.length = followUps.length = 0;
-    deliveryOpts = null;
-    if (!context.state.markUpdateApplied(update.update_id, "seen", context.clock())) return;
-    if (update.message !== undefined) { applyMessage(context, update, effects); return; }
-    if (update.callback_query !== undefined) {
-      const report = { ...context.report };
-      deliveryOpts = applyCallback({ ...context, report }, update, effects, followUps);
-      context.store.afterCommit("telegram-tap", () => Object.assign(context.report, report));
-      return;
-    }
-    context.report.ignored++;
-  };
-  if (tap?.data && (isDecideToken(context.store, tap.data) || context.state.proposalAction(tap.data))) {
-    context.store.deciding(ask, save, () => {
-      effects.length = followUps.length = 0;
-      deliveryOpts = null;
-      effects.push(async () => { await context.transport("answerCallbackQuery", { callback_query_id: tap.id, text: "The work changed. Try again." }); });
-    });
-  } else context.store.transact(save);
-  return { effects, followUps, deliveryOpts };
+  return outer.store.transact(() => {
+    const context = { ...outer, report: { ...outer.report, problems: [...outer.report.problems] } };
+    const result = { report: context.report, effects: [] as Effect[], followUps: [] as Array<ReturnType<typeof runChatAction>>, deliveryOpts: null as ChatDeliveryOptions | null };
+    const { effects, followUps } = result;
+    if (!context.state.markUpdateApplied(update.update_id, "seen", context.clock())) return result;
+    if (update.message !== undefined) applyMessage(context, update, effects);
+    else if (update.callback_query !== undefined) result.deliveryOpts = applyCallback(context, update, effects, followUps);
+    else context.report.ignored++;
+    return result;
+  });
 }
 
 function applyGroupInbox(context: Context, message: NonNullable<Update["message"]>, effects: Effect[]): boolean {

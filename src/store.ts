@@ -153,7 +153,7 @@ import { hostname } from "node:os";
 import { ownedProcessCount, runOwnerTag } from "./exec.js";
 import { worktreeProcessOccupancy } from "./worktree.js";
 import { processMayBeAlive } from "./process-liveness.js";
-import { answerTo, askingFirst, duringStoreWrite, retryingSave, SaveChanged } from "./asked-first.js";
+import { answerTo, askingFirst, saving } from "./asked-first.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
 import { currentMachineId, prepareMachineIdentity, isThisMachine, liveHostAliases, rememberHostAliases, thisMachine, type ThisMachine } from "./machine-identity.js";
 import { containerEmptiness } from "./container-state.js";
@@ -3042,9 +3042,13 @@ export class Store {
    */
   transact<T>(body: () => T): T {
     if (this.transacting) return body();
-    this.assertWriteAllowed();
     currentBootId();
     prepareMachineIdentity();
+    return saving(attempt => this.writeAttempt(attempt), body);
+  }
+
+  private writeAttempt<T>(body: () => T): T {
+    this.assertWriteAllowed();
     // briefly(): a timer-driven write gives up after its short budget, and the connection keeps that wait inside.
     const budget = briefBudgets.get(this.db) ?? ownWait(this.db);
     beginWriteWithin(this.db, backgroundWriter.getStore() === this.db ? Math.min(budget, BACKGROUND_WRITE_MS) : budget, budget);
@@ -3056,7 +3060,7 @@ export class Store {
       // at its generation, the owner active, its session saved), read inside this same transaction.
       const local = currentLocalOwner();
       if (local !== null && localOwnerInFlight(local) && !localOwnerStandsNow(this, local)) throw new Error(LOCAL_OWNER_LAPSED);
-      result = duringStoreWrite(body);
+      result = body();
       this.db.exec("COMMIT");
       deferred = this.deferredReads;
     } catch (error) {
@@ -3104,11 +3108,13 @@ export class Store {
     if (!this.transacting) this.walCheckpointer?.clearIfBlocked();
     const name = `sp_${this.savepointCounter++}`;
     this.db.exec(`SAVEPOINT ${name}`);
+    const pending = this.deferredReads && new Map(this.deferredReads);
     try {
       const result = body();
       this.db.exec(`RELEASE ${name}`);
       return result;
     } catch (error) {
+      this.deferredReads = pending;
       this.db.exec(`ROLLBACK TO ${name}`);
       this.db.exec(`RELEASE ${name}`);
       throw error;
@@ -6482,16 +6488,7 @@ export class Store {
     }
   }
 
-  askAboutReview(source: number, pass: "primary" | "final" = "primary"): void {
-    this.rootReviewAdmissionProblem(source, pass);
-  }
-
-  private askAboutRequest(request: number): void {
-    const row = this.getOne("SELECT run, pass_kind FROM review_request WHERE id = ? AND consumed_at IS NULL", request);
-    if (row) this.askAboutReview(Number(row["run"]), row["pass_kind"] === "final" ? "final" : "primary");
-  }
-
-  private rootReviewAdmissionProblem(sourceRunId: number, passKind: "primary" | "final" = "primary"): { reason: "already-reviewed" | "review-running" | "retries-exhausted"; detail: string } | null {
+  private rootReviewAdmissionProblem(sourceRunId: number, passKind: "primary" | "final" = "primary"): { reason: "already-reviewed" | "review-running" | "retries-exhausted"; detail: string; unreadable?: boolean } | null {
     const roots = this.getAll("SELECT id, outcome, reason FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ? ORDER BY review_attempt", sourceRunId, passKind) as { id: number | bigint; outcome: string | null; reason: string | null }[];
     const succeeded = roots.find(one => one.outcome === "no-change");
     if (succeeded !== undefined) return { reason: "already-reviewed", detail: `run #${sourceRunId} already has its review (reviewer run #${Number(succeeded.id)}) — a successful review is never retried` };
@@ -6502,7 +6499,7 @@ export class Store {
       const stop = this.stopOf(id);
       if (!stop) continue;
       const fact = stop.settledAt === null ? null : this.stopQuiescenceFact(id);
-      if (fact?.kind === "unknown") throw new SaveChanged();
+      if (fact?.kind === "unknown") return { reason: "review-running", unreadable: true, detail: "Could not check the workspace. Try again." };
       if (stop.settledAt === null || fact !== null) {
         return { reason: "review-running", detail: `reviewer run #${id} is still stopping; its processes must exit before another review can start` };
       }
@@ -6568,7 +6565,7 @@ export class Store {
         detail?: string;
       } {
     const automatic = basis !== undefined || origin === "automatic";
-    return this.deciding<ReturnType<Store["queueReviewRequest"]>>(() => this.askAboutReview(runId, passKind), () => {
+    return this.transact(() => {
       const run = this.getRun(runId);
       if (run === null) return { ok: false as const, reason: "no-run" as const };
       // A review reviews work — never another review.
@@ -6638,48 +6635,33 @@ export class Store {
       }
       this.bumpWake();
       return { ok: true as const, id: Number(inserted.lastInsertRowid), attempt };
-    }, () => ({ ok: false, reason: "review-running", detail: new SaveChanged().message }));
+    });
   }
 
   /** The only producer of automatic retries. The signed mode adds no
    * attempts: this queues through the existing three-root review allowance. */
   requestAutomaticReviewRetry(sourceRunId: number, now: Date): ReturnType<Store["requestReview"]> {
-    return this.deciding<ReturnType<Store["requestAutomaticReviewRetry"]>>(() => this.askAboutReview(sourceRunId), () => {
+    return this.transact(() => {
       const authority = this.automaticReviewRetryAuthority(sourceRunId, now);
       if (!authority.ok) return { ok: false as const, reason: "explicit-only" as const, detail: authority.detail };
       return this.queueReviewRequest(sourceRunId, authority.mode.signedBy, now, { kind: "mode", digest: authority.mode.digest }, "automatic", true);
-    }, () => ({ ok: false, reason: "review-running", detail: new SaveChanged().message }));
+    });
   }
 
   /** Recover a crash between recording a failed root and queueing its retry.
    * One durable keyset page per ordinary pass, wrapping after exhaustion;
    * one-shot workers reopening the store make the same bounded progress. */
   reconcileAutomaticReviewRetries(now: Date): void {
-    const page = () => this.getAll("SELECT id, run AS source, reviewer_run FROM review_request WHERE id > ? ORDER BY id LIMIT 50", this.serviceCursor("review-retry-scan"));
-    // An unreadable checkout must not hold the cursor in front of every later review.
-    const unreadable = new Set<number>();
-    this.deciding(() => {
-      unreadable.clear();
-      for (const candidate of page()) {
-        if (candidate["reviewer_run"] === null) continue;
-        const source = Number(candidate["source"]);
-        try { this.automaticReviewRetryAuthority(source, now); }
-        catch (error) {
-          if (!(error instanceof SaveChanged)) throw error;
-          unreadable.add(source);
-        }
-      }
-    }, () => {
+    this.transact(() => {
       // Page the request primary key BEFORE eligibility checks: even a ledger
       // full of successes/withdrawn requests reads at most fifty rows, rather
       // than scanning all history to find fifty eligible failures.
-      const candidates = page();
+      const candidates = this.getAll("SELECT id, run AS source, reviewer_run FROM review_request WHERE id > ? ORDER BY id LIMIT 50", this.serviceCursor("review-retry-scan"));
       for (const candidate of candidates) {
-        const source = Number(candidate["source"]);
-        if (candidate["reviewer_run"] !== null && !unreadable.has(source)) this.requestAutomaticReviewRetry(source, now);
+        if (candidate["reviewer_run"] !== null) this.requestAutomaticReviewRetry(Number(candidate["source"]), now);
       }
       this.setServiceCursor("review-retry-scan", candidates.length < 50 ? 0 : Number(candidates[candidates.length - 1]!["id"]), now);
-    }, () => undefined);
+    });
   }
 
   /** Live permission and failure classification, re-proved at queue, admit,
@@ -6798,7 +6780,7 @@ export class Store {
   ):
     | { ok: true; reviewerRunId: number; sourceRun: number; taskRef: number; taskId: string; attempt: number }
     | { ok: false; reason: "gone" | "mode-ended" | "already-reviewed" | "review-running" | "retries-exhausted" | "explicit-only" | "railed" | "unauthenticated" | "route-changed" | "route-mismatch" | "provider-unavailable" | "watch-custody"; rail?: string; detail?: string } {
-    return this.deciding<ReturnType<Store["admitReview"]>>(() => this.askAboutRequest(requestId), () => {
+    return this.transact(() => {
       // The reviewer road authenticates INSIDE the admission transaction
       // (review finding 4): reviewer runs hold no task claim by design,
       // so this txn-time identity proof is what a takeover cannot ride —
@@ -6910,7 +6892,7 @@ export class Store {
       // facts in the insert; the four partial uniques backstop it.
       const allowance = this.rootReviewAdmissionProblem(sourceRun, passKind);
       if (allowance !== null) {
-        this.consumeReviewRequest(requestId, allowance.reason, now);
+        if (!allowance.unreadable) this.consumeReviewRequest(requestId, allowance.reason, now);
         return { ok: false as const, reason: allowance.reason, detail: allowance.detail };
       }
       // An automatic replay is still one-shot unless this exact queued
@@ -6944,7 +6926,7 @@ export class Store {
                                           });
       if (spec.watchIncarnation !== undefined) this.runSql("UPDATE run SET watch_incarnation = ? WHERE id = ?", spec.watchIncarnation, reviewerRunId);
       return { ok: true as const, reviewerRunId, sourceRun, taskRef: Number(row["taskRef"]), taskId: String(row["taskId"]), attempt: this.getRun(reviewerRunId)?.reviewAttempt ?? 1 };
-    }, () => ({ ok: false, reason: "review-running", detail: new SaveChanged().message }));
+    });
   }
 
   /**
@@ -9597,8 +9579,7 @@ export class Store {
         }
     ),
   ): number {
-    const admit = () => this.admitRun(run, { road: "generic" });
-    return run.role === "reviewer" ? this.deciding(() => this.askAboutRequest(run.request), admit) : this.transact(admit);
+    return this.transact(() => this.admitRun(run, { road: "generic" }));
   }
 
   /**
@@ -15229,7 +15210,7 @@ export class Store {
   ):
     | { ok: true; stop: RunStop }
     | { ok: false; reason: "no-stop" | "wrong-task" | "stopping" | "already-resumed" | "superseded" | "busy" | "review" | "archived"; detail: string } {
-    return this.deciding(() => this.askAboutResume(args.runId, args.taskRef), () => {
+    return this.settling(null, () => {
       if (refArchived(this, args.taskRef)) return { ok: false as const, reason: "archived" as const, detail: "this task is put away — restore it first" };
       const stop = this.stopOf(args.runId);
       const run = this.getRun(args.runId);
@@ -15266,7 +15247,7 @@ export class Store {
       }
       this.bumpWake();
       return { ok: true as const, stop: this.stopOf(args.runId) as RunStop };
-    }, () => ({ ok: false as const, reason: "stopping" as const, detail: new SaveChanged().message }));
+    }, { runs: [args.runId] });
   }
 
   /** Every stop recorded on a task, newest request first. */
@@ -16389,15 +16370,6 @@ export class Store {
     return this.db.prepare(sql).all(...params).map(map);
   }
 
-  deciding<T>(ask: () => void, save: () => T, deferred?: () => T): T {
-    return retryingSave(this.db, () => askingFirst(this.db, ask, () => this.transact(save)), deferred);
-  }
-
-  askAboutResume(run: number, taskRef: number): void {
-    const stop = this.stopOf(run);
-    if (stop?.taskRef === taskRef && stop.resumedAt === null && stop.settledAt !== null) this.stopQuiescenceFact(run);
-  }
-
   /** A write that may settle a stop or a process record. What it will ask the engine about the runs being stopped, and
    * about `about.runs` and the processes of the run `about.ending`, is asked first, with no transaction open
    * (asked-first.ts). It still decides by the rows under the lock. `endsAt` is when it ends open runs, if it does. */
@@ -17404,11 +17376,11 @@ export function takeReleaseLease(store: Store, id: number, owner: string, now: D
   const heldByAnother = (authority: NonNullable<ReturnType<typeof releaseAuthority>>) =>
     authority.leaseOwner !== null && authority.leaseOwner !== owner && authority.leaseExpires !== null && authority.leaseExpires > now.toISOString();
   const runningDeploy = () => outstandingReleaseOperations(store, id).find(op =>
-    op.direct && !answerTo(() => ["release issuer gone", id, op], () => releaseIssuerGone(op), () => false));
-  return store.deciding<ReturnType<typeof takeReleaseLease>>(() => {
+    op.direct && !answerTo(() => ["release issuer gone", id, op], () => releaseIssuerGone(op)));
+  return askingFirst(store.handle, () => {
     const authority = releaseAuthority(store, id);
     if (authority && !heldByAnother(authority)) runningDeploy();
-  }, () => {
+  }, () => store.transact(() => {
     const authority = releaseAuthority(store, id);
     if (authority === null) return { ok: false as const, why: `No release ${id}.` };
     if (heldByAnother(authority)) return { ok: false as const, why: `Release ${id} is being run by ${authority.leaseOwner} until ${authority.leaseExpires}.` };
@@ -17418,7 +17390,7 @@ export function takeReleaseLease(store: Store, id: number, owner: string, now: D
     const epoch = authority.leaseOwner === owner && authority.leaseExpires !== null && authority.leaseExpires > now.toISOString() ? authority.leaseEpoch : authority.leaseEpoch + 1;
     const changed = dbRun(store.handle, "UPDATE release_authority SET lease_owner = ?, lease_epoch = ?, lease_expires = ?, rev = rev + 1 WHERE id = ? AND rev = ?", owner, epoch, new Date(now.getTime() + ttlMs).toISOString(), id, authority.rev);
     return Number(changed.changes) === 1 ? { ok: true as const, epoch } : { ok: false as const, why: "The release changed while taking its lease; try again." };
-  }, () => ({ ok: false, why: new SaveChanged().message }));
+  }));
 }
 
 /** Renew a lease this owner still holds at this epoch. */

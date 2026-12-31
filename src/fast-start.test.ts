@@ -3,6 +3,8 @@
  * surfaces reach Build; every plan that wouldn't be small and password-free takes the ordinary road; a changed proposal
  * refuses; a first dispatch past the window refuses; and completion, publication and merge all read one verified measure.
  */
+import { runTaskOutcomeCommand } from "./task-outcome-cli.js";
+import { endedCheckout } from "../test/ended-checkout.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { sizingOn } from "../test/sizing-on.js";
 import { execFileSync } from "node:child_process";
@@ -304,6 +306,14 @@ describe("the Accept backstop", () => {
     const run = built(taskId, ref, () => writeFileSync(join(REPO, "footer.txt"), "hullo\n"));
     expect(verifiedChange(store, taskId, run)).toMatchObject({ ok: true, base: BASE, lines: 2, files: [{ path: "footer.txt", added: 1, removed: 1 }] });
     expect(fastCompletionProblem(store, taskId, run, "owner")).toBeNull();
+    endedCheckout(store, run, dir);
+    const auth = verifyApproverByPassword(store, "owner", password, [REPO]);
+    if (!auth.ok) throw Error("sign in");
+    const output: string[] = [];
+    const code = await runTaskOutcomeCommand("complete", [taskId], new Map(), { store, evidenceRoot: root, json: false, command: "task accept",
+      write: line => output.push(line), now: NOW, operator: async () => auth.who });
+    expect(code, output.join(" ")).toBe(0);
+    expect(output).toHaveLength(1);
   });
 
   test.each(["check", "accept"])("a person reviews an expanded change before the save (%s)", async action => {

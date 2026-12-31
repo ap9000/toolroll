@@ -27,7 +27,7 @@ import { checkedChunks, taskSubject } from "./outbound-privacy.js";
 import { warmTurn, type WarmHooks } from "./chat-warmth.js";
 import { openChatLive, planWithLive, settleLive, type ChatLiveTransport, type ChatLiveTurn } from "./chat-live.js";
 import {
-  askAboutProposal, confirmLeadProposal,
+  confirmLeadProposal,
   confirmTypedStart,
   dismissLeadProposal,
 } from "./lead-doors.js";
@@ -80,7 +80,7 @@ import { TeamLeads } from "./team-leads.js";
 import { typedStartOf } from "./typed-start.js";
 import { isShotsKind, resultShotsFor } from "./result-shots.js";
 import type { SubscriptionLeadRunner } from "./subscription-chat.js";
-import { askAboutDecision, answersPrompt, applyDecideFeedback, applyDecideTap, decideFallbackLink, decideOffer, decideTargetOf, dropDecideTokens, hasLiveDecideTokens, linksFor, mergedText,
+import { answersPrompt, applyDecideFeedback, applyDecideTap, decideFallbackLink, decideOffer, decideTargetOf, dropDecideTokens, hasLiveDecideTokens, linksFor, mergedText,
   mintDecideButtons, offerFingerprint, openPromptFor, recordChatMerge, type ChatMerge, type DecideButton, type DecideOffer, type DecideSeat, type DecideTarget } from "./chat-decide.js";
 import { mergePullRequest } from "./pull-request-flow.js";
 import { attentionSubjectOf, neverHeld, watchedPing } from "./agent-board.js";
@@ -930,6 +930,7 @@ async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<b
     class TypedStartAbort extends Error {}
     try {
       store.transact(() => {
+        unanchored.said = null;
         const at = now();
         const answered = confirmTypedStart(store, verified.ok ? verified.who : null, { provider: "telegram", event: typed.event }, at, { binding: binding.id, ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }) });
         const card = store.getLeadProposal(typed.proposal);
@@ -1082,16 +1083,6 @@ function mintProposalButtons(state: ChatState, binding: ChatBinding, chatId: str
   return minted;
 }
 
-export function askAboutTap(store: Store, state: ChatState, binding: ChatBinding, token: string, channel: string, message: string,
-  repos: readonly string[] | null, now: Date, root?: string): void {
-  if (!repos || !state.live(binding)) return;
-  const auth = verifyApproverStanding(store, binding.approver, binding.generation, repos, "personal");
-  if (!auth.ok) return;
-  if (token.startsWith("d:")) return askAboutDecision(store, decideSeat(state, binding, channel), token, message, auth.who, now, root);
-  const button = state.prepare("SELECT proposal FROM chat_action WHERE provider=:provider AND token=? AND consumed IS NULL").get(token);
-  if (button?.["proposal"] != null) askAboutProposal(store, auth.who, Number(button["proposal"]), now, root);
-}
-
 export function runChatAction(
   options: ChatDeliveryOptions,
   event: ChatEvent,
@@ -1104,13 +1095,9 @@ export function runChatAction(
     signals: Array<() => void> = [];
   let merging: PendingMerge | null = null;
   let fileUpload: PendingFileUpload | null = null;
-  store.deciding(() => {
-    const body = readChatActionBody(event.payload);
-    if (body.ok && !("problem" in body.value)) askAboutTap(store, state, binding, body.value.token, event.channel, event.ts, repos, now, options.evidenceRoot);
-  }, () => {
+  store.transact(() => {
     signals.length = 0;
-    merging = null;
-    fileUpload = null;
+    merging = fileUpload = null;
     if (
       (options.requireLease !== false && !state.owns(options.identity.installation, options.owner, now)) ||
       !options.current() ||
@@ -1482,12 +1469,6 @@ export function runChatAction(
         .prepare("UPDATE chat_action SET consumed=? WHERE provider=:provider AND token=?")
         .run(now.toISOString(), token);
     state.finish(event.id);
-  }, () => {
-    signals.length = 0;
-    merging = fileUpload = null;
-    const text = "The work changed. Try again.";
-    if (options.onActionEffect) options.onActionEffect({ kind: "ack", text });
-    else store.transact(() => state.plan(event.id, [{ text }], now));
   });
   return { merge: merging, fileUpload, signals };
 }

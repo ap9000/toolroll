@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { AttemptLost, attemptOpened, attemptOpenedWithin, nameBusyWrite, retryWriteOnBusy, saveAttempt, writeOrWait } from "./busy-retry.js";
 import { markWriterBusy, WRITER_WAIT_MS, writerRecentlyBusy } from "./loop-yield.js";
 import { CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, openStore, shortWriterWait, type Store } from "./store.js";
+import { playsAnotherProcess } from "../test/no-programs-in-saves.js";
 import { onRetry } from "../test/sqlite-lock.js";
 import { insertRepair } from "../test/child-host.js";
 
@@ -44,7 +45,7 @@ test("past the budget, a stale busy mark still gets one zero-wait try once the l
 
 test("a write that meets the lock after other work of its own is made again until the lock is free", async () => {
   shortWriterWait(store, 1);
-  const other = new DatabaseSync(join(dir, "orders.db"));
+  const other = playsAnotherProcess(new DatabaseSync(join(dir, "orders.db")));
   let tries = 0;
   try {
     expect(await writeOrWait(store, async () => {

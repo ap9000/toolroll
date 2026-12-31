@@ -3,6 +3,7 @@
  * between attempts so watch lease heartbeats and other timers never starve. Non-busy errors rethrow immediately, and
  * a persistent lock past `budgetMs` returns `{ ok: false, error }` instead of silently swallowing SQLITE_BUSY.
  */
+import { SaveChanged } from "./asked-first.js";
 import { markWriterBusy, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { briefly, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, type Store } from "./store.js";
 
@@ -34,6 +35,7 @@ export async function retryWriteOnBusy<T>(
     try {
       return { ok: true, value: briefly(store, write, 0) };
     } catch (lastError) {
+      if (lastError instanceof SaveChanged) return { ok: false, error: lastError };
       if (!isDatabaseBusy(lastError)) throw lastError;
       markWriterBusy(store);
       return { ok: false, error: asError(lastError ?? busyError) };
@@ -53,6 +55,7 @@ export async function retryWriteOnBusy<T>(
       try {
         return { ok: true, value: briefly(store, write, attemptWaitMs) };
       } catch (error) {
+        if (error instanceof SaveChanged) return { ok: false, error };
         if (!isDatabaseBusy(error)) throw error;
         markWriterBusy(store);
         busyError = asError(error);

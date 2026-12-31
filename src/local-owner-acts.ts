@@ -563,9 +563,7 @@ export function applyPendingAgentChanges(store: Store, now: Date): number {
  * task again, or its stop hasn't settled, read inside the write (it is tried again on a later pass, never a problem). */
 function applyPendingAsOwner(store: Store, pending: PendingRow, note: WaitingHandoffNote | null, now: Date): AgentChangeResult | "wait" {
   try {
-    return store.deciding(() => {
-      if (pending.when === "restart" && pending.run !== null) store.askAboutResume(pending.run, pending.taskRef);
-    }, (): AgentChangeResult | "wait" => {
+    return store.transact((): AgentChangeResult | "wait" => {
       const local = localActNow(store, "change-task-agents");
       if (local === null || local.account !== pending.principal.account) throw new Unpicked({ ok: false, status: 403, message: LOCAL_OWNER_LAPSED });
       // Exactly the pick read above: a newer one (or none) is not this one's to apply.
@@ -583,7 +581,7 @@ function applyPendingAsOwner(store: Store, pending: PendingRow, note: WaitingHan
         if (!resumed.ok) throw new Unpicked({ ok: false, status: 409, message: `The stopped run can't start again yet: ${resumed.detail}.` });
       }
       return done;
-    }, () => "wait" as const);
+    });
   } catch (error) {
     if (error instanceof Unpicked) return error.result;
     if (error instanceof Error && error.message === LOCAL_OWNER_LAPSED) return { ok: false, status: 403, message: LOCAL_OWNER_LAPSED };

@@ -1,3 +1,4 @@
+import { SaveChanged } from "./asked-first.js";
 import { visibleProposal } from "./chat-task-actions.js";
 import { projectReplyPages } from "./lead-pages.js";
 import { crewLines } from "./crew/change.js";
@@ -894,6 +895,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // A GET or HEAD only reads (docs/plans/get-side-effects.md): store reads that would tidy up as they go don't.
     const answer = () => consoleFolders(options, identities, () => withRequestAuthor(() => routeRequest(request, response)));
     void withPasswordSource(joinSourceOf(request), () => request.method === "GET" || request.method === "HEAD" ? asReadOnlyRequest(answer) : answer()).catch(error => {
+      if (error instanceof SaveChanged && !response.headersSent) return respond(response, 409, "text/plain; charset=utf-8", error.message);
       // The rest of this request is never read, so its connection can't be used again: left open, it was held for the
       // whole keep-alive time, signed in or not.
       if (error instanceof BodyTooLarge && !response.headersSent) {

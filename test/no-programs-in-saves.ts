@@ -7,6 +7,8 @@
  * (git-views.ts lockCheckout) aren't a Store. Do the work before the save: PreparedReads, or a plain read first.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
+import fs from "node:fs";
 import childProcess from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { afterAll, afterEach } from "vitest";
@@ -94,13 +96,31 @@ function holding(): boolean {
 }
 
 function install(): void {
+  const effects = new WeakMap<Connection, Found>();
+  channel("toolroll.save.replay").subscribe(() => {
+    for (const db of held) {
+      const effect = effects.get(db);
+      if (effect) found.push(effect);
+    }
+  });
+  function watchEffect(target: object, name: string): void {
+    const run = Reflect.get(target, name);
+    Reflect.set(target, name, function (this: unknown, ...args: unknown[]) {
+      if (held.size && holding()) {
+        for (const db of held) if (!effects.has(db)) effects.set(db, { program: name, ms: 0, ...where() });
+      }
+      return Reflect.apply(run, this, args);
+    });
+  }
+  for (const name of ["writeFileSync", "appendFileSync", "renameSync", "rmSync", "unlinkSync", "mkdirSync", "copyFileSync", "truncateSync"]) watchEffect(fs, name);
+  for (const name of ["setTimeout", "setInterval"]) watchEffect(globalThis, name);
   const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: { prototype: Connection } };
   const exec = Reflect.get(DatabaseSync.prototype, "exec") as Connection["exec"];
   const prepare = Reflect.get(DatabaseSync.prototype, "prepare") as Connection["prepare"];
   DatabaseSync.prototype.exec = function (sql: string): void {
     try { exec.call(this, sql); }
     finally {
-      if (!this.isOpen || !this.isTransaction) held.delete(this);
+      if (!this.isOpen || !this.isTransaction) { held.delete(this); effects.delete(this); }
       else if (!held.has(this) && takesWriter(sql)) track(this);
     }
   };
@@ -161,7 +181,7 @@ function check(): void {
   held.clear();
   if (found.length === 0) return;
   const all = takeProgramsInSaves();
-  throw new Error(`Programs were started while a save held the database (${all.length}). Do this work before the save (src/prepared-reads.ts, src/asked-first.ts).\n` +
+  throw new Error(`Programs ran under the write lock or an abandoned save left effects (${all.length}). Do this work before the save (src/prepared-reads.ts, src/asked-first.ts).\n` +
     [...new Map(all.map(one => [`${one.save}|${one.program}`, one])).values()].slice(0, 8).map(one => `- ${one.program} (${one.ms} ms)\n  save: ${one.save}\n  asked by: ${one.caller}`).join("\n"));
 }
 if (!globals[key]) {

@@ -1,3 +1,4 @@
+import { SaveChanged } from "./asked-first.js";
 import { liveLogContext } from "./live-log-context.js";
 import { liveActivityKind, openLiveLog, type LiveLog } from "./live.js";
 import { safeProgress } from "./live-records.js";
@@ -137,8 +138,33 @@ export function queueBuildReview(store: Store, repo: string, runId: number, root
   // Never at the build's expense: a queueing problem rolls back only itself,
   // and the finished result goes to the person unreviewed.
   try {
-    store.deciding(() => store.askAboutReview(runId), () => store.savepoint(() => queueLocked(store, repo, runId, root, now)));
-  } catch { /* nothing queued */ }
+    store.transact(() => store.savepoint(() => queueLocked(store, repo, runId, root, now)));
+  } catch (error) {
+    if (error instanceof SaveChanged) store.setServiceCursor(reviewPrefix(repo) + runId, runId, now);
+  }
+}
+
+const reviewPrefix = (repo: string) => "review-owed:" + createHash("sha256").update(repo).digest("hex") + ":";
+
+function retryQueuedReviews(store: Store, options: BuildReviewOptions): void {
+  const pending = store.handle.prepare("SELECT key, value FROM service_cursor WHERE key >= ? AND key < ? ORDER BY key LIMIT 10");
+  for (const repo of options.repos) {
+    const prefix = reviewPrefix(repo);
+    for (const row of pending.all(prefix, prefix + ";")) {
+      const runId = Number(row["value"]);
+      try {
+        store.transact(() => {
+          const run = store.getRun(runId);
+          if (run && store.refById(run.taskRef)?.repo === repo && store.serviceCursor(prefix + runId) === runId) {
+            queueLocked(store, repo, runId, options.root, options.clock());
+          }
+          store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(String(row["key"]));
+        });
+      } catch (error) {
+        if (!(error instanceof SaveChanged)) throw error;
+      }
+    }
+  }
 }
 
 /**
@@ -346,10 +372,7 @@ export function retryBuildReview(
   store: Store,
   args: { taskId?: string; runId: number; by: string; now: Date },
 ): RetryBuildReviewResult {
-  return store.deciding<RetryBuildReviewResult>(() => {
-    const retry = canRetryBuildReview(store, args.runId);
-    if (retry) store.askAboutReview(args.runId, retry.passKind);
-  }, () => {
+  return store.transact(() => {
     const run = store.getRun(args.runId);
     if (run === null) return { ok: false as const, reason: "no-run", message: `There is no run #${args.runId}.` };
     const taskId = store.externalIdFor(run.taskRef);
@@ -416,7 +439,7 @@ export function retryBuildReview(
     });
     store.bumpWake();
     return { ok: true as const, requestId: asked.id, passKind: status.passKind, attempt, cap: status.cap };
-  }, () => ({ ok: false, reason: "review-running", message: "The review changed. Try again." }));
+  });
 }
 
 const FINAL_PASS_CHANGED_FILES = 10;
@@ -472,7 +495,7 @@ export function requestFinalBuildReview(
   store: Store,
   args: { taskId?: string; runId: number; by: string; now: Date },
 ): RetryBuildReviewResult {
-  return store.deciding<RetryBuildReviewResult>(() => store.askAboutReview(args.runId, "final"), () => {
+  return store.transact(() => {
     const run = store.getRun(args.runId);
     if (run === null) return { ok: false as const, reason: "no-run", message: `There is no run #${args.runId}.` };
     const taskId = store.externalIdFor(run.taskRef);
@@ -524,7 +547,7 @@ export function requestFinalBuildReview(
     });
     store.bumpWake();
     return { ok: true as const, requestId: asked.id, passKind: "final" as const, attempt, cap: REVIEW_ROOT_ATTEMPTS };
-  }, () => ({ ok: false, reason: "review-running", message: "The review changed. Try again." }));
+  });
 }
 
 /**
@@ -2733,7 +2756,7 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
   const limit = reviewed?.workflowTask ? store.transact(() => workflowLaunch(store, reviewed.id, "reviewer", spec.provider, spec.model, clock())) : null;
   if (limit?.held) return { kind: "done", report: null };
   if (limit != null && limit.reason !== null) return notReviewed(`the review could not start (${limit.reason})`);
-  const admitted = store.deciding<ReturnType<Store["admitReview"]> | null>(() => store.askAboutReview(request.run, request.passKind), () => {
+  const admitted = store.transact(() => {
     const outcome = store.admitReview(request.id, {
       runner: options.runner, token: options.token, provider: spec.provider, model: spec.model,
       ...(options.watchIncarnation === undefined ? {} : { watchIncarnation: options.watchIncarnation }),
@@ -2743,11 +2766,11 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
       store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(outcome.reviewerRunId, request.run);
     }
     return outcome;
-  }, () => null);
-  if (admitted === null) return { kind: "done", report: null };
+  });
   if (!admitted.ok) {
     // Another worker's custody or credential problem is not this review's
     // failure; everything else settles now rather than holding the result.
+    if (admitted.reason === "review-running" && store.handle.prepare("SELECT 1 FROM review_request WHERE id=? AND consumed_at IS NULL").get(request.id)) return { kind: "done", report: null };
     if (admitted.reason === "gone" || admitted.reason === "unauthenticated" || admitted.reason === "watch-custody") return { kind: "done", report: null };
     return notReviewed(`the review could not start (${admitted.detail ?? admitted.rail ?? admitted.reason})`);
   }
@@ -3288,7 +3311,7 @@ async function reviewBuildRequest(
     const report = await runAdmittedReview(store, request, admitted, options);
     return { status: "next", report };
   } catch (error) {
-    if (!admitted && isDatabaseBusy(error)) return { status: "stop", report: null };
+    if (!admitted && (error instanceof SaveChanged || isDatabaseBusy(error))) return { status: "stop", report: null };
     return { status: "next", report: settleUnexpectedError(store, request, options.clock, error) };
   }
 }
@@ -3338,7 +3361,7 @@ export function startReviewSlots(store: Store, args: {
       }
       // A writer may have arrived since the beat's probe. Leave stale reviews
       // for the next beat without holding up every project on this thread.
-      try { write(() => sweepStaleReviews(store, options.repos, options.clock)); }
+      try { write(() => { retryQueuedReviews(store, options); sweepStaleReviews(store, options.repos, options.clock); }); }
       catch (error) {
         if (!isDatabaseBusy(error)) throw error;
         markWriterBusy(store);
@@ -3352,6 +3375,7 @@ export function startReviewSlots(store: Store, args: {
         try {
           admitted = write(() => admitBuildReviewRequest(store, request, options));
         } catch (error) {
+          if (error instanceof SaveChanged) continue;
           if (isDatabaseBusy(error)) {
             markWriterBusy(store);
             break; // Nothing admitted or consumed. Retry on the next beat.
@@ -3403,6 +3427,7 @@ export function startReviewSlots(store: Store, args: {
 export async function buildReviewPass(store: Store, options: BuildReviewOptions): Promise<BuildReviewReport[]> {
   const reports: BuildReviewReport[] = [];
   const mine = (repo: string | null) => repo !== null && options.repos.includes(repo);
+  retryQueuedReviews(store, options);
   sweepStaleReviews(store, options.repos, options.clock);
   const ownedRemotes = options.remotes === undefined ? new RemoteMains(store, options.gitRunner, options.root) : null;
   const passOptions = ownedRemotes === null ? options : { ...options, remotes: memoizeReviewRemotes(ownedRemotes) };

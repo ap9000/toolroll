@@ -1445,6 +1445,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       let handoffId: number, replayed = false;
       try {
         handoffId = store.transact(() => {
+          replayed = false;
           const who = stillStands();
           if (!who.ok) throw new Refused(who);
           const earlier = handoffRows(store, plan.repo).find(one => one.key === plan.key && one.commit === commit);

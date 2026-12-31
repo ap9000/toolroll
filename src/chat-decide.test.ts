@@ -282,6 +282,7 @@ describe("decisions finish in the chat app", () => {
 
   test("c1: Request changes asks what should change, and the next message becomes the revision's feedback", async () => {
     const { run } = readyResult("guard-3", "Keep the guard readable");
+    endedCheckout(store, run, dir);
     await pass();
     const card = script.cardWith(BOB, /^Send back$/);
     await tapIn(BOB, card.token(/^Send back$/), card.messageId);

@@ -1,4 +1,5 @@
 import type { queueWorkflow as QueueWorkflow } from "./workflow-submission.js";
+import { SaveChanged } from "./asked-first.js";
 import { needsWorkflow, readSetup, workflowRoute } from "./task-setup.js";
 import type { ImportedWorkflow, ResolvedSetup } from "./contracts/workflow-draft.js";
 import { workflowLaunch } from "./workflow-budget.js";
@@ -27,7 +28,7 @@ import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "./acp-agents.js";
 import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
-import { runAcpChecks, savingAcpCheck, settleAcpChecksForRunner, settleStrandedAcpCheck, settleStrandedAcpCheckInTx } from "./acp-check.js";
+import { runAcpChecks, settleAcpChecksForRunner, settleStrandedAcpCheck, settleStrandedAcpCheckInTx } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
 import { adapterPolicy } from "./server/route-policy.js";
@@ -8973,7 +8974,7 @@ async function runWatchLoop(args: {
     };
     const commitFinalWrites = (): void => {
       const now = context.clock();
-      savingAcpCheck(store, { runner, watch: acpWatch, ...(strandedAtStop ? { id: strandedAtStop.id } : {}) }, now, () => {
+      store.transact(() => {
         if (!acpCheckCleared && strandedAtStop !== null) {
           settleStrandedAcpCheckInTx(store, {
             runner,
@@ -21330,6 +21331,7 @@ export async function reviewBeatPass(
   const write = (body: () => void) => {
     try { briefly(store, body, CONTROL_WRITER_WAIT_MS); }
     catch (error) {
+      if (error instanceof SaveChanged) return;
       if (!isDatabaseBusy(error)) throw error;
       markWriterBusy(store);
     }

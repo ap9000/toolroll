@@ -2,11 +2,12 @@
  * What a save needs a program for is asked before it (asked-first.ts). test/no-programs-in-saves.ts fails any test here
  * in which one is started while the database is held, so each of these also proves that.
  */
+import { changeCheckoutOnWrite } from "../test/ended-checkout.js";
 import { InputsChanged } from "./prepared-reads.js";
 import { asLocalOwner } from "./local-owner.js";
 import { localOwnerChangeAgents, applyPendingAgentChanges } from "./local-owner-acts.js";
 import { initLocalMode, recordTrustedMain, reserveRelease, takeReleaseLease } from "./store.js";
-import { gitIsAncestor } from "./release-coverage.js";
+import { gitIsAncestor, releaseCoverageOf } from "./release-coverage.js";
 import { settleReleaseChecks } from "./nightly-check.js";
 import { releaseFixture, sealedCheck, reportOf, EVIDENCE, FIXTURE_REMOTE, RELEASE_NOW } from "../test/release-fixture.js";
 import { liveWitness } from "../test/live-witness.js";
@@ -16,7 +17,9 @@ import { lstatSync, chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync,
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { answerTo, askingFirst } from "./asked-first.js";
+import { takeProgramsInSaves } from "../test/no-programs-in-saves.js";
+import { processMayBeAlive } from "./process-liveness.js";
+import { answerTo, askingFirst, SaveChanged } from "./asked-first.js";
 import { acquire, finalize, interruptIfStopped, reap, release } from "./claim.js";
 import { disposeBuildOutcome } from "./dispose.js";
 import { handBack as returnClaim, takeTask } from "./claim-handback.js";
@@ -30,7 +33,7 @@ import { runnerProcessFile } from "./runner-process.js";
 import { acquireWatchLeaseAuthed, drainRunnerIfCurrent, heartbeat, recoverDead, register, registerRunnerIfIdle } from "./runner.js";
 import { standingBranch } from "./teardown-git.js";
 import { fakePid } from "../test/fake-pid.js";
-import { bindHandBackResume, handBackRunForSwitch, retireCrashedRunHost, settleProcesslessClaims, openStore, type Store } from "./store.js";
+import { bindHandBackResume, handBackRunForSwitch, retireCrashedRunHost, settleProcesslessClaims, STOP_PROOF_WORKSPACE_FREE, openStore, type Store } from "./store.js";
 import { MARKER, WorktreePool, worktreeProcessOccupancy } from "./worktree.js";
 
 vi.mock("node:fs", { spy: true });
@@ -65,15 +68,49 @@ const askToStop = (one: { taskRef: number; runId: number }): void => {
 describe("asked first", () => {
   test("an answer from before the save is given inside it, once, and forgotten after it", () => {
     let asked = 0;
-    const branch = () => answerTo(() => ["branch"], () => `main ${++asked}`, () => "unknown");
+    const branch = () => answerTo(() => ["branch"], () => `main ${++asked}`);
     expect(askingFirst(store.handle, branch, () => store.transact(() => [branch(), branch()]))).toEqual(["main 1", "main 1"]);
     expect(branch()).toBe("main 2");
   });
 
-  test("an unprepared save uses the fallback, including after a failed question", () => {
-    expect(askingFirst(store.handle, () => {}, () => store.transact(() => answerTo(() => ["new"], () => "asked now", () => "unknown")))).toBe("unknown");
-    const broken = () => answerTo(() => ["broken"], () => { throw new Error("no answer"); }, () => { throw new Error("no answer"); });
-    expect(() => askingFirst(store.handle, broken, () => store.transact(broken))).toThrow("no answer");
+  test("a save asks outside the lock, rolls back caught misses and commits effects once", () => {
+    const error = new Error("unreadable");
+    const asked: string[] = [], committed: number[] = [];
+    const read = (name: string) => answerTo(() => [name], () => {
+      if ((store.handle as { isTransaction?: boolean }).isTransaction) throw new Error("locked");
+      asked.push(name);
+      if (name === "broken") throw error;
+      return name + "!";
+    });
+    const save = () => store.transact(() => {
+      store.setServiceCursor("count", store.serviceCursor("count") + 1, T0);
+      store.afterCommit("once", () => committed.push(store.serviceCursor("count")));
+      try {
+        store.savepoint(() => {
+          store.afterCommit("once", () => committed.push(-1));
+          throw error;
+        });
+      } catch (caught) { expect(caught).toBe(error); }
+      for (const name of ["a", "b"]) {
+        try { store.transact(() => read(name)); } catch { /* a missed question must still abort this save */ }
+      }
+      try { read("broken"); } catch (caught) { expect(caught).toBe(error); }
+      return read(read(read("a")));
+    });
+    expect(save()).toBe("a!!!");
+    expect(asked).toEqual(["a", "b", "broken", "a!", "a!!"]);
+    expect(committed).toEqual([1]);
+    expect(save()).toBe("a!!!");
+    expect(asked).toHaveLength(10);
+    expect(committed).toEqual([1, 2]);
+  });
+
+  test("a replay reports files left by an abandoned attempt", () => {
+    store.transact(() => {
+      writeFileSync(join(dir, "effect"), "written");
+      try { answerTo(() => ["probe"], () => true); } catch { /* translated by caller */ }
+    });
+    expect(takeProgramsInSaves().map(entry => entry.program)).toContain("writeFileSync");
   });
 
   test("cold identity caches never start programs inside an outer save", () => {
@@ -93,8 +130,11 @@ describe("asked first", () => {
     git(dir, "commit", "-qm", "two", "--allow-empty");
     const head = git(dir, "rev-parse", "HEAD");
     const read = () => gitIsAncestor(dir, base, head);
-    expect(store.transact(read)).toBeNull();
-    expect(store.deciding(read, read)).toBe(true);
+    expect(store.transact(read)).toBe(true);
+    const releases = Array.from({ length: 12 }, (_, index) => ({ run: 100 + index, head: String(index + 1).padStart(40, "0") }));
+    releases.push({ run: 1, head });
+    const memo = new Map([[dir, releases]]);
+    expect(store.transact(() => releaseCoverageOf(store, dir, dir, base, { memo }))).toEqual({ run: 1, head });
   });
 
   test("repeated changes roll back each decision and a fresh attempt can succeed", () => {
@@ -108,9 +148,9 @@ describe("asked first", () => {
       exec(sql);
     });
     const resume = () => store.resumeRunStop({ ...one, by: "robin", via: "web" }, later(3_000));
-    try { expect(resume()).toMatchObject({ ok: false, detail: expect.stringMatching(/try again/i) }); }
+    try { expect(resume).toThrow(SaveChanged); }
     finally { spy.mockRestore(); }
-    expect(changes).toBe(3);
+    expect(changes).toBe(8);
     expect(store.stopOf(one.runId)?.resumedAt).toBeNull();
     expect(resume()).toMatchObject({ ok: true });
   });
@@ -165,6 +205,19 @@ describe("asked first", () => {
 describe("settling a stopped run asks about its folder before the save", () => {
   beforeEach(() => { vi.mocked(spawnSync).mockClear(); });
 
+  test("a changing checkout defers a dead runner to the next recovery pass", () => {
+    register(store, { name: "worker", host: "here", now: T0 });
+    const one = attempt("recovery");
+    askToStop(one);
+    const restore = changeCheckoutOnWrite(store, one.runId, dir);
+    const recover = () => recoverDead(store, later(61_000), 60_000);
+    try { expect(recover()).toEqual([]); }
+    finally { restore(); }
+    expect(store.getRun(one.runId)?.outcome).toBeNull();
+    expect(recover()).toMatchObject([{ runs: [one.runId] }]);
+    expect(store.stopOf(one.runId)?.settledAt).not.toBeNull();
+  });
+
   test("each dead runner asks afresh about a stop still pending", () => {
     for (const name of ["first", "second"]) register(store, { name, host: "here", now: T0 });
     const one = attempt("pending");
@@ -205,7 +258,7 @@ describe("settling a stopped run asks about its folder before the save", () => {
     expect(engineAsked("worktree-occupancy")).toBe(1);
   });
 
-  test("a changed witness stays open until the new question can be asked outside the save", () => {
+  test("a changed witness is settled only if a fresh check proves the old process gone", () => {
     const one = attempt("changed");
     store.recordRunProcess(one.runId, process.pid, T0, false);
     const changed = justBeforeTheSave(() => {
@@ -213,7 +266,9 @@ describe("settling a stopped run asks about its folder before the save", () => {
     });
     store.finishRun(one.runId, { outcome: "failed", now: later(2_000) });
     expect(changed()).toBe(true);
-    expect(store.handle.prepare("SELECT exited_at FROM run_process WHERE run = ?").get(one.runId)?.["exited_at"]).toBeNull();
+    const finishedAt = later(2_000).toISOString();
+    const alive = processMayBeAlive(process.pid, false, { observedAt: later(500).toISOString(), finishedAt });
+    expect(store.handle.prepare("SELECT exited_at FROM run_process WHERE run = ?").get(one.runId)?.["exited_at"]).toBe(alive ? null : finishedAt);
   });
 
   test("when its worker's lease seals it", () => {
@@ -239,6 +294,18 @@ describe("settling a stopped run asks about its folder before the save", () => {
     expect(store.stopOf(one.runId)?.settledAt).toBeNull();
     note(one.worktree, endedPid());
     expect(store.settleQuiescentStops(later(4_000))).toBe(1);
+  });
+
+  test("a recorded workspace clearance stands when the checkout cannot be read", () => {
+    const one = attempt("cleared");
+    askToStop(one);
+    store.finishRun(one.runId, { outcome: "failed", now: later(2_000) });
+    const marker = join(one.worktree, MARKER);
+    rmSync(marker);
+    mkdirSync(marker);
+    store.recordAction({ at: T0.toISOString(), actor: "system", repo: null, runId: one.runId, taskId: null,
+      action: STOP_PROOF_WORKSPACE_FREE, outcome: one.worktree, source: "work", detail: "fixture" });
+    expect(store.resumeRunStop({ ...one, by: "robin", via: "web" }, later(3_000)).ok).toBe(true);
   });
 
   test("a pending restart resumes through an ended checkout", () => {
@@ -393,6 +460,18 @@ describe("a worker's name, taken from a holder that is gone", () => {
     const { token } = register(store, { name: "w-1", host: "here", repos: [dir], now: T0 });
     expect(acquireWatchLeaseAuthed(store, { runner: "w-1", token, repo: dir, owner: "new", ttlMs: 60_000 }, later(500)).ok).toBe(true);
     expect(store.getRunner("w-1")!.runner.heartbeatAt).toBe(later(500).toISOString());
+  });
+
+  test("another stopped run with an unreadable marker cannot prevent takeover", () => {
+    register(store, { name: "w-1", host: "here", now: T0 });
+    const one = attempt("other");
+    askToStop(one);
+    store.handle.prepare("UPDATE run SET outcome='failed',finished_at=? WHERE id=?").run(T0.toISOString(),one.runId);
+    const marker = join(one.worktree, MARKER);
+    rmSync(marker);
+    mkdirSync(marker);
+    expect(take(() => gone)).toMatchObject({ ok: true });
+    expect(store.stopOf(one.runId)?.settledAt).toBeNull();
   });
 
   test("nothing changed: the proof from before the save counts, and is asked once", () => {

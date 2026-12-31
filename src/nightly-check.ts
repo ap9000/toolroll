@@ -330,7 +330,7 @@ export function settleReleaseChecks(store: Store, root: string, now: Date): numb
       const task = store.refById(Number(row["task_ref"]))?.externalId ?? null;
       const main = trustedMainOf(store, repo, now, TRUSTED_MAIN_CLEAR_MS);
       const contains = (from: string, until: string, limit: number) => from === until || answerTo(
-        () => ["release ancestor", runId, repo, gitDir, head, from, until, limit], () => verifiedFirstParentWalk(gitDir, from, until, limit).ok, () => false);
+        () => ["release ancestor", runId, repo, gitDir, head, from, until, limit], () => verifiedFirstParentWalk(gitDir, from, until, limit).ok);
       const onMain = main !== null && contains(main, head, 5000);
       const release = task === null ? null : liveReleaseOf(store, task, "dispatch", now);
       const candidate = task === null ? null : store.getScope(task)?.candidate ?? null;
@@ -339,13 +339,17 @@ export function settleReleaseChecks(store: Store, root: string, now: Date): numb
       const sameTree = (a: string, b: string) => answerTo(() => ["release trees", runId, repo, gitDir, a, b], () => {
         const x = readVerifiedCommit(gitDir, a), y = readVerifiedCommit(gitDir, b);
         return x.ok && y.ok && x.value.tree === y.value.tree;
-      }, () => false);
+      });
       const releaseTip = release !== null && release.applies && release.ok && candidate !== null && release.authority.tipSha === candidate
         && (head === candidate || sameTree(head, candidate));
       if (!onMain && !releaseTip) return;
-      return { repo, failures: failures.filter(one => coversItem(report, String(one["item"])) && contains(head, String(one["sha"]), 2000)) };
+      const checked = failures.filter(one => coversItem(report, String(one["item"])));
+      const commits = [...new Set(checked.map(one => String(one["sha"])))];
+      const coveredCommits = answerTo(() => ["checked ancestors", gitDir, head, commits],
+        () => new Set(commits.filter(sha => contains(head, sha, 2000))));
+      return { repo, failures: checked.filter(one => coveredCommits.has(String(one["sha"]))) };
     };
-    if (store.deciding(covered, () => {
+    if (store.transact(() => {
       const result = covered();
       const update = store.handle.prepare("UPDATE release_check_attempt SET settled_at = ? WHERE run = ? AND settled_at IS NULL AND EXISTS (SELECT 1 FROM run WHERE id = ? AND finished_at IS NOT NULL)").run(now.toISOString(), runId, runId);
       if (!update.changes) return false;
@@ -357,7 +361,7 @@ export function settleReleaseChecks(store: Store, root: string, now: Date): numb
         store.recordAction({ at: now.toISOString(), actor: "toolroll", repo, taskId: null, runId, action: "main failure cleared", outcome: "cleared", source: "work", detail: `${String(failure["item"])} at ${sha.slice(0, 7)} · by run ${runId}` });
       }
       return true;
-    }, () => false)) settled++;
+    })) settled++;
   }
   return settled;
 }

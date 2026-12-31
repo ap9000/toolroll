@@ -430,7 +430,7 @@ export function worktreeProcessOccupancy(path: string, requireExisting = false):
   const marker = join(path, MARKER), reservation = reservationPath(path);
   const res = answerTo(() => [...args, note(dirname(path), statSync), note(path, statSync), note(reservation), note(marker),
     contents(reservation, 16 * 1024), contents(marker, 4 * 1024)],
-    () => execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args), () => null);
+    () => execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args));
   if (res === null || res.unreadable !== undefined) {
     throw new Error(res?.unreadable ?? `${path}: workspace occupancy could not be verified`);
   }
@@ -823,9 +823,9 @@ export class WorktreePool {
           this.store.saveWorktree(row, { at: request.now });
           if (finishHandoff !== undefined && setup.digest !== null) {
             this.store.stampWorktreeSetup(path, setup.digest);
-            row.setupDigest = setup.digest;
           }
         });
+        if (finishHandoff !== undefined && setup.digest !== null) row.setupDigest = setup.digest;
       } catch (error) {
         // A busy database (SQLITE_BUSY) saved nothing: the checkout made just now has no row, so the next lease would
         // find its folder in the way and the task would take a strike for it. It goes, with the branch made for it.

@@ -18,7 +18,7 @@ import { CONFIRM_TTL_MS, NIGHTLY_CHECK_ONLY, RELEASE_MERGES_ONLY, nightlyTaskRef
 import { DECIDE_ACTS, readDecideActionRow, type DecideActionRow } from "./contracts/chat-callback-rows.js";
 import type { ContractResult } from "./contracts/contract.js";
 import { createHash, randomBytes } from "node:crypto";
-import { acceptAndCompleteAsOperator, askAboutResult, assignmentOf, owedAcceptance } from "./assignment.js";
+import { acceptAndCompleteAsOperator, assignmentOf, owedAcceptance } from "./assignment.js";
 import { chatControlHref, chatResultHref } from "./chat-controls.js";
 import { taskLinkOf } from "./task-link.js";
 import { applyChatTaskAction, chatTaskStamp } from "./chat-task-actions.js";
@@ -823,14 +823,6 @@ function decideTargetOfToken(store: Store, token: string): DecideTarget | null {
   if (raw === undefined) return null;
   const read = readAction(raw);
   return read.ok ? targetOf(read.value) : null;
-}
-
-export function askAboutDecision(store: Store, seat: DecideSeat, token: string, message: string, who: VerifiedApprover, now: Date, root?: string): void {
-  const read = readAction(store.handle.prepare("SELECT * FROM chat_decide_action WHERE token = ?").get(token));
-  if (!read.ok) return;
-  const row = read.value;
-  if (row.channel !== seat.channel || row.binding !== seat.binding || row.chat !== seat.chat || (row.message !== null && row.message !== message) || row.consumedAt !== null) return;
-  if (row.act === "accept" || row.act === "changes") askAboutResult(store, row.taskId, row.digest, who, now, root);
 }
 
 function decideTapUnchecked(store: Store, seat: DecideSeat, input: { token: string; message: string; shown: string; repos: readonly string[]; root?: string; now: Date }): DecideTapOutcome | null {

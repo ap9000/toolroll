@@ -374,6 +374,7 @@ export async function mergeArmedFlexible(store: Store, input: { taskId: string; 
     let cancelled: FlexibleShipRefusal | null = null;
     try {
       store.transact(() => {
+        cancelled = null;
         if (!flexibleAvailable(store)) throw new ShipStop(refuse("not-available"));
         const again = rowOfTask(store, input.taskId); if (again === null || again.state !== "armed") throw new ShipStop(refuse("wrong-state"));
         proveShipCheckRecovery(store, again.taskId);

@@ -3,7 +3,6 @@
  * are append-only actions; handoffs use the existing durable outbox. */
 import { openAgentQuestions } from "./agent-board.js";
 import { pageReadsOf, readerOf } from "./work-reads.js";
-import { SaveChanged } from "./asked-first.js";
 import { fastCompletionProblem } from "./fast-start.js";
 import { autoFinishApplies } from "./auto-finish-setting.js";
 import { createHash } from "node:crypto";
@@ -579,7 +578,7 @@ function admittedOwner(store: Store, taskId: string, owner: AssignmentOwner, now
   return assignmentOf(store, taskId, now, { principal: "coordinator", repos }, root);
 }
 export function claimAssignment(store: Store, taskId: string, owner: AssignmentOwner, now: Date, root?: string): MutationResult {
-  return store.deciding<MutationResult>(() => admittedOwner(store, taskId, owner, now, root), () => {
+  return store.transact(() => {
     const current = admittedOwner(store, taskId, owner, now, root);
     if (current === null) return { ok: false, reason: "not-found", message: "No assignment is available in your projects." };
     if (current.owner?.kind === "lead" || current.owner?.active && current.owner.id !== owner.id) return { ok: false, reason: "owned", message: "Another lead already owns this assignment." };
@@ -592,7 +591,7 @@ export function claimAssignment(store: Store, taskId: string, owner: AssignmentO
     noteAssignmentHandoff(store, assignment, now);
     noteAssignmentStatus(store, assignment, now);
     return { ok: true, assignment };
-  }, changedResult);
+  });
 }
 
 /** Diagnostic only: artifact availability does not authorize or block a human
@@ -676,33 +675,19 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
 }
 
 export function checkAssignment(store: Store, taskId: string, receiptDigest: string, owner: AssignmentOwner, now: Date, root = evidenceRoot(homedir())): MutationResult {
-  return store.deciding<MutationResult>(() => admittedOwner(store, taskId, owner, now, root), () => {
+  return store.transact(() => {
     const current = admittedOwner(store, taskId, owner, now, root);
     if (current === null) return { ok: false, reason: "not-found", message: "No assignment is available in your projects." };
     if (current.owner?.kind !== owner.kind || current.owner.id !== owner.id || !current.owner.active) return { ok: false, reason: "not-owner", message: "Claim this assignment before checking its handoff." };
     return acknowledgeCurrent(store, current, receiptDigest, actorOf(owner), now, root, { principal: "coordinator", repos: [current.repo!] });
-  }, changedResult);
-}
-
-export function askAboutResult(store: Store, taskId: string, digest: string, who: VerifiedApprover, now: Date, root?: string): void {
-  if (!reproveApprover(store, who).ok) return;
-  const current = store.taskFamilyOf(taskId, who.repos, false)?.current;
-  if (!current || !store.accountCanAccess(who.name, current.repo)) return;
-  const receipt = assignmentOf(store, taskId, now, { principal: "operator", repos: who.repos }, root)?.receipt;
-  if (receipt?.digest === digest && !machineActing()) fastCompletionProblem(store, receipt.taskId, receipt.runId, who.name);
-}
-
-const changedResult = () => ({ ok: false as const, reason: "retry", message: new SaveChanged().message });
-
-function checkingResult<T extends Finished>(store: Store, taskId: string, digest: string, who: VerifiedApprover, now: Date, root: string, save: () => T): T | ReturnType<typeof changedResult> {
-  return store.deciding<T | ReturnType<typeof changedResult>>(() => askAboutResult(store, taskId, digest, who, now, root), save, changedResult);
+  });
 }
 
 /** The signed-in user can mark the same exact receipt handled without taking
  * lead ownership. This records review, never check success or new authority. */
 export function checkAssignmentAsOperator(store: Store, taskId: string, receiptDigest: string, who: VerifiedApprover, now: Date, root = evidenceRoot(homedir())): MutationResult {
   // Completing is this person's act (or their lead's): it never pings them.
-  return withActor(currentActor() ?? { account: who.name, lead: false }, () => checkingResult(store, taskId, receiptDigest, who, now, root, (): MutationResult => {
+  return withActor(currentActor() ?? { account: who.name, lead: false }, () => store.transact((): MutationResult => {
     if (!reproveApprover(store, who).ok) return { ok: false, reason: "unauthenticated", message: "Sign in again before marking this result complete." };
     const access: AssignmentAccess = { principal: "operator", repos: who.repos };
     const current = assignmentOf(store, taskId, now, access, root);
@@ -721,8 +706,7 @@ export function checkAssignmentAsOperator(store: Store, taskId: string, receiptD
  * pass. A refusal changes nothing: the result stays Ready for a person.
  */
 export function finishAutomatically(store: Store, taskId: string, receiptDigest: string, now: Date, root = evidenceRoot(homedir())): MutationResult {
-  return withActor({ account: AUTO_FINISH_ACTOR, lead: false }, () => store.deciding<MutationResult>(
-    () => assignmentOf(store, taskId, now, { principal: "operator", repos: null }, root), () => {
+  return withActor({ account: AUTO_FINISH_ACTOR, lead: false }, () => store.transact((): MutationResult => {
     const access: AssignmentAccess = { principal: "operator", repos: null };
     const current = assignmentOf(store, taskId, now, access, root);
     if (current === null || current.repo === null) return { ok: false, reason: "not-found", message: "No assignment is available." };
@@ -740,7 +724,7 @@ export function finishAutomatically(store: Store, taskId: string, receiptDigest:
       return { ok: false, reason: "release", message: "A release finishes through its own release approval." };
     }
     return acknowledgeCurrent(store, current, receiptDigest, AUTO_FINISH_ACTOR, now, root, access);
-  }, changedResult));
+  }));
 }
 
 /**
@@ -844,7 +828,7 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
   try {
     // A savepoint inside the transaction: a refused completion takes its acceptance back with it even when a caller's
     // own transaction holds this one (the terminal's local accept, a chat tap), not only when this one is outermost.
-    return withActor(currentActor() ?? { account: who.name, lead: false }, () => checkingResult(store, taskId, input.receiptDigest, who, now, root, () => store.savepoint((): Finished => {
+    return withActor(currentActor() ?? { account: who.name, lead: false }, () => store.transact(() => store.savepoint((): Finished => {
       if (!reproveApprover(store, who).ok) return { ok: false, reason: "unauthenticated", message: "Sign in again before accepting this result." };
       const access: AssignmentAccess = { principal: "operator", repos: who.repos };
       const before = assignmentOf(store, taskId, now, access, root);
@@ -1066,12 +1050,7 @@ function localAcceptanceOf(store: Store, rootId: string, account: string, runId:
 export function completeAsLocalOwner(store: Store, taskId: string, input: { runId: number; receiptDigest: string; checked: boolean; reason: string | null },
   now: Date, root = evidenceRoot(homedir())): LocalAcceptance {
   try {
-    return store.deciding<LocalAcceptance>(() => {
-      const local = localActNow(store, "complete-task");
-      if (!local) return;
-      const standing = verifyApproverStanding(store, local.account, local.accountGeneration, store.knownRepos().filter(repo => store.accountCanAccess(local.account, repo)));
-      if (standing.ok) askAboutResult(store, taskId, input.receiptDigest, standing.who, now, root);
-    }, () => {
+    return store.transact((): LocalAcceptance => {
       const local = localActNow(store, "complete-task");
       if (local === null) return { ok: false, reason: "local-owner", message: LOCAL_OWNER_LAPSED };
       const standing = verifyApproverStanding(store, local.account, local.accountGeneration, store.knownRepos().filter(repo => store.accountCanAccess(local.account, repo)));
@@ -1101,7 +1080,7 @@ export function completeAsLocalOwner(store: Store, taskId: string, input: { runI
         outcome: owed ?? "completed", source: "request",
         detail: JSON.stringify({ v: 1, digest: input.receiptDigest, completed: after.receipt.digest, checked: input.checked, reason: input.reason, via: local.transport }) });
       return { ok: true, replayed: false, accepted: owed, assignment: after };
-    }, changedResult);
+    });
   } catch (error) {
     if (error instanceof Undone) return error.result;
     // Store.transact's own re-check found the bound owner no longer standing: the same refusal, said, never a crash.

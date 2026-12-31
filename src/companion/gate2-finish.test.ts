@@ -1,3 +1,4 @@
+import { changeCheckoutOnWrite, endedCheckout } from "../../test/ended-checkout.js";
 import { describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -37,6 +38,7 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     await enrollKey(key);
     const task = "session-land";
     const land = await accepted(task, key);
+    endedCheckout(store, land.runId, evidenceRoot);
     const unlock = await actions.approvalChallenge(principal, { verb: "unlock", coverage: 1 }) as { challenge: string };
     await actions.passkeyUnlock(principal, { coverage: 1, challenge: unlock.challenge, assertion: buildAssertionPayload(key, unlock.challenge, userHandle()) });
     const proof = (challenge: string) => ({ challenge, useFreshSession: true, idempotencyKey: randomUUID() });
@@ -66,7 +68,13 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
       expect(ch).toMatchObject({ sessionEligible: true });
       const act = () => actions.taskLand(principal, { task, undo, into: "main", key: ch.binding.planKey, ...proof(ch.challenge) });
       await restricted(task, land.runId, act);
-      expect(await act()).toMatchObject({ landed: true });
+      const request = { task, undo, into: "main", key: ch.binding.planKey, ...proof(ch.challenge) };
+      if (!undo) {
+        const restore = changeCheckoutOnWrite(store, land.runId, evidenceRoot);
+        try { await expect(actions.taskLand(principal, request)).rejects.toThrow(/try again/i); }
+        finally { restore(); }
+      }
+      expect(await actions.taskLand(principal, request)).toMatchObject({ landed: true });
     }
     expect(execFileSync("git", ["-C", REPO, "diff", before, "main"]).length).toBe(0);
     execFileSync("git", ["-C", REPO, "checkout", "-q", "main"]);

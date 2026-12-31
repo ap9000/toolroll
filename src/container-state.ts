@@ -58,7 +58,7 @@ export function containerEmptiness(backend: string, container: string, platform:
       const result = spawnSync(shell, args, { encoding: "utf8", timeout: 5000, maxBuffer: 4096, windowsHide: true, env: withoutLeadTokenEnv(process.env) });
       const evidence = result.stdout?.trim();
       return result.status === 0 && (evidence === "empty" || evidence === "populated") ? evidence : "unknown";
-    }, () => "unknown" as const);
+    });
   }
   return "unknown";
 }

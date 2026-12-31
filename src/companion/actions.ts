@@ -1,3 +1,4 @@
+import { SaveChanged } from "../asked-first.js";
 import { stepPin } from "../contracts/workflow-steps.js";
 import { liveSteps, stepMatches, stepProject } from "../workflow-steps-live.js";
 import { EngineError } from "../engine-service.js";
@@ -407,8 +408,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     windows.delete(accountName);
   }
 
-  class RetryResult extends CompanionActionError {}
-
   /**
    * Runs a Gate 2 mutation under the `device_idempotency` state machine (conflict / in_flight / completed / unknown).
    * A finished request's outcome is stored discriminated: a replay returns the same result, or throws the same error.
@@ -448,10 +447,11 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     try {
       outcome = await work();
     } catch (error) {
-      // A proof request or a rolled-back acceptance leaves the same key available to the phone.
-      if (error instanceof PhoneProofRequired || error instanceof BoundProofRequired || error instanceof RetryResult) {
+      // A request for proof precedes the write. The phone resubmits the same key with the live assertion.
+      if (error instanceof PhoneProofRequired || error instanceof BoundProofRequired || error instanceof SaveChanged) {
         store.handle.prepare("DELETE FROM device_idempotency WHERE device_id=? AND idempotency_key=? AND state='in_flight'")
           .run(principal.deviceId, idempotencyKey);
+        if (error instanceof SaveChanged) throw new CompanionActionError("changed", error.message);
         throw error;
       }
       const refusal = error instanceof EngineError && error.code === "passkey_failed"
@@ -1484,7 +1484,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         // Every refusal here rolled back whole (the pull request is only owed inside the same savepoint): a definite failure.
         if (!done.ok) {
           // Where it publishes changed since the challenge: nothing was accepted or published, and nothing consumed.
-          if (done.reason === "retry") throw new RetryResult("changed", done.message);
           if (done.reason === "changed") throw new CompanionActionError("changed", "Where the pull request opens changed since you reviewed it. Nothing was accepted or published.");
           throw new CompanionActionError(done.reason === "step-up-required" ? "passkey_step_up_required" : "refused", done.message);
         }
@@ -1582,12 +1581,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       type Outcome = { kind: "ok"; value: Record<string, unknown>; replayed: boolean } | { kind: "error"; code: CompanionActionError["code"]; message: string };
       // The receipt's claim, the resume (its proof row and the passkey's consumption included) and the settled answer commit
       // together (Codex final #6): a crash leaves all of them or none. The receipt lasts for the pairing (durable method).
-      const outcome = store.deciding(() => {
-        const { accountName } = standsApprover(principal);
-        familyInView(runtime, accountName, taskId, true);
-        const ref = store.lookupRef(taskId);
-        if (ref) store.askAboutResume(runIdRaw, ref.id);
-      }, (): Outcome => {
+      const outcome = store.transact((): Outcome => {
         const { accountName } = standsApprover(principal);
         const t = now();
         if (getDeviceIdempotency(store.handle, principal.deviceId, idempotencyKey) === null && durableReceiptsOf(store.handle, principal.deviceId) >= DURABLE_RECEIPTS_PER_DEVICE) {
@@ -1618,7 +1612,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         settleDeviceIdempotency(store.handle, principal.deviceId, idempotencyKey, "completed",
           JSON.stringify(done.kind === "ok" ? { kind: "ok", value: done.value } : { kind: "error", code: done.code, message: done.message }), t);
         return done;
-      }, (): Outcome => ({ kind: "error", code: "changed", message: "The stop changed. Try again." }));
+      });
       if (outcome.kind === "error") throw new CompanionActionError(outcome.code, outcome.message);
       if (outcome.replayed) return { ...outcome.value, freshUntil: windowUntil(principal) };
       deps.onMutated?.();

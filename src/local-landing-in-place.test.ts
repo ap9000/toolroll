@@ -1,3 +1,4 @@
+import { endedCheckout } from "../test/ended-checkout.js";
 /**
  * Land without a terminal (plan-v2 §Slice B #5, Codex round-2 corrected):
  * - Clean checked-out main fast-forwards in place (no handoff command, no password in fast mode).
@@ -22,6 +23,7 @@ import { keptHandoffOf, land, pendingLocalLandOf, queueLandWhenClean, readLandin
 
 test("clean checked-out main fast-forwards in place with no handoff command and no password in fast mode", async () => {
   const { dir, repo, evidenceRoot, store, password, taskId } = setupCompletedTask("so-land-clean-");
+  endedCheckout(store, store.lastBuilderRun(store.lookupRef(taskId)!.id)!.id, dir);
   const server: Server = createDecisionServer({
     store,
     evidenceRoot,

@@ -26,7 +26,7 @@ import { piSignIns } from "./pi-build.js";
 import { verifyLaunch } from "./acp-attest.js";
 import { lstatSync } from "node:fs";
 import { runnerProcessFile } from "./runner-process.js";
-import { retryingSave, SaveChanged } from "./asked-first.js";
+import { answerTo, SaveChanged } from "./asked-first.js";
 import { endingLeases } from "./host-custody.js";
 import type { AcpAttestation } from "./store.js";
 import { inspectionWords, resolveAcpAgentForRunner } from "./acp-inspect.js";
@@ -349,7 +349,9 @@ export function registerRunnerIfIdle(
     const watches = store.handle.prepare("SELECT * FROM watch_lease WHERE runner = ? ORDER BY repo").all(name);
     return JSON.stringify([database, hostname(), file, record, watches, drainOf(store, holder.runner, now)]);
   };
-  let checked: { holder: string; custody: string; proof: ReturnType<NonNullable<typeof proveGone>> } | undefined;
+  const proofFor = (holder: Holder, record: string) =>
+    answerTo(() => ["runner gone", holder, record], () => proveGone!(holder));
+  let checked: string | undefined;
   const blocks = (one: Holder): boolean => (one.runner.retiredAt === null && isAlive(one.runner, now)) || store.liveWatchLeaseOf(name, now) !== null;
   let recovering = false;
   const ask = (): string[] => {
@@ -359,8 +361,8 @@ export function registerRunnerIfIdle(
     if (!holder) return [];
     if (blocks(holder)) {
       if (!proveGone) return [];
-      checked = { holder: JSON.stringify(holder), custody: custody(holder), proof: proveGone(holder) };
-      if (!checked.proof.gone) return [];
+      checked = custody(holder);
+      if (!proofFor(holder, checked).gone) return [];
     }
     recovering = true;
     return store.leasesHeld(name);
@@ -373,9 +375,8 @@ export function registerRunnerIfIdle(
     const blocked = existing !== null && blocks(existing);
     const drain = existing === null ? null : drainOf(store, existing.runner, now);
     // A scheduled drain deadline is not proof that its timer ran or its children exited.
-    if (blocked && existing !== null && proveGone && (!checked || checked.custody === custody(existing))) {
-      if (checked?.holder !== JSON.stringify(existing)) throw new SaveChanged();
-      const proof = checked.proof;
+    if (blocked && existing !== null && proveGone && (!checked || checked === custody(existing))) {
+      const proof = proofFor(existing, custody(existing));
       if (proof.gone) {
         store.retireRunner(name, now);
         store.expireWatchLeasesOf(name, now);
@@ -412,8 +413,7 @@ export function registerRunnerIfIdle(
     const registered = registerWithDeferredRepos(store, { ...registration, name, now, capacity: options.capacity ?? existing?.runner.capacity ?? 1 }, deferredRepos);
     return { ok: true as const, ...registered, recoveredRuns, signedOff };
   }, { allStops: recovering, retries: () => recovering ? store.recoveryTasks(name, "both") : [] }));
-  return retryingSave<ReturnType<typeof registerRunnerIfIdle>>(store.handle, save,
-    () => ({ ok: false, reason: "runner-alive", detail: new SaveChanged().message }));
+  return save();
 }
 
 /**
@@ -569,10 +569,14 @@ function recoverDeadRunners(store: Store, now: Date, livenessMs = DEFAULT_LIVENE
   const recovered: Recovery[] = [];
 
   for (const candidate of candidates) {
-    const recovery = endingLeases(store, () => store.leasesHeld(candidate.name), now, () =>
-      store.askedBefore(now, () => recoverDead(store, now, livenessMs, candidate),
-        { allStops: true, retries: () => store.recoveryTasks(candidate.name, "both") }));
-    if (recovery !== null) recovered.push(recovery);
+    try {
+      const recovery = endingLeases(store, () => store.leasesHeld(candidate.name), now, () =>
+        store.askedBefore(now, () => recoverDead(store, now, livenessMs, candidate),
+          { allStops: true, retries: () => store.recoveryTasks(candidate.name, "both") }));
+      if (recovery !== null) recovered.push(recovery);
+    } catch (error) {
+      if (!(error instanceof SaveChanged)) throw error;
+    }
   }
   return recovered;
 }

@@ -1,7 +1,7 @@
 /** Finish green results automatically (auto-finish.ts): in Fast mode, a Ready result with passing checks, an automatic
  * review that finished with no HIGH, and nothing only a person checks is finished as `task accept --finish` would, recorded as finished automatically,
  * and dispatch wakes. Everything a person's yes is needed for still waits for one. A throwaway store. */
-import { endedCheckout } from "../test/ended-checkout.js";
+import { changeCheckoutOnWrite, endedCheckout } from "../test/ended-checkout.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -81,6 +81,18 @@ describe("the setting", () => {
     expect(pass().finished).toEqual([]);
     expect(snapshot("t1").state).toBe("ready-to-check");
   });
+});
+
+test("a changing checkout waits for the next review beat", async () => {
+  const { store, dir, root } = world;
+  const { token } = register(store, { name: "r", host: "test", repos: [REPO], now: NOW });
+  const run = greenBuild(world, "t1");
+  endedCheckout(store, run, dir);
+  const beat = () => reviewBeatPass(store, { runner: "r", token, repos: [REPO], clock: () => NOW, evidenceRoot: root }, () => {});
+  const restore = changeCheckoutOnWrite(store, run, dir);
+  try { expect(await beat()).toEqual([]); }
+  finally { restore(); }
+  expect(await beat()).toEqual(["t1"]);
 });
 
 test("a busy second completion keeps the first task in the beat report", async () => {
