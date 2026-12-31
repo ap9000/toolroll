@@ -6,7 +6,8 @@ import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
 import { credentialKeyOf } from "./converse.js";
 import { verifyApproverStanding } from "./principal.js";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi, onTestFinished } from "vitest";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { realpathSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -19,6 +20,8 @@ import { workIndexPage } from "./work-index.js";
 import { runOperate, EXIT } from "./operate.js";
 import { saveRepos } from "./repos.js";
 
+// A slow request writes one row about its own timing, in a save of its own: a busy computer must not change what is counted here.
+vi.mock("./latency-timeline.js", async real => ({ ...await real<typeof import("./latency-timeline.js")>(), keepSlowRequest: () => {} }));
 vi.mock("node:child_process", { spy: true });
 const NOW = new Date("2026-09-13T06:00:00Z");
 const REPO = "/private/projects/standing-orders";
@@ -74,6 +77,10 @@ describe("read-only phone status", () => {
     const items = door === "tidy" ? tidyPreview(store, now, { releases, days: 30 }) : [];
     const exec = vi.spyOn(store.handle, "exec");
     vi.mocked(spawnSync).mockClear();
+    let reruns = 0;
+    const rerun = () => { reruns++; };
+    subscribe("toolroll.save.replay", rerun);
+    onTestFinished(() => { unsubscribe("toolroll.save.replay", rerun); });
     if (door === "/tasks") expect(phoneTaskChoices(store, [repo], NOW, null, 60, dir)).toHaveLength(60);
     if (door === "/status") expect(phoneStatus(store, [repo], NOW, null, dir)).toContain("60");
     if (door === "tidy") {
@@ -107,7 +114,7 @@ describe("read-only phone status", () => {
     }
     const runs = exec.mock.calls.filter(([sql]) => sql.startsWith("BEGIN IMMEDIATE")).length;
     const questions = vi.mocked(spawnSync).mock.calls.filter(([, args]) => Array.isArray(args) && args[1] === "worktree-occupancy").length;
-    expect({ runs, questions }).toEqual({ runs: door.startsWith("/") ? 0 : 1, questions: 60 });
+    expect({ runs, reruns, questions }).toEqual({ runs: door.startsWith("/") ? 0 : 1, reruns: 0, questions: 60 });
   });
 
   function result(id: string, verdict: "verified" | "attested" | "short" | "refuted" | null = "verified", repo = REPO) {
