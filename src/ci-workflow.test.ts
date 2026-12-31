@@ -159,8 +159,8 @@ function checks(job: Job, id: string, event: Event, file: string): Check[] {
     const all = event.kind === "schedule" || event.kind === "workflow_dispatch";
     expect(matrix["shard"]).toBe(MAC_INDEX);
     expect(matrix["total"]).toEqual([MAC_COUNT]);
-    matrix["shard"] = all ? [1, 2, 3, 4, 5, 6] : [1, 2, 3];
-    matrix["total"] = [all ? 6 : 3];
+    matrix["shard"] = all ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
+    matrix["total"] = [all ? 6 : 5];
   }
   let combos: Record<string, string>[] = [{}];
   // An `include`-only matrix: each entry is one combination (these workflows never mix `include` with other keys).
@@ -172,13 +172,13 @@ function checks(job: Job, id: string, event: Event, file: string): Check[] {
   return combos.map(combo => ({ name: fill(job.name ?? id, combo) + suffix(combo), runner: fill(RUNNERS[job["runs-on"] ?? ""]?.(event) ?? job["runs-on"] ?? "", combo), runs, workflow: `.github/workflows/${file}` }));
 }
 
-const MAC_INDEX = "${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5,6]' || '[1,2,3]') }}";
-const MAC_COUNT = "${{ inputs.macos_lane == 'all' && 6 || 3 }}";
+const MAC_INDEX = "${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5,6]' || '[1,2,3,4,5]') }}";
+const MAC_COUNT = "${{ inputs.macos_lane == 'all' && 6 || 5 }}";
 /** The Mac's five parts leave this file to a sixth job: Chrome stops at launch on the Mac mini. */
 const BROWSER_FILE = "src/scout-browser.test.ts";
 const MAC_LANE = "${{ inputs.macos_lane || 'macos-pr' }}";
 const SHARDS = { linux: 12, darwin: 6 } as const;
-const macosShardNames = (node: string, count: number = node === "24" ? 3 : SHARDS.darwin) =>
+const macosShardNames = (node: string, count: number = node === "24" ? 5 : SHARDS.darwin) =>
   Array.from({ length: count }, (_, at) => `node ${node} · macos shard ${at + 1}/${count}`);
 const shardNames = (node: string, macCount?: number) => [
   ...Array.from({ length: SHARDS.linux }, (_, at) => `node ${node} · shard ${at + 1}/${SHARDS.linux}`),
@@ -1202,7 +1202,7 @@ describe("the CI workflows", () => {
     for (const [file, lanes] of [["ci.yml", ["all", "macos-pr"]], ["release-candidate.yml", ["all", "macos"]]] as const) for (const macos_lane of lanes) for (const mac_runner of ["", "toolroll-mac"]) {
       const { "macos-shard": shard, macos: joined } = workflow(file).jobs, inputs = { macos_lane, mac_runner };
       const fill = (text: string, matrix: object = {}) => fillExpressions(text, { inputs, matrix });
-      const matrix = shard!.strategy!.matrix!, whole = macos_lane !== "macos-pr", parts = whole ? 5 : 3;
+      const matrix = shard!.strategy!.matrix!, whole = macos_lane !== "macos-pr", parts = 5;
       const verify = joined!.steps!.at(-1)!, count = Number(file === "ci.yml" ? fill(String(verify.env!["COUNT"])) : /--node 22 --shards (\d+) /.exec(verify.run!)![1]);
       const listed = fill(String(matrix["shard"])).split(",").map(Number);
       const total = file === "ci.yml" ? Number(fill(String(matrix["total"]))) : SHARDS.darwin;
@@ -1401,7 +1401,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect((workflow("main-push.yml").jobs["full"] as { with?: unknown }).with).toBeUndefined();
   });
 
-  test("release pull requests give all three unit shards priority without gating the Mac checks on success", () => {
+  test("release pull requests give all five unit shards priority without gating the Mac checks on success", () => {
     for (const file of ["ios.yml", "mac-screenshots.yml"]) {
       const jobs = workflow(file).jobs;
       expect(jobs["priority"]).toMatchObject({ uses: "./.github/workflows/mac-priority.yml", permissions: { actions: "read" } });
@@ -1420,8 +1420,8 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     const poll = runsOf(wait).join("\n");
     expect(poll).toContain("workflows/ci.yml/runs?event=pull_request&head_sha=");
     expect(poll).toContain("attempts/${run.run_attempt}/jobs");
-    expect(poll).toContain("[1, 2, 3].every");
-    expect(poll).toContain("node 24 · macos shard ${i}/3");
+    expect(poll).toContain("[1, 2, 3, 4, 5].every");
+    expect(poll).toContain("node 24 · macos shard ${i}/5");
     expect(poll).toContain('["in_progress", "completed"].includes(j.status)');
     expect(poll).toMatch(/timeout --signal=KILL 240s node .*\|\| exit 0/);
     expect(poll).toContain("if (Date.now() + 10000 >= deadline) break;");

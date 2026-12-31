@@ -179,7 +179,7 @@ warns at 30 seconds p50 or 60 seconds p95. Check sample coverage and queue
 wait before interpreting a change. The timing budget is observational.
 
 On pull requests and unproven main pushes, `.github/workflows/ci.yml` runs
-every Node 24 test file in twelve Ubuntu shards. Three Mac shards run
+every Node 24 test file in twelve Ubuntu shards. Five Mac shards run
 `macos-pr` for host branches, capabilities, native attacks and named smoke
 tests. They use three workers per runner. Every surviving test file selected
 in either the base or the candidate runs. The join recomputes that list
