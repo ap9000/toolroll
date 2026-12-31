@@ -492,7 +492,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       };
       ctx.response.setHeader("Cache-Control", "no-store");
       try {
-        if (!here()) throw new MoveError("Review these files in Toolroll on the Mac this chat was moved to.");
+        if (!here()) throw new MoveError("Review these files in Toolroll directly where this chat arrived.");
         if (move === "held") return respond(ctx.response, 200, "application/json", JSON.stringify(host.reviewHeldMove(owner, threadId)));
         const started = await host.startHeldMove({ owner, threadId, digest: ctx.posted.get("digest") ?? "", stillAllowed: here });
         if (!started.ok) throw new MoveError(started.error);

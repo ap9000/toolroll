@@ -35,7 +35,7 @@ const HELD = ":held";
 export const heldReceipt = (receipt: string) => receipt + HELD;
 export const moveHeld = (receipt: string | null | undefined): boolean => movedBy(receipt) !== null && receipt!.endsWith(HELD);
 export const settledReceipt = (receipt: string) => receipt.endsWith(HELD) ? receipt.slice(0, -HELD.length) : receipt;
-export const MOVE_HELD = "Review the files that arrived with this chat on this Mac first. No agent starts before that.";
+export const MOVE_HELD = "Review the files that arrived with this chat here first. No agent starts before that.";
 const replyMark = (thread: string) => moveDigest("mac-reply/v1/" + thread).slice(0, 16);
 /** A reply another Mac sent into the chat it moved here. The mark tells it from anything typed on this Mac. */
 export const macReplyId = (thread: string, ...parts: string[]) => replyMark(thread) + moveDigest(JSON.stringify(parts)).slice(0, 16);

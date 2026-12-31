@@ -25,7 +25,7 @@ beforeEach(() => {
   store = openStore(join(root, "test.db"));
   if (!addApprover(store, "alex", now).ok) throw Error("owner");
   const identity = store.workspaceIdentity();
-  savePendingDevice(store.handle, { deviceId: DEVICE, accountName: "alex", workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, deviceName: "Travel Mac",
+  savePendingDevice(store.handle, { deviceId: DEVICE, accountName: "alex", recoveryGeneration: identity.recoveryGeneration, deviceName: "Travel Mac",
     phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2), devicePsk: Buffer.alloc(32, 3), accountGeneration: store.accountOf("alex")!.generation, createdAt: now.toISOString() });
   expect(activatePendingDevice(store, DEVICE, now)).toBe("activated");
   prompts = []; sent = 0; custody = new FakeCustody();
