@@ -16,8 +16,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      # Scheduling hint only. No checkout, no release evidence, no Mac runner held.
-      - if: ${{ inputs.mac != 'skip' && github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') }}
+      # Scheduling hint only. No checkout, no release evidence, no Mac runner held. At most five Mac jobs run at once
+      # for the whole account, and the required unit shards are created minutes after everything else: without this, the
+      # checks no merge waits for take the runners first (2026-12-31: shards waited 5-9 minutes behind them).
+      - if: ${{ inputs.mac != 'skip' && github.event_name == 'pull_request' }}
         continue-on-error: true
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

@@ -63,7 +63,8 @@ jobs:
       actions: read
     uses: ./.github/workflows/mac-priority.yml
     with:
-      mac: ${{ needs.scope.outputs.tests }}
+      # An ordinary pull request's iPhone jobs start at once, as before: the shards never use the Mac mini.
+      mac: ${{ startsWith(github.head_ref, 'release-') && needs.scope.outputs.tests || 'skip' }}
 
   # The maintainer's own runs can use a self-hosted Mac mini (runner label `toolroll-mac`, a fresh VM for each job).
   # The switch is the repository variable IOS_RUNNER: `mac-mini` turns it on; unset or anything else means GitHub's Macs.

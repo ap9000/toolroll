@@ -92,9 +92,17 @@ jobs:
 
   # The same steps on macOS, as its own job so a release-* pull request can leave it out: a job's `if:` can't read a
   # matrix. It runs every night, by hand, and on every other pull request that touches these paths.
+  # The required Mac unit shards take the runners first.
+  priority:
+    name: rust scheduling
+    permissions:
+      actions: read
+    uses: ./.github/workflows/mac-priority.yml
+
   rust-macos:
     name: rust · macos-latest
-    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
+    needs: priority
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:

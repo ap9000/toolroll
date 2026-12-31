@@ -229,9 +229,16 @@ jobs:
 
   # The same steps on macOS arm64, as its own job so a release-* pull request can leave it out: a job's `if:` can't read
   # a matrix. It runs every night, by hand, and on every other pull request that touches these paths.
+  # The required Mac unit shards take the runners first (the four binaries don't wait: the package build needs them).
+  priority:
+    name: workbench bundle scheduling
+    permissions:
+      actions: read
+    uses: ./.github/workflows/mac-priority.yml
   bundle-macos:
     name: workbench bundle · macos-latest
-    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
+    needs: priority
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:

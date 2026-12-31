@@ -23,8 +23,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The required Mac unit shards take the runners first.
+  priority:
+    name: Mac bridge scheduling
+    permissions:
+      actions: read
+    uses: ./.github/workflows/mac-priority.yml
+
   bridge:
     name: Mac bridge · ${{ matrix.part }}
+    needs: priority
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     timeout-minutes: 45
     strategy:
