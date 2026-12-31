@@ -366,6 +366,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
+    public private(set) var moveSaved: Bool?
     public private(set) var seen: Bool?
     public let id: String
     public let title: String
@@ -724,6 +725,7 @@ public struct AgentChatGitDiff: Equatable, Sendable {
 }
 
 public struct AgentChatThread: Equatable, Identifiable, Sendable {
+    public private(set) var moveSaved = false
     public private(set) var seen: Bool?
     public private(set) var opening: String?
     public let id: String
@@ -798,6 +800,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     }
 
     public init(summary: DirectChatSummaryDTO, preserving existing: AgentChatThread? = nil) {
+        self.moveSaved = summary.moveSaved == true
         self.seen = summary.seen
         self.opening = existing?.opening
         self.id = summary.id
@@ -841,6 +844,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.posture = detail.thread.posture
         self.running = detail.thread.running
         self.lastStatus = detail.thread.lastStatus
+        self.moveSaved = detail.thread.moveSaved == true
         self.changedFilesCount = max(detail.thread.changedFilesCount, detail.diff.changedFiles.count)
         self.mainDirtyFiles = detail.thread.mainDirtyFiles
         self.usage = detail.thread.usage

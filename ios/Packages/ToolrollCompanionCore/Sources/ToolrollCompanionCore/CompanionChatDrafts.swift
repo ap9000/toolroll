@@ -262,13 +262,20 @@ public struct CompanionChatBookStore: Sendable {
 
     /// The pairing's book, or an empty one (none, unreadable, another pairing's, another version).
     public func load(machineId: String, deviceId: String) -> CompanionChatBook {
-        let empty = CompanionChatBook(machineId: machineId, deviceId: deviceId)
-        guard let data = try? Data(contentsOf: url(machineId: machineId, deviceId: deviceId)) else { return empty }
+        readableBook(machineId: machineId, deviceId: deviceId) ?? CompanionChatBook(machineId: machineId, deviceId: deviceId)
+    }
+
+    /// A missing book is new. A damaged or locked one may hold a draft that a handoff must not replace.
+    public func readableBook(machineId: String, deviceId: String) -> CompanionChatBook? {
+        let data: Data
+        do { data = try Data(contentsOf: url(machineId: machineId, deviceId: deviceId)) }
+        catch CocoaError.fileReadNoSuchFile { return CompanionChatBook(machineId: machineId, deviceId: deviceId) }
+        catch { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
         guard let book = try? decoder.decode(CompanionChatBook.self, from: data),
               book.v == CompanionChatBook.version, book.machineId == machineId, book.deviceId == deviceId
-        else { return empty }
+        else { return nil }
         var noted = book
         noted.noteKeys()
         if noted != book { try? save(noted) }

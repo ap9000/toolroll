@@ -623,6 +623,7 @@ export function oneTimePhonePairScreen(options: {
   ThisMac: string;
   leftMs: number;
   qrSvg: { dim: number; path: string };
+  moveProjects?: { id: string; path: string }[];
   qrPayload: string;
   setsUpApprovals: boolean;
   script: string;
@@ -651,12 +652,11 @@ export function oneTimePhonePairScreen(options: {
   const doc = renderShell(
     {
       group: "access",
-      title: "Phone",
-      lead: "Pair an iPhone with the Toolroll app.",
+      title: "Devices",
       backHref: "/settings/access",
     },
     [
-      renderSection("phone-pair", "Pair an iPhone", [
+      renderSection("phone-pair", "Pair a device", [
         h(
           "div",
           {
@@ -695,7 +695,8 @@ export function oneTimePhonePairScreen(options: {
             h(
               "details",
               { className: "k-phone-paste" },
-              h("summary", { className: "k-note" }, "Can't scan? Copy the pairing code and paste it in the app."),
+              h("summary", { className: "k-note" }, "Pair a Mac or copy the code"),
+              h("p", null, "On the sending Mac, open Devices → Add Mac and paste this private code."),
               h("textarea", { readOnly: true, rows: 5, "aria-label": "Pairing code", defaultValue: options.qrPayload }),
             ),
             expiresNote,
@@ -713,11 +714,22 @@ export function oneTimePhonePairScreen(options: {
               h("span", { "aria-hidden": "true", "data-phone-code": "" }, ""),
               h("span", { className: "k-sr", "data-phone-code-spoken": "" }, ""),
             ),
-            h("p", { className: "k-note" }, "Only confirm if your iPhone shows exactly this code. If it doesn't, cancel: someone else may have scanned your QR code."),
+            h("p", { className: "k-note" }, "Confirm only if both devices show the same code."),
+            h("div", { "data-mac-confirm": "", hidden: true },
+              options.moveProjects?.length ? h("form", { method: "post", action: "/settings/phone/confirm" },
+                csrfInput(), h("input", { type: "hidden", name: "pairing", value: options.pairSessionId }),
+                h("p", { className: "k-phone-wait" }, "Choose a project"),
+                h("div", { className: "k-mac-projects" }, ...options.moveProjects.map(p =>
+                  h("label", { key: p.id, className: "k-opt" },
+                    h("input", { type: "radio", name: "macProject", required: true, value: p.id }),
+                    h("span", null, p.path)))),
+                h("p", { className: "k-note" }, "This device can transfer Git changes, read and reply to chats it moves, and start agents here using your account without asking again."),
+                h("button", { type: "submit", className: "k-btn k-btn-primary" }, h("span", { className: "k-face" }, "Allow moves and automatic starts"))
+              ) : h("p", null, "Connect an eligible project first.")),
             expiresNote,
-            h("div", { className: "k-acts" }, confirmForm, cancelForm),
+            h("div", { className: "k-acts" }, h("div", { "data-phone-confirm": "" }, confirmForm), cancelForm),
             options.setsUpApprovals
-              ? h("p", { className: "k-note" }, "Confirming also lets this iPhone set up its passkey for approvals in the next 5 minutes.")
+              ? h("p", { className: "k-note", "data-phone-confirm": "" }, "Confirming also lets this iPhone set up its passkey for approvals in the next 5 minutes.")
               : null,
           ),
           h(

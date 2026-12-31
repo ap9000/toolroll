@@ -111,6 +111,37 @@ the Mac you left.
 Pairing a Mac you already paired replaces that Mac's pairing. If you used the app before it could keep several Macs,
 your pairing carries over by itself.
 
+### Move a Direct Chat between Macs
+
+You can pair Macs without an iPhone. Both Macs must run a version that supports Mac moves. Keep them awake and Toolroll running.
+
+1. On the receiving Mac, open the workspace menu → **Devices → Receive chats**. Turn on device access under **Settings → Phone**. Choose **Get pairing code**, enter your Toolroll password, then expand **Pair a Mac or copy the code**. Keep the code private.
+2. On the sending Mac, open **Devices → Add Mac**, paste the code and choose **Connect**.
+3. Compare the codes. On the receiving Mac, choose one project and confirm **Allow moves and automatic starts**. This permits the sender to transfer Git changes, run agents using your account and read and reply to chats it transfers. Protected projects are excluded. To receive in the other direction, pair in reverse.
+4. In the original Direct Chat, choose **Move chat to Mac → Review move**. Check the project, files, base commit and agent. Choose **Move and continue**. The original becomes read-only and the receiving Mac starts a fresh session. Use **Refresh** for new replies and **Send** to follow up.
+
+Both Macs need the same project name, base commit, agent and model. Pause Turbo on the receiving project. Finish running replies, clear queued messages and close the terminal before moving. If delivery is interrupted, reopen the original chat and choose **Open on paired Mac** with the same pairing. Retry checks the saved receipt before launching. Keep both the original and its pairing until the move succeeds. The original does not unlock automatically.
+
+**Devices** shows the route at the last check. Toolroll prefers a direct connection over LAN or Tailscale and can use the existing encrypted relay when enabled. No additional server is required. Use **Disconnect → Revoke access** or remove the device on the receiving Mac under **Settings → Phone**. Forgetting locally only deletes the sending Mac’s keys. Revoke Mac pairings before downgrading to an older version.
+
+### Move from iPhone
+
+Pair both Macs with this iPhone. On the receiving Mac, connect the same project at the same base commit and set up the same agent and model. Pause Turbo there before moving.
+
+1. In Direct Chat, open **Chat options → Move chat to Mac** and pick the other Mac.
+2. Review the project, agent, base commit and changed files. Let a running reply finish, clear queued messages and close the chat terminal first.
+3. Choose **Move and continue**. The first passkey confirmation saves the transfer and makes the original chat read-only. The second authorizes the receiving Mac to start work using its own account and spending limits.
+
+The phone carries the transfer over each Mac’s paired connection. The receiving Mac creates an isolated copy and restores the conversation text, local commits, staged edits, unstaged edits and new non-ignored files. It starts a fresh agent session with recent conversation context. Its normal permission and spending checks apply. Neither Mac’s main checkout changes. Approval grants, provider sessions, tool logs, ignored files and per-turn rewind snapshots stay behind.
+
+If interrupted after the first confirmation, tap **Retry move**. If the sheet closed, return to the original chat and use **Chat options → Retry move** with the same pairing. Keep the original until the new chat opens. A retry looks up the existing transfer before starting work. A failed agent launch may need a new message on the receiving Mac.
+
+Both transfer paths accept up to 32 linear commits and a packet up to 2 MiB before compression and 220,000 characters after compression and encoding. It refuses unsupported content such as binary changes, symlinks, submodules, protected files, attachments, local workflow commands and detected secrets. Review private project content before moving it.
+
+### Copy a Lead draft
+
+In Lead, tap the conversation title and choose **Continue on another Mac**. On Mac, choose **Copy to Lead draft** in the workspace menu. Review the excerpt and choose **Open draft**. Only the displayed text carries over. Edit it and tap **Send** when ready. This also works as a text-only fallback for older Direct Chat hosts.
+
 ## Widgets, the Live Activity, Siri and Control Center
 
 These show what the app last saw and open the app. None of them approves, sends or changes anything, and none of
