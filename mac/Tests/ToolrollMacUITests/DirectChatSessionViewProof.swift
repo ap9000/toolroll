@@ -205,7 +205,7 @@ struct DirectChatSessionViewProof {
         }
     }
 
-    private func renderBothAppearances<V: View>(
+    func renderBothAppearances<V: View>(
         view: V,
         size: CGSize,
         stem: String,

@@ -1,3 +1,4 @@
+import { moveDigest, MoveError } from "../agent-thread/chat-move.js";
 import { openedSince } from "../thread-alerts.js";
 import { directSessionInfo } from "./session-info.js";
 import { directOpening } from "../thread-opening.js";
@@ -260,6 +261,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   }
 
   const toSummary = (row: DirectChatThreadRow & { running: boolean; lastStatus: string | null; changedFilesCount: number }, sessionView?: SessionViewState | null) => ({
+    ...(row.isLegacy && store.handle.prepare("SELECT 1 FROM direct_chat_thread WHERE id=? AND json_extract(diff_cache_json, '$.move') IS NOT NULL").get(row.id) ? { moveSaved: true } : {}),
+    ...((from => from === null ? {} : { moveHeld: from })(host.heldMoveFrom(row.id))),
     seen: openedSince(store, row.owner, "direct:" + row.id, row.updatedAt),
     id: row.id, title: row.title, project: row.project, branch: row.branch, provider: row.provider, modelId: row.modelId, effort: row.effort,
     providerLabel: directChatProviderLabel(row.provider), pickerProvider: directChatPickerProvider(row.provider),
@@ -477,6 +480,54 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     let thread = host.getThreadRecord(gate.who.name, threadId);
     if (thread === null || !canReachThread(gate.who.name, thread)) {
       return respond(ctx.response, 404, "application/json", JSON.stringify({ ok: false, error: "Chat thread not found." }));
+    }
+    const move = ctx.posted.get("macMove");
+    if (move === "held" || move === "start") {
+      // Only in the app on the Mac the files arrived at: not from another computer, a phone or the paired Mac.
+      const owner = gate.who.name, repo = thread.repo;
+      const here = () => {
+        const access = admit(ctx, "direct-chat-manage"), current = host.getThreadRecord(owner, threadId);
+        return access.ok && access.who.name === owner && runtime.fromThisComputer(ctx.request) && ctx.url.pathname.startsWith("/engine/")
+          && current !== null && current.repo === repo && canReachThread(owner, current) && managedRepos().includes(repo);
+      };
+      ctx.response.setHeader("Cache-Control", "no-store");
+      try {
+        if (!here()) throw new MoveError("Review these files in Toolroll directly where this chat arrived.");
+        if (move === "held") return respond(ctx.response, 200, "application/json", JSON.stringify(host.reviewHeldMove(owner, threadId)));
+        const started = await host.startHeldMove({ owner, threadId, digest: ctx.posted.get("digest") ?? "", stillAllowed: here });
+        if (!started.ok) throw new MoveError(started.error);
+        return respond(ctx.response, 200, "application/json", JSON.stringify({ started: true }));
+      } catch (error) {
+        return respond(ctx.response, 409, "application/json", JSON.stringify({ error: error instanceof MoveError ? error.message : "Couldn’t read the files that arrived with this chat." }));
+      }
+    }
+    if (move !== null) {
+      const owner = gate.who.name, repo = thread.repo, destination = ctx.posted.get("destination") ?? "";
+      const validate = () => {
+        const access = admit(ctx, "direct-chat-manage"), current = host.getThreadRecord(owner, threadId);
+        if (!access.ok || access.who.name !== owner || !runtime.fromThisComputer(ctx.request) ||
+            !ctx.posted.get("receiver") || ctx.posted.get("receiver") === store.workspaceIdentity().id ||
+            !ctx.url.pathname.startsWith("/engine/") || !/^[0-9a-f]{64}$/.test(destination) ||
+            !current || current.repo !== repo || !canReachThread(owner, current) || !managedRepos().includes(repo))
+          throw new MoveError("Reopen this chat on the sending Mac.");
+        const terminal = deps.sessionViewOf?.(owner, threadId);
+        if (terminal?.open || terminal?.switchingToTerminal || terminal?.pendingPrompt)
+          throw new MoveError("Close the terminal and answer any waiting question first.");
+      };
+      ctx.response.setHeader("Cache-Control", "no-store");
+      try {
+        validate();
+        if (move === "preview") {
+          const { move: packet, digest, files, sealed } = host.previewMove(owner, threadId, destination);
+          return respond(ctx.response, 200, "application/json", JSON.stringify({ digest, snapshot: moveDigest(JSON.stringify(packet)), files, sealed, base: packet.base,
+            project: packet.project, provider: packet.provider, model: packet.model, commits: packet.commits.length, turns: packet.turns.length }));
+        }
+        if (move !== "seal") throw new MoveError("Choose a move action.");
+        const data = host.sealMove(owner, threadId, destination, ctx.posted.get("digest") ?? "", validate);
+        return respond(ctx.response, 200, "application/json", JSON.stringify({ data }));
+      } catch (error) {
+        return respond(ctx.response, 409, "application/json", JSON.stringify({ error: error instanceof MoveError ? error.message : "Couldn’t verify the chat and Git changes." }));
+      }
     }
     const toAgentRaw = (ctx.posted.get("toAgent") ?? ctx.posted.get("provider") ?? "").trim().toLowerCase();
     if (!isDirectChatProvider(toAgentRaw)) {

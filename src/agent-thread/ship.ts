@@ -25,6 +25,7 @@ import { validateTaskText } from "../task-text.js";
 import { hardenedGit } from "../teardown-git.js";
 import { verificationEvidence } from "../verification-evidence.js";
 import { taskBranchHeld, type Runner } from "../worktree.js";
+import { MOVE_HELD, moveHeld } from "./chat-move.js";
 import { unsettledLaunch } from "./custody.js";
 import {
   assertTrustedCloneGit, fetchTrustedSnapshotIntoMainRepo, flexibleImportRef, flexibleLeftover, flexibleTaskBranch, flexibleThread, flexibleThreadBranch,
@@ -630,6 +631,7 @@ function previewWithInspection(store: Store, input: DcPreviewInput): { ok: true;
   const thread = sqlGet(store, "SELECT * FROM direct_chat_thread WHERE id = ? AND owner = ? AND archived_at IS NULL", input.threadId, input.owner);
   if (!thread) return dcFail(404, "Chat thread not found.");
   if (Number(thread["is_legacy"] ?? 0) === 1) return dcFail(409, "Imported chats are read-only history and cannot be shipped.");
+  if (moveHeld(sqlGet(store, "SELECT request_id FROM direct_chat_turn WHERE thread_id = ? AND seq = 1", input.threadId)?.["request_id"] as string | null | undefined)) return dcFail(409, MOVE_HELD);
   if (sqlGet(store, "SELECT 1 FROM direct_chat_turn WHERE thread_id = ? AND (status = 'running' OR EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL)) LIMIT 1", input.threadId) !== undefined) return dcFail(409, "Wait for the running or stopping turn to finish before shipping this chat.");
   const account = store.accountOf(input.owner); if (account === null || account.revokedAt !== null || account.role !== "approver") return dcFail(403, "Approver standing is required to ship.");
   const binding = bindingFromThreadRow(input.stateRoot, thread); if (binding === null) return dcFail(409, "This chat has no trusted isolated clone workspace.");

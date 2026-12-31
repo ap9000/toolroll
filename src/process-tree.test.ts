@@ -66,6 +66,17 @@ test.each(["ETIMEDOUT", "EPERM", "malformed", "diagnostic-write"])("a final %s l
   expect(JSON.stringify(diagnostic.mock.calls)).not.toContain("private");
 });
 
+test.each([["ETIMEDOUT", 1, false], ["EAGAIN", 1, false], ["EAGAIN", 2, true], ["EPERM", 1, true]] as const)(
+  "a look that fails with %s %i time(s) in a row leaves the tree unknown: %s", (code, times, lost) => {
+    const appeared = vi.fn(), unknown = vi.fn();
+    observeProcessTree(child, { onDescendant: appeared, onUnknown: unknown });
+    for (let n = 0; n < times; n++) vi.mocked(childProcess.execFileSync).mockImplementationOnce(() => { throw Object.assign(new Error("busy"), { code }); });
+    vi.advanceTimersByTime(500);
+    expect(unknown).toHaveBeenCalledTimes(lost ? 1 : 0);
+    expect(appeared).toHaveBeenCalledTimes(lost ? 0 : 1);
+    expect(childProcess.execFileSync).toHaveBeenCalledTimes(code === "EPERM" ? 1 : 2);
+  });
+
 test("discovery failure stays fenced after a later successful scan; diagnostics are bounded", () => {
   const unknown = vi.fn(), diagnostic = vi.fn();
   observeProcessTree(child, { onDescendant: vi.fn(), onUnknown: unknown, onObservationFailure: diagnostic });

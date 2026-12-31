@@ -3708,3 +3708,59 @@ extension ToolrollClient {
         }
     }
 }
+
+extension ToolrollClient {
+    public struct MoveReview: Decodable, Sendable {
+        public let digest, snapshot, project, base, provider, model: String
+        public let files: [String]
+        public let commits, turns: Int
+        public let sealed: Bool
+    }
+
+    public struct HeldMove: Decodable, Equatable, Sendable {
+        public struct File: Decodable, Equatable, Sendable, Identifiable {
+            public let path, kind: String
+            public var id: String { path }
+            public init(path: String, kind: String) { self.path = path; self.kind = kind }
+        }
+        public let digest, patch: String
+        public let files: [File]
+        public init(digest: String, patch: String, files: [File]) { self.digest = digest; self.patch = patch; self.files = files }
+    }
+
+    public func heldMove(thread: String) async throws -> HeldMove {
+        guard Self.isHex32ThreadId(thread) else { throw ToolrollClientError.refused("Reopen the chat.") }
+        return try await sendDirectChatForm(path: "/engine/direct-chats/\(thread)/handoff", fields: [("macMove", "held")], as: HeldMove.self)
+    }
+
+    public func startHeldMove(thread: String, digest: String) async throws {
+        struct Started: Decodable { let started: Bool }
+        guard Self.isHex32ThreadId(thread) else { throw ToolrollClientError.refused("Reopen the chat.") }
+        let reply = try await sendDirectChatForm(path: "/engine/direct-chats/\(thread)/handoff",
+            fields: [("macMove", "start"), ("digest", digest)], as: Started.self)
+        guard reply.started else { throw ToolrollClientError.refused("The agent didn’t start. Try again.") }
+    }
+
+    public func reviewMacMove(thread: String, receiver: String, destination: String) async throws -> MoveReview {
+        guard Self.isHex32ThreadId(thread) else { throw ToolrollClientError.refused("Reopen the chat.") }
+        return try await sendDirectChatForm(path: "/engine/direct-chats/\(thread)/handoff",
+            fields: [("macMove", "preview"), ("destination", destination), ("receiver", receiver)], as: MoveReview.self)
+    }
+
+    public func sealMacMove(thread: String, receiver: String, destination: String, digest: String) async throws -> String {
+        struct Packet: Decodable { let data: String }
+        guard Self.isHex32ThreadId(thread), case .localSession(let local) = transport else { throw ToolrollClientError.unauthenticated }
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(local.origin)
+        let fields = [("csrf", local.csrf), ("macMove", "seal"), ("destination", destination), ("receiver", receiver), ("digest", digest)]
+        var request = try makeRequest(path: "/engine/direct-chats/\(thread)/handoff", method: "POST",
+            body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded", accept: "application/json", includeMutationKey: true)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        let (data, response) = try await formResponse(request, fields: fields, delegate: NoRedirectSessionDelegate.shared)
+        guard let http = response as? HTTPURLResponse, LocalConsoleConnector.matchesOrigin(http.url, expected: base),
+              http.statusCode == 200, let reply = try? decoder.decode(Packet.self, from: data) else {
+            throw ToolrollClientError.refused("Couldn’t confirm the saved move. Review the original chat again.")
+        }
+        return reply.data
+    }
+}

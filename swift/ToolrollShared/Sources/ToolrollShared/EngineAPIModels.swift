@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "1e851072480fc0f61fc63b36b793ce5273ebb5c51ef5f80559fa7976210ef820"
+    public static let engineContractDigest = "4af3125f1958974d200ecbb993fdff6ac5bacab189b7ae144c60cfc74b4ad4aa"
     public static let engineAPIVersion = 1
 }
 
@@ -4264,6 +4264,8 @@ public struct DirectChatUsage: Codable, Equatable, Sendable {
 }
 
 public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
+    public let moveSaved: Bool?
+    public let moveHeld: String?
     public let seen: Bool?
     public let id: String
     public let title: String
@@ -4284,7 +4286,9 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
     public let updatedAt: String
     public let sessionView: SessionView?
 
-    public init(seen: Bool? = nil, id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String, sessionView: SessionView? = nil) {
+    public init(moveSaved: Bool? = nil, moveHeld: String? = nil, seen: Bool? = nil, id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String, sessionView: SessionView? = nil) {
+        self.moveSaved = moveSaved
+        self.moveHeld = moveHeld
         self.seen = seen
         self.id = id
         self.title = title

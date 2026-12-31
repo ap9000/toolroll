@@ -496,6 +496,7 @@ struct AgentsSection: View {
     @State private var keyingAgent: AgentRow?
     @State private var searchRole: String?
     @State private var showingOverrides = false
+    @State private var showTasks = false
 
     var body: some View {
         let agents = store.agentsRead.agents
@@ -515,27 +516,6 @@ struct AgentsSection: View {
             ForEach(agents.filter { !available.contains($0) }) { agent in
                 agentRow(agent)
             }
-            ForEach(store.modelsRead.roles.filter(\.isPrimaryRole)) { role in
-                roleMenu(role)
-            }
-            if store.modelsRead.canChange, let offer = store.modelsRead.reviewSuggestion {
-                let digest = store.modelsRead.digest
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(offer.words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button(offer.action) { Task { [sender = store.sender] in await store.respondToReviewSuggestion(offer, digest: digest, dismiss: false, from: sender) } }
-                        Button("Dismiss") { Task { [sender = store.sender] in await store.respondToReviewSuggestion(offer, digest: digest, dismiss: true, from: sender) } }
-                            .buttonStyle(.link)
-                    }
-                }
-                .disabled(store.busyLabel != nil || store.modelPasswordPrompt != nil)
-            }
-            let overrides = store.modelsRead.roles.filter { !$0.isPrimaryRole }
-            if !overrides.isEmpty {
-                DisclosureGroup("Model overrides", isExpanded: $showingOverrides) {
-                    ForEach(overrides) { role in roleMenu(role) }
-                }
-            }
             if let problem = store.modelsRead.problem {
                 Text(problem).foregroundStyle(.secondary)
             }
@@ -554,25 +534,67 @@ struct AgentsSection: View {
             }
         }
 
-        Color.clear.frame(height: 0)
-            .sheet(isPresented: Binding(
-                get: { store.activeAgentSetupTitle != nil },
-                set: { open in
-                    if !open && store.activeAgentSetupTitle != nil {
-                        Task { await store.finishAgentSetupAndRecheck() }
+        Section("Default for new chats") {
+            LabeledContent("Direct Chat") { ChatModelMenu(store: store) }
+                .sheet(isPresented: Binding(
+                    get: { store.activeAgentSetupTitle != nil },
+                    set: { open in
+                        if !open && store.activeAgentSetupTitle != nil {
+                            Task { await store.finishAgentSetupAndRecheck() }
+                        }
+                    }
+                )) {
+                    if let title = store.activeAgentSetupTitle {
+                        AgentSetupSheet(store: store, title: title)
                     }
                 }
-            )) {
-                if let title = store.activeAgentSetupTitle {
-                    AgentSetupSheet(store: store, title: title)
+                .sheet(item: $keyingAgent) { agent in
+                    AddProviderKeySheet(store: store, agent: agent)
+                }
+        }
+        Section {
+            DisclosureGroup("Task defaults", isExpanded: $showTasks) {
+                Text("Workflows and role assignments can override these models.")
+                    .font(.callout).foregroundStyle(.secondary)
+                ForEach(store.modelsRead.roles.filter(\.isPrimaryRole)) { role in
+                    roleMenu(role)
+                }
+                if store.modelsRead.canChange, let offer = store.modelsRead.reviewSuggestion {
+                    let digest = store.modelsRead.digest
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(offer.words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Button(offer.action) { Task { [sender = store.sender] in await store.respondToReviewSuggestion(offer, digest: digest, dismiss: false, from: sender) } }
+                            Button("Dismiss") { Task { [sender = store.sender] in await store.respondToReviewSuggestion(offer, digest: digest, dismiss: true, from: sender) } }
+                                .buttonStyle(.link)
+                        }
+                    }
+                    .disabled(store.busyLabel != nil || store.modelPasswordPrompt != nil)
+                }
+                let overrides = store.modelsRead.roles.filter { !$0.isPrimaryRole }
+                if !overrides.isEmpty {
+                    DisclosureGroup("Model overrides", isExpanded: $showingOverrides) {
+                        ForEach(overrides) { role in roleMenu(role) }
+                    }
                 }
             }
-            .sheet(item: $checkingAgent) { agent in
-                CheckAgentSheet(store: store, agent: agent)
+            let unchecked = agents.filter { $0.needsEnable }
+            if !unchecked.isEmpty && !store.activeProfile.isDemo {
+                DisclosureGroup("Agent checks") {
+                    ForEach(unchecked) { agent in
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { checkingAgent?.id == agent.id },
+                            set: { checkingAgent = $0 ? agent : nil }
+                        )) {
+                            if checkingAgent?.id == agent.id {
+                                CheckAgentSheet(store: store, agent: agent, close: { checkingAgent = nil })
+                                    .id(agent.id)
+                            }
+                        } label: { Text(agent.name) }
+                    }
+                }
             }
-            .sheet(item: $keyingAgent) { agent in
-                AddProviderKeySheet(store: store, agent: agent)
-            }
+        }
     }
 
     private func roleMenu(_ role: ModelRoleSummary) -> some View {
@@ -613,13 +635,6 @@ struct AgentsSection: View {
                 }
                 Spacer()
                 HStack(spacing: 8) {
-                    if agent.needsEnable && !store.activeProfile.isDemo {
-                        Button("Enable") {
-                            checkingAgent = agent
-                        }
-                        .fixedSize()
-                        .accessibilityLabel("Enable \(agent.name)")
-                    }
                     if agent.id == "openrouter" && agent.state == "signed-out" && !store.activeProfile.isDemo {
                         Button("Add key") {
                             keyingAgent = agent
@@ -664,7 +679,10 @@ struct AgentsSection: View {
 
     private func detail(_ agent: AgentRow) -> String {
         if agent.ready || agent.state == "signed-in" {
-            return agent.needsEnable ? "Signed in · Not enabled for tasks" : "Signed in"
+            guard agent.needsEnable else { return "Signed in" }
+            return agent.chat?.supported == true && agent.chat?.ready == false
+                ? "Signed in · Direct Chat and tasks need a check"
+                : "Signed in · Tasks need a check"
         }
         if agent.id == "openrouter" && agent.state == "signed-out" {
             return "API key required"
@@ -840,6 +858,7 @@ private struct AgentSetupSheet: View {
 struct CheckAgentSheet: View {
     @Bindable var store: WorkbenchStore
     let agent: AgentRow
+    let close: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var model: String
     @State private var billing = ""
@@ -851,7 +870,8 @@ struct CheckAgentSheet: View {
     @State private var errorText: String?
     @State private var statusText: String?
 
-    init(store: WorkbenchStore, agent: AgentRow) {
+    init(store: WorkbenchStore, agent: AgentRow, close: (() -> Void)? = nil) {
+        self.close = close
         self.store = store
         self.agent = agent
         let selected = store.pickerProject
@@ -859,19 +879,15 @@ struct CheckAgentSheet: View {
         project = matches.count == 1 ? matches.first?.path : nil
         let suggested = Self.suggestedModels(for: agent.id, store: store).first ?? ""
         _model = State(initialValue: suggested)
-        _showOptions = State(initialValue: suggested.isEmpty)
+        _showOptions = State(initialValue: false)
     }
 
     private static func suggestedModels(for id: String, store: WorkbenchStore) -> [String] {
         let role = store.modelsRead.roles.first { $0.key == "build" }
-        let offered = role?.choices.first { $0.provider == id }?.models.map(\.value) ?? []
+        let offered = role?.choices.first { $0.provider == id }?.models.map { String($0.formValue(forProvider: id).dropFirst(id.count + 1)) } ?? []
         if !offered.isEmpty { return offered }
         let provider = AgentChatProvider(rawValue: id == "antigravity" ? "gemini" : id)
         let direct = store.directChatModels(for: provider).map(\.modelId)
-        if id == "antigravity" {
-            let base = "gemini-4-neon"
-            return [base] + direct.filter { $0 != base }
-        }
         return direct
     }
 
@@ -882,12 +898,12 @@ struct CheckAgentSheet: View {
             HStack(spacing: 10) {
                 ProviderBrandGlyph(provider: agent.id, size: 24)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Enable \(displayName)")
+                    Text("Check \(displayName)")
                         .font(DesignTokens.typeTitle2)
                         .foregroundStyle(ToolrollPalette.ink)
                         .accessibilityAddTraits(.isHeader)
-                    Text(project.map { "Runs two tests in a temporary copy of \($0). Your provider may charge for them." }
-                         ?? "Select a project before enabling this agent.")
+                    Text(project.map { "Runs two checks in a temporary copy of \($0). Your provider may charge for them." }
+                         ?? "Select a project before running checks.")
                         .font(.footnote)
                         .foregroundStyle(ToolrollPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -927,12 +943,17 @@ struct CheckAgentSheet: View {
                 }
             }
 
-            DisclosureGroup("Model & billing", isExpanded: $showOptions) {
+            if suggestions.isEmpty && statusText == nil {
+                TextField("Model ID from \(displayName)", text: $model)
+                    .toolrollField()
+                    .disabled(busy)
+            }
+            DisclosureGroup(suggestions.isEmpty ? "Billing" : "Model & billing", isExpanded: $showOptions) {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("Model ID", text: $model)
-                        .toolrollField()
-                        .accessibilityLabel("Model to test")
                     if !suggestions.isEmpty {
+                        TextField("Model ID", text: $model)
+                            .toolrollField()
+                            .accessibilityLabel("Model to test")
                         Picker("Suggested models", selection: $model) {
                             if !suggestions.contains(model) { Text("Custom model").tag(model) }
                             ForEach(suggestions, id: \.self) { id in
@@ -954,7 +975,7 @@ struct CheckAgentSheet: View {
             .foregroundStyle(ToolrollPalette.muted)
             .disabled(busy || statusText != nil)
 
-            if !showOptions && !model.isEmpty {
+            if !suggestions.isEmpty && !showOptions && !model.isEmpty {
                 Text(model).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if !billing.isEmpty {
@@ -966,21 +987,21 @@ struct CheckAgentSheet: View {
 
             HStack {
                 Spacer()
-                Button(statusText == nil ? "Cancel" : "Done") { dismiss() }
+                Button(statusText == nil ? "Cancel" : "Done") { if let close { close() } else { dismiss() } }
                     .buttonStyle(KitButtonStyle(.ghost))
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(close == nil ? .cancelAction : nil)
                     .disabled(busy)
 
                 if statusText == nil {
-                    Button(busy ? "Enabling…" : "Enable") { startCheck() }
+                    Button(busy ? "Starting…" : "Run checks") { startCheck() }
                         .buttonStyle(KitButtonStyle(.primary))
-                        .keyboardShortcut(.return, modifiers: [.command])
+                        .keyboardShortcut(close == nil ? KeyboardShortcut(.return, modifiers: [.command]) : nil)
                         .disabled(busy || project == nil || model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (needsPassword && password.isEmpty))
                 }
             }
         }
-        .padding(20)
-        .frame(width: 480)
+        .padding(close == nil ? 20 : 8)
+        .frame(width: close == nil ? 480 : nil)
         .workspaceBackground()
         .interactiveDismissDisabled(busy)
     }

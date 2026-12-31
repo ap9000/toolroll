@@ -536,6 +536,7 @@ test("two processes saving the same digest cannot both pass the final comparison
   store.close();
   const made = createPage(repo, "race", { ...who, body: "original" });
   if (!made.ok) throw Error(made.message);
+  const writers: ReturnType<typeof spawn>[] = [];
   const writer = (first: boolean) => {
     const code = `
       import fs from "node:fs";
@@ -556,14 +557,16 @@ test("two processes saving the same digest cannot both pass the final comparison
       const save = () => updatePage(${JSON.stringify(repo)}, "race", {
         now: new Date(0), actor: "editor", rationale: "Notes", body: "${first ? "one" : "two"}",
         expectedDigest: "${made.page.digest}" });
-      // The page's own wait is 100 ms, and the first writer holds it longer, as on a slow computer: ask again, as told.
+      // The page's own wait is 100 ms, and the first writer holds it longer, as on a slow computer: ask again, as told,
+      // 100 times at most. Still busy after that ends with 1, never with a loop.
       let result = save();
-      while (!${first} && result.error === "busy") result = save();
+      for (let again = 0; !${first} && result.error === "busy" && again < 100; again++) result = save();
       process.exitCode = result.ok ? 0 : result.error === "stale" ? 2 : 1;
       process.disconnect();
     `;
     const child = spawn(process.execPath, ["--input-type=module", "-e", code],
       { env: checkedEnv(process.env), stdio: ["pipe", "inherit", "inherit", "ipc"] });
+    writers.push(child);
     const exit = once(child, "exit");
     return { child, exit, ready: Promise.race([once(child, "message"), exit]) };
   };
@@ -580,7 +583,7 @@ test("two processes saving the same digest cannot both pass the final comparison
     expect((await first.exit)[0]).toBe(0);
     expect((await other.exit)[0]).toBe(2);
     expect(readPage(repo, "race")).toMatchObject({ page: { body: "one" } });
-  } finally { first.child.stdin!.destroy(); }
+  } finally { for (const child of writers) child.kill("SIGKILL"); }
 });
 
 test.each(["\r", "\u2028", "\u2029"])("a line break of any kind can't slip an option past a section edit (%j)", mark => {

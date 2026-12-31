@@ -31,6 +31,34 @@ import Testing
         }
     }
 
+    @Test(arguments: [240, 316, 420, 560, 900] as [CGFloat])
+    func thePillsShrinkAndNeverLeaveTheirLine(_ width: CGFloat) {
+        let layout = ShelfPillLayout(expanded: false)
+        for (shelf, short, ends) in [(205, 165, [200, 93]), (300, 300, [200]), (0, 0, [200, 90]), (60, 60, [40, 40]), (900, 860, [900, 900])] as [(CGFloat, CGFloat, [CGFloat])] {
+            let fit = layout.widths(width, shelf: shelf, short: short, ends: ends)
+            let count = CGFloat(ends.count + (shelf > 0 ? 1 : 0))
+            #expect(fit.shelf + fit.ends.reduce(0, +) + layout.gap * (count - 1) <= width + 0.5)
+            #expect(fit.shelf >= min(short, layout.least) - 0.5 && fit.shelf <= shelf)
+            #expect(zip(fit.ends, ends).allSatisfy { $0 > 0 && $0 <= $1 })
+        }
+        #expect(ShelfPillLayout(expanded: true).widths(width, shelf: 300, short: 260, ends: [100]).shelf == width)
+    }
+
+    @Test func theProjectGivesWayThenTheTimerAndTheWordsStay() {
+        let layout = ShelfPillLayout(expanded: false)
+        func fit(_ width: CGFloat) -> (shelf: CGFloat, ends: [CGFloat]) { layout.widths(width, shelf: 205, short: 165, ends: [200, 93]) }
+        #expect(fit(600).shelf == 205 && fit(600).ends == [200, 93])
+        #expect(fit(440).shelf == 205 && fit(440).ends == [126, 93])
+        #expect(fit(392).shelf == 165 && fit(392).ends == [118, 93])
+    }
+
+    @Test func theArrowKeysStopAtEitherEnd() {
+        let ids = ["a", "b", "c"]
+        #expect(ChoiceKey.step(ids, from: nil, by: 1) == "a" && ChoiceKey.step(ids, from: nil, by: -1) == "c")
+        #expect(ChoiceKey.step(ids, from: "a", by: 1) == "b" && ChoiceKey.step(ids, from: "c", by: 1) == "c" && ChoiceKey.step(ids, from: "a", by: -1) == "a")
+        #expect(ChoiceKey.step(ids, from: "gone", by: 1) == "a" && ChoiceKey.step([], from: nil, by: 1) == nil)
+    }
+
     @Test func leavingTheModelControlCancelsItsLastRead() async throws {
         let cache = LeadSettingsCache<String>()
         let (events, started) = AsyncStream<Void>.makeStream()

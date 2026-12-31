@@ -83,7 +83,7 @@ import { requestTaskStop } from "./task-control.js";
 import { pruneRuntimes, resumeRuntimeUpdate, startRuntimeUpdate, workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
 import { durableJson, readWorkerAdoptionMarker, recordWorkerAdoptionDone } from "./update-primitives.js";
 import { PACKAGE_VERSION } from "./version.js";
-import { builtHost, createRunHostTracker, hostGuard, outlivingHost, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { atStartGate, builtHost, createRunHostTracker, hostGuard, outlivingHost, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
@@ -319,6 +319,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       expect(conflict.ok).toBe(false);
       expect(conflict.status).toBe(409);
 
+      await atStartGate(spawned, probe);
       spawned.releaseGate();
 
       const execSeen: RunHostEvent[] = [];
@@ -402,6 +403,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     hosts.track({ pid: spawned.pid, started: spawned.started, hostDir }, probe);
     const record = makeRecord(stateDir, runId, hostDir, spawned);
     writeRunHostRecord(stateDir, record);
+    await atStartGate(spawned, probe);
     spawned.releaseGate();
 
     let killed = false;
@@ -444,6 +446,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     hosts.track({ pid: spawned.pid, started: spawned.started, hostDir }, probe);
     const record = makeRecord(stateDir, runId, hostDir, spawned);
     writeRunHostRecord(stateDir, record);
+    await atStartGate(spawned, probe);
     spawned.releaseGate();
 
     let handoffSent = false;
@@ -985,6 +988,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       expect(reg.ok).toBe(true);
       writeRunHostRecord(stateDir, record);
       expect((await own.request("POST", "/v1/supervise/reconcile", null, 5_000)).status).toBe(200);
+      await atStartGate(spawned, probe);
       spawned.releaseGate();
 
       let killedEngine = false;
@@ -1391,6 +1395,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       started: spawned.started,
     })).ok).toBe(true);
     writeRunHostRecord(stateDir, record);
+    await atStartGate(spawned, probe);
     spawned.releaseGate();
 
     const firstEvents: RunHostEvent[] = [];
@@ -2199,6 +2204,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const recA = await engineA.request<{ runs: Record<string, unknown>[] }>("POST", "/v1/supervise/reconcile", null, 5_000);
       expect(recA.status).toBe(200);
       expect(recA.body.runs.some(r => r["runId"] === runId && r["status"] === "alive" && r["pid"] === spawned.pid)).toBe(true);
+      await atStartGate(spawned, probe);
       spawned.releaseGate();
 
       // Engine A hands off run 708 -> writes run_host.handed_off into SQLite.

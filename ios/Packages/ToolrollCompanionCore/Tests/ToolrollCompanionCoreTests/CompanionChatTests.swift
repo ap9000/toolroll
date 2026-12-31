@@ -524,6 +524,10 @@ func bookPersistence() throws {
     let loaded = store.load(machineId: "m", deviceId: "d")
     #expect(loaded == book)
     #expect(store.load(machineId: "m", deviceId: "other").drafts.isEmpty)
+    #expect(store.readableBook(machineId: "m", deviceId: "other")?.drafts.isEmpty == true)
+    let file = store.directory.appendingPathComponent(CompanionChatBookStore.fileName(machineId: "m", deviceId: "d"))
+    try Data("damaged".utf8).write(to: file)
+    #expect(store.readableBook(machineId: "m", deviceId: "d") == nil)
     book.setDraft("", for: "lead")
     #expect(book.drafts["lead"] == nil)
     store.deleteAll()
@@ -753,6 +757,27 @@ func homeDraftTransfer() throws {
     #expect(book.drafts[ChatThread.lead.key] == "Earlier question\nCan we ship?")
     #expect(book.drafts[ChatThread.task("t1").key] == "For the builder")
     #expect(book.homeDraft == nil && book.outbox.isEmpty)
+
+    let messages = [
+        PhoneChatMessage(id: 1, role: .operatorRole, text: "Review the changes", createdAt: ""),
+        PhoneChatMessage(id: 2, role: .assistant, text: "Ready for review", createdAt: ""),
+    ]
+    let excerpt = try #require(ChatContinuation.excerpt(messages, source: "Studio"))
+    #expect(excerpt.contains("Review the changes") && excerpt.contains("Ready for review"))
+    let occupied = book.prepareContinuation(excerpt, destination: "one\u{0}phone")
+    #expect(!occupied)
+    #expect(book.drafts["lead"] == "Earlier question\nCan we ship?")
+    var other = CompanionChatBook(machineId: "two", deviceId: "phone")
+    let wrongMac = other.prepareContinuation(excerpt, destination: "one\u{0}phone")
+    #expect(!wrongMac)
+    let secret = other.prepareContinuation("/secret NAME private", destination: "two\u{0}phone")
+    #expect(!secret)
+    let prepared = other.prepareContinuation(excerpt, destination: "two\u{0}phone")
+    #expect(prepared)
+    #expect(other.drafts["lead"] == excerpt && other.outbox.isEmpty)
+    let long = PhoneChatMessage(id: 3, role: .assistant, text: String(repeating: "📱", count: 3000), createdAt: "")
+    let clipped = try #require(ChatContinuation.excerpt([long], source: "Studio"))
+    #expect(clipped.utf16.count <= ChatLimits.maxCharacters && clipped.hasSuffix("…"))
 }
 
 @Test("Reattaching after completion cannot revive a finished reply and the next turn starts immediately")

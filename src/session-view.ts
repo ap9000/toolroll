@@ -31,6 +31,7 @@ import {
   type DirectChatThreadRow,
   type DirectChatTurnRow,
 } from "./agent-thread/direct-host.js";
+import { MOVE_HELD } from "./agent-thread/chat-move.js";
 import { followUp } from "./agent-thread/chat-queue.js";
 import { directChatFence, type DirectChatFenceFn, type DirectChatTurnFence } from "./agent-thread/fence.js";
 import { assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity } from "./agent-thread/git-workspace.js";
@@ -387,6 +388,7 @@ export class SessionViewCoordinator {
   private unavailableReason(thread: DirectChatThreadRow, terminalProblem: string | null): string | null {
     if (this.terminalHost === null) return terminalProblem ?? "Terminals aren't available on this computer.";
     if (thread.isLegacy) return "Imported chats are read-only history.";
+    if (this.directHost.moveIsHeld(thread.id)) return MOVE_HELD;
     if (thread.provider !== "claude") {
       return `Live terminal view isn't available for ${directChatProviderLabel(thread.provider)} chats yet.`;
     }
@@ -660,6 +662,7 @@ export class SessionViewCoordinator {
           if (current.provider !== "claude" || current.clonePath !== thread.clonePath || current.gitDir !== thread.gitDir) {
             return "This chat changed before its terminal started.";
           }
+          if (this.directHost.moveIsHeld(thread.id)) return MOVE_HELD;
           if (this.directHost.isTurnRunning(thread.id)) return WAITING_FOR_TURN_WORDS;
           return input.admit();
         },

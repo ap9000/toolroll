@@ -1208,6 +1208,9 @@ export const directChatQueuedFollowUpSchema = z.object({
   held: z.string().nullable().optional(),
 });
 export const directChatSummarySchema = z.object({
+  moveSaved: z.boolean().optional(),
+  /** The Mac whose files wait for a review here before an agent starts. */
+  moveHeld: z.string().optional(),
   seen: z.boolean().optional(),
   id: hex32,
   title: z.string(),

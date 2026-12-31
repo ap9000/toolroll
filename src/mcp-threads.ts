@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { directChatProviderLabel, DirectChatHost, rewriteClonePaths, type DirectChatThreadRow } from "./agent-thread/direct-host.js";
+import { otherMacWords } from "./agent-thread/chat-move.js";
 import { secretFallback } from "./agent-thread/secret-answer.js";
 import { fence, fenceLines } from "./brief-fence.js";
 import { parseContract } from "./contracts/contract.js";
@@ -127,14 +128,15 @@ function readThread({ reader, access }: Call, args: GatewayToolInput<"read_threa
   const at = standingOf(reader, access, args.thread);
   if (at === null) return noThread(args.thread);
   const { thread } = at, limit = args.limit ?? 10;
-  const rows = store.handle.prepare(`SELECT id, seq, status, user_prompt, assistant_text, error_text, created_at, finished_at
+  const rows = store.handle.prepare(`SELECT id, seq, status, request_id, user_prompt, assistant_text, error_text, created_at, finished_at
     FROM direct_chat_turn WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`).all(thread.id, args.cursor ?? Number.MAX_SAFE_INTEGER, limit + 1);
   const shown = (text: unknown) => rewriteClonePaths(String(text ?? ""), thread.isLegacy ? "" : thread.clonePath);
+  const elsewhere = otherMacWords(store.handle, thread.id);
   const view = (row: (typeof rows)[number], share: number) => {
     const quote = (text: string, bytes: number) => text === "" ? "" : fenceLines(clip(text, Math.floor(bytes / share)));
     const prompt = String(row["user_prompt"]), reply = shown(row["assistant_text"]), error = shown(row["error_text"]);
     const secret = secretState(store, thread, String(row["id"]), now);
-    return { turn: String(row["id"]), seq: Number(row["seq"]), status: String(row["status"]), prompt: quote(prompt, PROMPT_BYTES), reply: quote(reply, REPLY_BYTES),
+    return { turn: String(row["id"]), seq: Number(row["seq"]), status: String(row["status"]), ...(elsewhere(row["request_id"]) ? { from: "another Mac" } : {}), prompt: quote(prompt, PROMPT_BYTES), reply: quote(reply, REPLY_BYTES),
       ...(Buffer.byteLength(prompt) * share > PROMPT_BYTES || Buffer.byteLength(reply) * share > REPLY_BYTES ? { cut: true } : {}),
       ...(error === "" ? {} : { error: quote(error, ERROR_BYTES) }), ...(secret === null ? {} : { secretRequest: secret }),
       createdAt: String(row["created_at"]), finishedAt: row["finished_at"] ?? null };

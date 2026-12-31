@@ -234,7 +234,7 @@ export const CONSOLE_FORMS = {
   telegramPair: formContract("POST /settings/telegram/pair, /settings/telegram/unpair", ["password"]),
   phoneAccess: formContract("POST /settings/phone/access", ["password", "act", "hosted"]),
   phonePair: formContract("POST /settings/phone/pair", ["password"]),
-  phonePairing: formContract("POST /settings/phone/confirm, /settings/phone/cancel", ["pairing", "setup"]),
+  phonePairing: formContract("POST /settings/phone/confirm, /settings/phone/cancel", ["pairing", "setup", "macProject"]),
   phoneRemove: formContract("POST /settings/phone/remove", ["password", "device"]),
   phoneTerminal: formContract("POST /settings/phone/terminals", ["password", "device", "deviceName", "account", "project", "principal", "revision", "before", "previousRelay", "level", "relay", "exceptions"]),
   phoneApprovals: formContract("POST /settings/phone/approvals", ["password", "device", "minutes"]),
