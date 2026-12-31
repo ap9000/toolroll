@@ -390,27 +390,7 @@ struct WorkHomeView: View {
     }
 
     private func noticeBar(_ notice: WorkbenchNotice) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: notice.kind == .refusal ? "xmark.circle.fill" : "info.circle")
-            Text(notice.message)
-                .font(.system(size: 12))
-                .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
-            NoticeActionButton(store: store, notice: notice)
-            Spacer()
-            Button {
-                store.notice = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .workspaceStrip(ToolrollPalette.raised)
+        WorkbenchNoticeBanner(store: store, notice: notice)
     }
 
     private var discoveredReposHomeCard: some View {
@@ -508,28 +488,25 @@ struct WorkHomeView: View {
 
             if let crewBox { CrewRecipientLine(crew: crew, box: crewBox) }
 
-            messageLine
-            if !store.showLeadConversation {
-                HStack {
-                    HomeModes($store.preferredOrchestrationMode)
-                    if currentGear == .task { planFirstToggle }
-                    if currentGear == .chat { ChatModelMenu(store: store); chatEffortMenu }
-                    Spacer(minLength: 0)
-                    if currentGear == .lead, store.modelsRead.canChange {
-                        let scope = store.activeProfile.isDemo ? "installation" : (store.resolvedProjectPath(for: store.selectedProject) ?? "installation")
-                        MacLeadModel(store: store, scope: scope, onDemand: true).equatable().id(scope).id(store.accountMark)
-                    }
-                }
+            if store.showLeadConversation {
+                messageLine
+            } else {
+                homePromptField
+                homeToolbarRow
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .background(store.showLeadConversation ? ToolrollPalette.field : ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: store.workDraftAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            store.showLeadConversation ? ToolrollPalette.field : ToolrollPalette.paper,
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
         .overlay {
-            if isComposerDropTargeted {
-                RoundedRectangle(cornerRadius: DesignTokens.radiusComposer, style: .continuous)
-                    .strokeBorder(ToolrollPalette.live)
-            }
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    isComposerDropTargeted ? ToolrollPalette.live : Color.primary.opacity(0.09),
+                    lineWidth: isComposerDropTargeted ? 1.5 : 1
+                )
         }
         .onComposerPaste(isActive: !store.activeProfile.isDemo && quickPromptFocused) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
@@ -546,6 +523,65 @@ struct WorkHomeView: View {
                     appendUniqueAttachments(incoming, to: &box.wrappedValue.attachments)
                 }
             )
+        }
+    }
+
+    private var homePromptField: some View {
+        TextField(
+            currentGear == .lead ? crewBox?.placeholder ?? "Message Lead" : "Describe the task…",
+            text: $store.workDraftText,
+            axis: .vertical
+        )
+        .textFieldStyle(.plain)
+        .font(.system(size: 14))
+        .foregroundStyle(ToolrollPalette.ink)
+        .lineLimit(1...6)
+        .focused($quickPromptFocused)
+        .accessibilityIdentifier("work.prompt")
+        .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
+        .onSubmit { submitQuickPrompt() }
+        .modifier(CrewDraftFollow(crew: crew, text: $store.workDraftText) { quickPromptFocused = true })
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+        .padding(.horizontal, 2)
+        .padding(.top, 2)
+    }
+
+    private var homeToolbarRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            ComposerAttachMenuButton(demoMode: store.activeProfile.isDemo, compact: true) { incoming in
+                appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
+            }
+
+            HomeModes($store.preferredOrchestrationMode)
+            if currentGear == .task { planFirstToggle }
+            if currentGear == .chat { ChatModelMenu(store: store); chatEffortMenu }
+
+            Spacer(minLength: 8)
+
+            if currentGear == .lead, store.modelsRead.canChange {
+                let scope = store.activeProfile.isDemo ? "installation" : (store.resolvedProjectPath(for: store.selectedProject) ?? "installation")
+                MacLeadModel(store: store, scope: scope, onDemand: true).equatable().id(scope).id(store.accountMark)
+            }
+
+            if store.workDraft.isSending { working }
+
+            VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
+
+            let sendDisabled = (currentGear == .workflow && (!workflows.ready(workflowProject) || workflows.preset == nil))
+                || store.workDraft.isEmpty || store.workDraft.isSending
+                || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo) || crewBox?.sends == false
+            Button { submitQuickPrompt() } label: {
+                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+                    .frame(width: 30, height: 30)
+                    .foregroundStyle(sendDisabled ? ToolrollPalette.muted : ToolrollPalette.onTint)
+                    .background(sendDisabled ? ToolrollPalette.raised : ToolrollPalette.tint, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("home.send")
+            .accessibilityLabel(submitLabel)
+            .help(submitLabel)
+            .sendSetupMenu(currentGear == .chat || crewBox?.agent != nil ? nil : { submitQuickPrompt(setup: $0) })
+            .disabled(sendDisabled)
         }
     }
 

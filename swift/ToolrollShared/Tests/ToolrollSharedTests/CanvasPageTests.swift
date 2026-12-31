@@ -322,3 +322,35 @@ private final class DraftTextView: UITextView {
     #expect(slide.notes == "Ask for feedback.")
     #expect(CanvasSlide(visible).notes == nil)
 }
+
+@Test func canvasPageAppPolicyBlocksUnexpectedNavigationsAndPreservesCSP() throws {
+    let digest = String(repeating: "a", count: 64)
+    let expected = try #require(CanvasPageAppPolicy.documentURL(digest: digest))
+    #expect(CanvasPageAppPolicy.documentURL(digest: "not-a-digest") == nil)
+    #expect(CanvasPageAppPolicy.permitsNavigation(url: expected, expected: expected, isMainFrame: true, isOtherNavigation: true))
+    #expect(!CanvasPageAppPolicy.permitsNavigation(url: expected, expected: expected, isMainFrame: false, isOtherNavigation: true))
+    #expect(!CanvasPageAppPolicy.permitsNavigation(url: expected, expected: expected, isMainFrame: true, isOtherNavigation: false))
+    #expect(!CanvasPageAppPolicy.permitsNavigation(url: URL(string: "https://example.com"), expected: expected, isMainFrame: true, isOtherNavigation: true))
+
+    let csp = "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    let raw = #"{"digest":"\#(digest)","csp":"\#(csp)","htmlBase64":"\#(Data("<h1>Hi</h1>".utf8).base64EncodedString())"}"#
+    let reply = try JSONDecoder().decode(CanvasPageApp.Reply.self, from: Data(raw.utf8))
+    let detail = CanvasPageDetail(
+        project: .init(id: "p1", name: "App"),
+        page: .init(slug: "demo", path: "docs/pages/demo.md", frontmatter: .init(title: "Demo", genre: "app", status: "active"), digest: digest, body: "This viewer can’t run interactive apps."),
+        canEdit: false, options: [], returns: []
+    )
+    let app = try CanvasPageApp(reply, for: detail)
+    let headers = CanvasPageAppPolicy.responseHeaders(for: app)
+    #expect(headers["Content-Security-Policy"] == csp)
+    #expect(headers["Content-Type"] == "text/html; charset=utf-8")
+    #expect(headers["Referrer-Policy"] == "no-referrer")
+}
+
+@Test func pageBlockStatusPillMapsSemanticTones() {
+    #expect(PageBlockStatusPill.tone(for: "Complete") == .done)
+    #expect(PageBlockStatusPill.tone(for: "Running") == .live)
+    #expect(PageBlockStatusPill.tone(for: "Needs you") == .needs)
+    #expect(PageBlockStatusPill.tone(for: "Failed") == .failed)
+    #expect(PageBlockStatusPill.tone(for: "Stopped") == .neutral)
+}

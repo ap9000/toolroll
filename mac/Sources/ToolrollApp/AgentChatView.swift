@@ -231,27 +231,7 @@ public struct AgentChatView: View {
             workspaceStatusStrip
 
             if let notice = store.notice {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(notice.message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                    NoticeActionButton(store: store, notice: notice)
-                    Spacer(minLength: 0)
-                    Button { store.notice = nil } label: {
-                        Image(systemName: "xmark")
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss")
-                    .accessibilityLabel("Dismiss notice")
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .workspaceStrip(ToolrollPalette.raised)
+                WorkbenchNoticeBanner(store: store, notice: notice)
                 HairlineDivider()
             }
 

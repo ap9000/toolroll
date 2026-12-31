@@ -66,63 +66,75 @@ struct CanvasPagePane: View {
         return VStack(spacing: 0) {
             toolbar.frame(minHeight: 24).padding(12).background(.bar)
             if let message = pages.paneMessage { Text(message).font(.callout) }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let failure = pages.failure, pages.changes || pages.detail == nil {
-                        Text(failure)
-                        Button("Try again") { Task { await pages.load() } }
-                    } else if let detail = pages.detail {
-                        documentTitle
-                        if pages.changes {
-                            CanvasPageChanges(detail: detail, key: pages.selected?.key)
-                        } else {
-                            if detail.page.frontmatter.genre == "deck" {
-                                CanvasPresenter(page: detail.page) { NativeMarkdownView(markdown: $0, bodyFontSize: 22, canvasPage: true, renderingImage: false) }
-                                    .id(detail.page.digest)
-                            }
-                            document(detail, session: session)
-                                .environment(\.openURL, OpenURLAction(handler: openLink))
-                            if let client = pages.source?.client, client === store.client {
-                                PageScreens(detail: detail) { task in
-                                    guard session == store.pageSessionID else { throw CancellationError() }
-                                    func picture(_ caption: String, _ path: String) -> PagePicture {
-                                        PagePicture(caption, source: path) { _ in
-                                            guard session == store.pageSessionID, client === store.client else { throw CancellationError() }
-                                            return try await client.fetchAuthenticatedBytes(path: path)
-                                        }
-                                    }
-                                    if let task {
-                                        let result = try await client.fetchTaskResult(taskId: task)
-                                        guard let run = result.run else { return [] }
-                                        var shots = result.screenshots.map { ($0.caption, $0.url) }
-                                        for shot in result.report?.shots ?? [] {
-                                            if let path = shot.artifactUrl, shot.problem == nil { shots.append((shot.caption, path)) }
-                                        }
-                                        return shots.compactMap { caption, path in
-                                            guard path.hasPrefix("/r/\(run)/evidence/"),
-                                                  path.wholeMatch(of: #/\/r\/[0-9]+\/evidence\/[0-9]+/#) != nil else { return nil }
-                                            return picture(caption, path)
-                                        }
-                                    }
-                                    let captures = try await client.pageCaptures(project: detail.project.id)
-                                    return captures.map { picture($0.caption, $0.path) }
-                                }.id(detail.page.digest).id(session)
-                            }
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(title).font(.title2)
-                            ForEach(0..<4) { _ in Text("Loading the contents of this page in Canvas") }
-                        }
-                        .redacted(reason: .placeholder)
-                        .accessibilityElement(children: .ignore).accessibilityLabel("Loading page")
+            if let detail = pages.detail, detail.page.frontmatter.genre == "app", !pages.changes,
+               let client = pages.source?.client, client === store.client {
+                CanvasPageAppView(detail: detail) {
+                    try await guardedRead(detail, client: client, session: session, visible: { !pages.changes && !pages.writing }) {
+                        try await client.canvasPageApp(detail)
                     }
                 }
-                .frame(maxWidth: 680, alignment: .leading)
-                .padding(20)
-                .frame(maxWidth: .infinity)
+                .id(detail.project.id + detail.page.slug + detail.page.digest)
+                .id(session)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let failure = pages.failure, pages.changes || pages.detail == nil {
+                            Text(failure)
+                            Button("Try again") { Task { await pages.load() } }
+                        } else if let detail = pages.detail {
+                            documentTitle
+                            if pages.changes {
+                                CanvasPageChanges(detail: detail, key: pages.selected?.key)
+                            } else {
+                                if detail.page.frontmatter.genre == "deck" {
+                                    CanvasPresenter(page: detail.page) { NativeMarkdownView(markdown: $0, bodyFontSize: 22, canvasPage: true, renderingImage: false) }
+                                        .id(detail.page.digest)
+                                }
+                                document(detail, session: session)
+                                    .environment(\.openURL, OpenURLAction(handler: openLink))
+                                if let client = pages.source?.client, client === store.client {
+                                    PageScreens(detail: detail) { task in
+                                        guard session == store.pageSessionID else { throw CancellationError() }
+                                        func picture(_ caption: String, _ path: String) -> PagePicture {
+                                            PagePicture(caption, source: path) { _ in
+                                                guard session == store.pageSessionID, client === store.client else { throw CancellationError() }
+                                                return try await client.fetchAuthenticatedBytes(path: path)
+                                            }
+                                        }
+                                        if let task {
+                                            let result = try await client.fetchTaskResult(taskId: task)
+                                            guard let run = result.run else { return [] }
+                                            var shots = result.screenshots.map { ($0.caption, $0.url) }
+                                            for shot in result.report?.shots ?? [] {
+                                                if let path = shot.artifactUrl, shot.problem == nil { shots.append((shot.caption, path)) }
+                                            }
+                                            return shots.compactMap { caption, path in
+                                                guard path.hasPrefix("/r/\(run)/evidence/"),
+                                                      path.wholeMatch(of: #/\/r\/[0-9]+\/evidence\/[0-9]+/#) != nil else { return nil }
+                                                return picture(caption, path)
+                                            }
+                                        }
+                                        let captures = try await client.pageCaptures(project: detail.project.id)
+                                        return captures.map { picture($0.caption, $0.path) }
+                                    }.id(detail.page.digest).id(session)
+                                }
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(title).font(.title2)
+                                ForEach(0..<4) { _ in Text("Loading the contents of this page in Canvas") }
+                            }
+                            .redacted(reason: .placeholder)
+                            .accessibilityElement(children: .ignore).accessibilityLabel("Loading page")
+                        }
+                    }
+                    .frame(maxWidth: 680, alignment: .leading)
+                    .padding(20)
+                    .frame(maxWidth: .infinity)
+                }
+                .id(pages.name)
             }
-            .id(pages.name)
             if let detail = pages.detail {
                 if pages.library && !targets.isEmpty { returnLinks }
                 controls(detail)
@@ -249,10 +261,16 @@ struct CanvasPagePane: View {
             }
             .focused($closeFocused)
             .help(pages.library ? "Back to Library" : "Close")
-            Picker("View", selection: $pages.changes) {
-                Text("Preview").tag(false)
-                Text("Changes").tag(true)
-            }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(pages.applying || pages.detail == nil)
+            if pages.detail?.page.frontmatter.genre != "app" {
+                Picker("View", selection: $pages.changes) {
+                    Text("Preview").tag(false)
+                    Text("Changes").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(pages.applying || pages.detail == nil)
+            } else {
+                Text(verbatim: title)
+                    .font(DesignTokens.typeCallout.weight(.semibold))
+                    .lineLimit(1)
+            }
             if pages.detail?.page.frontmatter.status == "archived" {
                 Text("Archived").foregroundStyle(.secondary)
             }

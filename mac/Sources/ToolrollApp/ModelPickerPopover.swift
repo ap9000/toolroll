@@ -50,7 +50,7 @@ extension WorkbenchStore {
         let installed = Set(agentsRead.agents.filter { $0.ready || $0.state == "signed-in" }.map(\.id))
         if isLocalSession {
             for id in ["claude", "codex", "antigravity"] where !list.contains(where: { $0.provider == id }) {
-                if id == "antigravity" && (key == "review" || (!installed.contains(id) && !Self.hasExecutable("agy"))) {
+                if id == "antigravity" && (key == "plan" || key == "review" || (!installed.contains(id) && !Self.hasExecutable("agy"))) {
                     continue
                 }
                 let provider = id == "antigravity" ? AgentChatProvider.gemini : AgentChatProvider(rawValue: id)

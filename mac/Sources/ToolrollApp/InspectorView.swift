@@ -55,6 +55,7 @@ public struct InspectorView: View {
                         SessionInfoPaneView(store: store).id(store.sessionConnection)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(ToolrollPalette.paper)
             }
         }
@@ -214,37 +215,49 @@ struct LiveTerminalPaneView: View {
     }
 
     var body: some View {
+        let canvasBackground = TerminalAppearance.shared.background(scheme)
         VStack(spacing: 0) {
             header
-            HairlineDivider()
+                .background(canvasBackground)
             if let session, let note = session.statusNote, !ended && !disconnected {
-                HStack {
+                HStack(spacing: 8) {
                     Text(note).font(.callout).textSelection(.enabled)
+                    Spacer(minLength: 0)
                     if session.takeoverArmed {
                         Button("Cancel") { session.cancelTakeoverArm() }
+                            .controlSize(.small)
                         Button("Confirm takeover") { _ = session.requestTakeControl() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                     }
                 }
-                .padding(8)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(ToolrollPalette.raised.opacity(0.85))
             }
             if let session, session.isRendering {
                 TerminalSurfaceHostView(session: session, isFocused: focused, onActivate: activate)
                     .id(session.terminalId)
-            }
-            if ended && session?.isRendering == true {
-                exitedFooter
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .overlay(alignment: .bottomTrailing) {
+                        if ended {
+                            exitedOverlay
+                                .padding(14)
+                        }
+                    }
             } else if ended || id == nil {
                 if let chatThreadId = directChatThreadId {
                     directChatLaunchControls(threadId: chatThreadId)
-                        .padding(16)
-                        .frame(maxWidth: .infinity, maxHeight: session?.isRendering == true ? nil : .infinity)
+                        .padding(20)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     launchControls
-                        .padding(12)
-                        .frame(maxWidth: .infinity, maxHeight: session?.isRendering == true ? nil : .infinity)
+                        .padding(20)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else if let id, disconnected || session?.isAttached != true {
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     if case .disconnected(let reason) = session?.connectionState, !reason.isEmpty {
                         Text(reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                     }
@@ -253,13 +266,14 @@ struct LiveTerminalPaneView: View {
                         Task { await store.reattachTerminal(id: id, makeActive: !isSplitSecondary && paneId == nil) }
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
                 .padding()
-                .frame(maxWidth: .infinity, maxHeight: session?.isRendering == true ? nil : .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(TerminalAppearance.shared.background(scheme))
+        .background(canvasBackground)
         .onAppear {
             if !inMainPane, task != nil { program = store.drawerProgram }
         }
@@ -269,27 +283,18 @@ struct LiveTerminalPaneView: View {
         }
     }
 
-    @ViewBuilder private var exitedFooter: some View {
+    @ViewBuilder private var exitedOverlay: some View {
         let paths = store.terminalProjects(matching: project)
         let selected = paths.count == 1 ? paths.first : paths.first { $0 == chosenProject }
         let canRestart = store.terminalStore.canStartNewTerminal
             && (task != nil ? (!store.isLocalSession || store.taskBuildRun(task!) != nil) : (store.supportsProjectTerminals && selected != nil))
-        HairlineDivider()
         HStack(spacing: 10) {
-            Label(exitStatusText, systemImage: exitHadFailure ? "exclamationmark.circle" : "checkmark.circle")
-                .font(.callout)
-                .foregroundStyle(exitHadFailure ? ToolrollPalette.danger : .secondary)
+            Label(exitStatusText, systemImage: exitHadFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(exitHadFailure ? ToolrollPalette.danger : ToolrollPalette.muted)
                 .lineLimit(1)
-            Spacer(minLength: 0)
-            if let id {
-                Button("Remove") {
-                    Task { await store.removeTerminal(id: id) }
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-            }
             if canRestart {
-                Button(directChatThreadId != nil ? "Reopen terminal" : "Start new") {
+                Button(directChatThreadId != nil ? "Reopen" : "Restart") {
                     activate()
                     starting = true
                     let key = threadKey
@@ -311,10 +316,30 @@ struct LiveTerminalPaneView: View {
                 .fixedSize()
                 .disabled(starting)
             }
+            if let id {
+                Button {
+                    Task { await store.removeTerminal(id: id) }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Remove terminal")
+                .accessibilityLabel("Remove")
+            }
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 36)
-        .background(ToolrollPalette.paper)
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
     }
 
     private var header: some View {
@@ -387,8 +412,9 @@ struct LiveTerminalPaneView: View {
             }
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 12).frame(minHeight: 34)
-        .background(ToolrollPalette.paper)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 30)
+        .opacity(focused ? 0.92 : 0.65)
         .onGeometryChange(for: Bool.self) { $0.size.width < 380 } action: { compactHeader = $0 }
     }
 

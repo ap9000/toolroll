@@ -899,26 +899,7 @@ public struct TaskCockpitView: View {
     }
 
     private func inPlaceNoticeBar(_ notice: WorkbenchNotice) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: notice.kind == .refusal ? "xmark.circle.fill" : "info.circle")
-            Text(notice.message)
-                .font(.system(size: 12))
-                .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
-                .textSelection(.enabled)
-            NoticeActionButton(store: store, notice: notice)
-            Spacer()
-            Button {
-                store.notice = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-            .buttonStyle(.plain)
-        }
-        .pageColumn()
-        .padding(.vertical, 8)
-        .workspaceStrip(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.raised)
+        WorkbenchNoticeBanner(store: store, notice: notice)
     }
 
     private func hasLivingOverviewBody(_ overview: TaskOverviewResponse) -> Bool {

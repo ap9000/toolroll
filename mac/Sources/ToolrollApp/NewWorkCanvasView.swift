@@ -52,25 +52,7 @@ public struct NewWorkCanvasView: View {
     public var body: some View {
         VStack(spacing: 0) {
             if let notice = store.notice {
-                HStack(spacing: 8) {
-                    Image(systemName: notice.kind == .refusal ? "xmark.circle.fill" : "info.circle")
-                    Text(notice.message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
-                    NoticeActionButton(store: store, notice: notice)
-                    Spacer()
-                    Button {
-                        store.notice = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.muted)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .workspaceStrip(ToolrollPalette.raised)
+                WorkbenchNoticeBanner(store: store, notice: notice)
                 HairlineDivider()
             }
 

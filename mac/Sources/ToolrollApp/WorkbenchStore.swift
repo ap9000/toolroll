@@ -115,6 +115,7 @@ public struct ModelPick: Equatable, Sendable, Identifiable {
 public enum NoticeAction: Equatable, Sendable {
     case restore(taskId: String)
     case restoreAll(taskIds: [String])
+    case signIn
 }
 
 public struct PendingTerminalStart: Equatable, Sendable, Identifiable {
@@ -5581,13 +5582,45 @@ public final class WorkbenchStore {
             guard self.client === client, !Task.isCancelled else { return }
             await deliverNotifications()
         } catch {
+            let isAuthFailure = Self.isSignInError(error)
             if self.client === client, pageDrafts === drafts, localSessionCookie?.value == cookie,
                error as? ToolrollClientError == .unauthenticated {
                 resetPageDrafts()
             }
             guard self.client === client, order == needsOrder else { return }
-            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            if isAuthFailure && isLocalSession {
+                if await connectToLocalConsoleIfAvailable(silent: true) {
+                    return
+                }
+                guard self.client === client, order == needsOrder else { return }
+            }
+            notice = WorkbenchNotice(
+                kind: .refusal,
+                message: error.localizedDescription,
+                action: isAuthFailure ? .signIn : nil
+            )
         }
+    }
+
+    static func isSignInError(_ error: Error) -> Bool {
+        if let clientError = error as? ToolrollClientError {
+            switch clientError {
+            case .unauthenticated, .fullSignInNeeded:
+                return true
+            case .httpStatus(401, _), .httpStatus(403, _):
+                return messageSuggestsSignIn(clientError.localizedDescription)
+            case .refused(let text):
+                return messageSuggestsSignIn(text)
+            default:
+                return false
+            }
+        }
+        return messageSuggestsSignIn(error.localizedDescription)
+    }
+
+    static func messageSuggestsSignIn(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("sign in again") || lower.contains("session ended") || lower.contains("your access changed")
     }
 
     func refreshWorkList(includeFleet: Bool = true) async {

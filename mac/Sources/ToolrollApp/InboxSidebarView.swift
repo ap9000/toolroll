@@ -571,34 +571,9 @@ public struct InboxSidebarView: View {
     }
 
     private var sidebarUtilityFooter: some View {
-        HStack(spacing: 6) {
-            Menu {
-                if let spend = store.workRowsResponse.spend?.todayLabel {
-                    Text(spend)
-                    Divider()
-                }
-                Button("Project Settings…") {
-                    store.openProjectSettings()
-                }
-                Button("Setup & Agents…") {
-                    store.showSettings(.agents)
-                }
-                Button("Permissions…") {
-                    PermissionPanel.shared.show(store: store)
-                }
-                Button("Appearance…") {
-                    store.showSettings(.appearance)
-                }
-                Button("Add Local Project…") {
-                    store.isAddProjectSheetOpen = true
-                }
-                Button("Connect a chat app…") {
-                    store.showPhonePairing()
-                }
-                Divider()
-                Button("Refresh Workspace") {
-                    Task { await store.refreshAll() }
-                }
+        HStack(spacing: 4) {
+            Button {
+                store.showSettings(store.settingsPane)
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "gearshape")
@@ -616,11 +591,48 @@ public struct InboxSidebarView: View {
                 .frame(height: 28)
                 .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
             .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .help("Settings, Projects & Appearance")
+            .help("Open Settings (⌘,)")
+
+            Menu {
+                if let spend = store.workRowsResponse.spend?.todayLabel {
+                    Text(spend)
+                    Divider()
+                }
+                Button("Project Settings…") {
+                    store.openProjectSettings()
+                }
+                Button("Connect Remote Workspace…") {
+                    store.showWorkspacePairing()
+                }
+                Button("Add Local Project…") {
+                    store.isAddProjectSheetOpen = true
+                }
+                Button("Permissions…") {
+                    PermissionPanel.shared.show(store: store)
+                }
+                Button("Connect a chat app…") {
+                    store.showPhonePairing()
+                }
+                Divider()
+                Button("Refresh Workspace") {
+                    Task { await store.refreshAll() }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
+            .help("Quick Actions")
+            .accessibilityLabel("Quick Actions")
         }
         .padding(.horizontal, 8)
         .padding(.top, 6)

@@ -260,6 +260,7 @@ struct ArtifactPaneView: View {
                 .fixedSize()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

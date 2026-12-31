@@ -86,16 +86,77 @@ struct NoticeActionButton: View {
     let store: WorkbenchStore
     let notice: WorkbenchNotice
 
+    private var effectiveAction: NoticeAction? {
+        if let action = notice.action { return action }
+        if notice.kind == .refusal && WorkbenchStore.messageSuggestsSignIn(notice.message) {
+            return .signIn
+        }
+        return nil
+    }
+
     var body: some View {
-        if let action = notice.action {
-            Button("Undo") {
+        if let action = effectiveAction {
+            switch action {
+            case .restore, .restoreAll:
+                Button("Undo") {
+                    store.notice = nil
+                    Task { [sender = store.sender] in await store.performNoticeAction(action, from: sender) }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.ink)
+            case .signIn:
+                Button(store.isLocalSession ? "Sign in" : "Reconnect") {
+                    store.notice = nil
+                    Task { [sender = store.sender] in await store.performNoticeAction(action, from: sender) }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .fixedSize()
+            }
+        }
+    }
+}
+
+struct WorkbenchNoticeBanner: View {
+    @Bindable var store: WorkbenchStore
+    let notice: WorkbenchNotice
+    var horizontalPadding: CGFloat = 20
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if notice.kind == .refusal {
+                StatusGlyph(.failed, animate: false, size: 14)
+            } else {
+                Image(systemName: "info.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(ToolrollPalette.tint)
+                    .accessibilityHidden(true)
+            }
+            Text(notice.message)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(ToolrollPalette.ink)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            NoticeActionButton(store: store, notice: notice)
+            Button {
                 store.notice = nil
-                Task { [sender = store.sender] in await store.performNoticeAction(action, from: sender) }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(ToolrollPalette.ink)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss notice")
         }
+        .padding(.horizontal, horizontalPadding)
+        .padding(.vertical, 9)
+        .background(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.10) : Color.clear)
+        .workspaceStrip(ToolrollPalette.raised)
     }
 }
 
