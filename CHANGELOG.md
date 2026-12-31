@@ -5,6 +5,32 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.267 — 2026-12-31
+
+Full native theming, multi-agent swarm rosters, clearer review decisions, and smoother local agent setup on Mac and iPhone.
+
+### New
+- **Multi-role swarm rosters.** Pick different models and roles for a swarm right from the composer on Mac and iPhone,
+  and click into live subagent threads with elapsed timers.
+- **Slash commands and file icons.** Type `/` in the composer for quick actions, and see language icons beside referenced
+  files across chat and task views.
+- **Decision recommendations and unblock actions.** Blocked and ready tasks surface a recommended next step with an
+  in-place action and a follow-up composer.
+
+### Changed
+- **Full workspace theming.** Studio themes and custom accents apply across For you, cards, pickers, sheets, and status
+  indicators with a quieter status palette.
+- **Cleaner Mac and iPhone controls.** Terminals open straight into a shell, compact crew headers save space, and
+  bottom popovers open cleanly above the dock.
+- **In-app agent setup.** Direct Chat and Settings pick up local Claude, Codex, Antigravity, Cursor, and OpenCode
+  models automatically and guide missing setup through Settings instead of raw commands.
+
+### Fixed
+- **Antigravity and OpenCode checks.** Effort-suffixed Gemini models map to their base model and thought level during
+  checks, and Keychain sign-in works without manual storage overrides.
+- **Faster saves without lock contention.** Process liveness checks now run outside database write transactions so
+  background saves never block other work.
+
 ## 0.9.266 — 2026-12-30
 
 Every task opens as a chat, the Lead looks after tasks within the plan you approved, and saving is faster.
