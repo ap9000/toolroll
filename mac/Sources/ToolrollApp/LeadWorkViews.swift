@@ -656,12 +656,22 @@ struct LeadTranscript: View {
                 try await store.undoReplyPage(page, from: sender)
             }) { page in
                 let id = "reply-\(page.id)"
-                Button {
-                    workflow = nil
-                    pages.showReply(page, client: store.activeProfile.isDemo ? nil : store.client,
-                                    demo: store.activeProfile.isDemo, editable: window.canEdit)
-                } label: { LeadPageLabel(page) }
-                .buttonStyle(.plain)
+                LeadPageLabel(
+                    page,
+                    onOpen: {
+                        workflow = nil
+                        pages.showReply(page, client: store.activeProfile.isDemo ? nil : store.client,
+                                        demo: store.activeProfile.isDemo, editable: window.canEdit)
+                    },
+                    onSelectOption: { option in
+                        workflow = nil
+                        pages.showReply(page, client: store.activeProfile.isDemo ? nil : store.client,
+                                        demo: store.activeProfile.isDemo, editable: window.canEdit)
+                        if let slug = page.slug {
+                            pages.select(option.key, for: slug)
+                        }
+                    }
+                )
                 .focused($pageFocus, equals: id)
                 .disabled(pages.writing || pages.applying)
                 .background {

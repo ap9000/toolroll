@@ -104,7 +104,11 @@ public struct WorkflowProposalCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         #endif
         .padding(DesignTokens.spaceLg)
-        .background(surface, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard))
+        .background(surface, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+        )
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .task(id: attempt) {
             guard !offline, status == .pending, result == nil, loaded == nil else { return }

@@ -6,6 +6,7 @@ import struct ToolrollShared.LeadTaskMention
 import enum ToolrollShared.ChatReplyWords
 import struct ToolrollShared.LeadSetup
 import enum ToolrollShared.RelativeTime
+import enum ToolrollShared.InlineOptionText
 
 private struct LocalImageGallerySelection: Identifiable {
     let id = UUID()
@@ -633,48 +634,52 @@ struct LeadMessageRow: View {
         }
         .padding(12)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
+        )
     }
 
     private func leadAskView(_ ask: LeadChatAsk) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if !ask.question.isEmpty {
-                Text(ask.question)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 8) {
+                    if ask.open {
+                        Image(systemName: "questionmark.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.tint)
+                            .padding(.top, 1)
+                            .accessibilityHidden(true)
+                    }
+                    Text(ask.question)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if !ask.options.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(ask.options.enumerated()), id: \.offset) { index, option in
-                        if index > 0 { HairlineDivider() }
-                        Button {
-                            onSelectAskOption?(option)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(option)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(ask.open ? ToolrollPalette.ink : ToolrollPalette.muted)
-                                    .multilineTextAlignment(.leading)
-                                Spacer(minLength: 6)
-                                if ask.open {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                }
-                            }
-                            .padding(.horizontal, 2)
-                            .frame(minHeight: 30)
-                            .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(ask.options.enumerated()), id: \.offset) { index, raw in
+                        let parsed = InlineOptionText.parse(raw)
+                        LeadAskOptionButton(
+                            index: index + 1,
+                            label: parsed.label,
+                            recommended: parsed.recommended,
+                            open: ask.open
+                        ) {
+                            onSelectAskOption?(raw)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(!ask.open)
                     }
                 }
             }
         }
-        .padding(12)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(14)
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
+        )
     }
 
     private func linkButton(_ label: String, act: @escaping () -> Void) -> some View {
@@ -704,5 +709,86 @@ struct LeadMessageRow: View {
 
     private func cardStateLabel(_ state: String) -> String {
         ChatReplyWords.cardState(state)
+    }
+}
+
+private struct LeadAskOptionButton: View {
+    let index: Int
+    let label: String
+    let recommended: Bool
+    let open: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    private var badgeFill: Color {
+        if recommended { return DesignTokens.statusDone.opacity(0.16) }
+        if hovered && open { return ToolrollPalette.tint.opacity(0.16) }
+        return Color.primary.opacity(0.08)
+    }
+
+    private var badgeInk: Color {
+        if recommended { return DesignTokens.textDone }
+        if hovered && open { return ToolrollPalette.tint }
+        return open ? ToolrollPalette.ink : ToolrollPalette.muted
+    }
+
+    private var borderColor: Color {
+        if hovered && open { return ToolrollPalette.tint.opacity(0.5) }
+        if recommended && open { return DesignTokens.statusDone.opacity(0.38) }
+        return ToolrollPalette.line
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text("\(index)")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(badgeInk)
+                    .frame(width: 22, height: 22)
+                    .background(badgeFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .accessibilityHidden(true)
+
+                Text(label)
+                    .font(.system(size: 12.5, weight: recommended ? .semibold : .medium))
+                    .foregroundStyle(open ? ToolrollPalette.ink : ToolrollPalette.muted)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if recommended {
+                    Text("Recommended")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DesignTokens.textDone)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(DesignTokens.statusDone.opacity(0.14), in: Capsule())
+                        .fixedSize()
+                }
+
+                Spacer(minLength: 6)
+
+                if open {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(hovered ? ToolrollPalette.tint : ToolrollPalette.muted)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+            .background(
+                hovered && open ? ToolrollPalette.tint.opacity(0.08) : ToolrollPalette.field,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: hovered && open ? 1.25 : 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!open)
+        .onHover { hovered = $0 }
+        .accessibilityLabel(Text(verbatim: "\(label)\(recommended ? ", Recommended" : "")"))
     }
 }

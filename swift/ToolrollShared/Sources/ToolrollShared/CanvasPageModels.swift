@@ -17,16 +17,55 @@ public struct CanvasPageProject: Codable, Sendable, Hashable {
     }
 }
 
+public enum InlineOptionText {
+    private static let prefixPattern = try! NSRegularExpression(
+        pattern: #"^(?:\(recommended\)|\[recommended\]|recommended[ \t]*[:—–-])[ \t]*"#,
+        options: [.caseInsensitive]
+    )
+    private static let suffixPattern = try! NSRegularExpression(
+        pattern: #"[ \t]*(?:\(recommended\)|\[recommended\]|[—–·-][ \t]*recommended)$"#,
+        options: [.caseInsensitive]
+    )
+
+    public static func parse(_ raw: String, recommended explicit: Bool? = nil) -> (label: String, recommended: Bool) {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var recommended = explicit == true
+        let prefixRange = NSRange(location: 0, length: text.utf16.count)
+        if let match = prefixPattern.firstMatch(in: text, range: prefixRange), match.range.length > 0 {
+            text = (text as NSString).replacingCharacters(in: match.range, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            recommended = true
+        }
+        let suffixRange = NSRange(location: 0, length: text.utf16.count)
+        if let match = suffixPattern.firstMatch(in: text, range: suffixRange), match.range.length > 0 {
+            text = (text as NSString).replacingCharacters(in: match.range, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            recommended = true
+        }
+        return (text.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text, recommended)
+    }
+}
+
 public struct CanvasPageOption: Codable, Sendable, Hashable, Identifiable {
     public var key: String
     public var title: String
     public var preview: String?
+    public var recommended: Bool?
     public var id: String { key }
 
-    public init(key: String, title: String, preview: String? = nil) {
+    public var displayTitle: String {
+        InlineOptionText.parse(title, recommended: recommended).label
+    }
+
+    public var isRecommended: Bool {
+        InlineOptionText.parse(title, recommended: recommended).recommended
+    }
+
+    public init(key: String, title: String, preview: String? = nil, recommended: Bool? = nil) {
         self.key = key
         self.title = title
         self.preview = preview
+        self.recommended = recommended
     }
 }
 
@@ -427,7 +466,7 @@ public enum CanvasPageDiff {
 public enum CanvasPageApply {
     public static func line(slug: String, title: String, option: CanvasPageOption?) -> String {
         let path = "docs/pages/\(slug).md"
-        let label = (option?.title ?? title).components(separatedBy: .newlines).joined(separator: " ")
+        let label = (option?.displayTitle ?? title).components(separatedBy: .newlines).joined(separator: " ")
         if let option { return "Go with option \(option.key): \(label) (\(path))." }
         return "Use \(path): \(label)."
     }
