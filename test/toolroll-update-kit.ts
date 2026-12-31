@@ -25,11 +25,26 @@ export function hostGuard(stateDir: string, worktree = join(stateDir, "checkout"
   return { cwd: worktree, fence, fenceGrants, confinement };
 }
 
+const gateMark = (specPath: string) => `${specPath}.at-gate`;
+/** Runs before the host: notes the moment it listens at its start gate, with everything loaded. */
+const markGate = (specPath: string) => "data:text/javascript," + encodeURIComponent(`import { writeFileSync } from "node:fs";
+process.stdin.on("newListener", name => { if (name === "data") writeFileSync(${JSON.stringify(gateMark(specPath))}, ""); });`);
+/** Waits until a gated `builtHost` is loaded and listening. A cold start on a busy Mac can take over ten seconds, and
+ * none of it belongs in the time a test gives supervision. */
+export async function atStartGate(host: { pid: number; started: string; specPath: string }, probe: ProcessProbe): Promise<void> {
+  const deadline = performance.now() + 60_000;
+  while (!existsSync(gateMark(host.specPath))) {
+    if (processGone({ pid: host.pid, role: "worker", started: host.started }, probe)) throw Error("The run host ended before its start gate");
+    if (performance.now() > deadline) throw Error("The run host didn't reach its start gate");
+    await new Promise<void>(r => setTimeout(r, 25));
+  }
+}
+
 /** The run host as it ships, from the built files. Started from source, the first one translates every TypeScript file it
  * loads, which on a busy Mac takes longer than the test's whole time limit. */
 export const builtHost = (specPath: string, gated: boolean) => ({
   file: process.execPath,
-  args: [fileURLToPath(new URL("../dist/cli.js", import.meta.url)), "internal", "run-host", "--spec", specPath, ...(gated ? ["--gate"] : [])],
+  args: [...(gated ? ["--import", markGate(specPath)] : []), fileURLToPath(new URL("../dist/cli.js", import.meta.url)), "internal", "run-host", "--spec", specPath, ...(gated ? ["--gate"] : [])],
 });
 
 /** A run host whose agent can outlive it. On Linux a guarded agent always ends with its host, so there it is one an

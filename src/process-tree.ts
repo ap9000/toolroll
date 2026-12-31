@@ -27,8 +27,17 @@ export type ProcessTreeObserver = {
 const observed = new Map<ChildProcess, { observer: ProcessTreeObserver; seen: Map<string, { pid: number; group: boolean }>; failures: Set<string> }>();
 let timer: ReturnType<typeof setInterval> | null = null;
 
-/** Read identifiers only: command lines can contain private provider inputs. */
+/** A busy computer can fail one look (`ps` ran out of its two seconds, or couldn't be started). It is taken once more at
+ * once; a second failure, or any other kind, is the caller's to handle as before. */
 function snapshot(): ProcessRow[] {
+  try { return look(); }
+  catch (error) {
+    if (!["EAGAIN", "ETIMEDOUT"].includes(String((error as NodeJS.ErrnoException).code))) throw error;
+    return look();
+  }
+}
+/** Read identifiers only: command lines can contain private provider inputs. */
+function look(): ProcessRow[] {
   return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 2000, maxBuffer: 4 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) })
     .trim().split("\n").map(line => {
       const [pid, parent, group] = line.trim().split(/\s+/).map(Number);

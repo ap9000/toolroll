@@ -168,8 +168,11 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
     if (!opened.ok) return;
 
     const probeFile = join(realClone, ".fake-claude-fence-probe.json");
-    await until(() => existsSync(probeFile), 10_000, "real Seatbelt fence probe output");
-    const probe = JSON.parse(readFileSync(probeFile, "utf8")) as Record<string, unknown>;
+    // The file is there before its words are: read it once it is whole.
+    let probe: Record<string, unknown> = {};
+    await until(() => {
+      try { probe = JSON.parse(readFileSync(probeFile, "utf8")) as Record<string, unknown>; return true; } catch { return false; }
+    }, 10_000, "real Seatbelt fence probe output");
 
     // Positive controls inside the real Seatbelt fence:
     expect(probe["cloneWriteOk"]).toBe(true);

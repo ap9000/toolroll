@@ -7,12 +7,12 @@
  * force what it cannot prove, and never reboots anything.
  */
 
-import { afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, describe, expect, test } from "vitest";
 import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { hostname } from "node:os";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { openStore, SCHEMA_VERSION, type Store } from "./store.js";
@@ -286,7 +286,20 @@ describe("worker restart auto-resume on no-budget tasks", () => {
   };
   const payload = () => JSON.parse(lines.join("\n"));
 
+  // The repository, the runner and the approver are the same for every test here: made once, then put back as they were
+  // for each. Making them takes a fifth of a test's time, all of it small programs one after another.
+  let made: { at: string; kept: string; runnerToken: string; approverToken: string } | null = null;
+  afterAll(() => { if (made !== null) rmSync(made.kept, { recursive: true, force: true }); });
+
   async function initWorld(): Promise<{ runnerToken: string; approverToken: string }> {
+    if (made !== null) {
+      baseDir = made.at;
+      repo = join(baseDir, "repo");
+      db = join(baseDir, "queue.db");
+      pool = join(baseDir, "pool");
+      cpSync(made.kept, baseDir, { recursive: true, preserveTimestamps: true, errorOnExist: true, force: false });
+      return made;
+    }
     baseDir = realpathSync(mkdtempSync(join(tmpdir(), "so-restart-resume-")));
     repo = join(baseDir, "repo");
     db = join(baseDir, "queue.db");
@@ -315,7 +328,10 @@ describe("worker restart auto-resume on no-budget tasks", () => {
     } finally {
       cfg.close();
     }
-    return { runnerToken, approverToken };
+    const kept = realpathSync(mkdtempSync(join(tmpdir(), "so-restart-kept-")));
+    cpSync(baseDir, kept, { recursive: true, preserveTimestamps: true });
+    made = { at: baseDir, kept, runnerToken, approverToken };
+    return made;
   }
 
   async function queueNoBudgetApproved(id: string, approverToken: string, deliverable: "branch" | "report" = "branch"): Promise<number> {

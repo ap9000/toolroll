@@ -124,12 +124,15 @@ function capture(request: RepositoryContextRequest): Snapshot {
   // The project's record, never the checkout's own pointer files: the admitted project, or the one a crew worktree
   // belongs to. Only a person's local look at an unrecorded folder has none.
   const binding: GitBinding = { repo: request.project ?? null };
-  if (realpathSync(git(repo, ['rev-parse', '--show-toplevel'], binding)) !== repo) throw Error('Choose the project checkout root.');
-  const head = git(repo, ['rev-parse', '--verify', 'HEAD'], binding);
-  const baseRevision = request.baseRevision ?? head;
-  if (!/^[a-f0-9]{40,64}$/.test(baseRevision) || git(repo, ['rev-parse', '--verify', `${baseRevision}^{commit}`], binding) !== baseRevision) throw Error('The requested context base is unavailable.');
+  const asked = request.baseRevision ?? 'HEAD';
+  if (request.baseRevision !== undefined && !/^[a-f0-9]{40,64}$/.test(asked)) throw Error('The requested context base is unavailable.');
+  // One git for the four: every guarded git call starts four programs, and a build makes this read while it is prepared.
+  const facts = git(repo, ['rev-parse', '--show-toplevel', '--absolute-git-dir', 'HEAD', `${asked}^{commit}`], binding).split('\n');
+  const [top, admin, head, baseRevision] = facts as [string, string, string, string];
+  if (facts.length !== 4 || realpathSync(top) !== repo) throw Error('Choose the project checkout root.');
+  if (![head, baseRevision].every(one => /^[a-f0-9]{40,64}$/.test(one)) || (request.baseRevision !== undefined && baseRevision !== asked)) throw Error('The requested context base is unavailable.');
   if (request.audience === 'crew' && baseRevision !== head) throw Error('Crew context must start at its exact task base.');
-  const gitDir = realpathSync(git(repo, ['rev-parse', '--absolute-git-dir'], binding));
+  const gitDir = realpathSync(admin);
   const crew = request.audience === 'crew';
   const { sources, omitted, omittedBytes } = crew ? baseCommitSources(repo, baseRevision, binding) : workingTreeSources(repo, binding);
   if (git(repo, ['rev-parse', '--verify', 'HEAD'], binding) !== head) throw Error('The checkout changed while context was being read.');
