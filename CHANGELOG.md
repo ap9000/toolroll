@@ -5,6 +5,30 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.268 — 2026-12-31
+
+Pair Macs to move Direct Chats safely, polish inline decisions and composers on Mac and iPhone, and fix mobile crashes.
+
+### New
+- **Pair Macs and move chats.** Connect a second Mac from Settings or the sidebar to move Direct Chats between Macs,
+  with a file review sheet before any arrived build or script files can run.
+- **Rich inline decision cards.** Multi-choice decisions in Lead and Direct Chat now highlight the recommended option
+  with clear tap targets, inline artifact previews, and tighter secret passing.
+
+### Changed
+- **Lead composer and model pickers.** The Mac Lead composer moves the project switcher into compact pills above the
+  box, and the Mac and iPhone model pickers tighten spacing and truncation.
+- **Separate agent checks and sign-in.** Settings and Agents now distinguish signing into an agent from running its
+  project verification check, with cleaner defaults for chat and tasks.
+
+### Fixed
+- **iPhone task detail crashes.** Fixed a SwiftUI stack overflow in TaskDetailView and an AsyncRenderer isolation crash
+  affecting the iOS companion app.
+- **Menu bar Lead scrolling.** Expanding Needs you or Lead chat in the Mac menu bar panel now resizes cleanly inside
+  screen bounds and scrolls smoothly across long lists.
+- **Concurrent secret reads.** Reading a secrets file while another save replaces it now retries cleanly instead of
+  failing mid-read.
+
 ## 0.9.267 — 2026-12-31
 
 Full native theming, multi-agent swarm rosters, clearer review decisions, and smoother local agent setup on Mac and iPhone.
