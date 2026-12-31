@@ -17,7 +17,7 @@
 import { ledgerPageEnd } from "./follow-up-beat.js";
 import { projectTurn } from "./loop-yield.js";
 import { createHash } from "node:crypto";
-import { answerTo, askingFirst } from "./asked-first.js";
+import { answerTo } from "./asked-first.js";
 import { projectGitDir } from "./check-report.js";
 import { readVerifiedCommit, verifiedFirstParentWalk } from "./commit-extract.js";
 import { fileIdentity, groupIdentity, journeyIdentity, partIdentity, unitIdentity, versionIdentity, type CheckReport } from "./contracts/release-check.js";
@@ -330,7 +330,7 @@ export function settleReleaseChecks(store: Store, root: string, now: Date): numb
       const task = store.refById(Number(row["task_ref"]))?.externalId ?? null;
       const main = trustedMainOf(store, repo, now, TRUSTED_MAIN_CLEAR_MS);
       const contains = (from: string, until: string, limit: number) => from === until || answerTo(
-        () => ["release ancestor", runId, repo, gitDir, head, from, until, limit], () => verifiedFirstParentWalk(gitDir, from, until, limit).ok);
+        () => ["release ancestor", runId, repo, gitDir, head, from, until, limit], () => verifiedFirstParentWalk(gitDir, from, until, limit).ok, () => false);
       const onMain = main !== null && contains(main, head, 5000);
       const release = task === null ? null : liveReleaseOf(store, task, "dispatch", now);
       const candidate = task === null ? null : store.getScope(task)?.candidate ?? null;
@@ -339,25 +339,25 @@ export function settleReleaseChecks(store: Store, root: string, now: Date): numb
       const sameTree = (a: string, b: string) => answerTo(() => ["release trees", runId, repo, gitDir, a, b], () => {
         const x = readVerifiedCommit(gitDir, a), y = readVerifiedCommit(gitDir, b);
         return x.ok && y.ok && x.value.tree === y.value.tree;
-      });
+      }, () => false);
       const releaseTip = release !== null && release.applies && release.ok && candidate !== null && release.authority.tipSha === candidate
         && (head === candidate || sameTree(head, candidate));
       if (!onMain && !releaseTip) return;
       return { repo, failures: failures.filter(one => coversItem(report, String(one["item"])) && contains(head, String(one["sha"]), 2000)) };
     };
-    askingFirst(store.handle, covered, () => store.transact(() => {
+    if (store.deciding(covered, () => {
       const result = covered();
       const update = store.handle.prepare("UPDATE release_check_attempt SET settled_at = ? WHERE run = ? AND settled_at IS NULL AND EXISTS (SELECT 1 FROM run WHERE id = ? AND finished_at IS NOT NULL)").run(now.toISOString(), runId, runId);
-      if (!update.changes) return;
-      settled++;
-      if (!result) return;
+      if (!update.changes) return false;
+      if (!result) return true;
       const { repo, failures } = result;
       for (const failure of failures) {
         const sha = String(failure["sha"]);
         store.handle.prepare("UPDATE main_check_failure SET cleared_by_run = ?, cleared_at = ? WHERE id = ? AND cleared_at IS NULL").run(runId, now.toISOString(), Number(failure["id"]));
         store.recordAction({ at: now.toISOString(), actor: "toolroll", repo, taskId: null, runId, action: "main failure cleared", outcome: "cleared", source: "work", detail: `${String(failure["item"])} at ${sha.slice(0, 7)} · by run ${runId}` });
       }
-    }));
+      return true;
+    }, () => false)) settled++;
   }
   return settled;
 }

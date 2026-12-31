@@ -25,7 +25,7 @@
 
 import { INCIDENT_QUIET_MS, recentGitIncident } from "./git-incident.js";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, statSync, lstatSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync, readdirSync, renameSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, existsSync, statSync, lstatSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync, readdirSync, renameSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { lockCheckout } from "./git-views.js";
@@ -414,7 +414,22 @@ export function worktreeProcessOccupancy(path: string, requireExisting = false):
     try { const s = inspect(file, { bigint: true }); return [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(":"); }
     catch (error) { return String((error as NodeJS.ErrnoException).code); }
   };
-  const res = answerTo(() => [...args, note(dirname(path), statSync), note(path, statSync), note(reservationPath(path)), note(join(path, MARKER))],
+  // A PID can change in place within one filesystem tick. Match the engine's regular-file and byte limits.
+  const contents = (file: string, limit: number): string | null => {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile() || stat.size > limit) throw new Error("Unreadable workspace lease.");
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error("Unreadable workspace lease.");
+      const bytes = Buffer.alloc(stat.size + 1);
+      if (readSync(fd, bytes) !== stat.size) throw new Error("Workspace lease changed.");
+      return bytes.toString("base64", 0, stat.size);
+    } finally { closeSync(fd); }
+  };
+  const marker = join(path, MARKER), reservation = reservationPath(path);
+  const res = answerTo(() => [...args, note(dirname(path), statSync), note(path, statSync), note(reservation), note(marker),
+    contents(reservation, 16 * 1024), contents(marker, 4 * 1024)],
     () => execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args), () => null);
   if (res === null || res.unreadable !== undefined) {
     throw new Error(res?.unreadable ?? `${path}: workspace occupancy could not be verified`);

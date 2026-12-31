@@ -27,7 +27,7 @@ import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "./acp-agents.js";
 import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
-import { runAcpChecks, settleAcpChecksForRunner, settleStrandedAcpCheck, settleStrandedAcpCheckInTx } from "./acp-check.js";
+import { runAcpChecks, savingAcpCheck, settleAcpChecksForRunner, settleStrandedAcpCheck, settleStrandedAcpCheckInTx } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
 import { adapterPolicy } from "./server/route-policy.js";
@@ -8972,8 +8972,8 @@ async function runWatchLoop(args: {
       progress("watch: database is busy during shutdown — retrying final writes");
     };
     const commitFinalWrites = (): void => {
-      store.transact(() => {
-        const now = new Date();
+      const now = context.clock();
+      savingAcpCheck(store, { runner, watch: acpWatch, ...(strandedAtStop ? { id: strandedAtStop.id } : {}) }, now, () => {
         if (!acpCheckCleared && strandedAtStop !== null) {
           settleStrandedAcpCheckInTx(store, {
             runner,
@@ -8981,7 +8981,7 @@ async function runWatchLoop(args: {
             id: strandedAtStop.id,
             reason: "the watch stopped while the check was running",
             allowReleaseToPending: strandedAtStop.taskRef === null && strandedAtStop.stepsUsed === 0,
-            clock: context.clock,
+            clock: () => now,
           });
         }
         if (!episodeEnded) store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, now);

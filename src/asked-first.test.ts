@@ -1,11 +1,18 @@
-import { liveWitness } from "../test/live-witness.js";
 /**
  * What a save needs a program for is asked before it (asked-first.ts). test/no-programs-in-saves.ts fails any test here
  * in which one is started while the database is held, so each of these also proves that.
  */
+import { InputsChanged } from "./prepared-reads.js";
+import { asLocalOwner } from "./local-owner.js";
+import { localOwnerChangeAgents, applyPendingAgentChanges } from "./local-owner-acts.js";
+import { initLocalMode, recordTrustedMain, reserveRelease, takeReleaseLease } from "./store.js";
+import { gitIsAncestor } from "./release-coverage.js";
+import { settleReleaseChecks } from "./nightly-check.js";
+import { releaseFixture, sealedCheck, reportOf, EVIDENCE, FIXTURE_REMOTE, RELEASE_NOW } from "../test/release-fixture.js";
+import { liveWitness } from "../test/live-witness.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -16,18 +23,19 @@ import { handBack as returnClaim, takeTask } from "./claim-handback.js";
 import { endingLeases, hostIdentityKey, reserveHostedLaunch } from "./host-custody.js";
 import { launchWitnessedRunHost } from "./process-custody.js";
 import { ledgerMarks } from "./ledger-marks.js";
-import { currentBootId } from "./boot-identity.js";
-import { currentMachineId } from "./machine-identity.js";
+import { currentBootId, injectBootIdentity } from "./boot-identity.js";
+import { currentMachineId, injectMachineIdentity } from "./machine-identity.js";
 import { createRunHostDir, pruneClosedRunHostRecords, RUN_HOST_PROTOCOL_VERSION, runHostPointerPath, runHostSpecPath, writeRunHostRecord, type RunHostRecord } from "./run-host.js";
 import { runnerProcessFile } from "./runner-process.js";
-import { acquireWatchLeaseAuthed, drainRunnerIfCurrent, heartbeat, register, registerRunnerIfIdle } from "./runner.js";
+import { acquireWatchLeaseAuthed, drainRunnerIfCurrent, heartbeat, recoverDead, register, registerRunnerIfIdle } from "./runner.js";
 import { standingBranch } from "./teardown-git.js";
 import { fakePid } from "../test/fake-pid.js";
-import { allowProgramsInSaves } from "../test/no-programs-in-saves.js";
 import { bindHandBackResume, handBackRunForSwitch, retireCrashedRunHost, settleProcesslessClaims, openStore, type Store } from "./store.js";
 import { MARKER, WorktreePool, worktreeProcessOccupancy } from "./worktree.js";
 
+vi.mock("node:fs", { spy: true });
 vi.mock("node:child_process", { spy: true });
+const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" }).stdout.trim();
 const T0 = new Date("2026-12-20T08:00:00.000Z");
 const later = (ms: number) => new Date(T0.getTime() + ms);
 let dir: string, store: Store;
@@ -57,15 +65,54 @@ const askToStop = (one: { taskRef: number; runId: number }): void => {
 describe("asked first", () => {
   test("an answer from before the save is given inside it, once, and forgotten after it", () => {
     let asked = 0;
-    const branch = () => answerTo(() => ["branch"], () => `main ${++asked}`);
+    const branch = () => answerTo(() => ["branch"], () => `main ${++asked}`, () => "unknown");
     expect(askingFirst(store.handle, branch, () => store.transact(() => [branch(), branch()]))).toEqual(["main 1", "main 1"]);
     expect(branch()).toBe("main 2");
   });
 
-  test("a question nobody asked first is asked then, and a failed one fails the save itself", () => {
-    expect(askingFirst(store.handle, () => {}, () => store.transact(() => answerTo(() => ["new"], () => "asked now")))).toBe("asked now");
-    const broken = () => answerTo(() => ["broken"], () => { throw new Error("no answer"); });
+  test("an unprepared save uses the fallback, including after a failed question", () => {
+    expect(askingFirst(store.handle, () => {}, () => store.transact(() => answerTo(() => ["new"], () => "asked now", () => "unknown")))).toBe("unknown");
+    const broken = () => answerTo(() => ["broken"], () => { throw new Error("no answer"); }, () => { throw new Error("no answer"); });
     expect(() => askingFirst(store.handle, broken, () => store.transact(broken))).toThrow("no answer");
+  });
+
+  test("cold identity caches never start programs inside an outer save", () => {
+    const one = attempt("cold");
+    injectBootIdentity(null);
+    injectMachineIdentity(null);
+    store.transact(() => {
+      store.recordRunProcess(one.runId, fakePid(), T0, false);
+      store.knowThisMachine();
+    });
+  });
+
+  test("unprepared release coverage waits for an outside Git read", () => {
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "commit", "-qm", "one", "--allow-empty");
+    const base = git(dir, "rev-parse", "HEAD");
+    git(dir, "commit", "-qm", "two", "--allow-empty");
+    const head = git(dir, "rev-parse", "HEAD");
+    const read = () => gitIsAncestor(dir, base, head);
+    expect(store.transact(read)).toBeNull();
+    expect(store.deciding(read, read)).toBe(true);
+  });
+
+  test("repeated changes roll back each decision and a fresh attempt can succeed", () => {
+    const one = attempt("churn");
+    askToStop(one);
+    store.finishRun(one.runId, { outcome: "failed", now: later(2_000) });
+    const db = store.handle, exec = db.exec.bind(db);
+    let changes = 0;
+    const spy = vi.spyOn(db, "exec").mockImplementation(sql => {
+      if (sql.startsWith("BEGIN IMMEDIATE")) note(one.worktree, fakePid(++changes));
+      exec(sql);
+    });
+    const resume = () => store.resumeRunStop({ ...one, by: "robin", via: "web" }, later(3_000));
+    try { expect(resume()).toMatchObject({ ok: false, detail: expect.stringMatching(/try again/i) }); }
+    finally { spy.mockRestore(); }
+    expect(changes).toBe(3);
+    expect(store.stopOf(one.runId)?.resumedAt).toBeNull();
+    expect(resume()).toMatchObject({ ok: true });
   });
 
   test("inside someone else's save nothing is asked ahead: the lock is held already", () => {
@@ -88,6 +135,21 @@ describe("asked first", () => {
     });
   });
 
+  test("a marker rewritten with the same timestamp still needs a fresh answer", async () => {
+    const { worktree } = attempt("coarse");
+    const file = join(worktree, MARKER), original = lstatSync(file, { bigint: true });
+    const inspect = vi.mocked(lstatSync), real = (await vi.importActual<typeof import("node:fs")>("node:fs")).lstatSync;
+    inspect.mockImplementation((...args) => args[0] === file && typeof args[1] === "object" && args[1]?.bigint ? original : real(...args));
+    try {
+      vi.mocked(spawnSync).mockClear();
+      askingFirst(store.handle, () => worktreeProcessOccupancy(worktree), () => {
+        note(worktree, fakePid(1));
+        worktreeProcessOccupancy(worktree);
+      });
+      expect(engineAsked("worktree-occupancy")).toBe(2);
+    } finally { inspect.mockReset(); }
+  });
+
   test("a checkout taken between the question and the save reads as taken", () => {
     const worktree = join(dir, "shared");
     mkdirSync(worktree);
@@ -102,6 +164,15 @@ describe("asked first", () => {
 
 describe("settling a stopped run asks about its folder before the save", () => {
   beforeEach(() => { vi.mocked(spawnSync).mockClear(); });
+
+  test("each dead runner asks afresh about a stop still pending", () => {
+    for (const name of ["first", "second"]) register(store, { name, host: "here", now: T0 });
+    const one = attempt("pending");
+    askToStop(one);
+    note(one.worktree, process.ppid);
+    expect(recoverDead(store, later(61_000), 60_000)).toHaveLength(2);
+    expect(engineAsked("worktree-occupancy")).toBe(2);
+  });
 
   test("reconciling pending stops asks once per checkout", () => {
     for (const id of ["a", "b", "c"]) askToStop(attempt(id));
@@ -170,6 +241,40 @@ describe("settling a stopped run asks about its folder before the save", () => {
     expect(store.settleQuiescentStops(later(4_000))).toBe(1);
   });
 
+  test("a pending restart resumes through an ended checkout", () => {
+    store.close();
+    store = openStore(join(dir, "local.db"), { createdBy: "laptop" });
+    expect(initLocalMode(store, { owner: "alex", fenceAvailable: true, now: T0 }).ok).toBe(true);
+    for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
+    store.setPhaseTierConfig("installation", "build", "strong", "claude", "claude-opus-5-5", "test", T0);
+    const taskId = "restart";
+    store.createConsoleTask({ id: taskId, title: "Restart", repo: dir, goal: "Resume", acceptance: [{ id: "c1", statement: "Done.", evidence: ["manual-review"] }], filedVia: "cli" }, T0);
+    expect(store.sealScopeApproval(taskId, "alex", T0)).toBeTruthy();
+    register(store, { name: "worker", host: "test", repos: [dir], now: T0, newToken: () => "tok" });
+    const taskRef = store.lookupRef(taskId)!.id;
+    const taken = acquire(store, taskRef, "worker", { token: "tok", now: T0 });
+    const route = store.routeAuthorityFor(taskRef, "builder");
+    if (!taken.ok || !route?.ok) throw Error("claim");
+    const leaseId = taken.claim.leaseId;
+    const runId = store.startRun({ taskRef, leaseId, runner: "worker", branch: "test", worktree: dir, now: T0, route: route.stamp });
+    const pick = { phase: "build" as const, provider: "claude", model: "claude-opus-5-5", sawDigest: store.getScope(taskId)!.digest };
+    expect(asLocalOwner({ account: "alex", localGeneration: 1, accountGeneration: store.accountOf("alex")!.generation, transport: "terminal",
+      act: "change-task-agents", sessionHash: null, request: null }, () => localOwnerChangeAgents(store, taskId, pick, "restart", T0))).toMatchObject({ ok: true });
+    finalize(store, leaseId, { kind: "interrupted", runId, taskId, stopRun: runId, now: T0 });
+    note(dir, endedPid());
+    expect(applyPendingAgentChanges(store, T0)).toBe(1);
+    expect(store.stopOf(runId)?.resumedAt).toBe(T0.toISOString());
+  });
+
+  test("a resume asks again if the checkout changed while taking the lock", () => {
+    const one = attempt("moved");
+    askToStop(one);
+    store.finishRun(one.runId, { outcome: "failed", now: later(2_000) });
+    const changed = justBeforeTheSave(() => note(one.worktree, fakePid(1)));
+    expect(store.resumeRunStop({ ...one, by: "robin", via: "web" }, later(3_000))).toMatchObject({ ok: true });
+    expect(changed()).toBe(true);
+  });
+
   test("when a stopped run is resumed, and when its conversation is", () => {
     const one = attempt("resumed");
     askToStop(one);
@@ -183,7 +288,6 @@ describe("settling a stopped run asks about its folder before the save", () => {
 });
 
 test("the branch a project stands on is read from its folder as git reads it", () => {
-  const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" }).stdout.trim();
   const repo = join(dir, "repo"), linked = join(dir, "linked");
   mkdirSync(repo);
   expect(standingBranch(repo)).toBeNull();
@@ -226,8 +330,8 @@ describe("one person's marks in the ledger", () => {
 });
 
 /** Do `change` once, after everything was asked and just before the save takes the database. */
-function justBeforeTheSave(change: () => void): () => boolean {
-  const db = store.handle, exec = db.exec.bind(db);
+function justBeforeTheSave(change: () => void, target = store): () => boolean {
+  const db = target.handle, exec = db.exec.bind(db);
   let done = false;
   const spy = vi.spyOn(db, "exec").mockImplementation(sql => {
     if (!done && sql.startsWith("BEGIN IMMEDIATE")) { done = true; spy.mockRestore(); change(); }
@@ -269,6 +373,13 @@ describe("a worker's name, taken from a holder that is gone", () => {
     expect(changed()).toBe(true);
   });
 
+  test("a new holder arrives while taking the name", () => {
+    justBeforeTheSave(() => register(store, { name: "w-1", host: "here", now: T0 }));
+    const locks: boolean[] = [];
+    expect(take(() => { locks.push((store.handle as { isTransaction?: boolean }).isTransaction === true); return running; }).ok).toBe(false);
+    expect(locks).toEqual([false]);
+  });
+
   test("a refusal leaves pending stops alone", () => {
     const one = attempt("still-working");
     askToStop(one);
@@ -299,7 +410,9 @@ describe("a worker's name, taken from a holder that is gone", () => {
     const changed = justBeforeTheSave(() => change(first.token));
     const holder = () => store.getRunner("w-1")!.runner;
     let asked = 0;
-    expect(take(() => asked++ === 0 ? gone : running)).toMatchObject({ ok: false, reason: "runner-alive" });
+    const locks: boolean[] = [];
+    expect(take(() => { locks.push((store.handle as { isTransaction?: boolean }).isTransaction === true); return asked++ === 0 ? gone : running; })).toMatchObject({ ok: false, reason: "runner-alive" });
+    expect(locks).toEqual([false, false]);
     expect([changed(), asked, holder().retiredAt]).toEqual([true, 2, null]);
   });
 });
@@ -326,6 +439,15 @@ describe("the record of an ended run's host", () => {
       store.handle.prepare("UPDATE run SET outcome = NULL, finished_at = NULL WHERE id = ?").run(one.runId);
     });
     expect([one.prune(), changed(), exited]).toEqual([0, true, null]);
+  });
+
+  test("a run that closes while pruning is inspected outside the lock", () => {
+    const one = ended();
+    store.handle.prepare("UPDATE run SET outcome = NULL WHERE id = ?").run(one.runId);
+    justBeforeTheSave(() => store.handle.prepare("UPDATE run SET outcome = 'built' WHERE id = ?").run(one.runId));
+    one.prune();
+    if (one.kept()) one.prune();
+    expect(one.kept()).toBe(false);
   });
 
   test("goes when nothing changed", () => {
@@ -412,10 +534,21 @@ describe("a host that ended, before anyone saw that its folder is free", () => {
     const one = { ...host, runId: attempt("standalone-turn").runId };
     store.handle.prepare("UPDATE run SET lease_id = ?, task_ref = ? WHERE id = ?").run(host.leaseId, host.taskRef, one.runId);
     askToStop(one);
+    const db = store.handle, exec = db.exec.bind(db);
+    const counts: number[] = [];
+    const spy = vi.spyOn(db, "exec").mockImplementation(sql => {
+      if (sql.startsWith("BEGIN IMMEDIATE")) {
+        counts.push(engineAsked("worktree-occupancy"));
+        if (counts.length < 4) throw new InputsChanged();
+        spy.mockRestore();
+      }
+      exec(sql);
+    });
     const result = disposeBuildOutcome({ store, policy: "standalone", leaseId: undefined, runId: one.runId, taskRef: one.taskRef,
       taskId: one.id, runner: "worker", repo: dir, branch: "test", origin: "test", provider: "claude", model: null,
       worktreePath: one.worktree, evidenceRoot: dir, clock: () => later(2_000) }, { ok: false, reason: "agent", message: "ended" });
     expect(result.kind).toBe("stopped");
+    expect(counts).toEqual([2, 4, 6, 8]);
   });
 
   test("crash retirement checks the checkout before saving", () => {
@@ -490,7 +623,10 @@ describe("a host that ended, before anyone saw that its folder is free", () => {
 
   test("the run can be launched again, and the engine was asked before the save", async () => {
     const one = endedHost("relaunch");
-    await expect(launchWitnessedRunHost(store, one.runId, () => later(2_000), () => { throw new Error("got as far as the start"); }, () => {})).rejects.toThrow("got as far as the start");
+    const clock = vi.fn(() => later(2_000));
+    await expect(launchWitnessedRunHost(store, one.runId, clock, () => {
+      expect(clock).toHaveBeenCalledTimes(1);
+      throw new Error("got as far as the start"); }, () => {})).rejects.toThrow("got as far as the start");
     expect(engineAsked("worktree-occupancy")).toBeGreaterThan(0);
   });
 
@@ -543,12 +679,27 @@ describe("a host that ended, before anyone saw that its folder is free", () => {
   ] as const)("the claim stays held when %s between the question and the save", (_name, change) => {
     const one = endedHost("between");
     const reaped = endingLeases(store, () => [one.leaseId], later(61_000), () => {
-      return allowProgramsInSaves("the launch changed after the question, so the save has to look for itself", () => {
-        change(one);
-        return reap(store, later(61_000));
-      });
+      change(one);
+      return reap(store, later(61_000));
     });
     expect(reaped).toEqual([]);
     expect(one.released()).toBeNull();
   });
+});
+
+test("release inputs change before the lease and the nightly settlement", () => {
+  const f = releaseFixture();
+  try {
+    const id = f.authority().id;
+    const main = f.commit({ "docs/new.md": "next" });
+    sealedCheck(f, f.taskId, f.approved, (_, units) => reportOf(units.map(file => ({ file, passed: ["answer"] }))));
+    f.store.handle.prepare("INSERT INTO main_check_failure (repo, sha, run, item, opened_at) VALUES (?, ?, 1, 'unit:src/index.test.ts::answer', ?)").run(f.repo, f.approved, RELEASE_NOW.toISOString());
+    justBeforeTheSave(() => expect(recordTrustedMain(f.store, f.repo, main, FIXTURE_REMOTE, RELEASE_NOW)).toBe(true), f.store);
+    settleReleaseChecks(f.store, EVIDENCE(f), RELEASE_NOW);
+    expect(f.store.handle.prepare("SELECT cleared_at FROM main_check_failure").get()?.["cleared_at"]).toBe(RELEASE_NOW.toISOString());
+    justBeforeTheSave(() => {
+      expect(reserveRelease(f.store, { authority: id, kind: "deploy", taskId: f.taskId, candidate: f.approved, epoch: null, operationId: "direct", now: RELEASE_NOW }).ok).toBe(true);
+    }, f.store);
+    expect(takeReleaseLease(f.store, id, "other", RELEASE_NOW)).toMatchObject({ ok: false, why: expect.stringContaining("still running") });
+  } finally { f.close(); }
 });

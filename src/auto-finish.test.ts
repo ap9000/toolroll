@@ -1,11 +1,14 @@
 /** Finish green results automatically (auto-finish.ts): in Fast mode, a Ready result with passing checks, an automatic
  * review that finished with no HIGH, and nothing only a person checks is finished as `task accept --finish` would, recorded as finished automatically,
  * and dispatch wakes. Everything a person's yes is needed for still waits for one. A throwaway store. */
+import { endedCheckout } from "../test/ended-checkout.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { assignmentOf, finishAutomatically } from "./assignment.js";
+import { verifyApproverByPassword } from "./principal.js";
+import { mintCoordinator } from "./coordinator.js";
+import { assignmentOf, claimAssignment, checkAssignment, checkAssignmentAsOperator, acceptAndCompleteAsOperator, finishAutomatically } from "./assignment.js";
 import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting, finishGreenResults, setAutoFinish } from "./auto-finish.js";
 import { register } from "./runner.js";
 import { reviewBeatPass } from "./operate.js";
@@ -36,6 +39,28 @@ function removeReceipt(run: number): () => void {
   unlinkSync(file);
   return () => writeFileSync(file, bytes);
 }
+
+test.each(["coordinator", "person", "accept", "automatic"])("a checkout left by a dead process does not block completion by %s", door => {
+  const { store, root, dir, password } = world;
+  const runId = greenBuild(world, "t1");
+  endedCheckout(store, runId, dir);
+  const receiptDigest = snapshot("t1").receipt!.digest;
+  const auth = verifyApproverByPassword(store, "alex", password, [REPO]);
+  if (!auth.ok) throw Error("sign in");
+  if (door === "coordinator") {
+    const lead = mintCoordinator(store, { name: "lead", repos: [REPO], by: "alex", now: NOW });
+    if (!lead.ok) throw Error("coordinator");
+    const owner = { kind: "coordinator" as const, id: lead.cid, label: "lead" };
+    const claimed = claimAssignment(store, "t1", owner, NOW, root);
+    expect.soft(claimed).toMatchObject({ ok: true, assignment: { state: "ready-to-check" } });
+    expect(checkAssignment(store, "t1", receiptDigest, owner, NOW, root)).toMatchObject({ ok: true });
+  } else if (door === "person") {
+    expect(checkAssignmentAsOperator(store, "t1", receiptDigest, auth.who, NOW, root)).toMatchObject({ ok: true });
+  } else if (door === "accept") {
+    expect(acceptAndCompleteAsOperator(store, "t1", { runId, receiptDigest, note: null }, auth.who, NOW, root)).toMatchObject({ ok: true });
+  } else expect(finishAutomatically(store, "t1", receiptDigest, NOW, root)).toMatchObject({ ok: true });
+  expect(snapshot("t1").state).toBe("complete");
+});
 
 describe("the setting", () => {
   test("no row is on, only in Fast mode; off is recorded; an unreadable row is off", () => {

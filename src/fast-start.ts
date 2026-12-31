@@ -33,7 +33,7 @@ import { releaseCiHoldOf } from "./release-ci-hold.js";
 import { COMPLETION_ACTION, COMPLETION_BY_PERSON } from "./result-completion.js";
 import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
 import { deployGateScope, machineActing, propose, releaseCheckScope, type ApproveResult, type Scope } from "./scope.js";
-import { answerTo, askingFirst } from "./asked-first.js";
+import { answerTo, SaveChanged } from "./asked-first.js";
 import { BUILT_IN, withdrawApproval, type Store } from "./store.js";
 import { classifyTask, filingSizer, filingSizing, heuristicSizing, SIZING_OFF_REASON, taskSizingOn } from "./task-sizing.js";
 
@@ -424,7 +424,7 @@ export function verifiedChange(store: Store, taskId: string, runId: number): Ver
         return { before: treeOf(repo, base), after: treeOf(repo, head),
           counted: viewedGitSync(repo, ["diff-tree", "-r", "-z", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", base, head], { timeoutMs: 30_000, maxBuffer: 16 * 1024 * 1024 }) };
       } catch { return null; }
-    });
+    }, () => null);
     if (measured === null) return no("The change couldn't be read.");
     const { before, after, counted } = measured;
     const changed = new Set<string>();
@@ -508,7 +508,7 @@ export function keepGrownChange(store: Store, taskId: string, now: Date): { ok: 
     const ref = store.lookupRef(taskId), last = ref === null ? null : store.lastBuilderRun(ref.id);
     if (last !== null && fastStarted(store, taskId)) verifiedChange(store, taskId, last.id);
   };
-  return askingFirst(store.handle, ask, () => store.transact(() => {
+  return store.deciding<ReturnType<typeof keepGrownChange>>(ask, () => {
     const ref = store.lookupRef(taskId);
     const scope = store.getScope(taskId);
     const last = ref === null ? null : store.lastBuilderRun(ref.id);
@@ -518,7 +518,7 @@ export function keepGrownChange(store: Store, taskId: string, now: Date): { ok: 
     const proposed = propose(store, { taskId, goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd,
       acceptance: scope.acceptance, qualityMode: scope.qualityMode ?? "default", candidate: last.headRevision, now });
     return { ok: true as const, digest: proposed.digest };
-  }));
+  }, () => ({ ok: false, message: new SaveChanged().message }));
 }
 
 // ---- a chat start: prepared in the lead's turn (docs/plans/one-step-chat.md C1) --------------------------------------

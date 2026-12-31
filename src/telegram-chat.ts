@@ -21,7 +21,7 @@ import {
 } from "./chat-delivery-state.js";
 import type { ChatEvent } from "./chat-delivery-state.js";
 import {
-  planRoomMessages, processChatEvent, runChatAction, settleChatActionFollowUp, splitChatText,
+  askAboutTap, planRoomMessages, processChatEvent, runChatAction, settleChatActionFollowUp, splitChatText,
   type ChatActionEffect, type ChatDeliveryOptions,
 } from "./chat-delivery.js";
 import { triggerConfigOf } from "./flow-triggers.js";
@@ -1245,15 +1245,34 @@ function applyUpdate(context: Context, update: Update): {
   const effects: Effect[] = [];
   const followUps: Array<ReturnType<typeof runChatAction>> = [];
   let deliveryOpts: ChatDeliveryOptions | null = null;
-  context.store.transact(() => {
+  const tap = update.callback_query;
+  const ask = () => {
+    if (!tap?.from || !tap.message?.chat || !tap.data || !context.projects) return;
+    const owner = context.store.liveTelegramBindingFor(context.botId, String(tap.from.id));
+    const binding = owner && context.state.bindingById(owner.id);
+    if (binding) askAboutTap(context.store, context.state, binding, tap.data, String(tap.message.chat.id), String(tap.message.message_id),
+      telegramConversationRepos(context.store, binding.approver, context.projects), context.clock(), context.conversation?.evidenceRoot);
+  };
+  const save = () => {
+    effects.length = followUps.length = 0;
+    deliveryOpts = null;
     if (!context.state.markUpdateApplied(update.update_id, "seen", context.clock())) return;
     if (update.message !== undefined) { applyMessage(context, update, effects); return; }
     if (update.callback_query !== undefined) {
-      deliveryOpts = applyCallback(context, update, effects, followUps);
+      const report = { ...context.report };
+      deliveryOpts = applyCallback({ ...context, report }, update, effects, followUps);
+      context.store.afterCommit("telegram-tap", () => Object.assign(context.report, report));
       return;
     }
     context.report.ignored++;
-  });
+  };
+  if (tap?.data && (isDecideToken(context.store, tap.data) || context.state.proposalAction(tap.data))) {
+    context.store.deciding(ask, save, () => {
+      effects.length = followUps.length = 0;
+      deliveryOpts = null;
+      effects.push(async () => { await context.transport("answerCallbackQuery", { callback_query_id: tap.id, text: "The work changed. Try again." }); });
+    });
+  } else context.store.transact(save);
   return { effects, followUps, deliveryOpts };
 }
 

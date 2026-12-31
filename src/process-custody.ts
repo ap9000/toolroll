@@ -150,7 +150,7 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   }, now, () => store.transact(() => {
     const before = { previousReserved: store.serviceCursor(`host-reserved:${runId}`), unstamped: store.getRun(runId)?.providerStartedAt === null };
     stampStart?.();
-    return { ...before, witness: reserveHostedLaunch(store, runId, clock()) };
+    return { ...before, witness: reserveHostedLaunch(store, runId, now) };
   }));
   let spawned: T | null = null;
   let releasing = false;

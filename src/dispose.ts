@@ -197,15 +197,15 @@ function emitWorkerDoneReceipt(
   }
 }
 
-/** What ending the run will ask the engine is asked first, with no transaction open. */
-export const disposeBuildOutcome = (context: DisposeContext, result: BuildResult): Disposition =>
-  endingLeases(context.store, () => {
-    const lease = context.leaseId ?? context.store.getRun(context.runId)?.leaseId;
-    return lease === undefined ? [] : [lease];
-  }, context.clock(), () =>
-    context.store.askedBefore(context.clock(), () => disposeAndSave(context, result), { ending: context.runId }));
-
-function disposeAndSave(context: DisposeContext, result: BuildResult): Disposition {
+export function disposeBuildOutcome(context: DisposeContext, result: BuildResult): Disposition {
+  // Gather custody after the slow reads, afresh for each attempt, including the last fallback.
+  const save = <T>(write: () => T): T => {
+    const now = context.clock();
+    return endingLeases(context.store, () => {
+      const lease = context.leaseId ?? context.store.getRun(context.runId)?.leaseId;
+      return lease === undefined ? [] : [lease];
+    }, now, () => context.store.settling(now, write, { ending: context.runId }));
+  };
   // Stop and every terminal side effect compete under the same SQLite
   // write lock. A separate preliminary transaction leaves a completion gap.
   // Pending receipt intents commit atomically inside this transaction; the receipt itself
@@ -224,14 +224,14 @@ function disposeAndSave(context: DisposeContext, result: BuildResult): Dispositi
     return facts.write(context.store, writing => {
       gather(facts);
       return writing ? end(facts) : null;
-    })!;
+    }, save)!;
   } catch (error) {
     if (!(error instanceof InputsChanged)) throw error;
     // Its findings moved on at every try. The build still ends; if one moves again, the answers stay saved.
     const last = new PreparedReads();
     gather(last);
     last.seal();
-    return context.store.transact(() => end(last));
+    return save(() => end(last));
   }
 }
 

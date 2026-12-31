@@ -43,7 +43,7 @@ import {
 import { validateTaskAgentChoice } from "./agentconfig.js";
 import { fileTaskProposal } from "./proposal.js";
 import { APPROVAL_PROOF, approvalOf, machineActing, proofDetailOf, proposeGuarded } from "./scope.js";
-import { ACCEPT_PROVED_ACTION } from "./assignment.js";
+import { ACCEPT_PROVED_ACTION, askAboutResult } from "./assignment.js";
 import { verifyPasskeyLease } from "./companion/passkey-gate.js";
 import { isTaskSize, PHASES, specWords } from "./phase-routing.js";
 import { isProviderId } from "./provider.js";
@@ -266,11 +266,22 @@ function runProposalBody(
     : execute(() => executeProposal(store, who, proposal.kind, proposal.payload, now, legacyOpts));
 }
 
+export function askAboutProposal(store: Store, who: VerifiedApprover, proposalId: number, now: Date, root?: string): void {
+  const own = ownedLeadProposal(store, who, proposalId);
+  if (!own) return;
+  const act = phoneCardActOf(own.proposal);
+  if (act?.kind !== "resume" && act?.kind !== "accept") return;
+  const ref = store.lookupRef(act.task);
+  if (!ref || !store.accountCanAccess(who.name, ref.repo) || store.getRun(act.runId)?.taskRef !== ref.id) return;
+  if (act.kind === "resume") store.askAboutResume(act.runId, ref.id);
+  else askAboutResult(store, act.task, act.receiptDigest, who, now, root);
+}
+
 export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposalId: number, now: Date, options: DoorOptions): DoorOutcome {
   if (!isVerifiedApprover(who)) return standingRefusal();
   return withDeferredSignals(ownDefer => {
     const defer = options.deferSignal ?? ownDefer;
-    return store.transact(() => {
+    return store.deciding<DoorOutcome>(() => askAboutProposal(store, who, proposalId, now, options.evidenceRoot), () => {
       if (!reproveApprover(store, who).ok) return standingRefusal();
       const own = ownedLeadProposal(store, who, proposalId);
       if (own === null) return { ok: false, kind: null, reason: "not-yours", said: "no such proposal" } as const;
@@ -364,7 +375,7 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
         emitTeamProposalChanged(store, shared, who.name, now);
       }
       return outcome;
-    });
+    }, () => ({ ok: false, kind: null, reason: "refused", said: "The work changed. Try again." }));
   });
 }
 

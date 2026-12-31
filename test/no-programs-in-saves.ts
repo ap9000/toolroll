@@ -18,15 +18,15 @@ const key = Symbol.for("toolroll.test.programsInSaves");
 const globals = globalThis as typeof globalThis & { [key]?: ReturnType<typeof state> };
 function state() {
   return { held: new Set<Connection>(), stores: new WeakSet<Connection>(), others: new WeakSet<object>(), found: [] as Found[],
-    allowed: new AsyncLocalStorage<{ active: boolean }>() };
+    allowed: new AsyncLocalStorage<{ active: boolean; existing: Set<Connection> }>() };
 }
 const observer = globals[key] ?? state();
 const { held, stores, others, found, allowed } = observer;
 
-/** Only the callback that deliberately holds the lock is exempt, including its awaited work. */
+/** Only locks already held by the fixture are exempt. A save it calls must still be watched. */
 export function allowProgramsInSaves<T>(reason: string, body: () => T): T {
   if (reason.trim().length < 10) throw new Error("Say why this test starts a program while the database is held.");
-  const scope = { active: true };
+  const scope = { active: true, existing: new Set(held) };
   return allowed.run(scope, () => {
     let pending = false;
     try {
@@ -88,7 +88,9 @@ function takesWriter(sql: string): boolean {
 
 function holding(): boolean {
   for (const db of held) if (!db.isOpen || !db.isTransaction) held.delete(db);
-  return held.size > 0;
+  const scope = allowed.getStore();
+  if (!scope?.active) return held.size > 0;
+  return [...held].some(db => !scope.existing.has(db));
 }
 
 function install(): void {
@@ -122,7 +124,7 @@ function install(): void {
   for (const name of ["spawnSync", "execFileSync", "execSync"] as const) {
     const run = childProcess[name] as (...args: unknown[]) => unknown;
     (childProcess as unknown as Record<string, unknown>)[name] = function (this: unknown, ...args: unknown[]): unknown {
-      if (held.size === 0 || allowed.getStore()?.active || !holding()) return run.apply(this, args);
+      if (held.size === 0 || !holding()) return run.apply(this, args);
       const at = performance.now();
       try { return run.apply(this, args); }
       finally { found.push({ program: String(args[0]).split(/[\\/]/).at(-1) ?? "unknown", ms: Math.round(performance.now() - at), ...where() }); }
@@ -132,7 +134,7 @@ function install(): void {
   const starting = <Of extends object>(on: Of, name: keyof Of, program: (first: unknown) => unknown): void => {
     const run = on[name] as (...args: unknown[]) => unknown;
     on[name] = function (this: unknown, ...args: unknown[]): unknown {
-      if (held.size > 0 && !allowed.getStore()?.active && holding()) {
+      if (held.size > 0 && holding()) {
         found.push({ program: String(program(args[0])).split(/[\\/]/).at(-1) ?? "unknown", ms: 0, ...where() });
       }
       return run.apply(this, args);

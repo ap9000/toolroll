@@ -120,8 +120,10 @@ test("reloading the tripwire keeps one observer", async () => {
 test("a test that means to do it says why, and only for itself", () => {
   expect(() => allowProgramsInSaves("because", startsAProgram)).toThrow("Say why");
   const store = opened();
-  allowProgramsInSaves("this test is about what the wait looks like", () => savesSlowly(store));
+  store.transact(() => allowProgramsInSaves("this test is about what the wait looks like", startsAProgram));
   expect(takeProgramsInSaves()).toEqual([]);
+  allowProgramsInSaves("an exemption cannot cover a later save", () => savesSlowly(store));
+  expect(takeProgramsInSaves()).toHaveLength(1);
   savesSlowly(store);
   expect(takeProgramsInSaves()).toHaveLength(1);
 });
@@ -146,6 +148,18 @@ test.each(["read", "write"])("a temporary table made during a %s", kind => {
   startsAProgram();
   store.handle.exec("ROLLBACK");
   expect(takeProgramsInSaves()).toHaveLength(kind === "write" ? 1 : 0);
+});
+
+test("an exemption for an existing lock cannot hide a new save", () => {
+  const other = opened(), store = opened();
+  other.handle.exec("BEGIN IMMEDIATE");
+  try {
+    allowProgramsInSaves("the other connection is deliberately held", () => {
+      startsAProgram();
+      savesSlowly(store);
+    });
+  } finally { other.handle.exec("ROLLBACK"); }
+  expect(takeProgramsInSaves()).toHaveLength(1);
 });
 
 test("the next test is watched again", () => {

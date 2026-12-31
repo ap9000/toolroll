@@ -308,7 +308,7 @@ function resumeWithPasskey(store: Store, request: ResumeRequest & { passkey: Non
   now: Date): ReturnType<Store["resumeRunStop"]> | { ok: false; reason: "passkey" | "changed"; detail: string } {
   const refused: { result?: { ok: false; reason: "passkey"; detail: string } } = {};
   try {
-    return store.transact(() => {
+    return store.deciding(() => store.askAboutResume(request.runId, ref.id), () => {
       const binding = resumeBindingOf(store, request.taskId, request.runId, now);
       if (binding === null) return { ok: false as const, reason: "changed" as const, detail: "This stop changed since you looked. Nothing was resumed." };
       const proof = request.passkey.proof;
@@ -340,7 +340,7 @@ function resumeWithPasskey(store: Store, request: ResumeRequest & { passkey: Non
             credentialId: consumed.credentialId, pairedDeviceId: consumed.deviceId, be: consumed.be, bs: consumed.bs }) });
         return resumed;
       });
-    });
+    }, () => ({ ok: false as const, reason: "changed" as const, detail: "The stop changed. Try again." }));
   } catch (error) {
     if (error === refused && refused.result !== undefined) return refused.result;
     throw error;

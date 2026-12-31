@@ -133,9 +133,10 @@ export function deviceReceipts(store: Store, clock: () => Date, admit: (p: Paire
     /** A receipt claimed, the act done and its answer settled in ONE transaction: a crash leaves all of them or none,
      * and a refusal (thrown) rolls the claim back with everything else, so the same tap may be tried again. The device
      * is re-proved inside it. Signals the act defers go out after the commit. */
-    claim: (p: PairedDevicePrincipal, key: string, method: string, hash: string, act: (defer: (signal: () => void) => void) => Record<string, unknown>): Record<string, unknown> => {
+    claim: (p: PairedDevicePrincipal, key: string, method: string, hash: string, act: (defer: (signal: () => void) => void) => Record<string, unknown>, ask?: () => void): Record<string, unknown> => {
       const signals: (() => void)[] = [];
-      const out = store.transact(() => {
+      const save = () => {
+        signals.length = 0;
         admit(p);
         const now = clock();
         // A new receipt only while the phone holds fewer than its cap (none is evicted, so replays keep their answer).
@@ -146,7 +147,8 @@ export function deviceReceipts(store: Store, clock: () => Date, admit: (p: Paire
         const value = act(signal => signals.push(signal));
         settleDeviceIdempotency(store.handle, p.deviceId, key, "completed", JSON.stringify({ kind: "ok", value } satisfies Stored), now);
         return { ...value, replayed: false };
-      });
+      };
+      const out = ask ? store.deciding(ask, save, () => refuse("stale_task", "The work changed. Try again.")) : store.transact(save);
       for (const signal of signals) signal();
       if (out["replayed"] !== true) committed();
       return out;

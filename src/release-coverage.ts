@@ -4,6 +4,7 @@
  * existing records and Git; nothing is written back, so no proof, receipt,
  * scope digest or schema changes. Fails closed: a receipt that can't be read,
  * a missing commit or any Git error leaves the result uncovered. */
+import { answerTo } from "./asked-first.js";
 import { viewedGitSync } from "./teardown-git.js";
 import type { Store } from "./store.js";
 import { verificationEvidence } from "./verification-evidence.js";
@@ -28,6 +29,10 @@ export const gitIsAncestor: IsAncestor = (repo, ancestor, descendant) => {
   const key = `${repo}\0${ancestor}\0${descendant}`;
   const known = ancestry.get(key);
   if (known !== undefined) return known;
+  return answerTo(() => ["release ancestry", repo, ancestor, descendant], () => readAncestry(repo, ancestor, descendant, key), () => null);
+};
+
+function readAncestry(repo: string, ancestor: string, descendant: string, key: string): boolean | null {
   let answer: boolean | null;
   try {
     // Every git version through a frozen read view, bounded (eval-harness review 1, finding 7).
@@ -43,7 +48,7 @@ export const gitIsAncestor: IsAncestor = (repo, ancestor, descendant) => {
     ancestry.set(key, answer);
   }
   return answer;
-};
+}
 
 /** The newest passing full release checks of one project, each with its sealed, verified commit. Read once per
  * caller-held memo, so a list of results reads the receipts once. */

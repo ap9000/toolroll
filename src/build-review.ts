@@ -137,7 +137,7 @@ export function queueBuildReview(store: Store, repo: string, runId: number, root
   // Never at the build's expense: a queueing problem rolls back only itself,
   // and the finished result goes to the person unreviewed.
   try {
-    store.transact(() => store.savepoint(() => queueLocked(store, repo, runId, root, now)));
+    store.deciding(() => store.askAboutReview(runId), () => store.savepoint(() => queueLocked(store, repo, runId, root, now)));
   } catch { /* nothing queued */ }
 }
 
@@ -346,7 +346,10 @@ export function retryBuildReview(
   store: Store,
   args: { taskId?: string; runId: number; by: string; now: Date },
 ): RetryBuildReviewResult {
-  return store.transact(() => {
+  return store.deciding<RetryBuildReviewResult>(() => {
+    const retry = canRetryBuildReview(store, args.runId);
+    if (retry) store.askAboutReview(args.runId, retry.passKind);
+  }, () => {
     const run = store.getRun(args.runId);
     if (run === null) return { ok: false as const, reason: "no-run", message: `There is no run #${args.runId}.` };
     const taskId = store.externalIdFor(run.taskRef);
@@ -413,7 +416,7 @@ export function retryBuildReview(
     });
     store.bumpWake();
     return { ok: true as const, requestId: asked.id, passKind: status.passKind, attempt, cap: status.cap };
-  });
+  }, () => ({ ok: false, reason: "review-running", message: "The review changed. Try again." }));
 }
 
 const FINAL_PASS_CHANGED_FILES = 10;
@@ -469,7 +472,7 @@ export function requestFinalBuildReview(
   store: Store,
   args: { taskId?: string; runId: number; by: string; now: Date },
 ): RetryBuildReviewResult {
-  return store.transact(() => {
+  return store.deciding<RetryBuildReviewResult>(() => store.askAboutReview(args.runId, "final"), () => {
     const run = store.getRun(args.runId);
     if (run === null) return { ok: false as const, reason: "no-run", message: `There is no run #${args.runId}.` };
     const taskId = store.externalIdFor(run.taskRef);
@@ -521,7 +524,7 @@ export function requestFinalBuildReview(
     });
     store.bumpWake();
     return { ok: true as const, requestId: asked.id, passKind: "final" as const, attempt, cap: REVIEW_ROOT_ATTEMPTS };
-  });
+  }, () => ({ ok: false, reason: "review-running", message: "The review changed. Try again." }));
 }
 
 /**
@@ -2730,7 +2733,7 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
   const limit = reviewed?.workflowTask ? store.transact(() => workflowLaunch(store, reviewed.id, "reviewer", spec.provider, spec.model, clock())) : null;
   if (limit?.held) return { kind: "done", report: null };
   if (limit != null && limit.reason !== null) return notReviewed(`the review could not start (${limit.reason})`);
-  const admitted = store.transact(() => {
+  const admitted = store.deciding<ReturnType<Store["admitReview"]> | null>(() => store.askAboutReview(request.run, request.passKind), () => {
     const outcome = store.admitReview(request.id, {
       runner: options.runner, token: options.token, provider: spec.provider, model: spec.model,
       ...(options.watchIncarnation === undefined ? {} : { watchIncarnation: options.watchIncarnation }),
@@ -2740,7 +2743,8 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
       store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(outcome.reviewerRunId, request.run);
     }
     return outcome;
-  });
+  }, () => null);
+  if (admitted === null) return { kind: "done", report: null };
   if (!admitted.ok) {
     // Another worker's custody or credential problem is not this review's
     // failure; everything else settles now rather than holding the result.

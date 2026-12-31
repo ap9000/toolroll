@@ -82,6 +82,10 @@ export function assignmentForCoordinator(store: Store, token: string, operation:
       : checkAssignment(store, String(args["ref"]), String(args["digest"]), owner, now, evidenceRoot);
     return result.ok ? { ok: true as const, body: result.assignment } : result;
   };
+  if (operation === "claim" || operation === "check") return store.deciding(() => {
+    const auth = authenticateCoordinator(store, token);
+    if (auth.ok) assignmentOf(store, String(args["ref"]), now, { principal: "coordinator", repos: auth.who.repos }, evidenceRoot);
+  }, project, () => failure("changed", "The result changed. Try again."));
   return operation === 'show' || operation === 'updates' || operation === 'brief'
     ? store.savepoint(project) : store.transact(project);
 }

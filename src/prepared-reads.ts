@@ -47,7 +47,7 @@ export class PreparedReads {
   /** Run `body` to gather, then again in a transaction to write. It writes only when `writing`, and keeps nothing it
    * worked out from one pass to the next. Inside a caller's transaction the lock is already held, and only the caller
    * can roll back or try again: there the body runs once, writing, and reads git and files as it goes. */
-  write<T>(store: Store, body: (writing: boolean) => T): T {
+  write<T>(store: Store, body: (writing: boolean) => T, save: (write: () => T) => T = write => store.transact(write)): T {
     // A read that failed for earlier work gets another try.
     for (const [key, answer] of this.answers) if ("error" in answer) this.answers.delete(key);
     if ((store.handle as { isTransaction?: boolean }).isTransaction === true) return store.transact(() => body(true));
@@ -56,7 +56,7 @@ export class PreparedReads {
       this.replaying = true;
       this.changed = false;
       try {
-        return store.transact(() => {
+        return save(() => {
           try {
             const result = body(true);
             if (!this.changed) return result;
