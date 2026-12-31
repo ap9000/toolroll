@@ -2227,14 +2227,21 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     setDraft(after); setZone(null); setOutcome(null);
     setDeleted({ before: draft, after, ids, said: [gone.length === 1 ? `Deleted ${gone[0]!.title ? `“${gone[0]!.title}”` : "the step"}.` : `Deleted ${gone.length} steps.`, ...editor?.deleted(gone.map(one => one.id), after) ?? [], ...options].join(" ") });
   };
+  const restored = useRef<string | null>(null);
   const undo = () => {
     if (deleted === null) return;
     const id = deleted.ids[0]!;
     setDraft(deleted.before); setDeleted(null);
     if (!phone && !view.template) setZone(id);
-    // Back to where the delete was pressed.
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-edit-step="${CSS.escape(id)}"], [data-delete-step]`)?.focus());
+    restored.current = id;
   };
+  // Back to where the delete was pressed, in the same change that brings it back: a frame later, the next key could be
+  // meant for another step.
+  useLayoutEffect(() => {
+    const id = restored.current;
+    restored.current = null;
+    if (id !== null) document.querySelector<HTMLElement>(`[data-edit-step="${CSS.escape(id)}"], [data-delete-step]`)?.focus();
+  }, [draft]);
   const said: Told | null = outcome ?? (deleted !== null && deleted.after === draft ? { ok: true, said: deleted.said, undo } : null);
 
   // What the flow is doing, in one line, then the latest card and the facts.

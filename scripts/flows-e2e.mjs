@@ -772,6 +772,7 @@ await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed 
     await page.getByText("Deleted “Good to send?”. The workflow “Refund desk” starts when a request gets here. It won’t start this way any more.").waitFor();
     await button("Undo").click();
     await block("ask").waitFor();
+    if (await page.evaluate(() => document.activeElement?.dataset.editStep) !== "ask") throw Error("Undo didn't go back to the block");
     await block("write").focus();
     await page.keyboard.press("Delete");
     await page.getByText(/uses the draft from Write a reply, which will be missing\./).waitFor();
