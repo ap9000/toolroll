@@ -48,7 +48,8 @@ const BUGS: Record<string, [before: string | Buffer, after: string, body?: strin
   bytes: [Buffer.from(`${WRONG}//\0`), RIGHT],
   big: [`${WRONG}//${"x".repeat(300_000)}\n`, RIGHT],
   flaky: ["export const run = value => Math.random() < 0.5 ? value : value + 1;\n", RIGHT, "for (let i = 0; i < 20; i++) run(i)"],
-  daily: ["export const run = value => new Date().getMonth() % 2 ? value : value + 1;\n", RIGHT],
+  // Right until ten days from now: whatever today is, some of the days a capture tries fall on each side.
+  daily: [`export const run = value => Date.now() < ${Date.now() + 10 * 86_400_000} ? value : value + 1;\n`, RIGHT],
   clock: [WRONG, "export const run = value => value + Date.now();\n"],
   host: [WRONG, 'import { hostname } from "node:os";\nexport const run = () => hostname();\n'],
   account: [WRONG, 'import os from "node:os";\nexport const run = () => os.userInfo().username;\n'],
