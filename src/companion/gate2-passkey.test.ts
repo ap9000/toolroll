@@ -14,6 +14,7 @@
  *   startup reconciliation (`in_flight -> unknown -> outcome_unknown`), and 24h / 1,000-row retention pruning.
  */
 
+import { endedCheckout } from "../../test/ended-checkout.js";
 import { planApprovalFor } from "../plan-approval.js";
 import { describe, expect, test, vi } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
@@ -417,15 +418,25 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         assertion: buildAssertionPayload(key, ch.challenge, userHandle),
       })).rejects.toMatchObject({ code: "refused" });
 
-      // Exact receipt commits atomically and writes `accept proved`.
-      const res = (await actions.taskAccept(principal, {
+      const accept = {
         task: "t-accept-1",
         runId,
         receiptDigest,
         challenge: ch.challenge,
         idempotencyKey: randomUUID(),
         assertion: buildAssertionPayload(key, ch.challenge, userHandle),
-      })) as { ok: boolean; accepted: boolean };
+      };
+      const db = store.handle, exec = db.exec.bind(db);
+      endedCheckout(store, runId, evidenceRoot);
+      let changes = 0;
+      const spy = vi.spyOn(db, "exec").mockImplementation(sql => {
+        if (sql.startsWith("BEGIN IMMEDIATE")) endedCheckout(store, runId, evidenceRoot, ++changes);
+        exec(sql);
+      });
+      try { await expect(actions.taskAccept(principal, accept)).rejects.toThrow(/try again/i); }
+      finally { spy.mockRestore(); }
+      // No receipt or challenge was spent by a rolled-back attempt.
+      const res = await actions.taskAccept(principal, accept);
       expect(res).toMatchObject({ ok: true, accepted: true });
 
       const proof = store.handle

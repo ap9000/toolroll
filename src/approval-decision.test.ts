@@ -10,6 +10,7 @@ import { stepCardsOf } from "./engine-reads.js";
 import { stepCardsSchema } from "./contracts/engine-api.js";
 import { approvalFormDigest } from "./task-projection.js";
 import { approvalSummaryFor, approvalSummaryOf } from "./approval-summary.js";
+import { answerTo } from "./asked-first.js";
 import { planReadingFor, savePlanBrief } from "./plan-reading.js";
 import { planApprovalFor } from "./plan-approval.js";
 import { storeEvidence } from "./evidence.js";
@@ -69,7 +70,11 @@ test("reads only the verified current plan, planner, review switch, and waiting 
   const summary = approvalSummaryFor(store, "t-one", now)!;
   const reading = (terms = value) => planReadingFor(store, evidenceRoot, ref, terms, summary);
   expect(reading().brief).toBeUndefined();
-  savePlanBrief(store, evidenceRoot, "t-one", planner, now, sha, { ...value, plan: document, brief, amendment: null });
+  store.transact(() => {
+    savePlanBrief(store, evidenceRoot, "t-one", planner, now, sha, { ...value, plan: document, brief, amendment: null });
+    answerTo(() => ["after the plan brief"], () => true);
+  });
+  expect(store.planBriefFor(planner)).not.toBeNull();
   expect(reading()).toMatchObject({ brief, document, milestones: brief.steps, checks: [{ id: "c1", evidence: ["check"] }] });
   const cards = stepCardsOf({ store, evidenceRoot, family: store.taskFamilyOf("t-one", [repo], false)!, now,
     access: { principal: "operator", repos: [repo] } });

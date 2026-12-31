@@ -81,6 +81,7 @@ export async function runAcpChecks(job: AcpCheckJob): Promise<void> {
 const SETTLE_HOLD_MS = 10 * 60_000;
 /** Bounded retry budget for SQLite writes inside an ACP check pass (short waits, yielding the loop). */
 const ACP_WRITE_RETRY_MS = 1_000;
+const checkClock = ({ clock = () => new Date() }: Pick<AcpCheckJob, "clock">) => clock;
 
 async function writeOrThrow<T>(store: Store, write: () => T, budgetMs = ACP_WRITE_RETRY_MS): Promise<T> {
   const res = await retryWriteOnBusy(store, write, { budgetMs });
@@ -102,7 +103,7 @@ export function settleStrandedAcpCheckInTx(
     clock?: () => Date;
   },
 ): { outcome: "already-closed" | "released" | "failed" } {
-  const clock = args.clock ?? (() => new Date());
+  const clock = checkClock(args);
   const row = args.id === undefined
     ? runningAcpCheckForWatch(store, args.runner, args.watch)
     : store.acpCheck(args.id);
@@ -144,14 +145,18 @@ export async function settleStrandedAcpCheck(
   },
 ): Promise<{ ok: true; outcome: "already-closed" | "released" | "failed" } | { ok: false; error: Error }> {
   const budgetMs = args.budgetMs ?? ACP_WRITE_RETRY_MS;
-  const res = await retryWriteOnBusy(store, () => store.transact(() => settleStrandedAcpCheckInTx(store, args)), { budgetMs });
+  const clock = checkClock(args);
+  const res = await retryWriteOnBusy(store, () => {
+    const at = clock();
+    return store.transact(() => settleStrandedAcpCheckInTx(store, { ...args, clock: () => at }));
+  }, { budgetMs });
   if (!res.ok) return res;
   return { ok: true, outcome: res.value.outcome };
 }
 
 /** Run best-effort teardown for finished, unsettled ACP checks on `job.runner`. */
 export async function settleAcpChecksForRunner(job: AcpCheckJob): Promise<void> {
-  await settleChecks(job, job.clock ?? (() => new Date()));
+  await settleChecks(job, checkClock(job));
 }
 
 async function settleChecks(job: AcpCheckJob, clock: () => Date): Promise<void> {
@@ -221,7 +226,7 @@ export async function runAcpChecksForTests(job: AcpCheckJob, stopWaitMs: number)
 }
 
 async function runChecks(job: AcpCheckJob, stopWaitMs: number): Promise<void> {
-  const clock = job.clock ?? (() => new Date());
+  const clock = checkClock(job);
   await writeOrThrow(job.store, () => job.store.expireAcpChecks(clock()));
   for (const abandoned of job.store.abandonedAcpChecks(job.runner, clock())) {
     await writeOrThrow(job.store, () => failAbandonedAcpCheck(job.store, { id: abandoned.id, runner: job.runner, watch: abandoned.watch, words: "interrupted", now: clock() }));

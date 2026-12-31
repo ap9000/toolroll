@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { retryWriteOnBusy, saveAttempt } from "./busy-retry.js";
 import { canonicalJson } from "./canonical-json.js";
 import { endingLeases, hostIdentityKey, isEngineOwnedHost, reserveHostedLaunch } from "./host-custody.js";
+import { askAboutRunOccupancy } from "./run-host.js";
 import type { RunHostEvent, RunHostRecord } from "./run-host.js";
 import type { ObservedProcess, ProcessObservationFailure } from "./process-tree.js";
 import { isDatabaseBusy, type Store } from "./store.js";
@@ -140,10 +141,16 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
 ): Promise<HostWitnessLaunch<T>> {
   store.knowThisMachine();
   // An earlier launch of this run or lease has to be done with; what still uses its folder is asked before the save.
-  const { previousReserved, unstamped, witness } = endingLeases(store, () => { const run = store.getRun(runId); return run === null ? [] : [run.leaseId]; }, clock(), () => store.transact(() => {
+  const now = clock();
+  const { previousReserved, unstamped, witness } = endingLeases(store, () => {
+    const run = store.getRun(runId);
+    // A quiet launch is no longer in the lease survey, but a restart still checks its folder.
+    if (store.serviceCursor(`host-reserved:${runId}`) !== 0) askAboutRunOccupancy(store, runId, now);
+    return run === null ? [] : [run.leaseId];
+  }, now, () => store.transact(() => {
     const before = { previousReserved: store.serviceCursor(`host-reserved:${runId}`), unstamped: store.getRun(runId)?.providerStartedAt === null };
     stampStart?.();
-    return { ...before, witness: reserveHostedLaunch(store, runId, clock()) };
+    return { ...before, witness: reserveHostedLaunch(store, runId, now) };
   }));
   let spawned: T | null = null;
   let releasing = false;

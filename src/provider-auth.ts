@@ -1,3 +1,4 @@
+import { onRollback } from "./asked-first.js";
 /**
  * Sign-in pauses: when a provider's sign-in (or API key) stops working, its
  * runs fail in seconds and every retry fails the same way. So an
@@ -356,11 +357,13 @@ export function signInGate(store: Store, providers: readonly string[], now: Date
             AND terminal_class IS NOT 'auth-expired'`).get(runId, taskRef)) return;
         if (giveBackAuthTrial(store, trial)) store.setServiceCursor(trialMiss(taskRef), trial.pauseId, ended);
       });
+      onRollback(() => { given = false; });
       given = true;
     },
     giveBack: () => {
       if (trial === null || given) return;
       giveBackAuthTrial(store, trial);
+      onRollback(() => { given = false; });
       given = true;
     },
   };

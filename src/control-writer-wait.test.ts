@@ -36,6 +36,7 @@ afterEach(() => { try { other.handle.exec("ROLLBACK"); } catch { /* none open */
 test("with another connection holding the write lock, the control loop's writes fail busy within its short wait", async () => {
   shortWriterWait(store);
   store.recordAction({ at: new Date().toISOString(), actor: "t", repo: null, taskId: null, runId: null, action: "pending", outcome: "x", source: "work" });
+  store.transact(() => {}); // the first save asks who this computer is; the lock below stands for another process's
   const outcomes: string[] = [];
   // Start in an I/O callback, where setImmediate can run before a due timer.
   await stat(file);

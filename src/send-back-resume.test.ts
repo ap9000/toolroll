@@ -4,6 +4,7 @@
  * that stops it starts fresh with one note saying why; every other revision is untouched; and the measurement reads
  * rounds per family and revision build times from the store alone.
  */
+import { answerTo } from "./asked-first.js";
 import { createHash } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -244,6 +245,13 @@ describe("a send-back revision that can't resume starts fresh and says why (c3)"
     expect(carryClaudeTranscript(config, swapped, to, SESSION)).toBe("the earlier session's transcript is gone");
     expect(existsSync(join(folderOf(to), `${SESSION}.jsonl`))).toBe(false);
     writeFileSync(join(folderOf(from), `${SESSION}.jsonl`), "mine\n");
+    expect(() => store.transact(() => {
+      expect(carryClaudeTranscript(config, from, to, SESSION)).toBeNull();
+      const left = answerTo(() => ["before carry"], () => existsSync(join(folderOf(to), `${SESSION}.jsonl`)));
+      expect(left).toBe(false);
+      throw new Error("abandon");
+    })).toThrow("abandon");
+    expect(existsSync(join(folderOf(to), `${SESSION}.jsonl`))).toBe(false);
     mkdirSync(folderOf(to), { recursive: true });
     writeFileSync(join(folderOf(to), `${SESSION}.jsonl`), "someone else's\n");
     expect(carryClaudeTranscript(config, from, to, SESSION)).toBe("a different session file is already in the new folder");

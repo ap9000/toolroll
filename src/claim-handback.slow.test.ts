@@ -79,7 +79,7 @@ describe("a claimed task whose start failed goes straight back", () => {
     const saveWorktree = store.saveWorktree.bind(store), startRun = store.startRun.bind(store), stampRun = store.stampRun.bind(store), finishRun = store.finishRun.bind(store), artifactsFor = store.artifactsFor.bind(store);
     store.saveWorktree = row => { meet("saveWorktree"); return saveWorktree(row); };
     const forgetWorktree = store.forgetWorktree.bind(store);
-    store.forgetWorktree = path => { meet("forgetWorktree"); forgetWorktree(path); };
+    store.forgetWorktree = (...given) => { meet("forgetWorktree"); forgetWorktree(...given); };
     store.startRun = given => { meet("startRun"); return startRun(given); };
     store.stampRun = (...given) => { meet("stampRun"); return stampRun(...given); };
     store.finishRun = (...given) => { meet("finishRun"); return finishRun(...given); };

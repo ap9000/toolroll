@@ -15,6 +15,7 @@
  * database too: it waits off the event loop, and what it still owes is kept beside the connection, paid first by the
  * connection's next pass and tried again in between. A crash before then is covered by the claim's own end.
  */
+import { SaveChanged } from "./asked-first.js";
 import { attemptStopping, retryWriteOnBusy, STOPPING_HAND_BACK_MS } from "./busy-retry.js";
 import { acquireIfReady, finalize, release, taking, type AcquireResult, type NotReady } from "./claim.js";
 import { endedLaunches, endingLeases, hostedLeaseHeld, isEngineOwnedHost } from "./host-custody.js";
@@ -110,7 +111,7 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
       const row = store.getWorktree(checkout.path);
       if (row !== null && row.releasedAt === null && row.leaseEpoch === checkout.epoch) {
         // A checkout that can't be handed back for any other reason never keeps the task: the next lease inspects it.
-        try { await checkout.pool.release(checkout.path, clock(), checkout.epoch, ours); } catch (problem) { if (isDatabaseBusy(problem)) return false; }
+        try { await checkout.pool.release(checkout.path, clock(), checkout.epoch, ours); } catch (problem) { if (isDatabaseBusy(problem) || problem instanceof SaveChanged) return false; }
       }
       if (checkout.disposable === true && (taken.run === null || store.getRun(taken.run)?.providerStartedAt === null)) {
         try { await checkout.pool.discard(checkout.path, clock()); } catch { /* storage cleanup removes it later */ }
@@ -143,7 +144,7 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
         else release(store, taken.lease, now);
       };
       // A person's stop ends the attempt as theirs: it's no failure of the task's.
-      if ((busy && !agentRan) || (run !== null && store.applicableStopFor(run.id) !== null)) back();
+      if (((busy || error instanceof SaveChanged) && !agentRan) || (run !== null && store.applicableStopFor(run.id) !== null)) back();
       else failLaunch(store, { taskRef: taken.taskRef, taskId: taken.taskId, reason: agentRan ? "unsaved" : "error", message: agentRan && busy ? "its database stayed busy" : why, lease: taken.lease }, back, now);
       if (!agentRan) {
         taken.refund(now);
@@ -159,8 +160,7 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
     const given = await retryWriteOnBusy(store, finish, budget === undefined ? {} : { budgetMs: budget });
     return given.ok;
   } catch (problem) {
-    // Anything but a busy database would fail the same way again: the claim's own end covers it.
-    return !isDatabaseBusy(problem);
+    return !(problem instanceof SaveChanged || isDatabaseBusy(problem));
   }
 }
 

@@ -720,7 +720,11 @@ async function removeCheckout(store: Store, pool: WorktreePool, git: Git, remote
   if (protectedBranch) return { outcome: "kept", why: "it is the project's default branch" };
   if (row.releasedAt === null || row.runner !== null) return { outcome: "waits", why: "in use" };
   if (!existsSync(row.path)) {
-    store.transact(() => { const still = store.getWorktree(row.path); if (still !== null && still.runner === null && still.releasedAt === row.releasedAt) store.forgetWorktree(row.path); });
+    const at = now();
+    store.savingWorkspaces([row.path], at, () => {
+      const still = store.getWorktree(row.path);
+      if (still !== null && still.runner === null && still.releasedAt === row.releasedAt) store.forgetWorktree(row.path, at);
+    });
     return { outcome: "already gone", why: null };
   }
   const actual = await git(row.path, ["symbolic-ref", "--quiet", "HEAD"]);

@@ -1,3 +1,4 @@
+import { endedCheckout } from "../test/ended-checkout.js";
 import { prepareDynamic, startDynamic } from "./workflow-draft.js";
 import { advanceFlows } from "./flow-engine.js";
 import { liveSteps } from "./workflow-steps-live.js";
@@ -174,6 +175,7 @@ describe("pull requests from Complete", () => {
   test("c1: Complete and open a pull request marks the exact result complete and opens the PR from the accepted commit", async () => {
     await setUp();
     const { runId, digest } = readyResult("fix-total", HEAD);
+    endedCheckout(store, runId, dir);
     // Nothing is owed until a person asks at Complete: a finished build publishes nothing by itself.
     expect(store.pendingPublications()).toEqual([]);
 

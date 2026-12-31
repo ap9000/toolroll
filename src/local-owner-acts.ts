@@ -1,3 +1,4 @@
+import { SaveChanged } from "./asked-first.js";
 /**
  * The laptop's local owner's password-free acts beyond approving and accepting (docs/plans/local-owner-acts.md, slices
  * 2 and 3): asking for a plan, and retrying its own approved build. One writer per act, shared by the terminal (the
@@ -540,6 +541,7 @@ export function applyPendingAgentChanges(store: Store, now: Date): number {
     try {
       done = asLocalOwner(pending.principal, () => applyPendingAsOwner(store, pending, note, now));
     } catch (error) {
+      if (error instanceof SaveChanged) continue;
       // One pick that can't be applied never stops the worker's pass: it keeps the reason, said, on that pick.
       done = { ok: false, status: 500, message: `This change couldn't be applied: ${error instanceof Error ? error.message : String(error)}` };
     }

@@ -1,3 +1,4 @@
+import { endedCheckout } from "../../test/ended-checkout.js";
 import { planApprovalFor } from "../plan-approval.js";
 /**
  * `task.resume` (ADR 0005 Gate 2, ADR 0006 Slice 3): lifting a stop from the iPhone app takes a live passkey bound to the
@@ -82,6 +83,7 @@ describe("task.resume: lifting a stop from the iPhone app", () => {
 
   test("a live passkey for exactly this stop lifts it, as the phone's, with its proof; a replay is the same answer", async () => {
     const run = stopped();
+    endedCheckout(store, run, root);
     const asked = await challenge(run);
     expect(asked.freshApproved).toBe(false);
     expect(asked.wording).toBe(`Resume task t-1 from attempt #${run}`);

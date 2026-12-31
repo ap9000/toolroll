@@ -43,6 +43,7 @@ import { maybeRequestAutoReview } from "./dispose.js";
 import { captureReviewContext, sealedReviewContext } from "./review-context.js";
 import { builtInReadTools } from "./review-broker.js";
 import { createRunReviewCheckTool } from "./review-checks.js";
+import { changeCheckoutOnWrite, endedCheckout } from "../test/ended-checkout.js";
 import { canRetryBuildReview, retryBuildReview, reviewBrief, reviewLimitRecorder, adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
@@ -434,6 +435,24 @@ describe("one review per finished build (c1)", () => {
     expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
   });
 
+  test("a review that could not queue while its checkout changed is picked up next pass", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("churn");
+    const run = finishedBuild("churn");
+    const ref = store.lookupRef("churn")!.id, at = now().toISOString();
+    const first = store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, role, provider, parent_run, started_at, finished_at, outcome, review_attempt)
+      VALUES (?, 'prior', 'builder-1', 'reviewer', 'claude', ?, ?, ?, 'failed', 1)`).run(ref, run, at, at).lastInsertRowid;
+    store.handle.prepare("INSERT INTO run_stop (run, task_ref, requested_by, requested_via, requested_at, settled_at, settlement) VALUES (?, ?, 'alex', 'web', ?, ?, 'finished')").run(first, ref, at, at);
+    const child = Number(store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, role, provider, branch, worktree, started_at, finished_at, outcome, parent_run)
+      VALUES (?, 'prior', 'builder-1', 'repair', 'claude', 'fixture', ?, ?, ?, 'failed', ?)`).run(ref, root, at, at, first).lastInsertRowid);
+    endedCheckout(store, child, root);
+    const restore = changeCheckoutOnWrite(store, child, root);
+    try { maybeRequestAutoReview(store, REPO, run, true, false, now(), root); }
+    finally { restore(); }
+    expect(store.openReviewRequests()).toEqual([]);
+    expect(await pass(reviewer([]))).toMatchObject([{ run, outcome: "reviewed" }]);
+  });
+
   test("a passing build gets exactly one read-only reviewer run from the review phase agent before it reaches the person", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());
     fileTask("work");
@@ -446,7 +465,13 @@ describe("one review per finished build (c1)", () => {
     expect(assignment("work")).toMatchObject({ state: "checking", handoff: null, review: { state: "pending" } });
 
     const calls: { args: string[] }[] = [];
-    const reports = await pass(reviewer([], calls));
+    const agent = reviewer([], calls);
+    const reports = await pass(async (...args) => {
+      const result = await agent(...args);
+      store.recordRunProcess(reviewers("work")[0]!.id, process.pid, now(), false);
+      vi.spyOn(Date, "now").mockReturnValue(now().getTime() + 60_000);
+      return result;
+    });
     expect(reports).toEqual([{ run, outcome: "reviewed", detail: "0 findings, 0 high" }]);
     expect(calls).toHaveLength(1);
     const argv = calls[0]!.args;

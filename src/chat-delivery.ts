@@ -930,6 +930,7 @@ async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<b
     class TypedStartAbort extends Error {}
     try {
       store.transact(() => {
+        unanchored.said = null;
         const at = now();
         const answered = confirmTypedStart(store, verified.ok ? verified.who : null, { provider: "telegram", event: typed.event }, at, { binding: binding.id, ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }) });
         const card = store.getLeadProposal(typed.proposal);
@@ -1095,6 +1096,8 @@ export function runChatAction(
   let merging: PendingMerge | null = null;
   let fileUpload: PendingFileUpload | null = null;
   store.transact(() => {
+    signals.length = 0;
+    merging = fileUpload = null;
     if (
       (options.requireLease !== false && !state.owns(options.identity.installation, options.owner, now)) ||
       !options.current() ||

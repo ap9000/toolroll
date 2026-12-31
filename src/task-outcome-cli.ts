@@ -30,7 +30,7 @@ export async function runTaskOutcomeCommand(action: 'complete' | 'revise' | 'unb
 }): Promise<number> {
   const command = context.command ?? `task ${action}`;
   const emit = (result: { ok: boolean; reason?: string; message?: string; result?: unknown; pullRequest?: unknown; blocked?: string; blocker?: string }, lines?: string[]) => {
-    context.write(context.json ? envelopeJson({ ...result, command }) : result.ok ? (lines ?? []).join('\n') : result.message ?? 'The action was refused.');
+    context.store.afterCommit("task-output", () => context.write(context.json ? envelopeJson({ ...result, command }) : result.ok ? (lines ?? []).join('\n') : result.message ?? 'The action was refused.'));
     return result.ok ? 0 : result.reason === 'usage' ? 2 : 3;
   };
   const fail = (reason: string, message: string) => emit({ ok: false, reason, message });

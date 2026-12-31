@@ -774,7 +774,7 @@ export function ZonePanel({ children, phone = false, stage, stages, view, csrf, 
   const select = SELECT;
   const kind = view.kinds.find(one => one.kind === stage.kind);
   return <div className="flex flex-col gap-3" data-flow-zone-panel={stage.id}>
-    {!phone && <div className="flex items-center gap-2"><h2 className="flex-1 text-title">Edit step</h2><Button variant="ghost" size="icon" onClick={onClose} aria-label="Close"><X className="size-4" /></Button></div>}
+    {!phone && <div className="flex items-center gap-2"><h2 tabIndex={-1} className="flex-1 text-title">Edit step</h2><Button variant="ghost" size="icon" onClick={onClose} aria-label="Close"><X className="size-4" /></Button></div>}
     <Field label="Name"><Input value={stage.title} maxLength={60} onChange={event => update({ title: event.target.value })} aria-label="Step name" /></Field>
     <Field label="What happens here" {...(kind === undefined ? {} : { hint: kind.about })}>
       <button type="button" className={cn(SELECT, "fl-kind flex items-center gap-2 text-left")} aria-label={`What happens here: ${kind?.label ?? stage.kind}`} aria-haspopup="dialog" data-step-kind-button=""
@@ -2214,7 +2214,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   useEffect(() => { if (x !== undefined && y !== undefined && w !== undefined && h !== undefined) flowApi.current?.show({ x, y, w, h }); }, [zone, x, y, w, h]);
   const updateStage = (id: string, change: Partial<BrowserFlowStage>) => setDraft(current => current === null ? current : { ...current, stages: current.stages.map(one => one.id === id ? { ...one, ...change } : one) });
   // The drawing right after a delete, and right before it. Undo is offered until anything else changes.
-  const [deleted, setDeleted] = useState<{ before: Draft; after: Draft; ids: string[]; said: string } | null>(null);
+  const [deleted, setDeleted] = useState<{ before: Draft; after: Draft; first: string; said: string } | null>(null);
   const remove = (ids: string[]) => {
     if (draft === null || saving || view.editReadOnly) return;
     const gone = draft.stages.filter(one => ids.includes(one.id));
@@ -2225,16 +2225,26 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     }
     const after = gone.reduce(withoutStep, draft), options = optionsGone(view.options, after.stages);
     setDraft(after); setZone(null); setOutcome(null);
-    setDeleted({ before: draft, after, ids, said: [gone.length === 1 ? `Deleted ${gone[0]!.title ? `“${gone[0]!.title}”` : "the step"}.` : `Deleted ${gone.length} steps.`, ...editor?.deleted(gone.map(one => one.id), after) ?? [], ...options].join(" ") });
+    setDeleted({ before: draft, after, first: gone[0]!.id, said: [gone.length === 1 ? `Deleted ${gone[0]!.title ? `“${gone[0]!.title}”` : "the step"}.` : `Deleted ${gone.length} steps.`, ...editor?.deleted(gone.map(one => one.id), after) ?? [], ...options].join(" ") });
   };
+  const restored = useRef<string | null>(null);
   const undo = () => {
     if (deleted === null) return;
-    const id = deleted.ids[0]!;
+    const id = deleted.first;
     setDraft(deleted.before); setDeleted(null);
-    if (!phone && !view.template) setZone(id);
-    // Back to where the delete was pressed.
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-edit-step="${CSS.escape(id)}"], [data-delete-step]`)?.focus());
+    setZone(phone || view.template ? null : id);
+    restored.current = id;
   };
+  // Back to where the delete was pressed, in the same change that brings it back: a frame later, the next key could be
+  // meant for another step.
+  useLayoutEffect(() => {
+    const id = restored.current;
+    restored.current = null;
+    if (id === null) return;
+    const key = CSS.escape(id);
+    const block = document.querySelector<HTMLElement>(`[data-edit-step="${key}"]`);
+    (block ?? document.querySelector<HTMLElement>(`[data-flow-zone-panel="${key}"] h2`))?.focus();
+  }, [draft]);
   const said: Told | null = outcome ?? (deleted !== null && deleted.after === draft ? { ok: true, said: deleted.said, undo } : null);
 
   // What the flow is doing, in one line, then the latest card and the facts.

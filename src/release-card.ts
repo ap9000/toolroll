@@ -15,6 +15,7 @@
  *   `cardDigest`, which binds the scope digest, the plan form's digest, the baseline and the change list: Continue and
  *   Approve carry it, and anything different at the tap refuses.
  */
+import { answerTo } from "./asked-first.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
@@ -384,14 +385,17 @@ function releaseChangeList(store: Store, terms: Pick<ReleaseTerms, "repo" | "app
   let source: ChangeList["source"];
   let why: string | undefined;
   if (baseline !== null) {
-    const read = readCommitsBetween(terms.repo, baseline, terms.approvedSha);
+    const read = answerTo(() => ["release list", terms.repo, baseline, terms.approvedSha],
+      () => readCommitsBetween(terms.repo, baseline, terms.approvedSha), ["release list", terms.repo, terms.approvedSha]);
     commits = read.ok ? read.commits : null;
     if (!read.ok) why = read.why;
     source = commits === null ? "unread" : "recorded";
   } else {
     const remote = store.projectRemote(terms.repo);
     const parsed = remote === null ? null : releaseRemote(remote);
-    const listed = parsed === null ? { ok: false as const, why: "the project has no GitHub remote on record" } : pullRequestCommits(parsed.slug, terms.pr, terms.approvedSha, read);
+    const listed = parsed === null ? { ok: false as const, why: "the project has no GitHub remote on record" } :
+      answerTo(() => ["release PR", terms.repo, parsed.slug, terms.pr, terms.approvedSha],
+        () => pullRequestCommits(parsed.slug, terms.pr, terms.approvedSha, read), ["release PR", terms.repo, terms.pr]);
     commits = listed.ok ? listed.commits : null;
     if (!listed.ok) why = listed.why;
     source = commits === null ? "unread" : "pull-request";

@@ -7,6 +7,8 @@
  * (git-views.ts lockCheckout) aren't a Store. Do the work before the save: PreparedReads, or a plain read first.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
+import fs from "node:fs";
 import childProcess from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { afterAll, afterEach } from "vitest";
@@ -18,15 +20,15 @@ const key = Symbol.for("toolroll.test.programsInSaves");
 const globals = globalThis as typeof globalThis & { [key]?: ReturnType<typeof state> };
 function state() {
   return { held: new Set<Connection>(), stores: new WeakSet<Connection>(), others: new WeakSet<object>(), found: [] as Found[],
-    allowed: new AsyncLocalStorage<{ active: boolean }>() };
+    allowed: new AsyncLocalStorage<{ active: boolean; existing: Set<Connection> }>() };
 }
 const observer = globals[key] ?? state();
 const { held, stores, others, found, allowed } = observer;
 
-/** Only the callback that deliberately holds the lock is exempt, including its awaited work. */
+/** Only locks already held by the fixture are exempt. A save it calls must still be watched. */
 export function allowProgramsInSaves<T>(reason: string, body: () => T): T {
   if (reason.trim().length < 10) throw new Error("Say why this test starts a program while the database is held.");
-  const scope = { active: true };
+  const scope = { active: true, existing: new Set(held) };
   return allowed.run(scope, () => {
     let pending = false;
     try {
@@ -88,17 +90,61 @@ function takesWriter(sql: string): boolean {
 
 function holding(): boolean {
   for (const db of held) if (!db.isOpen || !db.isTransaction) held.delete(db);
-  return held.size > 0;
+  const scope = allowed.getStore();
+  if (!scope?.active) return held.size > 0;
+  return [...held].some(db => !scope.existing.has(db));
 }
 
 function install(): void {
+  const effects = new WeakMap<Connection, (Found & { created?: string })[]>();
+  const exclusive = new Map<number, string>();
+  const open = fs.openSync, close = fs.closeSync;
+  fs.openSync = (path, flags, mode) => {
+    const fd = open(path, flags, mode);
+    if (held.size && holding() && typeof path === "string" && (flags === "wx" || (typeof flags === "number" && (flags & fs.constants.O_EXCL)))) {
+      exclusive.set(fd, path);
+      for (const db of held) {
+        const entries = effects.get(db) ?? [];
+        entries.push({ program: "openSync", ms: 0, ...where(), created: path });
+        effects.set(db, entries);
+      }
+    }
+    return fd;
+  };
+  fs.closeSync = fd => { exclusive.delete(fd); close(fd); };
+  channel("toolroll.save.replay").subscribe(() => {
+    for (const db of held) {
+      const effect = effects.get(db)?.find(one => !one.created || fs.existsSync(one.created));
+      if (effect) found.push(effect);
+    }
+  });
+  function watchEffect(target: object, name: string): void {
+    const run = Reflect.get(target, name);
+    Reflect.set(target, name, function (this: unknown, ...args: unknown[]) {
+      const result = Reflect.apply(run, this, args);
+      if (held.size && holding()) {
+        if (name === "mkdirSync" && result === undefined && (args[1] as fs.MakeDirectoryOptions)?.recursive) return result;
+        if (name === "writeFileSync" && typeof args[0] === "number" && exclusive.has(args[0])) return result;
+        const created = name === "mkdirSync" && typeof result === "string" ? result : undefined;
+        for (const db of held) {
+          const entries = effects.get(db) ?? [];
+          if (name === "unlinkSync" && entries.some(entry => entry.created === args[0])) continue;
+          if (!entries.some(entry => !entry.created)) entries.push({ program: name, ms: 0, ...where(), ...(created ? { created } : {}) });
+          effects.set(db, entries);
+        }
+      }
+      return result;
+    });
+  }
+  for (const name of ["writeFileSync", "appendFileSync", "renameSync", "rmSync", "unlinkSync", "mkdirSync", "copyFileSync", "truncateSync"]) watchEffect(fs, name);
+  for (const name of ["setTimeout", "setInterval"]) watchEffect(globalThis, name);
   const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: { prototype: Connection } };
   const exec = Reflect.get(DatabaseSync.prototype, "exec") as Connection["exec"];
   const prepare = Reflect.get(DatabaseSync.prototype, "prepare") as Connection["prepare"];
   DatabaseSync.prototype.exec = function (sql: string): void {
     try { exec.call(this, sql); }
     finally {
-      if (!this.isOpen || !this.isTransaction) held.delete(this);
+      if (!this.isOpen || !this.isTransaction) { held.delete(this); effects.delete(this); }
       else if (!held.has(this) && takesWriter(sql)) track(this);
     }
   };
@@ -122,7 +168,7 @@ function install(): void {
   for (const name of ["spawnSync", "execFileSync", "execSync"] as const) {
     const run = childProcess[name] as (...args: unknown[]) => unknown;
     (childProcess as unknown as Record<string, unknown>)[name] = function (this: unknown, ...args: unknown[]): unknown {
-      if (held.size === 0 || allowed.getStore()?.active || !holding()) return run.apply(this, args);
+      if (held.size === 0 || !holding()) return run.apply(this, args);
       const at = performance.now();
       try { return run.apply(this, args); }
       finally { found.push({ program: String(args[0]).split(/[\\/]/).at(-1) ?? "unknown", ms: Math.round(performance.now() - at), ...where() }); }
@@ -132,7 +178,7 @@ function install(): void {
   const starting = <Of extends object>(on: Of, name: keyof Of, program: (first: unknown) => unknown): void => {
     const run = on[name] as (...args: unknown[]) => unknown;
     on[name] = function (this: unknown, ...args: unknown[]): unknown {
-      if (held.size > 0 && !allowed.getStore()?.active && holding()) {
+      if (held.size > 0 && holding()) {
         found.push({ program: String(program(args[0])).split(/[\\/]/).at(-1) ?? "unknown", ms: 0, ...where() });
       }
       return run.apply(this, args);
@@ -159,7 +205,7 @@ function check(): void {
   held.clear();
   if (found.length === 0) return;
   const all = takeProgramsInSaves();
-  throw new Error(`Programs were started while a save held the database (${all.length}). Do this work before the save (src/prepared-reads.ts, src/asked-first.ts).\n` +
+  throw new Error(`Programs ran under the write lock or an abandoned save left effects (${all.length}). Do this work before the save (src/prepared-reads.ts, src/asked-first.ts).\n` +
     [...new Map(all.map(one => [`${one.save}|${one.program}`, one])).values()].slice(0, 8).map(one => `- ${one.program} (${one.ms} ms)\n  save: ${one.save}\n  asked by: ${one.caller}`).join("\n"));
 }
 if (!globals[key]) {

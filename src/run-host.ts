@@ -518,7 +518,7 @@ function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostC
     // Never unlink a pointer whose host PID is still live in the census or not positively proven gone.
     if (livePidSet.has(rec.pid) || !verifyHostProcessGone(rec.pid, rec.started)) continue;
     // Asked with the database free: a host or a process that has ended stays ended, and the record is compared again below.
-    const inspect = () => answerTo(() => ["run host", stateDir, rec.runId, hostIdentityKey(rec)], () => inspectRunHost(stateDir, rec.runId, undefined, store.databaseFile() ?? undefined));
+    const inspect = () => answerTo(() => ["run host", stateDir, rec.runId, hostIdentityKey(rec)], () => inspectRunHost(stateDir, rec.runId, undefined, store.databaseFile() ?? undefined), ["run host", stateDir, rec.runId]);
     const launched = () => store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key=?").get(`run_launch:${rec.runId}`) !== undefined
       || store.serviceCursor(`host-reserved:${rec.runId}`) !== 0;
     const ask = (): void => {
@@ -535,7 +535,7 @@ function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostC
         if (!store.serviceCursor(`host-sealed:${rec.runId}:${key}`) || hostedLeaseHeld(store, rec.leaseId, now)) return;
       } else {
         const inspected = inspect();
-        if (inspected.status === "alive" || inspected.status === "storage-error") return;
+        if (!inspected || inspected.status === "alive" || inspected.status === "storage-error") return;
         if (inspected.status === "unsupported-version" && inspected.hostGone !== true) return;
         if (runOccupancyProblem(store, rec.runId, now) !== null) return;
       }

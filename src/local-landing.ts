@@ -1,3 +1,4 @@
+import { SaveChanged } from "./asked-first.js";
 /**
  * Land accepted work on a local project's branch (everyday-8 #1, the Codex-refined build spec; owner defaults of
  * 2026-11-25): a separate act after Accept, for a project with no pull-request publishing. Fast-forward only, tasks
@@ -1445,6 +1446,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       let handoffId: number, replayed = false;
       try {
         handoffId = store.transact(() => {
+          replayed = false;
           const who = stillStands();
           if (!who.ok) throw new Refused(who);
           const earlier = handoffRows(store, plan.repo).find(one => one.key === plan.key && one.commit === commit);
@@ -1488,6 +1490,13 @@ export async function land(store: Store, taskId: string, input: { key: string; i
     }
     const settle = (outcome: string, words: string, extra: Record<string, unknown> = {}) => recordActionWhole(store.handle, { at: now.toISOString(), actor: "toolroll", repo: plan.repo, taskId: plan.rootId, runId: plan.runId,
       action: LAND_SETTLED, outcome: `${intentId}:${outcome}`, source: "work" }, { v: 1, words, ...extra });
+    const beforeSwap = () => {
+      try { return store.transact(stillStands); }
+      catch (error) {
+        if (error instanceof SaveChanged) settle("refused", error.message);
+        throw error;
+      }
+    };
     /** A swap git refused. The branch is read, not guessed: still where it was, the attempt is over and can be tried again
      * at once; at the new commit, or when it can't be read, the record stays open for the next look to settle; anywhere
      * else, it moved. */
@@ -1527,7 +1536,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
         settle("refused", words);
         return refuse(idxBefore.code !== 0 ? "dirty" : "stale", words);
       }
-      const last = store.transact(stillStands);
+      const last = beforeSwap();
       if (!last.ok) { settle("refused", last.message); return last; }
       // Conditional CAS on ONLY the exact destination ref from `plan.old` to `commit` (never touches another checked-out branch).
       const swapped = await git(["update-ref", "--no-deref", "-m", `toolroll: land ${plan.taskId}`, plan.ref, commit, plan.old]);
@@ -1596,7 +1605,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       settle("refused", words);
       return refuse(place.kind === "problem" ? place.reason : "occupied", words);
     }
-    const last = store.transact(stillStands);
+    const last = beforeSwap();
     if (!last.ok) { settle("refused", last.message); return last; }
     const swapped = await git(["update-ref", "--no-deref", "-m", `toolroll: land ${plan.taskId}`, plan.ref, commit, plan.old]);
     if (swapped.code !== 0) return notSwapped();

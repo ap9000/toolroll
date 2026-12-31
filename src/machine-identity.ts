@@ -167,6 +167,11 @@ export function rememberHostAliases(id: string, hosts: Iterable<string>): void {
   for (const host of hosts) if (host !== "") set.add(host);
 }
 
+export function prepareMachineIdentity(): void {
+  machineIdentity();
+  cachedConfigured ??= readConfiguredHostNames();
+}
+
 /** The names this machine is known by right now, from this machine alone: its hostname as it reads now and the
  * names macOS configures for it. What a new witness records beside its id. */
 export function liveHostAliases(): string[] {

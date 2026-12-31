@@ -1,4 +1,5 @@
 import type { queueWorkflow as QueueWorkflow } from "./workflow-submission.js";
+import { SaveChanged } from "./asked-first.js";
 import { needsWorkflow, readSetup, workflowRoute } from "./task-setup.js";
 import type { ImportedWorkflow, ResolvedSetup } from "./contracts/workflow-draft.js";
 import { workflowLaunch } from "./workflow-budget.js";
@@ -324,7 +325,7 @@ import { starterOf, startersFor, switchOnStarter } from "./flow-starters.js";
 
 type CapabilityKind = Capability["kind"];
 import {
-  acquire, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, FIRST_BACKOFF_MS, MAX_STRIKES, SYNC_MAX_AGE_MS, finalize,
+  acquire, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, FIRST_BACKOFF_MS, MAX_STRIKES, SYNC_MAX_AGE_MS, finalize, settlingAttempt,
   type AcquireResult, type FenceResult, type PlanSeal,
 } from "./claim.js";
 import { moveTask } from "./task-moves.js";
@@ -3105,11 +3106,16 @@ async function tickCommand(
   const returnCheckout = ({ path, leaseEpoch }: WorktreeRow) => writeOrWait(store, () => worktrees.release(path, clock(), leaseEpoch));
   /** Save how a finished agent's attempt ended. The task's run of launch failures ends with that write and never before
    * it: work that can't be saved keeps its count, so a paid agent isn't run again without end (claim-handback.ts). */
-  const saveEnding = <T extends { ok: true } | { ok: false; reason: string }>(taskRef: number, write: () => T): Promise<T> => writeOrWait(store, () => store.transact(() => {
-    const saved = write();
-    if (saved.ok || saved.reason !== "fenced") clearLaunchFailures(store, taskRef, clock());
-    return saved;
-  }));
+  const saveEnding = <T extends { ok: true } | { ok: false; reason: string }>(
+    taskRef: number, lease: string, run: number, write: (now: Date) => T,
+  ): Promise<T> => writeOrWait(store, () => {
+    const now = clock();
+    return settlingAttempt(store, lease, run, now, () => {
+      const saved = write(now);
+      if (saved.ok || saved.reason !== "fenced") clearLaunchFailures(store, taskRef, clock());
+      return saved;
+    });
+  });
 
   // Every walk settled before anything dispatches: a crash anywhere leaves a state this pass closes the same way.
   reconcileWalks(store, clock());
@@ -3709,14 +3715,14 @@ async function tickCommand(
       await returnCheckout(planLeased.worktree);
 
       if (outcome.ok && "parked" in outcome) {
-        const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
+        const sealed = await saveEnding(ref.id, lease, planRunId, now => finalize(store, lease, {
           kind: "park",
           runId: planRunId,
           taskId: id,
           decision: outcome.parked.decision,
           artifactIds: outcome.parked.artifactIds,
           repairRunId: outcome.parked.repairRunId,
-          now: clock(),
+          now,
         }));
         if (sealed.ok) {
           store.resetPlanStrikes(ref.id);
@@ -3731,8 +3737,7 @@ async function tickCommand(
         continue;
       }
       if (outcome.ok && "waiting" in outcome) {
-        const nowWait = clock();
-        const sealed = await saveEnding(ref.id, () => store.transact(() => {
+        const sealed = await saveEnding(ref.id, lease, planRunId, nowWait => store.transact(() => {
           const stopped = interruptIfStopped(store, { leaseId: lease, runId: planRunId, taskId: id, now: nowWait });
           if (stopped !== null) {
             if (outcome.waiting.repairRunId != null) {
@@ -3788,7 +3793,7 @@ async function tickCommand(
         continue;
       }
       if (outcome.ok) {
-        const sealed = await saveEnding(ref.id, () => finalizeDraft(store, lease, {
+        const sealed = await saveEnding(ref.id, lease, planRunId, now => finalizeDraft(store, lease, {
           kind: "plan",
           runId: planRunId,
           taskId: id,
@@ -3798,7 +3803,7 @@ async function tickCommand(
           source: sourced.source,
           sourceArtifact,
           evidenceRoot: context.evidenceRoot,
-          now: clock(),
+          now,
         }));
         if (sealed.ok) {
           store.clearQuota(runner, spec.provider, spec.model ?? "");
@@ -3822,12 +3827,12 @@ async function tickCommand(
       if (outcome.reason === "stopped") {
         // A service stop hands the planning attempt back with no plan strike
         // and no hold; a person's stop still wins inside the seal via interruptIfStopped.
-        const handed = await saveEnding(ref.id, () => finalize(store, lease, {
+        const handed = await saveEnding(ref.id, lease, planRunId, now => finalize(store, lease, {
           kind: "hand-back",
           runId: planRunId,
           taskId: id,
           message: outcome.message,
-          now: clock(),
+          now,
         }));
         dispatched.push({
           id,
@@ -3837,7 +3842,7 @@ async function tickCommand(
         });
         continue;
       }
-      const sealedFailure = await saveEnding(ref.id, () => finalize(store, lease, {
+      const sealedFailure = await saveEnding(ref.id, lease, planRunId, now => finalize(store, lease, {
         kind: "plan-failure",
         runId: planRunId,
         taskId: id,
@@ -3848,7 +3853,7 @@ async function tickCommand(
         // Why it was refused and what the agent said: kept on the run for the person's own Steps (cleaned at the store).
         ...(outcome.kind === "malformed" && outcome.problems !== undefined ? { problems: outcome.problems.map(problem => problem.message) } : {}),
         ...(outcome.agentSaid === undefined ? {} : { agentSaid: outcome.agentSaid }),
-        now: clock(),
+        now,
       }));
       if (!sealedFailure.ok && sealedFailure.reason === "stopped") {
         dispatched.push({ id, outcome: "stopped", reason: `stop:${planRunId}` });
@@ -3965,13 +3970,13 @@ async function tickCommand(
       const leftover = discarded === null || discarded.ok ? {} : { detail: `checkout kept: ${discarded.message}` };
 
       if (scouted.ok && "parked" in scouted) {
-        const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
+        const sealed = await saveEnding(ref.id, lease, scoutRunId, now => finalize(store, lease, {
           kind: "park",
           runId: scoutRunId,
           taskId: id,
           decision: scouted.parked.decision,
           artifactIds: scouted.parked.artifactIds,
-          now: clock(),
+          now,
         }));
         if (sealed.ok) {
           dispatched.push({ id, outcome: "parked", reason: `decision:${sealed.decisionId}`, ...leftover });
@@ -3985,13 +3990,13 @@ async function tickCommand(
         continue;
       }
       if (scouted.ok) {
-        const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
+        const sealed = await saveEnding(ref.id, lease, scoutRunId, now => finalize(store, lease, {
           kind: "scout",
           runId: scoutRunId,
           taskId: id,
           report: scouted.reported.report,
           artifact: scouted.reported.artifact,
-          now: clock(),
+          now,
         }));
         if (sealed.ok) {
           store.clearQuota(runner, spec.provider, spec.model ?? "");
@@ -4007,12 +4012,12 @@ async function tickCommand(
       if (scouted.reason === "stopped") {
         // A service stop hands the research attempt back with no strike and no
         // hold; a person's stop still wins inside the seal via interruptIfStopped.
-        const handed = await saveEnding(ref.id, () => finalize(store, lease, {
+        const handed = await saveEnding(ref.id, lease, scoutRunId, now => finalize(store, lease, {
           kind: "hand-back",
           runId: scoutRunId,
           taskId: id,
           message: scouted.message,
-          now: clock(),
+          now,
         }));
         dispatched.push({
           id,
@@ -4023,7 +4028,7 @@ async function tickCommand(
         });
         continue;
       }
-      const sealedFailure = await saveEnding(ref.id, () => finalize(store, lease, {
+      const sealedFailure = await saveEnding(ref.id, lease, scoutRunId, now => finalize(store, lease, {
         kind: "scout-failure",
         runId: scoutRunId,
         taskId: id,
@@ -4031,7 +4036,7 @@ async function tickCommand(
         ...(scouted.kind === "malformed" ? { malformed: scouted.reason === "malformed-decision" ? ("decision" as const) : ("report" as const) } : {}),
         message: scouted.message,
         ...(scouted.reason === "tool-denied" ? { code: "tool-denied" } : {}),
-        now: clock(),
+        now,
       }));
       if (!sealedFailure.ok && sealedFailure.reason === "stopped") {
         dispatched.push({ id, outcome: "stopped", reason: `stop:${scoutRunId}`, ...leftover });
@@ -8968,8 +8973,8 @@ async function runWatchLoop(args: {
       progress("watch: database is busy during shutdown — retrying final writes");
     };
     const commitFinalWrites = (): void => {
+      const now = context.clock();
       store.transact(() => {
-        const now = new Date();
         if (!acpCheckCleared && strandedAtStop !== null) {
           settleStrandedAcpCheckInTx(store, {
             runner,
@@ -8977,7 +8982,7 @@ async function runWatchLoop(args: {
             id: strandedAtStop.id,
             reason: "the watch stopped while the check was running",
             allowReleaseToPending: strandedAtStop.taskRef === null && strandedAtStop.stepsUsed === 0,
-            clock: context.clock,
+            clock: () => now,
           });
         }
         if (!episodeEnded) store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, now);
@@ -9884,6 +9889,7 @@ async function upCommand(
         doorAnswer = answer;
         break;
       }
+      if (answer.reason === "changed") return fail(write, json, "up", "changed", answer.detail, EXIT.refused);
       doorAnswer = answer;
       if (runnerFlag !== undefined) break; // an explicit name is never suffixed around
       if (answer.reason === "runner-draining") break; // a restart under way keeps its name
@@ -20391,7 +20397,7 @@ export async function adoptStartupRunsForRepo(
           });
         } else if (outcome.ok && "waiting" in outcome) {
           const nowWait = args.clock();
-          store.transact(() => {
+          settlingAttempt(store, row.lease_id, runId, nowWait, () => {
             const stopped = interruptIfStopped(store, { leaseId: row.lease_id, runId, taskId: row.task_id, now: nowWait });
             if (stopped !== null) {
               if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "interrupted", reason: "stopped", now: nowWait });
@@ -21326,6 +21332,7 @@ export async function reviewBeatPass(
   const write = (body: () => void) => {
     try { briefly(store, body, CONTROL_WRITER_WAIT_MS); }
     catch (error) {
+      if (error instanceof SaveChanged) return;
       if (!isDatabaseBusy(error)) throw error;
       markWriterBusy(store);
     }
@@ -22047,7 +22054,7 @@ export async function recoverFailedTurn(
 }
 
 function finalizeDraft(store: Store, lease: string, draft: PlanSeal & { kind: "plan"; evidenceRoot: string }) {
-  return store.transact(() => {
+  return settlingAttempt(store, lease, draft.runId, draft.now, () => {
     const sealed = finalize(store, lease, draft);
     if (sealed.ok && draft.plan.brief && draft.artifact && !draft.artifact.truncated) {
       savePlanBrief(store, draft.evidenceRoot, draft.taskId, draft.runId, draft.now, draft.artifact.sha256, draft.plan);

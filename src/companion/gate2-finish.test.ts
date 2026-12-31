@@ -1,10 +1,11 @@
+import { changeCheckoutOnWrite, endedCheckout } from "../../test/ended-checkout.js";
 import { describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assignmentOf } from "../assignment.js";
-import { landingOf } from "../local-landing.js";
+import { LAND_INTENT, LAND_SETTLED, landingOf } from "../local-landing.js";
 import { MERGE_PROVED_ACTION, MERGED_ACTION, MERGED_ELSEWHERE_ACTION, pullRequestViewOf } from "../pull-request-flow.js";
 import { addApprover } from "../scope.js";
 import { createCompanionActions, PHONE_MERGE_OFF } from "./actions.js";
@@ -37,6 +38,7 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     await enrollKey(key);
     const task = "session-land";
     const land = await accepted(task, key);
+    endedCheckout(store, land.runId, evidenceRoot);
     const unlock = await actions.approvalChallenge(principal, { verb: "unlock", coverage: 1 }) as { challenge: string };
     await actions.passkeyUnlock(principal, { coverage: 1, challenge: unlock.challenge, assertion: buildAssertionPayload(key, unlock.challenge, userHandle()) });
     const proof = (challenge: string) => ({ challenge, useFreshSession: true, idempotencyKey: randomUUID() });
@@ -66,7 +68,24 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
       expect(ch).toMatchObject({ sessionEligible: true });
       const act = () => actions.taskLand(principal, { task, undo, into: "main", key: ch.binding.planKey, ...proof(ch.challenge) });
       await restricted(task, land.runId, act);
-      expect(await act()).toMatchObject({ landed: true });
+      const request = { task, undo, into: "main", key: ch.binding.planKey, ...proof(ch.challenge) };
+      if (!undo) {
+        const restore = changeCheckoutOnWrite(store, land.runId, evidenceRoot);
+        try { await expect(actions.taskLand(principal, request)).rejects.toThrow(/try again/i); }
+        finally { restore(); }
+        let stop: (() => void) | undefined;
+        const unsubscribe = store.onCommit(() => {
+          if (!stop && store.handle.prepare("SELECT id FROM action_ledger WHERE action=? AND run_id=?").get(LAND_INTENT, land.runId)) {
+            stop = changeCheckoutOnWrite(store, land.runId, evidenceRoot);
+          }
+        });
+        try { await expect(actions.taskLand(principal, request)).rejects.toThrow(/try again/i); }
+        finally { unsubscribe(); stop?.(); }
+        expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action=? AND run_id=? ORDER BY id DESC LIMIT 1").get(LAND_SETTLED, land.runId)?.["outcome"]).toMatch(/:refused$/);
+        const fresh = await actions.approvalChallenge(principal, { verb: "land", task, undo, into: "main" }) as { challenge: string; binding: { planKey: string } };
+        Object.assign(request, { key: fresh.binding.planKey }, proof(fresh.challenge));
+      }
+      expect(await actions.taskLand(principal, request)).toMatchObject({ landed: true });
     }
     expect(execFileSync("git", ["-C", REPO, "diff", before, "main"]).length).toBe(0);
     execFileSync("git", ["-C", REPO, "checkout", "-q", "main"]);

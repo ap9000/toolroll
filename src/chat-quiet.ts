@@ -1,3 +1,4 @@
+import { requireAnswers } from "./asked-first.js";
 /** Quiet chat: a task's whole life is one chat message edited in place, and a
  * new message arrives only when a person is needed. Every transport (Telegram,
  * Slack, Discord, Teams) asks the same questions here: does this fact need a
@@ -205,7 +206,7 @@ export function eveningDigestText(store: Store, account: string, now: Date, root
       const project = facts.find(row => row.taskId === taskId)!.project!;
       const assignment = assignmentOf(store, taskId, now, { principal: "operator", repos: [project] }, root);
       headline = assignment === null ? null : taskStatusOf(assignmentStatusFacts(assignment)).headline;
-    } catch { headline = null; }
+    } catch { requireAnswers(); headline = null; }
     if (headline === "Ready" || headline === "Needs you") waits.set(taskId, `${title(taskId)} · ${headline}`);
     else if (headline === "Failed") failed.set(taskId, title(taskId));
   }
@@ -221,13 +222,13 @@ export function enqueueEveningDigests(store: Store, now: Date, root?: string): n
   let queued = 0;
   for (const person of store.eveningDigestPeople()) {
     if (person.digestAt > time || (person.digestOn !== null && person.digestOn >= day)) continue;
-    store.transact(() => {
+    if (store.transact(() => {
       if (!store.claimEveningDigestDay(person.account, day)) return;
       const body = eveningDigestText(store, person.account, now, root);
       if (body === null) return;
-      if (store.enqueueNotification({ dedupeKey: `digest:evening:${person.account}:${day}`, kind: "evening-digest", subject: "Evening digest", body,
-        link: "/", source: { installation: true }, recipient: person.account }, now)) queued++;
-    });
+      return store.enqueueNotification({ dedupeKey: `digest:evening:${person.account}:${day}`, kind: "evening-digest", subject: "Evening digest", body,
+        link: "/", source: { installation: true }, recipient: person.account }, now);
+    })) queued++;
   }
   return queued;
 }

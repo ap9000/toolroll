@@ -321,7 +321,14 @@ await journey("lead", SCRIPTED, pickerJourney, [draftJourney], async () => {
       await composer.getByRole("button", { name: "Workflow", exact: true }).click();
       await sheet.getByRole("button", { name: /^Coding workflow/ }).click();
       const editor = page.locator("[data-workflow-editor]");
-      await editor.locator('[data-edit-step="build"]').waitFor();
+      const build = editor.locator('[data-edit-step="build"]');
+      await build.waitFor();
+      await build.press("Delete");
+      await build.waitFor({ state: "detached" });
+      await editor.locator('[data-edit-step="review"]').click({ position: { x: 8, y: 8 } });
+      await editor.locator("[data-flow-zone-panel]").waitFor();
+      await editor.getByRole("button", { name: "Undo", exact: true }).click();
+      if (!await build.evaluate(el => el === document.activeElement)) throw Error("Undo lost the restored template step");
       await editor.getByLabel("Workflow name").fill("Fix returns " + size.width);
       await shot("workflow-template-" + size.width);
       await editor.getByRole("button", { name: "Create workflow", exact: true }).click();
@@ -772,6 +779,7 @@ await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed 
     await page.getByText("Deleted “Good to send?”. The workflow “Refund desk” starts when a request gets here. It won’t start this way any more.").waitFor();
     await button("Undo").click();
     await block("ask").waitFor();
+    if (await page.evaluate(() => document.activeElement?.dataset.editStep) !== "ask") throw Error("Undo didn't go back to the block");
     await block("write").focus();
     await page.keyboard.press("Delete");
     await page.getByText(/uses the draft from Write a reply, which will be missing\./).waitFor();
@@ -1097,6 +1105,7 @@ await journey("steps", SCRIPTED, "Steps are found by name, added in line, copied
     await shot("workflow-deleted-desktop");
     await button("Undo").click();
     await panel("tell").waitFor();
+    if (!await panel("tell").evaluate(el => el.querySelector("h2") === document.activeElement)) throw Error("Undo lost the restored step’s heading");
     if (await page.getByLabel("Then", { exact: true }).inputValue() !== "done" || await button("Undo").count()) throw Error("Undo didn't bring the step back as it was");
     await button("Save workflow").click();
     await button("Save workflow").waitFor({ state: "detached" });
@@ -1125,8 +1134,10 @@ await journey("steps", SCRIPTED, "Steps are found by name, added in line, copied
     await editor.getByText("Deleted “Wait”.").waitFor();
     await row("wait").waitFor({ state: "detached" });
     await shot("workflow-deleted-phone");
+    await press("tell");
+    await panel("tell").waitFor();
     await button("Undo").click();
-    await row("wait").waitFor();
+    if (!await row("wait").evaluate(el => el === document.activeElement)) throw Error("Undo lost the restored step on the phone");
     await press("wait");
     await button("Delete step").click();
     // Undo goes once anything else changes.

@@ -8,6 +8,11 @@
 
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import * as childProcess from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { serverRequest } from "../test/server-request.js";
+import { changeCheckoutOnWrite, endedCheckout } from "../test/ended-checkout.js";
+import { createDecisionServer } from "./serve.js";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { openStore, SCHEMA_VERSION, type Store } from "./store.js";
@@ -98,6 +103,41 @@ describe("safe task stop and resume (v52)", () => {
     }
   });
   afterEach(() => store.close());
+
+  test("web Resume commits the nonce only with the resumed stop", async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "resume-"));
+    const { runId, leaseId } = runningAttempt(store, "resume");
+    const token = approverTokens.get(store)!;
+    const host = "127.0.0.1:7601";
+    const server = createDecisionServer({ store, evidenceRoot: dir, configDir: dir, repos: [REPO], terminalHost: null,
+      allowedHosts: [host], clock: () => later(3000) } as Parameters<typeof createDecisionServer>[0]);
+    try {
+      expect(requestTaskStop(store, { taskId: "resume", runId, by: "alex", via: "web" }, later(1000)).ok).toBe(true);
+      finalize(store, leaseId, { kind: "interrupted", runId, taskId: "resume", stopRun: runId, now: later(2000) });
+      endedCheckout(store, runId, dir);
+      let cookie = "";
+      const post = (path: string, fields: Record<string, string>) => serverRequest(server, path,
+        { host, cookie, origin: "http://" + host, "content-type": "application/x-www-form-urlencoded" },
+        { method: "POST", body: new URLSearchParams(fields).toString() });
+      const login = await post("/login", { name: "alex", token });
+      cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
+      const page = await serverRequest(server, "/t/resume", { host, cookie });
+      const csrf = /name="csrf" value="([a-z0-9]+)"/.exec(page.body)![1]!;
+      const arm = await post("/t/resume/resume-arm", { csrf, run: String(runId) });
+      const nonce = /name="nonce" value="([A-Za-z0-9_-]+)"/.exec(arm.body)![1]!;
+      const resume = () => post("/t/resume/resume", { csrf, run: String(runId), nonce, token });
+      const restore = changeCheckoutOnWrite(store, runId, dir);
+      try {
+        const refused = await resume();
+        expect(refused.status).toBe(409);
+        expect(refused.body).toMatch(/try again/i);
+        expect(store.stopOf(runId)?.resumedAt).toBeNull();
+      } finally { restore(); }
+      expect((await resume()).status).toBe(303);
+      expect(store.stopOf(runId)?.resumedBy).toBe("alex");
+      expect((await resume()).status).toBe(409);
+    } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
 
   test.each([false, true])("quiescence trusts recorded process and group exits, and never signals a reused number (group=%s)", group => {
     const a = runningAttempt(store, "t-exit-reused"), pid = fakePid(1);
@@ -261,6 +301,9 @@ describe("safe task stop and resume (v52)", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(T0.getTime() + 3_600_000);
     try {
       const witness = { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString() };
+      const exited = { ...witness, exitedAt: later(1_000).toISOString() };
+      expect(processMayBeAlive(fakePid(2), true, exited, () => later(60_999).getTime())).toBe(true);
+      expect(processMayBeAlive(fakePid(2), true, exited, () => later(61_000).getTime())).toBe(false);
       expect(askingFirst(store.handle, () => processMayBeAlive(fakePid(2), true, witness),
         () => processMayBeAlive(fakePid(2), true, { ...witness, exitedAt: later(1_000).toISOString() }))).toBe(false);
       expect(processMayBeAlive(fakePid(2), true, { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString() })).toBe(true);

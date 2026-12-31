@@ -312,13 +312,13 @@ describe("inside a caller's own transaction", () => {
     expect(store.handle.prepare("SELECT host FROM runner").get()).toEqual({ host: "caller" });
   });
   test("a person's change joins it: seen inside, and gone when the caller rolls back", () => {
-    allowProgramsInSaves("the caller already holds the database when this change is made, so there is no time before the save", () => {
-      expect(() => store.transact(() => {
+    expect(() => store.transact(() => {
+      allowProgramsInSaves("the caller already holds the database when this change is made, so there is no time before the save", () => {
         knowledge("save", { title: "Second", path: "mobile.md" });
         expect(knowledgeView(store, repo, "alex").revision).toBe(3);
         throw new Error("the caller stops");
-      })).toThrow("the caller stops");
-    });
+      });
+    })).toThrow("the caller stops");
     expect(knowledgeView(store, repo, "alex").revision).toBe(2);
   });
 });

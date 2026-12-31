@@ -1,3 +1,4 @@
+import { askingFirst } from "./asked-first.js";
 /**
  * Put away old tasks (docs/plans/task-tidy.md). Tidy finds tasks nobody needs to see any more, says why for each, and
  * puts them away (v145 `task_archive`): old routine runs a newer run replaces, release tasks for versions already
@@ -394,8 +395,9 @@ export type TidyApply = { ok: true; archived: TidyItem[]; skipped: { taskId: str
 /** A person puts away exactly what they previewed (or the ticked part of it), in one write transaction that recomputes
  * the preview and refuses when its digest moved or a ticked task isn't in it. */
 export function applyTidy(store: Store, now: Date, input: { by: string; days: number; digest: string; only: readonly string[] | null; releases: ReleaseFacts; access?: WorkSummaryAccess }): TidyApply {
-  return store.transact(() => {
-    const items = tidyPreview(store, now, { releases: input.releases, days: input.days, ...(input.access === undefined ? {} : { access: input.access }) });
+  const preview = () => tidyPreview(store, now, { releases: input.releases, days: input.days, ...(input.access === undefined ? {} : { access: input.access }) });
+  return askingFirst(store.handle, preview, () => store.transact(() => {
+    const items = preview();
     const digest = tidyDigest(items, input.days);
     if (input.digest !== digest) return { ok: false as const, reason: "changed" as const, message: "The list changed since you looked. Check it again.", items, digest };
     const shown = new Map(items.map(one => [one.taskId, one]));
@@ -409,21 +411,22 @@ export function applyTidy(store: Store, now: Date, input: { by: string; days: nu
       if (done.ok) archived.push(item); else skipped.push({ taskId: item.taskId, message: done.message });
     }
     return { ok: true as const, archived, skipped };
-  });
+  }));
 }
 
 /** Tidy on its own (the worker's reconcile pass): its automatic rules only, at most `limit` tasks, in one write
  * transaction. Idempotent: what is put away is skipped next time, and a restored task is never put away again. */
 export function runTidy(store: Store, now: Date, releases: ReleaseFacts, limit = TIDY_PASS_LIMIT, access?: WorkSummaryAccess): TidyItem[] {
-  if (tidyPreview(store, now, { releases, days: null, ...(access === undefined ? {} : { access }) }).length === 0) return [];
-  return store.transact(() => {
+  const preview = () => tidyPreview(store, now, { releases, days: null, ...(access === undefined ? {} : { access }) });
+  let empty = false;
+  return askingFirst(store.handle, () => { empty = preview().length === 0; }, () => empty ? [] : store.transact(() => {
     const archived: TidyItem[] = [];
-    for (const item of tidyPreview(store, now, { releases, days: null, ...(access === undefined ? {} : { access }) }).slice(0, limit)) {
+    for (const item of preview().slice(0, limit)) {
       const done = archiveTaskFamily(store, item.taskId, { by: "tidy", byKind: "tidy", rule: item.rule, reason: item.reason }, now, { expect: item.members });
       if (done.ok) archived.push(item);
     }
     return archived;
-  });
+  }));
 }
 
 /** Whether this person may still put away or restore work in this project, read under the write lock (check and write

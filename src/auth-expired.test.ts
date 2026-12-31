@@ -1,3 +1,4 @@
+import { answerTo } from "./asked-first.js";
 /**
  * Sign-in pauses: an agent whose sign-in (or API key) stopped working is
  * classified `auth-expired`, takes no strike and no retry, requeues its task,
@@ -690,7 +691,10 @@ describe("sign-in pauses", () => {
     const lost = signInGate(store, ["claude"], first);
     expect(lost.waiting).toBeNull();
     expect(trialTime()).toBe(first.toISOString());
-    lost.giveBack();
+    store.transact(() => {
+      lost.giveBack();
+      answerTo(() => ["after refund"], () => true);
+    });
     expect(trialTime()).toBeNull();
     // Giving back twice changes nothing.
     lost.giveBack();

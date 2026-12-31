@@ -136,6 +136,7 @@ export function deviceReceipts(store: Store, clock: () => Date, admit: (p: Paire
     claim: (p: PairedDevicePrincipal, key: string, method: string, hash: string, act: (defer: (signal: () => void) => void) => Record<string, unknown>): Record<string, unknown> => {
       const signals: (() => void)[] = [];
       const out = store.transact(() => {
+        signals.length = 0;
         admit(p);
         const now = clock();
         // A new receipt only while the phone holds fewer than its cap (none is evicted, so replays keep their answer).

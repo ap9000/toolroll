@@ -3,8 +3,9 @@
  * surfaces reach Build; every plan that wouldn't be small and password-free takes the ordinary road; a changed proposal
  * refuses; a first dispatch past the window refuses; and completion, publication and merge all read one verified measure.
  */
+import { runTaskOutcomeCommand } from "./task-outcome-cli.js";
+import { endedCheckout } from "../test/ended-checkout.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { allowProgramsInSaves } from "../test/no-programs-in-saves.js";
 import { sizingOn } from "../test/sizing-on.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -305,6 +306,14 @@ describe("the Accept backstop", () => {
     const run = built(taskId, ref, () => writeFileSync(join(REPO, "footer.txt"), "hullo\n"));
     expect(verifiedChange(store, taskId, run)).toMatchObject({ ok: true, base: BASE, lines: 2, files: [{ path: "footer.txt", added: 1, removed: 1 }] });
     expect(fastCompletionProblem(store, taskId, run, "owner")).toBeNull();
+    endedCheckout(store, run, dir);
+    const auth = verifyApproverByPassword(store, "owner", password, [REPO]);
+    if (!auth.ok) throw Error("sign in");
+    const output: string[] = [];
+    const code = await runTaskOutcomeCommand("complete", [taskId], new Map(), { store, evidenceRoot: root, json: false, command: "task accept",
+      write: line => output.push(line), now: NOW, operator: async () => auth.who });
+    expect(code, output.join(" ")).toBe(0);
+    expect(output).toHaveLength(1);
   });
 
   test.each(["check", "accept"])("a person reviews an expanded change before the save (%s)", async action => {
@@ -421,7 +430,6 @@ describe("the Accept backstop", () => {
   });
 
   test("the result moved to a smaller commit after the first was measured: that measure doesn't count", async () => {
-    // Measured again inside the save: slower, for a result that changes in that moment.
     const { taskId, ref } = await started();
     const run = built(taskId, ref, () => writeFileSync(join(REPO, "big.txt"), lines(FAST_MAX_LINES + 1)));
     const before = store.getScope(taskId)!.digest, exec = store.handle.exec.bind(store.handle);
@@ -430,9 +438,7 @@ describe("the Accept backstop", () => {
       if (!moved && sql.startsWith("BEGIN IMMEDIATE")) { moved = true; store.handle.prepare("UPDATE run SET head_revision = ? WHERE id = ?").run(BASE, run); }
       exec(sql);
     });
-    allowProgramsInSaves("the result changes after it was measured, so the save has to measure the new one itself", () => {
-      expect(keepGrownChange(store, taskId, later(1))).toEqual({ ok: false, message: "This change doesn't need a new approval." });
-    });
+    expect(keepGrownChange(store, taskId, later(1))).toEqual({ ok: false, message: "This change doesn't need a new approval." });
     spy.mockRestore();
     expect([moved, store.getScope(taskId)!.digest]).toEqual([true, before]);
   });

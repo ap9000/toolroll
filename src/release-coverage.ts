@@ -4,6 +4,7 @@
  * existing records and Git; nothing is written back, so no proof, receipt,
  * scope digest or schema changes. Fails closed: a receipt that can't be read,
  * a missing commit or any Git error leaves the result uncovered. */
+import { answerTo } from "./asked-first.js";
 import { viewedGitSync } from "./teardown-git.js";
 import type { Store } from "./store.js";
 import { verificationEvidence } from "./verification-evidence.js";
@@ -15,9 +16,10 @@ export type ReleaseCoverage = { run: number; head: string };
 const RELEASE_SCAN_LIMIT = 20;
 const SHA = /^[a-f0-9]{40}$/;
 
-/** Ancestry between two fixed commits never changes, so a settled answer is kept; errors are not. */
+// Only two fixed commit ids have an immutable answer. An unreadable object may become available later.
 const ancestry = new Map<string, boolean>();
 const ANCESTRY_LIMIT = 4096;
+const ancestryKey = (repo: string, from: string, to: string) => JSON.stringify([repo, from, to]);
 
 export type IsAncestor = (repo: string, ancestor: string, descendant: string) => boolean | null;
 
@@ -25,9 +27,18 @@ export type IsAncestor = (repo: string, ancestor: string, descendant: string) =>
 export const gitIsAncestor: IsAncestor = (repo, ancestor, descendant) => {
   if (!SHA.test(ancestor) || !SHA.test(descendant)) return null;
   if (ancestor === descendant) return true;
-  const key = `${repo}\0${ancestor}\0${descendant}`;
-  const known = ancestry.get(key);
-  if (known !== undefined) return known;
+  const key = ancestryKey(repo, ancestor, descendant);
+  return ancestry.get(key) ?? answerTo(() => ["release ancestry", repo, ancestor, descendant], () => {
+    const answer = readAncestry(repo, ancestor, descendant);
+    if (answer !== null) {
+      if (ancestry.size >= ANCESTRY_LIMIT) ancestry.delete(ancestry.keys().next().value!);
+      ancestry.set(key, answer);
+    }
+    return answer;
+  });
+};
+
+function readAncestry(repo: string, ancestor: string, descendant: string): boolean | null {
   let answer: boolean | null;
   try {
     // Every git version through a frozen read view, bounded (eval-harness review 1, finding 7).
@@ -38,12 +49,8 @@ export const gitIsAncestor: IsAncestor = (repo, ancestor, descendant) => {
     // Exit 1 is Git's "no"; anything else (a missing object, no repository, a timeout) is no answer.
     answer = (error as { status?: unknown }).status === 1 ? false : null;
   }
-  if (answer !== null) {
-    if (ancestry.size >= ANCESTRY_LIMIT) ancestry.clear();
-    ancestry.set(key, answer);
-  }
   return answer;
-};
+}
 
 /** The newest passing full release checks of one project, each with its sealed, verified commit. Read once per
  * caller-held memo, so a list of results reads the receipts once. */
@@ -84,6 +91,17 @@ export function releaseCoverageOf(store: Store, root: string | undefined, repo: 
   const memo = options.memo ?? new Map<string, ReleaseCoverage[]>();
   let releases = memo.get(repo);
   if (releases === undefined) { releases = passingReleases(store, root, repo); memo.set(repo, releases); }
-  const isAncestor = options.isAncestor ?? gitIsAncestor;
-  return releases.find(one => isAncestor(repo, head, one.head) === true) ?? null;
+  const heads = releases.map(one => one.head);
+  for (const [index, tip] of heads.entries()) {
+    const known = options.isAncestor ? options.isAncestor(repo, head, tip)
+      : head === tip ? true : ancestry.get(ancestryKey(repo, head, tip));
+    if (known) return releases[index]!;
+    if (known === undefined) {
+      // Ask for the rest together, preserving the order of the sealed checks.
+      const found = answerTo(() => ["release coverage", repo, head, heads],
+        () => heads.findIndex(candidate => gitIsAncestor(repo, head, candidate) === true), ["release coverage", repo, head]);
+      return releases[found] ?? null;
+    }
+  }
+  return null;
 }

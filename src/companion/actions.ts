@@ -1,3 +1,4 @@
+import { SaveChanged } from "../asked-first.js";
 import { stepPin } from "../contracts/workflow-steps.js";
 import { liveSteps, stepMatches, stepProject } from "../workflow-steps-live.js";
 import { EngineError } from "../engine-service.js";
@@ -447,9 +448,10 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       outcome = await work();
     } catch (error) {
       // A request for proof precedes the write. The phone resubmits the same key with the live assertion.
-      if (error instanceof PhoneProofRequired || error instanceof BoundProofRequired) {
+      if (error instanceof PhoneProofRequired || error instanceof BoundProofRequired || error instanceof SaveChanged) {
         store.handle.prepare("DELETE FROM device_idempotency WHERE device_id=? AND idempotency_key=? AND state='in_flight'")
           .run(principal.deviceId, idempotencyKey);
+        if (error instanceof SaveChanged) throw new CompanionActionError("changed", error.message);
         throw error;
       }
       const refusal = error instanceof EngineError && error.code === "passkey_failed"

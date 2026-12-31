@@ -303,7 +303,8 @@ export function recordReviewLessons(store: Store, input: LessonInput & { finding
     prepared = prepareReviewLessons(store, input);
   }
   if (!prepared?.work || !learningOn(store, repo, accepted)) return applies;
-  const { work, matches } = prepared;
+  const { work } = prepared;
+  const matches = new Set(prepared.matches);
   const all = prepared.all.filter(one => {
     if (one.state !== "seen" || Date.parse(one.lastAt) > now.getTime() - REVIEW_LESSON_LIMITS.expiresMs) return true;
     lapse(store, repo, one.id, now);

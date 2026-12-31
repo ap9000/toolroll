@@ -153,9 +153,9 @@ import { hostname } from "node:os";
 import { ownedProcessCount, runOwnerTag } from "./exec.js";
 import { worktreeProcessOccupancy } from "./worktree.js";
 import { processMayBeAlive } from "./process-liveness.js";
-import { answerTo, askingFirst } from "./asked-first.js";
+import { onRollback, rollbackMark, undoSince, requireAnswers, answerTo, askingFirst, saving } from "./asked-first.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
-import { currentMachineId, isThisMachine, liveHostAliases, rememberHostAliases, thisMachine, type ThisMachine } from "./machine-identity.js";
+import { currentMachineId, prepareMachineIdentity, isThisMachine, liveHostAliases, rememberHostAliases, thisMachine, type ThisMachine } from "./machine-identity.js";
 import { containerEmptiness } from "./container-state.js";
 import { hasDisguisedText, hasForbiddenControls, validateNote } from "./decision.js";
 import { ACTIVITY_ONLY_KINDS } from "./needs-you.js";
@@ -281,7 +281,7 @@ const SECURITY_KINDS = new Set(["secret-detected", "security-release"]);
 /** A failure that leaves nothing for the lead to try: the attempts are spent. */
 const SPENT_KINDS = new Set(["attempts-exhausted", "plan-attempts-exhausted"]);
 /** Whose processes a save will ask about: all of `runs` and what they own, folders too; only the processes of `ending`. */
-type SettlingAbout = { retries?: () => number[]; allStops?: boolean; processes?: number; runs?: readonly number[]; ending?: number | undefined };
+type SettlingAbout = { endings?: () => readonly number[]; retries?: () => number[]; allStops?: boolean; processes?: number; runs?: readonly number[]; ending?: number | undefined };
 
 /** What stops a finished run reading stopped (Store.stopQuiescenceFact). */
 export type StopFactKind = "open" | "alive" | "elsewhere" | "unprovable" | "unknown" | "settling";
@@ -3041,23 +3041,41 @@ export class Store {
    * themselves when called alone.
    */
   transact<T>(body: () => T): T {
-    if (this.transacting) return body();
-    this.assertWriteAllowed();
-    // briefly(): a timer-driven write gives up after its short budget, and the connection keeps that wait inside.
+    if (this.transacting) {
+      requireAnswers();
+      try { return body(); }
+      finally { requireAnswers(); }
+    }
+    currentBootId();
+    prepareMachineIdentity();
     const budget = briefBudgets.get(this.db) ?? ownWait(this.db);
-    beginWriteWithin(this.db, backgroundWriter.getStore() === this.db ? Math.min(budget, BACKGROUND_WRITE_MS) : budget, budget);
+    let remaining = backgroundWriter.getStore() === this.db ? Math.min(budget, BACKGROUND_WRITE_MS) : budget;
+    return saving(this.db, (attempt, keep) => {
+      this.assertWriteAllowed();
+      const start = performance.now();
+      beginWriteWithin(this.db, remaining, budget);
+      remaining = Math.max(0, remaining - (performance.now() - start));
+      return this.writeAttempt(attempt, keep);
+    }, body);
+  }
+
+  private writeAttempt<T>(body: () => T, keep: () => void): T {
     this.transacting = true;
     let deferred: Map<string, () => void> | undefined;
     let result: T;
+    let committing = false;
     try {
       // Easy-start C1, the write-time re-check: a local owner's chain writes only while it still stands (local mode on
       // at its generation, the owner active, its session saved), read inside this same transaction.
       const local = currentLocalOwner();
       if (local !== null && localOwnerInFlight(local) && !localOwnerStandsNow(this, local)) throw new Error(LOCAL_OWNER_LAPSED);
       result = body();
+      committing = true;
       this.db.exec("COMMIT");
       deferred = this.deferredReads;
     } catch (error) {
+      // The commit closed the transaction before something failed: its rows may stand, so what they name stays.
+      if (committing && (this.db as { isTransaction?: boolean }).isTransaction === false) { keep(); throw error; }
       this.db.exec("ROLLBACK");
       throw error;
     } finally {
@@ -3074,6 +3092,7 @@ export class Store {
 
   /** Coalesce a projection within this outer transaction only. Drop it on rollback. */
   afterCommit(key: string, read: () => void): void {
+    requireAnswers();
     if (this.transacting) (this.deferredReads ??= new Map()).set(key, read);
     else read();
   }
@@ -3102,13 +3121,19 @@ export class Store {
     if (!this.transacting) this.walCheckpointer?.clearIfBlocked();
     const name = `sp_${this.savepointCounter++}`;
     this.db.exec(`SAVEPOINT ${name}`);
+    const mark = rollbackMark();
+    const pending = this.deferredReads && new Map(this.deferredReads);
     try {
       const result = body();
+      requireAnswers();
       this.db.exec(`RELEASE ${name}`);
       return result;
     } catch (error) {
+      this.deferredReads = pending;
       this.db.exec(`ROLLBACK TO ${name}`);
       this.db.exec(`RELEASE ${name}`);
+      undoSince(mark);
+      requireAnswers();
       throw error;
     }
   }
@@ -5786,7 +5811,8 @@ export class Store {
   // ---- worktrees ----------------------------------------------------------
 
   saveWorktree(worktree: WorktreeRow, mutation: Mutation = {}): void {
-    this.overWorkspace(worktree.path, released => this.once(mutation, "saveWorktree", () => {
+    const now = mutation.at ?? new Date(worktree.releasedAt ?? worktree.leasedAt ?? worktree.createdAt);
+    this.overWorkspace(worktree.path, now, released => this.once(mutation, "saveWorktree", () => {
       released();
       this.runSql(`INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, leased_at, released_at, verified, lease_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET repo
                     = excluded.repo, branch = excluded.branch, runner = excluded.runner, task_ref = excluded.task_ref, leased_at = excluded.leased_at, released_at = excluded.released_at, verified =
@@ -5822,18 +5848,22 @@ export class Store {
       WHERE r.worktree=? AND (r.outcome IS NULL OR h.value=1)`, row => String(row["lease_id"]), path); // every owner has to have let go
   }
 
+  /** The pool may need to save setup, adoption or an ownership check in the same transaction as the lease. */
+  savingWorkspaces<T>(paths: readonly string[], now: Date, save: () => T): T {
+    return endingLeases(this, () => paths.flatMap(path => this.workspaceLeases(path)), now, () => this.transact(save));
+  }
+
   /** A save that gives a checkout to someone else or forgets it, once `released` finds every run that had it done with it. */
-  private overWorkspace(path: string, save: (released: () => void) => void): void {
-    const now = new Date();
+  private overWorkspace(path: string, now: Date, save: (released: () => void) => void): void {
     const released = (): void => {
       if (this.workspaceLeases(path).some(lease => hostedLeaseHeld(this, lease, now))) throw Error("The run still holds this workspace");
     };
-    endingLeases(this, () => this.workspaceLeases(path), now, () => this.transact(() => save(released)));
+    this.savingWorkspaces([path], now, () => save(released));
   }
 
   /** Drop the row only when its previous owner has relinquished custody. */
-  forgetWorktree(path: string): void {
-    this.overWorkspace(path, released => {
+  forgetWorktree(path: string, now: Date): void {
+    this.overWorkspace(path, now, released => {
       released();
       this.runSql("DELETE FROM worktree WHERE path = ?", path);
     });
@@ -6186,7 +6216,12 @@ export class Store {
     },
     now: Date,
   ): { commentIds: number[]; folded: { verdict: ProofVerdictRow["verdict"] } | null } {
-    return this.transact(() => {
+    const endings = () => {
+      const author = this.getRun(args.reviewerRunId);
+      const root = author && this.reviewerRoot(author, true);
+      return root && root.id !== args.reviewerRunId ? [root.id, args.reviewerRunId] : [args.reviewerRunId];
+    };
+    return this.settling(now, () => {
       // The last provider turn and this write are separated by application
       // code. Re-prove the admitted runner incarnation inside the SAME
       // transaction that lands the review so a rotation cannot win that
@@ -6258,7 +6293,7 @@ export class Store {
         ...[args.bindings.proof, args.bindings.checkLog, args.bindings.context].filter((x): x is { artifactId: number; sha256: string } => x != null),
       ], now, args.learningAssessment);
       return { commentIds, folded };
-    });
+    }, { endings });
   }
 
   // ---- run notes (M6) -----------------------------------------------------
@@ -6470,7 +6505,7 @@ export class Store {
     }
   }
 
-  private rootReviewAdmissionProblem(sourceRunId: number, passKind: "primary" | "final" = "primary"): { reason: "already-reviewed" | "review-running" | "retries-exhausted"; detail: string } | null {
+  private rootReviewAdmissionProblem(sourceRunId: number, passKind: "primary" | "final" = "primary"): { reason: "already-reviewed" | "review-running" | "retries-exhausted"; detail: string; unreadable?: boolean } | null {
     const roots = this.getAll("SELECT id, outcome, reason FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ? ORDER BY review_attempt", sourceRunId, passKind) as { id: number | bigint; outcome: string | null; reason: string | null }[];
     const succeeded = roots.find(one => one.outcome === "no-change");
     if (succeeded !== undefined) return { reason: "already-reviewed", detail: `run #${sourceRunId} already has its review (reviewer run #${Number(succeeded.id)}) — a successful review is never retried` };
@@ -6479,7 +6514,10 @@ export class Store {
     for (const root of roots) {
       const id = Number(root.id);
       const stop = this.stopOf(id);
-      if (stop !== null && (stop.settledAt === null || this.stopQuiescenceProblem(id) !== null)) {
+      if (!stop) continue;
+      const fact = stop.settledAt === null ? null : this.stopQuiescenceFact(id);
+      if (fact?.kind === "unknown") return { reason: "review-running", unreadable: true, detail: "Could not check the workspace. Try again." };
+      if (stop.settledAt === null || fact !== null) {
         return { reason: "review-running", detail: `reviewer run #${id} is still stopping; its processes must exit before another review can start` };
       }
     }
@@ -6631,16 +6669,21 @@ export class Store {
    * One durable keyset page per ordinary pass, wrapping after exhaustion;
    * one-shot workers reopening the store make the same bounded progress. */
   reconcileAutomaticReviewRetries(now: Date): void {
-    this.transact(() => {
+    const page = () => this.getAll("SELECT id, run AS source, reviewer_run FROM review_request WHERE id > ? ORDER BY id LIMIT 50", this.serviceCursor("review-retry-scan"));
+    askingFirst(this.db, () => {
+      for (const candidate of page()) {
+        if (candidate["reviewer_run"] !== null) this.automaticReviewRetryAuthority(Number(candidate["source"]), now);
+      }
+    }, () => this.transact(() => {
       // Page the request primary key BEFORE eligibility checks: even a ledger
       // full of successes/withdrawn requests reads at most fifty rows, rather
       // than scanning all history to find fifty eligible failures.
-      const candidates = this.getAll("SELECT id, run AS source, reviewer_run FROM review_request WHERE id > ? ORDER BY id LIMIT 50", this.serviceCursor("review-retry-scan"));
+      const candidates = page();
       for (const candidate of candidates) {
         if (candidate["reviewer_run"] !== null) this.requestAutomaticReviewRetry(Number(candidate["source"]), now);
       }
       this.setServiceCursor("review-retry-scan", candidates.length < 50 ? 0 : Number(candidates[candidates.length - 1]!["id"]), now);
-    });
+    }));
   }
 
   /** Live permission and failure classification, re-proved at queue, admit,
@@ -6871,7 +6914,7 @@ export class Store {
       // facts in the insert; the four partial uniques backstop it.
       const allowance = this.rootReviewAdmissionProblem(sourceRun, passKind);
       if (allowance !== null) {
-        this.consumeReviewRequest(requestId, allowance.reason, now);
+        if (!allowance.unreadable) this.consumeReviewRequest(requestId, allowance.reason, now);
         return { ok: false as const, reason: allowance.reason, detail: allowance.detail };
       }
       // An automatic replay is still one-shot unless this exact queued
@@ -8932,7 +8975,7 @@ export class Store {
     const repoIndex = new Map(admittedRepos.map((repo, index) => [repo, index]));
     const indexOf = (repo: unknown): number => repoIndex.get(String(repo)) ?? -1;
     const hours = (iso: unknown): number => Math.max(0, Math.round((now.getTime() - Date.parse(String(iso))) / 3_600_000));
-    return this.transact(() => {
+    return this.savepoint(() => {
       const families = this.taskFamiliesAdmitted(admittedRepos, false, { limit: 61 });
       // Each shown family's ref, newest finished build or report, its verdict and whether it was accepted, read for all of
       // them at once (fast reads: four reads per family before).
@@ -14755,6 +14798,7 @@ export class Store {
           const occupied = worktreeProcessOccupancy(run.worktree);
           if (occupied.held) return fact(id, "alive", `run #${id}'s workspace is still held by process ${occupied.by}`);
         } catch {
+          requireAnswers();
           // An unreadable workspace note is no proof either way; Toolroll's own look at this computer's processes settles
           // it (stop-proof.ts), as an approver's recorded word did before.
           if (!this.workspaceConfirmedByApprover(id)) {
@@ -16387,8 +16431,10 @@ export class Store {
     return askingFirst(this.db, () => {
       this.knowThisMachine();
       const stopping = about.allStops ? this.mapAll("SELECT run FROM run_stop WHERE settled_at IS NULL ORDER BY run", row => Number(row["run"])) : [];
-      if (about.ending !== undefined) {
-        const stop = this.applicableStopFor(about.ending);
+      const endings = new Set(about.endings?.());
+      if (about.ending !== undefined) endings.add(about.ending);
+      for (const id of endings) {
+        const stop = this.applicableStopFor(id);
         if (stop && stop.settledAt === null) stopping.push(stop.run);
       }
       if (endsAt !== null && about.retries) {
@@ -16398,8 +16444,8 @@ export class Store {
       }
       const whole = new Set([...stopping, ...about.runs ?? []].flatMap(root => this.ownedRunsOf(root)));
       for (const id of whole) this.askAboutProcesses(id, endsAt, true);
-      const single = about.processes ?? about.ending;
-      if (single !== undefined && !whole.has(single)) this.askAboutProcesses(single, endsAt, false);
+      if (about.processes !== undefined) endings.add(about.processes);
+      for (const id of endings) if (!whole.has(id)) this.askAboutProcesses(id, endsAt, false);
     }, save);
   }
 
@@ -16415,7 +16461,7 @@ export class Store {
         if (row["container_empty_at"] == null) containerEmptiness(String(row["containment"]), String(row["container"]), process.platform, optStr(row["container_identity"]));
       } else if (row["pid"] != null) processMayBeAlive(Number(row["pid"]), row["process_group"] === 1, { observedAt: row["observed_at"], finishedAt, exitedAt: row["exited_at"] });
     }
-    if (folder && run.worktree !== null) try { worktreeProcessOccupancy(run.worktree); } catch { /* unreadable: that is the answer */ }
+    if (folder && run.worktree !== null) try { worktreeProcessOccupancy(run.worktree); } catch { requireAnswers(); /* unreadable: that is the answer */ }
   }
 }
 
@@ -17353,7 +17399,7 @@ export function takeReleaseLease(store: Store, id: number, owner: string, now: D
   const heldByAnother = (authority: NonNullable<ReturnType<typeof releaseAuthority>>) =>
     authority.leaseOwner !== null && authority.leaseOwner !== owner && authority.leaseExpires !== null && authority.leaseExpires > now.toISOString();
   const runningDeploy = () => outstandingReleaseOperations(store, id).find(op =>
-    op.direct && !answerTo(() => ["release issuer gone", id, op], () => releaseIssuerGone(op)));
+    op.direct && !answerTo(() => ["release issuer gone", id, op], () => releaseIssuerGone(op), ["release issuer gone", id]));
   return askingFirst(store.handle, () => {
     const authority = releaseAuthority(store, id);
     if (authority && !heldByAnother(authority)) runningDeploy();
@@ -19662,6 +19708,7 @@ export function settleProcesslessClaims(
         try {
           if (worktreeProcessOccupancy(r.worktree).held) return false;
         } catch {
+          requireAnswers();
           // Fail closed: an unreadable worktree occupancy note never proves the process is absent.
           return false;
         }
@@ -19679,13 +19726,18 @@ export function settleProcesslessClaims(
     return true;
   };
   const ifProcessless = (runs: number[], save: () => void): void => {
-    if (!runs.length) return store.transact(save);
+    const settle = () => {
+      const counts = [releasedClaims, settledRuns, settledStops] as const;
+      onRollback(() => { [releasedClaims, settledRuns, settledStops] = counts; });
+      save();
+    };
+    if (!runs.length) return store.transact(settle);
     const stops = runs.flatMap(id => {
       const stop = store.applicableStopFor(id);
       return stop?.settledAt === null ? [stop.run] : [];
     });
     store.askedBefore(now, () => {
-      if (runs.every(runIsProcessless)) store.transact(save);
+      if (runs.every(runIsProcessless)) store.transact(settle);
     }, { runs: stops });
   };
   const requeueIfRunning = (taskRef: number): string | null => {
@@ -19907,7 +19959,7 @@ export function handBackServiceStoppedReview(
   sourceRunId: number,
   now: Date,
 ): boolean {
-  return store.transact(() => {
+  return store.settling(now, () => {
     const run = store.getRun(reviewerRunId);
     if (run === null || run.role !== "reviewer" || run.outcome !== null) return false;
     store.finishRun(reviewerRunId, { outcome: "failed", reason: "service-stop", now });
@@ -19924,7 +19976,7 @@ export function handBackServiceStoppedReview(
     }
     store.bumpWake();
     return true;
-  });
+  }, { ending: reviewerRunId });
 }
 
 /** Maximum number of crash recoveries before a crashing run host fails the run with a plain reason (c4-adopt). */

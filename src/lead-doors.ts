@@ -238,7 +238,12 @@ function ownedLeadProposal(store: Store, who: VerifiedApprover, proposalId: numb
 
 export function withDeferredSignals<T>(fn: (defer: (signal: () => void) => void) => T): T {
   const signals: (() => void)[] = [];
-  const result = fn(signal => signals.push(signal));
+  let returned = false;
+  const result = fn(signal => {
+    if (returned) signal();
+    else signals.push(signal);
+  });
+  returned = true;
   for (const signal of signals) signal();
   return result;
 }

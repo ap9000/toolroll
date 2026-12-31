@@ -87,7 +87,7 @@ function continueCard(taskId: string, chat = "4242") {
   const offer = decideOffer(store, { kind: "plan", taskId }, who(), NOW, "telegram", root);
   if (offer === null) throw new Error("no release card offered");
   const minted = mintDecideButtons(store, seat(chat), { kind: "plan", taskId }, offer, NOW, "m1");
-  const tapped = applyDecideTap(store, seat(chat), { token: minted.tokens[0]!, message: "m1", shown: offer.text ?? "", repos: [repo], root, now: NOW });
+  const tapped = store.transact(() => applyDecideTap(store, seat(chat), { token: minted.tokens[0]!, message: "m1", shown: offer.text ?? "", repos: [repo], root, now: NOW }));
   return { offer, minted, tapped };
 }
 
@@ -141,7 +141,7 @@ describe("the release card", () => {
     const { tapped } = continueCard(fallback);
     const approve = tapped!.edit!.rows[0]![0]!;
     propose(store, { taskId: fallback, goal: `Verify ${VERSION}, again`, candidate, now: NOW, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }] });
-    const done = applyDecideTap(store, seat(), { token: "token" in approve ? approve.token : "", message: "m1", shown: tapped!.edit!.text, repos: [repo], root, now: NOW });
+    const done = store.transact(() => applyDecideTap(store, seat(), { token: "token" in approve ? approve.token : "", message: "m1", shown: tapped!.edit!.text, repos: [repo], root, now: NOW }));
     expect(store.getScope(fallback)!.approvedAt).toBeNull();
     expect(done?.ack).toMatch(/changed/);
 
@@ -166,7 +166,7 @@ describe("the release card", () => {
     git("tag", "v0.9.72", baseline);
     git("tag", "-f", "v0.9.72", candidate);
     git("tag", "-f", baseline, candidate);
-    const after = releaseCardOf(store, store.getScope(taskId)!, "form", { profile: () => null });
+    const after = store.transact(() => releaseCardOf(store, store.getScope(taskId)!, "form", { profile: () => null }));
     expect(after.changes).toEqual(before.changes);
     expect(after.digest).toBe(before.digest);
     expect(after.changes.commits?.map(one => one.subject)).toEqual(["Add the release card", "Fix the queue"]);
@@ -247,8 +247,15 @@ describe("the release card", () => {
 
   test("no earlier verified release: the card says so", () => {
     store.handle.prepare("DELETE FROM release_operation").run();
+    store.handle.prepare("DELETE FROM release_authority").run();
     const taskId = fileGate();
-    const card = releaseCardOf(store, store.getScope(taskId)!, "form", { profile: () => null });
+    const locked: boolean[] = [];
+    const card = store.transact(() => releaseCardOf(store, store.getScope(taskId)!, "form", { profile: () => null }, args => {
+      locked.push((store.handle as { isTransaction?: boolean }).isTransaction === true);
+      return { status: 0, stdout: args.includes("--paginate") ? `${candidate}\t"Add the release card"` : `${candidate}\t1` };
+    }));
+    expect(locked).toEqual([false, false]);
+    expect(card.changes.commits).toEqual([{ sha: candidate, subject: "Add the release card" }]);
     expect(card.changes.baseline).toBeNull();
     expect(card.short).toContain("No earlier verified release is recorded.");
   });
@@ -275,7 +282,7 @@ describe("the release card", () => {
     // A Continue minted for it anyway (a stale card, a crafted token): Continue and Approve both refuse, nothing seals.
     const card = releaseCardOf(store, store.getScope(taskId)!, planInChatDigest(taskId), { profile: () => null });
     const minted = mintDecideButtons(store, seat(), { kind: "plan", taskId }, { text: null, rows: [[{ act: "approve", run: null, digest: `release:${card.digest}`, label: "Continue" }]] }, NOW, "m1");
-    const tapped = applyDecideTap(store, seat(), { token: minted.tokens[0]!, message: "m1", shown: "", repos: [repo], root, now: NOW });
+    const tapped = store.transact(() => applyDecideTap(store, seat(), { token: minted.tokens[0]!, message: "m1", shown: "", repos: [repo], root, now: NOW }));
     expect(tapped?.edit?.rows.flat().some(one => one.label === "Approve") ?? false).toBe(false);
     expect(store.getScope(taskId)!.approvedAt).toBeNull();
     // The seal itself agrees: this card's chat seal is refused; Toolroll or the lead's full approval card is the road.
@@ -322,7 +329,7 @@ describe("the release card", () => {
     const buttons = mintDecideButtons(store, seat(), { kind: "plan", taskId: control }, card, NOW, "p2");
     const asked = applyDecideTap(store, seat(), { token: buttons.tokens[0]!, message: "p2", shown: card.text ?? "", repos: [repo], root, now: NOW });
     const confirm = asked!.edit!.rows[0]![0]!;
-    const done = applyDecideTap(store, seat(), { token: "token" in confirm ? confirm.token : "", message: "p2", shown: asked!.edit!.text, repos: [repo], root, now: NOW });
+    const done = store.transact(() => applyDecideTap(store, seat(), { token: "token" in confirm ? confirm.token : "", message: "p2", shown: asked!.edit!.text, repos: [repo], root, now: NOW }));
     expect(done?.edit?.text).toContain("✓ Approved");
   });
 

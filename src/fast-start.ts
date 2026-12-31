@@ -33,7 +33,7 @@ import { releaseCiHoldOf } from "./release-ci-hold.js";
 import { COMPLETION_ACTION, COMPLETION_BY_PERSON } from "./result-completion.js";
 import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
 import { deployGateScope, machineActing, propose, releaseCheckScope, type ApproveResult, type Scope } from "./scope.js";
-import { answerTo, askingFirst } from "./asked-first.js";
+import { requireAnswers, answerTo, askingFirst } from "./asked-first.js";
 import { BUILT_IN, withdrawApproval, type Store } from "./store.js";
 import { classifyTask, filingSizer, filingSizing, heuristicSizing, SIZING_OFF_REASON, taskSizingOn } from "./task-sizing.js";
 
@@ -424,7 +424,7 @@ export function verifiedChange(store: Store, taskId: string, runId: number): Ver
         return { before: treeOf(repo, base), after: treeOf(repo, head),
           counted: viewedGitSync(repo, ["diff-tree", "-r", "-z", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", base, head], { timeoutMs: 30_000, maxBuffer: 16 * 1024 * 1024 }) };
       } catch { return null; }
-    });
+    }, ["whole change", taskId, runId]);
     if (measured === null) return no("The change couldn't be read.");
     const { before, after, counted } = measured;
     const changed = new Set<string>();
@@ -445,7 +445,7 @@ export function verifiedChange(store: Store, taskId: string, runId: number): Ver
     }
     if (files.length !== changed.size || files.some(one => !changed.has(one.path))) return no("The change couldn't be counted whole.");
     return { ok: true, base, head: run.headRevision, files, lines: files.reduce((sum, one) => sum + one.added + one.removed, 0) };
-  } catch { return no("The change couldn't be read."); }
+  } catch { requireAnswers(); return no("The change couldn't be read."); }
 }
 
 /** Whether any version of this task started fast. An unreadable history counts: it fails closed below. */

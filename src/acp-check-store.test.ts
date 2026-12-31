@@ -3,6 +3,7 @@
  * per runner, two steps consumed in order and graded, and published — with its attestation — only while everything
  * still holds. Every write is a compare-and-swap: a stale, expired or foreign actor changes nothing.
  */
+import { changeCheckoutOnWrite, endedCheckout } from "../test/ended-checkout.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -647,6 +648,29 @@ test("stale cross-watch recovery never fails a live check revived during a lease
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test.each(["ended", "unreadable", "changing"])("a stranded check ends with a dead checkout holder, %s", async state => {
+  const dir = mkdtempSync(join(tmpdir(), "stranded-"));
+  try {
+    const id = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", by: "alex" }, T0);
+    expect(store.claimAcpCheck(RUNNER, WATCH, T0)?.id).toBe(id);
+    const [, run] = runs(id);
+    store.handle.prepare("UPDATE run SET outcome = NULL, finished_at = NULL WHERE id = ?").run(run);
+    const marker = join(endedCheckout(store, run, dir), ".standing-orders-lease");
+    if (state === "unreadable") { rmSync(marker); mkdirSync(marker); }
+    expect(store.requestRunStop({ runId: run, taskRef: store.getRun(run)!.taskRef, by: "alex", via: "web" }, T0).ok).toBe(true);
+    const settle = () => settleStrandedAcpCheck(store, { runner: RUNNER, watch: WATCH, id, reason: "shutdown", clock: () => T0 });
+    if (state === "changing") {
+      const restore = changeCheckoutOnWrite(store, run, dir);
+      try { expect(await settle()).toMatchObject({ ok: false, error: { name: "SaveChanged" } }); }
+      finally { restore(); }
+      expect(store.getRun(run)?.outcome).toBeNull();
+    }
+    expect(await settle()).toMatchObject({ ok: true, outcome: "failed" });
+    expect(store.getRun(run)?.outcome).toBe("refused");
+    expect(store.stopOf(run)?.settledAt).toBe(state === "unreadable" ? null : T0.toISOString());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("releasing an untouched unnamed ACP check without thread-local state preserves repo=null so another project watch can claim it", async () => {

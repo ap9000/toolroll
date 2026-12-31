@@ -6,7 +6,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { addApprover } from "./scope.js";
+import { endedCheckout } from "../test/ended-checkout.js";
+import { prepareSharedAction } from "./chat-actions.js";
+import { acquire, finalize } from "./claim.js";
+import { register } from "./runner.js";
+import { requestTaskStop } from "./task-control.js";
+import { verifyApproverStanding } from "./principal.js";
+import { addApprover, approve, propose } from "./scope.js";
 import { subscriptionCredentialKey } from './converse.js';
 import { teamChatAuthorization, subscriptionTeamChatProvider } from './team-chat-authorization.js';
 import { PROPOSAL_CHAT_REASON } from './lead-doors.js';
@@ -54,7 +60,7 @@ describe("Telegram team chats", () => {
   const pass = (script: ReturnType<typeof scripted>, extra: Partial<Parameters<typeof bridgePass>[1]> = {}) => bridgePass(store, { botId: BOT, transport: script.transport, clock: () => T0, readProjects: async () => [REPO], conversation: { evidenceRoot: dir, phoneOrigin: () => "https://console.example" }, ...extra });
   const queued = () => store.handle.prepare("SELECT q.author, q.request_id, q.status, m.text FROM team_message q JOIN lead_message m ON m.id = q.message WHERE q.conversation = ? ORDER BY q.message").all(conversation);
 
-  const replyWithCard = () => {
+  const replyWithCard = (action?: () => Record<string, unknown>) => {
     const session = store.teamMateSession("alex", thread)?.id ?? consent("alex");
     store.createTask({ id: "target", title: "Launch page" }, T0);
     store.placeTask(store.lookupRef("target")!.id, REPO);
@@ -62,7 +68,7 @@ describe("Telegram team chats", () => {
     if (!opened.ok) throw new Error(opened.reason);
     const started = store.startLeadTurn(opened.id, T0);
     if (!started.ok) throw new Error("start");
-    const proposal = store.draftLeadProposal({ thread, turn: opened.id, kind: "hold", payload: { task: "target", taskTitle: "Launch page", reason: "Wait for the audit", sawHold: null }, ceilingDigest: ceilingDigestOf([REPO]) }, T0);
+    const proposal = store.draftLeadProposal({ thread, turn: opened.id, kind: action ? "action" : "hold", payload: action ? action() : { task: "target", taskTitle: "Launch page", reason: "Wait for the audit", sawHold: null }, ceilingDigest: ceilingDigestOf([REPO]) }, T0);
     expect(store.finalizeLeadTurn(opened.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "The launch needs an audit.", activity: "" } }, T0)).toBe(true);
     return proposal;
   };
@@ -309,6 +315,48 @@ describe("Telegram team chats", () => {
     expect(script.texts(GROUP).filter(text => text === "The launch needs an audit.")).toHaveLength(1);
     expect(sentCard(script).messageId).toBeGreaterThan(0);
     expect(await pass(script)).toMatchObject({ ok: true, report: { sent: 0 } });
+  });
+
+  test.each(["task_resume", "result_accept"] as const)("a team room confirms %s with an ended checkout once", async operation => {
+    const script = scripted();
+    script.updates.push([textUpdate(1, group, ALEX.user, "/team 1")]);
+    await pass(script);
+    const proposal = replyWithCard(() => {
+      for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "fixture", T0);
+      propose(store, { taskId: "target", goal: "Launch page", now: T0 });
+      const scope = store.getScope("target")!;
+      expect(approve(store, "target", "alex", T0, scope.digest, alexToken)).toMatchObject({ ok: true });
+      const ref = store.lookupRef("target")!.id;
+      if (operation === "task_resume") {
+        register(store, { name: "worker", host: "test", capacity: 1, repos: [REPO], now: T0, newToken: () => "token" });
+        expect(acquire(store, ref, "worker", { token: "token", now: T0, newLeaseId: () => "lease" }).ok).toBe(true);
+      }
+      const route = store.routeAuthorityFor(ref, "builder");
+      if (!route?.ok) throw Error("route");
+      const run = store.startRun({ taskRef: ref, leaseId: "lease", runner: "worker", branch: "fixture", worktree: REPO, route: route.stamp, now: T0 });
+      if (operation === "task_resume") {
+        expect(requestTaskStop(store, { taskId: "target", runId: run, by: "alex", via: "web" }, T0).ok).toBe(true);
+        finalize(store, "lease", { kind: "interrupted", runId: run, taskId: "target", stopRun: run, now: T0 });
+      } else {
+        store.stampRun(run, { scopeDigest: scope.digest, baseRevision: "b".repeat(40) });
+        store.recordOutcomeFacts(run, { headRevision: "a".repeat(40), handoff: "Done." });
+        store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+        store.setTaskState("target", "done", T0);
+      }
+      endedCheckout(store, run, dir);
+      const auth = verifyApproverStanding(store, "alex", actor("alex").generation, [REPO], "fixed");
+      if (!auth.ok) throw Error("standing");
+      return { ...prepareSharedAction(store, auth.who, operation, { task: "target", run }, dir, T0) };
+    });
+    await pass(script);
+    const card = sentCard(script);
+    script.updates.push([groupTap(2, ALEX.user, card.token, card.messageId)]);
+    await pass(script);
+    const edit = script.calls.findLast(call => call.method === "editMessageText")!;
+    const buttons = edit.params["reply_markup"] as { inline_keyboard: { callback_data: string }[][] };
+    script.updates.push([groupTap(3, ALEX.user, buttons.inline_keyboard[0]![0]!.callback_data, card.messageId)]);
+    expect(await pass(script)).toMatchObject({ ok: true, report: { chatConfirmed: 1 } });
+    expect(store.getLeadProposal(proposal)).toMatchObject({ state: "confirmed", resolvedBy: "alex", outcome: { ok: true } });
   });
 
   test("a paired group contributor confirms under their own account through the bridge callback", async () => {

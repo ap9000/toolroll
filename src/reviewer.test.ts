@@ -1,3 +1,5 @@
+import { endedCheckout } from "../test/ended-checkout.js";
+import { liveWitness } from "../test/live-witness.js";
 /** Historical review parsing and stored rows remain readable. These tests
  * retain strict payload parsing, transactional ingestion, custody fences,
  * signed route authority, one-result bindings and legacy retry-row limits.
@@ -5,8 +7,10 @@
  * Existing database upgrades have separate migration coverage.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+vi.mock("node:child_process", { spy: true });
+import { vi, describe, test, expect, beforeEach, afterEach } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -590,7 +594,11 @@ describe("the reviewer role in the store", () => {
     // same leaf is a valid lineage and root + leaf finalize atomically.
     store.finishRun(firstCorrection, { outcome: "failed", reason: "reviewer-malformed-review", now: T0 });
     expect(store.proveRunnerCustodyForSpawn(acceptedLeaf, T0)).toBe(true);
+    const checkRoot = liveWitness(store, root, T0, T0);
+    const checkLeaf = liveWitness(store, acceptedLeaf, new Date(T0.getTime() - 1), T0);
     expect(store.ingestReview(review, T0).commentIds).toHaveLength(1);
+    checkRoot();
+    checkLeaf();
     expect(store.getRun(root)).toMatchObject({ outcome: "no-change", reason: "reviewed — 1 comment(s)" });
     expect(store.getRun(firstCorrection)).toMatchObject({ outcome: "failed", reason: "reviewer-malformed-review" });
     expect(store.getRun(acceptedLeaf)).toMatchObject({ outcome: "no-change", reason: "structured review repaired" });
@@ -978,6 +986,74 @@ describe("the reviewer role in the store", () => {
           store.stampReviewRequestOutcome(asked.id, reason);
           return admitted.reviewerRunId;
         };
+
+        test("a scan of 60 stopped reviewers asks once per checkout over two pages", () => {
+          authorize();
+          const digest = store.getScope("t-1")!.digest;
+          for (let i = 0; i < 60; i++) {
+            if (i) {
+              builtRun = seedBuilt().runId;
+              store.stampRun(builtRun, { scopeDigest: digest });
+            }
+            const first = finishFirst();
+            store.handle.prepare("INSERT INTO run_stop (run, task_ref, requested_by, requested_via, requested_at, settled_at, settlement) VALUES (?, ?, 'alex', 'web', ?, ?, 'finished')").run(first, taskRef, T0.toISOString(), T0.toISOString());
+            const child = store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, role, provider, branch, worktree, started_at, finished_at, outcome, parent_run)
+              SELECT task_ref, lease_id, runner, 'repair', provider, 'fixture', ?, started_at, finished_at, outcome, id FROM run WHERE id = ? RETURNING id`).get(evidenceRoot, first);
+            endedCheckout(store, Number(child!.id), evidenceRoot, i);
+          }
+          const exec = vi.spyOn(store.handle, "exec");
+          vi.mocked(spawnSync).mockClear();
+          store.reconcileAutomaticReviewRetries(T0);
+          expect(store.serviceCursor("review-retry-scan")).toBeGreaterThan(0);
+          store.reconcileAutomaticReviewRetries(T0);
+          expect(store.serviceCursor("review-retry-scan")).toBe(0);
+          expect(exec.mock.calls.filter(([sql]) => sql.startsWith("BEGIN IMMEDIATE"))).toHaveLength(2);
+          expect(vi.mocked(spawnSync).mock.calls.filter(([, args]) => Array.isArray(args) && args[1] === "worktree-occupancy").length).toBe(60);
+          exec.mockRestore();
+        });
+
+        test.each(["request", "admit", "raw", "automatic", "reconcile", "unknown checkout"])("a stopped reviewer's old checkout permits a retry through %s", door => {
+          authorize();
+          const first = finishFirst();
+          const next = () => store.admitReview(askReview(builtRun).request, spec, T0);
+          if (door === "automatic" || door === "reconcile") {
+            const second = next();
+            if (!second.ok) throw Error(second.reason);
+            store.finishRun(second.reviewerRunId, { outcome: "failed", reason: "reviewer-agent", now: T0 });
+          }
+          const queued = door === "admit" || door === "raw" || door === "unknown checkout" ? askReview(builtRun) : null;
+          store.handle.prepare("INSERT INTO run_stop (run, task_ref, requested_by, requested_via, requested_at, settled_at, settlement) VALUES (?, ?, 'alex', 'web', ?, ?, 'finished')").run(first, taskRef, T0.toISOString(), T0.toISOString());
+          // Reviewer rows cannot have a checkout. A retained descendant on the same lease is part of the stop proof.
+          const child = store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, role, provider, branch, worktree, started_at, finished_at, outcome, parent_run)
+            SELECT task_ref, lease_id, runner, 'repair', provider, 'fixture', ?, started_at, finished_at, outcome, id FROM run WHERE id = ? RETURNING id`).get(evidenceRoot, first);
+          const path = endedCheckout(store, Number(child!.id), evidenceRoot);
+          if (door === "reconcile" || door === "unknown checkout") {
+            const marker = join(path, ".standing-orders-lease");
+            rmSync(marker);
+            mkdirSync(marker);
+            if (door === "reconcile") {
+              const cursor = store.handle.prepare("SELECT id FROM review_request WHERE reviewer_run = ?").get(first);
+              store.setServiceCursor("review-retry-scan", Number(cursor!.id), T0);
+              store.reconcileAutomaticReviewRetries(T0);
+              expect(store.openReviewRequests()).toHaveLength(0);
+              expect(store.serviceCursor("review-retry-scan")).toBe(0);
+            } else {
+              expect(store.admitReview(queued!.request, spec, T0)).toMatchObject({ ok: false, detail: expect.stringMatching(/try again/i) });
+              expect(store.openReviewRequests()).toHaveLength(1);
+            }
+            rmSync(marker, { recursive: true });
+            endedCheckout(store, Number(child!.id), evidenceRoot);
+          }
+          if (door === "admit" || door === "unknown checkout") expect(store.admitReview(queued!.request, spec, T0)).toMatchObject({ ok: true });
+          else if (door === "raw") expect(store.startRun({ taskRef, leaseId: "raw-retry", runner: "builder-1", role: "reviewer", parentRun: builtRun,
+            request: queued!.request, now: T0, provider: "claude", model: "sonnet", ...presented(store, taskRef, "reviewer") })).toBeGreaterThan(first);
+          else {
+            if (door === "request") expect(store.requestReview(builtRun, "alex", T0)).toMatchObject({ ok: true });
+            else if (door === "automatic") expect(store.requestAutomaticReviewRetry(builtRun, T0)).toMatchObject({ ok: true });
+            else store.reconcileAutomaticReviewRetries(T0);
+            expect(store.openReviewRequests()).toHaveLength(1);
+          }
+        });
 
         for (const reason of ["reviewer-agent", "reviewer-timeout", "reviewer-provider-init"])
           test(`only service failure ${reason} is eligible, and existing automatic producers stay one-shot`, () => {

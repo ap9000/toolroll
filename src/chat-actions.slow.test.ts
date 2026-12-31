@@ -1,3 +1,4 @@
+import { endedCheckout } from "../test/ended-checkout.js";
 import { stagePlanEdit } from "../test/approval-terms.js";
 import { closeServer } from "../test/test-world.js";
 import { serverRequest } from "../test/server-request.js";
@@ -670,6 +671,7 @@ describe("shared chat action lifecycle", () => {
     const id = task(),
       run = ready(id);
     expect(assignment(id)?.state).toBe("ready-to-check");
+    endedCheckout(store, run, repo);
     const action = proposal("result_accept", { task: id, run });
     expect(store.getLeadProposal(action)?.payload["terms"]).toEqual(expect.arrayContaining([expect.stringContaining("Marks this exact result complete")]));
     expect(confirm(action)).toMatchObject({ ok: false, reason: "needs-confirm" });
@@ -934,6 +936,7 @@ describe("shared chat action lifecycle", () => {
       now,
     });
     store.hold(ref.id, "Operator is checking the draft.", null, now);
+    endedCheckout(store, run, repo);
     const action = proposal("task_resume", { task: id, run });
     expect(confirm(action, true)).toMatchObject({
       ok: true,

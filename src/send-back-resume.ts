@@ -7,7 +7,9 @@
  * folder's agent reads it from, and the HIGH findings arrive as the revision's brief. Anything that stops a resume
  * starts fresh and says why on the task. Revisions a person asked for, and repair drafts, never come here.
  */
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, writeSync } from "node:fs";
+import { requireAnswers } from "./asked-first.js";
+import { createdInSave, makeSaveFolder } from "./save-files.js";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { isAcpProvider } from "./acp-agents.js";
@@ -97,6 +99,7 @@ function plainFile(path: string, limit: number): Buffer | null {
 /** Write `bytes` as a new file (never over one, never through a link, 0600). An identical file already there counts:
  * a carry that was made before a crash isn't refused on the retry. A reason when it can't. */
 function writeNew(path: string, bytes: Buffer, limit: number): string | null {
+  requireAnswers();
   let fd: number;
   try { fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600); }
   catch (error) {
@@ -105,6 +108,7 @@ function writeNew(path: string, bytes: Buffer, limit: number): string | null {
     return there !== null && there.equals(bytes) ? null : "a different session file is already in the new folder";
   }
   try {
+    createdInSave(path, fd);
     let written = 0;
     while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written);
     return null;
@@ -142,8 +146,8 @@ export function carryClaudeTranscript(configDir: string, fromCwd: string, toCwd:
     if (!asRecorded.byPrefix) bytes = readIn(asRecorded.path);
   }
   if (bytes === null) return "the earlier session's transcript is gone";
-  try { mkdirSync(dirname(to.path), { recursive: true, mode: 0o700 }); } catch { /* checked below */ }
-  const folder = grantFolder(to.path);
+  try { makeSaveFolder(to.path); } catch { requireAnswers(); /* checked below */ }
+  const folder = grantFolder(to.path, false);
   if (folder === null) return "the new folder's Claude session folder isn't a real folder";
   return writeNew(join(folder, file), bytes, TRANSCRIPT_MAX_BYTES);
 }

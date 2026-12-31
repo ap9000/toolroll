@@ -1,3 +1,4 @@
+import { requireAnswers } from "./asked-first.js";
 /**
  * Checkout cleanup (Settings → Storage, `toolroll storage clean`): which task checkouts can go, and removing them.
  *
@@ -585,7 +586,7 @@ export function sweepReclaimBacklog(store: Store, now: Date): { count: number; n
   if (rows.length === 0) return { count: 0, newestAt: 0 };
   const statuses = taskStatuses(store, now);
   const facts = sweepReclaimFacts(store, statuses);
-  const held = (path: string) => { try { return worktreeProcessOccupancy(path).held; } catch { return true; } };
+  const held = (path: string) => { try { return worktreeProcessOccupancy(path).held; } catch { requireAnswers(); return true; } };
   let count = 0;
   let newestAt = 0;
   for (const row of rows) {

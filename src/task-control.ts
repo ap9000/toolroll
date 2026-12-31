@@ -151,8 +151,10 @@ export function requestTaskStop(store: Store, request: StopRequest, now: Date): 
   const signal = (): void => {
     terminated = terminateStoppedAttempt(store, request.runId);
   };
-  if (request.deferSignal) request.deferSignal(signal);
-  else signal();
+  store.afterCommit(`stop:${request.runId}`, () => {
+    if (request.deferSignal) request.deferSignal(signal);
+    else signal();
+  });
   return { ok: true, stop: asked.stop, repeated: asked.repeated, terminated, taskId: request.taskId };
 }
 

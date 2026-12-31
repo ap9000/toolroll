@@ -12,14 +12,22 @@ import { fenceFor, runFolders } from "./agent-fence.js";
  * store, real evidence files, no Telegram: this is the reader, not the wire.
  */
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { createHash } from "node:crypto";
+import { createDecisionServer } from "./serve.js";
+import { saveSsoSettings } from "./sso-settings.js";
+import { serverRequest } from "../test/server-request.js";
+import { generateKeyPairSync, sign, createHash } from "node:crypto";
 import { chmodSync, lstatSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Artifact, type Store } from "./store.js";
 import { PASSWORDLESS_ACTION } from "./passwordless.js";
-import { freshFacts } from "./scope.js";
-import { addApprover, approve, propose } from "./scope.js";
+import { endedCheckout } from "../test/ended-checkout.js";
+import { answerTo } from "./asked-first.js";
+import { revisionApproval } from "./server/send-back-build.js";
+import { readdirSync } from "node:fs";
+import { vi } from "vitest";
+import { freshFacts, spendingOnlyOnSuccess } from "./scope.js";
+import { addApprover, approve, approvalProofOf, propose } from "./scope.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { readAcceptanceEvidence } from "./chat-acceptance.js";
 import type { CriterionMatrixRow } from "./proof.js";
@@ -155,6 +163,85 @@ describe("shared result image selection", () => {
       binding: null, runFolders: runFolders(null), poolRoots: [], extra: grants.deny, exactFiles: grants.files, exactDigests: grants.digests, exactFolders: grants.folders })).toThrow("changed");
     // The plane may clean up its private attachment folders; the agent's exact file grants never write them.
     rmSync(context.attachments!.directory, { recursive: true, force: true });
+  });
+
+  test("the web comment form sends back and builds once through a provider re-check", async () => {
+    const id = "revise-web", run = finished(id, task(id, repos.a), id);
+    diff(run, id);
+    endedCheckout(store, run, evidenceRoot);
+    const issuer = "https://accounts.example.com", host = "127.0.0.1:7601", origin = "http://" + host;
+    const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    let nonce = "";
+    const provider: typeof fetch = async url => {
+      if (String(url) === issuer + "/.well-known/openid-configuration") return Response.json({ issuer, authorization_endpoint: issuer + "/authorize", token_endpoint: issuer + "/token", jwks_uri: issuer + "/keys" });
+      if (String(url) === issuer + "/keys") return Response.json({ keys: [{ ...keys.publicKey.export({ format: "jwk" }), kid: "id", use: "sig" }] });
+      if (String(url) !== issuer + "/token") throw Error("unknown provider request");
+      const now = T0.getTime() / 1000;
+      const data = [{ alg: "RS256", kid: "id" }, { iss: issuer, sub: "alex", aud: "console", email: "alex@example.com", groups: ["people"], nonce, iat: now, exp: now + 600, auth_time: now }]
+        .map(value => Buffer.from(JSON.stringify(value)).toString("base64url")).join(".");
+      return Response.json({ id_token: data + "." + sign("sha256", Buffer.from(data), keys.privateKey).toString("base64url") });
+    };
+    expect(saveSsoSettings(dir, { issuer, clientId: "console", clientSecret: "fixture", label: "Accounts", scopes: "openid email groups", groupsClaim: "groups", passwords: "everyone",
+      rules: [{ group: "people", role: "operator", projects: ["all"] }] }, null).ok).toBe(true);
+    expect(store.linkSsoIdentity("alex", { issuer, subject: "alex", email: "alex@example.com", label: "Accounts" }, T0).ok).toBe(true);
+    vi.setSystemTime(T0);
+    const server = createDecisionServer({ store, evidenceRoot, configDir: dir, repos: [repos.a], allowedHosts: [host], clock: () => T0, ssoFetch: provider });
+    try {
+      const cookieOf = (res: { headers: Headers }, name: string) => res.headers.getSetCookie().map(line => line.split(";")[0]!).find(one => one.startsWith(name + "=") && one.length > name.length + 1)!;
+      const login = await serverRequest(server, "/login", { host, origin, "content-type": "application/x-www-form-urlencoded" },
+        { method: "POST", body: new URLSearchParams({ name: "alex", token }).toString() });
+      const cookie = cookieOf(login, "standing-orders_session");
+      const start = await serverRequest(server, "/login/sso?reauth=1&return=/settings/tools", { host, cookie });
+      const visit = new URL(start.headers.get("location")!);
+      nonce = visit.searchParams.get("nonce")!;
+      const back = await serverRequest(server, "/login/sso/callback?code=fixture&state=" + visit.searchParams.get("state"), { host, cookie: cookieOf(start, "so-sign-in") });
+      const finish = /content="0;url=([^"]+)"/.exec(back.body)![1]!;
+      expect((await serverRequest(server, finish, { host, cookie: cookieOf(back, "so-sign-in") + "; " + cookie })).status).toBe(303);
+      const page = await serverRequest(server, "/t/" + id, { host, cookie });
+      const csrf = /name="csrf" value="([a-z0-9]+)"/.exec(page.body)![1]!;
+      const body = new URLSearchParams({ csrf, intent: "revise", approve: "1", source: revisionSourceOf(store.getScope(id)!.digest), batch: "", note: "Make it fit.", request: "c".repeat(32) }).toString();
+      const post = () => serverRequest(server, "/r/" + run + "/comment", { host, cookie, origin, "content-type": "application/x-www-form-urlencoded" }, { method: "POST", body, remoteAddress: "192.0.2.2" });
+      expect((await post()).status).toBe(303);
+      const child = store.allDiffComments(run)[0]!.consumedBy!;
+      const scope = store.getScope(child)!;
+      expect(scope.approvedDigest).toBe(scope.digest);
+      expect(approvalProofOf(store, child, "alex", scope.digest)?.method).toBe("sso-now");
+      expect((await post()).status).toBe(303);
+      expect(store.allDiffComments(run)).toHaveLength(1);
+      expect(readdirSync(join(evidenceRoot, String(run))).filter(name => name.startsWith("revision-brief-"))).toHaveLength(1);
+    } finally { server.close(); vi.useRealTimers(); }
+  });
+
+  test("web Send back and build spends one sign-in and keeps one approved brief after replay", () => {
+    const ref = task("web-revise", repos.a), run = finished("web-revise", ref, "web-revise");
+    diff(run, "web-revise");
+    const read = readChatResult(store, who([repos.a]), evidenceRoot, "web-revise", run);
+    if (!read.ok) throw Error(read.message);
+    endedCheckout(store, run, evidenceRoot);
+    let spent = 0;
+    const facts = { actor: "alex", local: false, allowlisted: true, live: () => true, passwordAt: () => null,
+      ssoReauthAt: () => null, ssoNow: () => spent ? null : T0.getTime(), floor: () => 0, stamp: () => {},
+      consumeSsoNow: () => { spent++; return () => { spent--; }; } };
+    vi.setSystemTime(T0);
+    try {
+      const revise = () => freshFacts.run(facts, () => spendingOnlyOnSuccess(() => requestResultChanges(store, evidenceRoot, {
+        run, batch: "", source: read.snapshot.source, actor: "alex", repos: [repos.a], origin: "person", words: "own",
+        note: "Fix the button.", typedWords: "Fix the button.", path: "", line: "", request: "b".repeat(32),
+        currentResult: () => store.stopQuiescenceProblem(run),
+        approveNow: child => {
+          const yes = revisionApproval(store, "alex", T0)?.(child) ?? false;
+          answerTo(() => ["after approval"], () => true);
+          return yes;
+        },
+      }, T0), revised => !revised.ok));
+      const result = revise();
+      if (!result.ok) throw Error(result.message);
+      expect(revise()).toEqual(result);
+      const scope = store.getScope(result.id)!;
+      expect(scope.approvedDigest).toBe(scope.digest);
+      expect(spent).toBe(1);
+      expect(readdirSync(join(evidenceRoot, String(run))).filter(name => name.startsWith("revision-brief-"))).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
   });
 
   test.each(["unchanged", "a-program's-note", "changed-terms", "planned", "planned-behind", "planned-behind-and-more"])("a solo chat revision freezes immediate approval and replans when needed (%s)", condition => {
