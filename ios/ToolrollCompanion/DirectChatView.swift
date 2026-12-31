@@ -50,6 +50,7 @@ struct DirectChatView: View {
     let id: String
     let scope: String?
     @Environment(\.scenePhase) private var phase
+    @State private var continuation: MacContinuation?
     @State private var snapshot: DirectSnapshot?
     @State private var authority = DirectChat.Authority()
     @State private var cachedSavedAt: Date?
@@ -155,6 +156,9 @@ struct DirectChatView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { directToolbar }
+        .sheet(item: $continuation) { review in
+            MacContinuationSheet(review: review, app: app, chat: chat)
+        }
         .sheet(isPresented: $showingTurbo) {
             if let rails, let snapshot {
                 TurboModeSheet(rails: rails, enabled: canAct(on: snapshot), saving: turboAction != nil,
@@ -348,6 +352,35 @@ struct DirectChatView: View {
         if !showingTerminal {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if app.hasSeveralMacs, !app.isDemoMode, let scope, let value = snapshot,
+                       value.chat.id == id, app.chatScope == scope, app.macFeatures?.contains("chat.direct.move.v1") == true,
+                       !value.chat.readOnly || value.chat.title.hasPrefix("Move saved · ") {
+                        Menu(value.chat.readOnly ? "Retry move" : "Move chat to Mac", systemImage: "arrow.right.square") {
+                            ForEach(app.macs.filter { $0.scope != scope }) { mac in
+                                Button(mac.displayLabel, systemImage: ChatMoveDestination.symbol(for: mac.displayLabel)) {
+                                    app.directMove = DirectMove(source: scope, target: mac, thread: id, project: value.chat.project)
+                                }
+                            }
+                        }
+                        .disabled(value.running || value.stopping || !app.canRunActions || readError != nil)
+                    } else if app.hasSeveralMacs, !app.isDemoMode, let scope, let value = snapshot,
+                              value.chat.id == id, app.chatScope == scope, !value.chat.readOnly {
+                        MacContinuationMenu(app: app) { mac in
+                            let messages = value.turns.suffix(12).flatMap { turn -> [PhoneChatMessage] in
+                                guard turn.secretCard == nil else { return [] }
+                                return [
+                                    PhoneChatMessage(id: turn.id, role: .operatorRole, text: turn.prompt, createdAt: ""),
+                                    PhoneChatMessage(id: turn.id, role: .assistant, text: turn.reply, truncated: turn.truncated, createdAt: "")
+                                ]
+                            }
+                            continuation = MacContinuation(mac: mac, scope: scope, messages: messages,
+                                source: app.workspaceLabel + " · " + value.chat.project, current: {
+                                    guard let latest = self.snapshot, latest.chat.id == id, latest.version == value.version,
+                                          !latest.running, !latest.stopping else { return false }
+                                    return canAct(on: latest)
+                                })
+                        }
+                    }
                     if let rails, rails.governed, rails.canPause, let snapshot {
                         Button("Pause Turbo mode", systemImage: "pause") { performTurbo(.pause) }
                             .disabled(!canAct(on: snapshot) || turboAction != nil)
@@ -1506,5 +1539,123 @@ private struct DirectChanges: View {
                 problem = loadFailureMessage(error)
             }
         }
+    }
+}
+
+struct DirectMoveSheet: View {
+    let app: CompanionAppState
+    let move: DirectMove
+    @State private var review: (String, DirectMove.Review)?
+    @State private var packet: String?
+    @State private var problem: String?
+    @State private var busy = false
+    @State private var request = 0
+    @State private var receipt: DirectMove.Receipt?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    ChatMoveDestination(move.target.displayLabel, project: move.project, busy: busy)
+                    if let (_, info) = review {
+                        ChatMoveDetails(provider: info.provider, model: info.model, base: info.base,
+                                        turns: info.turns, commits: info.commits, files: info.files)
+                        if info.dirty {
+                            Label("Includes uncommitted changes", systemImage: "pencil.line")
+                                .font(.subheadline)
+                        }
+                        if receipt == nil {
+                            Label {
+                                Text(info.sealed || packet != nil
+                                     ? "The original is read-only. Retry to open the same chat on the other Mac."
+                                     : "The first passkey confirmation makes this chat read-only. The second starts the agent with the other Mac’s account. Credentials and approvals stay here.")
+                            } icon: { Image(systemName: "lock") }
+                            .font(.subheadline).foregroundStyle(DesignTokens.textSecondaryOpaque).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if let problem {
+                        Label(problem, systemImage: "exclamationmark.triangle")
+                            .font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.padding(.horizontal, 20).padding(.vertical, 16)
+            }
+            .background(DesignTokens.surfaceWindow)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Group {
+                    if busy {
+                        HStack {
+                            ProgressView()
+                            Text(review == nil ? "Checking both Macs…" : packet == nil ? "Saving chat…" : "Starting on the other Mac…")
+                        }.frame(maxWidth: .infinity, minHeight: 52)
+                    } else if let receipt {
+                        Button { open(receipt) } label: {
+                            Label("Open chat", systemImage: "text.bubble").frame(maxWidth: .infinity, minHeight: 28)
+                        }
+                    } else if review != nil {
+                        let retry = packet != nil || review?.1.sealed == true
+                        Button {
+                            busy = true
+                            Task { await transfer() }
+                        } label: {
+                            Label(retry ? "Retry move" : "Move and continue", systemImage: retry ? "arrow.clockwise" : "arrow.right")
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                        }.disabled(app.chatScope != move.source && app.chatScope != move.target.scope)
+                    } else if problem != nil {
+                        Button { request += 1 } label: {
+                            Label("Check again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity, minHeight: 28)
+                        }
+                    }
+                }
+                .font(.headline).buttonStyle(.borderedProminent).controlSize(.large)
+                .padding(.horizontal, 20).padding(.vertical, 12).background(.regularMaterial)
+            }
+            .navigationTitle("Move chat")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(packet == nil ? "Cancel" : "Close") { app.directMove = nil }.disabled(busy && review != nil)
+                }
+            }
+            .interactiveDismissDisabled(busy && review != nil)
+            .task(id: request) {
+                busy = true
+                problem = nil
+                defer { busy = false }
+                do { review = try await app.reviewMove(move) }
+                catch { problem = words(error) }
+            }
+        }
+    }
+
+    private func words(_ error: Error) -> String {
+        if let failure = error as? DirectMove.Problem { return failure.localizedDescription }
+        if let rpc = error as? CompanionRPCError, rpc.code == "refused" { return rpc.message }
+        return packet == nil ? "Couldn’t confirm the move. Check both Macs are online and up to date, then try again."
+            : "The original is read-only. Retry here or choose Retry move in the original chat."
+    }
+
+    private func transfer() async {
+        defer { busy = false }
+        guard let (destination, info) = review else { return }
+        problem = nil
+        do {
+            if packet == nil { packet = try await app.sealMove(move, destination: destination, review: info) }
+            guard let packet else { return }
+            let result = try await app.finishMove(move, data: packet, digest: info.digest)
+            if result.started { open(result) }
+            else {
+                receipt = result
+                problem = "The chat arrived, but the agent couldn’t start. Open the chat to try again."
+            }
+        } catch {
+            problem = words(error)
+            if packet == nil { review = nil }
+        }
+    }
+
+    private func open(_ result: DirectMove.Receipt) {
+        guard app.chatScope == move.target.scope else { return }
+        app.directMove = nil
+        app.open(.direct(result.threadId))
     }
 }

@@ -403,6 +403,7 @@ private struct TabAppearance: UIViewControllerRepresentable {
 struct LeadChatView: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
+    @State private var continuation: MacContinuation?
     @State private var showThreads = false
     /// Picked on that page: the conversation follows, and the page stays for its model.
     @State private var pickedInSettings: ChatThread?
@@ -595,6 +596,9 @@ struct LeadChatView: View {
             .modifier(PagesSheet(app: appState, showing: $showPages))
             .toolbarTitleMenu { if !crew.fanned { conversationMenu } }
             .toolbar(crew.active && composerKeyboard ? .hidden : .automatic, for: .tabBar)
+            .sheet(item: $continuation) { review in
+                MacContinuationSheet(review: review, app: appState, chat: chat)
+            }
             .sheet(isPresented: $showConversations) { conversationList }
             .toolbar {
                 if !crew.fanned && (appState.supportsLists || supportsDirect) {
@@ -1000,6 +1004,16 @@ struct LeadChatView: View {
     @ViewBuilder
     private var conversationMenu: some View {
         CrewMenu(crew)
+        if appState.hasSeveralMacs, !appState.isDemoMode, let scope = appState.chatScope,
+           let snapshot = chat.chat, snapshot.key == chat.thread.key, !crew.active {
+            MacContinuationMenu(app: appState) { mac in
+                continuation = MacContinuation(mac: mac, scope: scope, messages: snapshot.messages,
+                    source: appState.workspaceLabel, current: {
+                        chat.chat?.key == snapshot.key && chat.chat?.messages == snapshot.messages &&
+                        !chat.stale && !chat.isWorking && appState.canRunActions && !crew.active
+                    })
+            }
+        }
         if appState.supportsPhoneTerminals {
             let store = appState.phoneTerminals
             let thread = chat.thread
@@ -2574,6 +2588,76 @@ struct PhoneWorkflowProposal: View {
                 },
                 openWorkflowSteps: openWorkflowSteps, refresh: refresh)
                 .id(card.id).id(app.chatScope)
+        }
+    }
+}
+
+struct MacContinuationMenu: View {
+    let app: CompanionAppState
+    let choose: (PairedMac) -> Void
+
+    var body: some View {
+        Menu("Continue on another Mac", systemImage: "arrow.right.square") {
+            ForEach(app.macs.filter { $0.scope != app.chatScope }) { mac in
+                let summary = app.macSummaries.first { $0.id == mac.id }
+                Button { choose(mac) } label: {
+                    Text(verbatim: mac.displayLabel)
+                    if let summary { Text(MacWords.line(summary)) }
+                }
+                .disabled(summary?.reach == .refused)
+            }
+        }
+    }
+}
+
+struct MacContinuation: Identifiable {
+    let id = UUID()
+    let mac: PairedMac
+    let scope: String
+    let messages: [PhoneChatMessage]
+    let source: String
+    let current: @MainActor () -> Bool
+}
+
+struct MacContinuationSheet: View {
+    let review: MacContinuation
+    let app: CompanionAppState
+    let chat: LeadChatModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                let excerpt = ChatContinuation.excerpt(review.messages, source: review.source)
+                Section("Destination") {
+                    Label(review.mac.displayLabel, systemImage: "desktopcomputer")
+                    if excerpt != nil {
+                        Text("Only this text opens in a Lead draft. Files, approvals and work stay on the original Mac.")
+                            .font(.subheadline)
+                    }
+                }
+                if let excerpt {
+                    Section("Recent messages") {
+                        Text(verbatim: excerpt).textSelection(.enabled)
+                    }
+                    if let problem { Text(problem).foregroundStyle(.primary) }
+                    Button("Open draft") {
+                        guard app.chatScope == review.scope, review.current() else {
+                            problem = "The conversation changed or is still running. Reopen it when the Lead is done."
+                            return
+                        }
+                        problem = chat.openContinuation(excerpt, on: review.mac, from: review.scope)
+                        if problem == nil { dismiss() }
+                    }
+                } else {
+                    Text("No recent messages to share. Messages that may contain keys are excluded.")
+                }
+            }
+            .navigationTitle("Continue on Mac")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .onChange(of: app.chatScope) { _, current in if current != review.scope { dismiss() } }
         }
     }
 }
