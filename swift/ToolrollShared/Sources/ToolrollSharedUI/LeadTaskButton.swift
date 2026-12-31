@@ -47,11 +47,11 @@ private struct LeadTaskButton: View {
                         HStack(spacing: DesignTokens.spaceSm) {
                             Text(verbatim: item.title).fontWeight(.medium).fixedSize()
                             Spacer(minLength: 0)
-                            Text(verbatim: item.headline).foregroundStyle(.secondary).fixedSize()
+                            outcome.fixedSize().frame(minWidth: outcomeWidth, alignment: .leading)
                         }
                         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
                             Text(verbatim: item.title).fontWeight(.medium).lineLimit(env.dynamicTypeSize.isAccessibilitySize ? nil : 3)
-                            Text(verbatim: item.headline).foregroundStyle(.secondary)
+                            outcome
                         }
                     }
                     .font(DesignTokens.typeCallout)
@@ -73,6 +73,22 @@ private struct LeadTaskButton: View {
         .accessibilityInputLabels([Text(verbatim: prominent ? item.action : "Open task"), Text(verbatim: item.title)])
         .accessibilityIdentifier("lead.task.\(item.id)")
         .animation(env.accessibilityReduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast), value: prominent)
+    }
+
+    @ScaledMetric(relativeTo: .footnote) private var outcomeWidth: CGFloat = 72
+
+    private var outcome: some View {
+        HStack(spacing: DesignTokens.spaceXs) {
+            switch item.headline {
+            case "Failed": StatusGlyph(.failed, animate: false, size: 14)
+            case "Done": StatusGlyph(.done, animate: false, size: 14)
+            case "Stopped": Image(systemName: "stop.circle")
+            default: EmptyView()
+            }
+            Text(verbatim: item.headline)
+        }
+        .font(DesignTokens.typeFootnote.weight(.semibold))
+        .foregroundStyle(DesignTokens.textSecondaryOpaque)
     }
 
     private var details: some View {

@@ -68,6 +68,19 @@ struct WorkHomeView: View {
     @State private var receipt: String?
     @State private var crew = CrewChatModel()
     private var workflowProject: String? { store.resolvedProjectPath(for: activeProject) ?? activeProject }
+    @State private var workingVisible = false
+    private func repeatsWorking(_ lanes: [LiveShelfModel.Lane]) -> Bool {
+        guard workingVisible, !lanes.isEmpty else { return false }
+        let tasks = Set((running + queued).map(\.id))
+        let chats = Set(activeChats.map(\.id))
+        return lanes.allSatisfy { lane in
+            switch lane.thread {
+            case .task(let id): tasks.contains(id)
+            case .direct(let id): chats.contains(id)
+            }
+        }
+    }
+
     private var agents: [LiveShelfModel.Lane] { MacLiveShelf(store: store).model.agents }
     @State private var reviews: [String: (key: [String], steps: StepCardsResponse, diff: ResultDiffResponse?, figure: HomeFigure?)] = [:]
 
@@ -234,7 +247,8 @@ struct WorkHomeView: View {
                 if currentGear == .lead { MacShelfRow(store: store, lead: crewBox?.agent == nil) } else { MacLiveShelf(store: store).equatable() }
             }
             else {
-                HomeAgents(agents, send: agentAction)
+                let lanes = agents
+                HomeAgents(lanes, compact: repeatsWorking(lanes), send: agentAction)
                     .id(store.accountMark)
                     .onAppear { store.mountedShelves += 1 }
                     .onDisappear { store.mountedShelves = max(0, store.mountedShelves - 1) }
@@ -261,7 +275,7 @@ struct WorkHomeView: View {
                     Text("For you").font(DesignTokens.typeLargeTitle).fixedSize().accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     projectSelectorMenu.frame(maxWidth: 160)
-                    HomeCrewTitleSlot(count: needsTotal) { store.openLeadCanvas() }
+                    HomeCrewTitleSlot { store.openLeadCanvas() }
                     Button {
                         if store.resolvedProjectPath(for: activeProject) != nil { showingPages = true }
                         else { store.openCanvas(for: activeProject) }
@@ -311,6 +325,11 @@ struct WorkHomeView: View {
                 }
                 if hasActiveWork {
                     activeRunsSection
+                        .onGeometryChange(for: Bool.self) { geometry in
+                            guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                            return viewport.minY <= 0 && viewport.maxY >= geometry.size.height
+                        } action: { workingVisible = $0 }
+                        .onDisappear { workingVisible = false }
                 }
                 if !recentContinuityChats.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -645,7 +664,7 @@ struct WorkHomeView: View {
             .accessibilityIdentifier("home.send")
             .accessibilityLabel(submitLabel)
             .help(submitLabel)
-            .sendSetupMenu(currentGear == .chat || crewBox?.agent != nil ? nil : { submitQuickPrompt(setup: $0) })
+            .sendSetupMenu(currentGear == .chat || crewBox?.agent != nil || crewBox?.crew != nil ? nil : { submitQuickPrompt(setup: $0) })
             .disabled(sendDisabled)
             .composerLine()
         }
@@ -667,6 +686,11 @@ struct WorkHomeView: View {
     private var submitLabel: String {
         switch currentGear {
         case .lead:
+            if let box = crewBox {
+                if box.crew != nil { return "Everyone" }
+                if box.agent != nil { return box.placeholder ?? "Message agent" }
+                if !box.sends { return "Choose recipient" }
+            }
             return "Ask \(store.leadChat.leadName)"
         case .chat:
             return "Chat"
@@ -677,7 +701,12 @@ struct WorkHomeView: View {
     }
 
     @ViewBuilder private var composerMenuItems: some View {
-        if store.showLeadConversation { Button("Ask the lead") { store.preferredOrchestrationMode = "lead" } }
+        if store.showLeadConversation {
+            Button("Ask the lead") {
+                store.preferredOrchestrationMode = "lead"
+                if crew.active || crew.choice != nil { crew.choose(.lead) }
+            }
+        }
         Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
         if store.showLeadConversation { Button("New task") { store.preferredOrchestrationMode = "task" } }
         Button("Manage workflows…") { store.isWorkflowListOpen = true }
@@ -694,7 +723,7 @@ struct WorkHomeView: View {
     }
 
     private var gearSwitch: some View {
-        Menu { composerMenuItems } label: { Text(submitLabel).lineLimit(1) }
+        Menu { composerMenuItems } label: { Text(crewBox?.agent == nil ? submitLabel : "Agent").lineLimit(1) }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .accessibilityLabel("Send to")

@@ -1,4 +1,5 @@
 import SwiftUI
+import enum ToolrollShared.SendSetup
 import UIKit
 import ToolrollCompanionCore
 import enum ToolrollShared.HostBadgePolicy
@@ -695,12 +696,16 @@ struct WorkInboxView: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if !appState.isTerminal {
-                HomeCrewTitleSlot(count: appState.needsCount) {
+                HomeCrewTitleSlot {
                     promptFocused = false
                     appState.leadChat.open(.lead)
                 }
                 PagesButton(app: appState).accessibilityLabel("Pages")
                 Menu("More", systemImage: "ellipsis") {
+                    Button("Roadmap", systemImage: "rectangle.split.3x1") {
+                        promptFocused = false
+                        appState.leadChat.selectTab(.roadmap)
+                    }
                     if canStartWork { Button("New task", systemImage: "square.and.pencil", action: startTask) }
                     if allowsSelection {
                         Button("Select", systemImage: "checkmark.circle") { selection.enter() }
@@ -1579,6 +1584,7 @@ private struct HomeWorkComposer: View {
     @State private var form: NewTaskModel?
     @State private var sending = false
     @State private var problem: String?
+    @State private var plan: SendSetup?
     @State private var modelProblem: String?
     @State private var receipt: String?
     @State private var receiptProject: String?
@@ -1627,10 +1633,10 @@ private struct HomeWorkComposer: View {
                 HStack(spacing: DesignTokens.spaceXs) {
                     TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
                         // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
-                        .focused($focused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
+                        .composerInput(lines: slim ? 2 : 4, focus: $focused).accessibilityIdentifier("work.prompt")
                         .onChange(of: focused) { promptFocused = focused }
                         .onChange(of: promptFocused) { focused = promptFocused }
-                        .lineLimit(1...(slim ? 2 : 4)).padding(.vertical, slim ? 0 : DesignTokens.spaceXs)
+                        .padding(.vertical, slim ? 0 : DesignTokens.spaceXs)
                         .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
                     if promptFocused {
                         Button { promptFocused = false } label: {
@@ -1642,11 +1648,13 @@ private struct HomeWorkComposer: View {
                     if canStartWork { HomeModes(chosen).layoutPriority(slim ? 1 : 0) }
                     if slim { projectPicker.lineLimit(1).homeControlSize("Project") }
                     Spacer(minLength: 0)
-                    modelChip(scope).layoutPriority(1)
+                    if mode == "lead", promptFocused || !chat.homeDraft.isEmpty { PlanAndCrewMenu(plan: $plan).layoutPriority(1) }
+                    modelChip(scope).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                     Button { send(scope) } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
+                        ComposerSendIcon(busy: sending)
                     }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                     .layoutPriority(1)
                     .accessibilityLabel("Send").accessibilityIdentifier("home.send")
                     .disabled(!app.canRunActions || chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -1658,6 +1666,8 @@ private struct HomeWorkComposer: View {
             .composerFill()
             .accessibilityElement(children: .contain).accessibilityIdentifier("composer.box")
         }
+        .onChange(of: chat.homeDraft.isEmpty) { if chat.homeDraft.isEmpty { plan = nil } }
+        .onChange(of: scope) { plan = nil }
         .onAppear { app.shelfHosts += 1 }
         .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
         .task(id: [mode, String(canStartWork)]) {
@@ -1677,6 +1687,7 @@ private struct HomeWorkComposer: View {
     /// A tap on Task or Workflow with nothing written yet goes straight to writing. Nothing else opens the keyboard.
     private var chosen: Binding<String> {
         Binding(get: { mode }, set: {
+            plan = nil
             mode = $0
             if $0 != "lead", chat.homeDraft.isEmpty { promptFocused = true }
         })
@@ -1684,7 +1695,7 @@ private struct HomeWorkComposer: View {
 
     @ViewBuilder private func modelChip(_ scope: String?) -> some View {
         if mode == "lead" && (app.supportsModels || app.isDemoMode) {
-            PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: true, told: { modelProblem = $0 })
+            PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: !promptFocused, told: { modelProblem = $0 }, short: promptFocused || !chat.homeDraft.isEmpty)
         }
     }
 
@@ -1708,8 +1719,9 @@ private struct HomeWorkComposer: View {
             defer { sending = false }
             guard scope == app.chatScope else { return }
             if mode == "lead" {
-                problem = await chat.askFromHome(text)
+                problem = await chat.askFromHome(text, setup: plan)
                 guard problem == nil else { return }
+                plan = nil
                 receipt = ""
             } else if let form {
                 let words = HomeTaskPrompt(text)
@@ -2012,6 +2024,7 @@ struct WorkRowCard: View, Equatable {
     var host: String? = nil
     let offline: Bool
     @Environment(\.showsStaleData) private var stale
+    var linkedSummary: String?
     var archived = false
     var notificationPreferences: NotificationStatePreferences = .default
 
@@ -2023,6 +2036,7 @@ struct WorkRowCard: View, Equatable {
             && lhs.defaultHost == rhs.defaultHost
             && lhs.host == rhs.host
             && lhs.offline == rhs.offline
+            && lhs.linkedSummary == rhs.linkedSummary
             && lhs.archived == rhs.archived
             && lhs.notificationPreferences == rhs.notificationPreferences
     }
@@ -2052,7 +2066,7 @@ struct WorkRowCard: View, Equatable {
         let compactAge = cached != nil ? "" : RepoPill.compactAge(row.age)
         let hostBadge = HostBadgePolicy.nonDefaultHost(host: host, defaultHost: defaultHost)
         let unread = !isArchived && row.isUnread
-        let summaryText = summary
+        let summaryText = summary == linkedSummary ? "" : summary
         let preview = cached?.state ?? (isArchived ? "Archived" : (liveTile?.fileOverlap ?? row.fileOverlap ?? summaryText))
 
         ThreadRowLabel(mark: (row.threadAgent ?? liveTile?.provider)?.lowercased(), title: row.title, unread: unread,

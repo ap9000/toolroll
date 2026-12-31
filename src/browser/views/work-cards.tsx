@@ -129,11 +129,24 @@ export function CardPictures({ run, shots }: { run: number; shots: BrowserResult
   </div>;
 }
 
-function Pager({ index, count, noun, go, children }: { index: number; count: number; noun: string; go: (at: number) => void; children?: ReactNode }) {
+function Pager({ index, count, noun, go, children, items }: { items?: Item[]; index: number; count: number; noun: string; go: (at: number) => void; children?: ReactNode }) {
+  // Avoid duplicating the whole inbox in the initial document. Pointer and keyboard both need options before opening.
+  const [opened, setOpened] = useState(false);
   return <div className="so-card-pager">
     {children}
     <KButton iconOnly="back" label={`Previous ${noun}`} disabled={index === 0} onClick={() => go(index - 1)} />
-    <span aria-live="polite" aria-atomic="true">{index + 1} of {count}</span>
+    {items && count > 1 ? <label className="so-card-jump">
+      <span aria-live="polite">{index + 1} of {count} ▾</span>
+      <select aria-label="Jump to decision" value={cardIdentity(items[index]!)}
+        onPointerDown={() => setOpened(true)} onFocus={() => setOpened(true)}
+        onChange={event => go(items.findIndex(item => cardIdentity(item) === event.currentTarget.value))}>
+        {opened && Array.from(new Set(items.map(kindOf)), kind => <optgroup key={kind} label={kind}>
+          {items.map((item, at) => kindOf(item) === kind && <option key={cardIdentity(item)} value={cardIdentity(item)}>
+            {at + 1}. {item.title}
+          </option>)}
+        </optgroup>)}
+      </select>
+    </label> : <span aria-live="polite" aria-atomic="true">{index + 1} of {count}</span>}
     <KButton iconOnly="back" className="so-card-next" label={`Next ${noun}`} disabled={index + 1 === count} onClick={() => go(index + 1)} />
   </div>;
 }
@@ -190,7 +203,7 @@ export function WorkCards({ items, active, narrow, choose, collapsed, collapse, 
     return () => document.removeEventListener("keydown", key);
   });
   return <section className="so-card-deck" aria-label="Decisions">
-    <Pager noun="card" index={index} count={items.length} go={go}>
+    <Pager items={items} noun="card" index={index} count={items.length} go={go}>
       {unseen.length > 0 && <KButton data-new-cards="" label={`${unseen.length} new`} onClick={() => go(items.indexOf(unseen[0]!))} />}
       <span className="k-grow" />
       <KButton data-minimise="" variant="ghost" iconOnly={small ? "plus" : "minus"} label={small ? "Expand card" : "Minimise card"} aria-expanded={!small} onClick={() => collapse(small ? null : current)} />

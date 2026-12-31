@@ -630,7 +630,7 @@ final class LeadChatModel {
 
     func prepareHomeDraft() { ensureBook() }
 
-    func askFromHome(_ draft: String) async -> String? {
+    func askFromHome(_ draft: String, setup: SendSetup? = nil) async -> String? {
         ensureBook()
         let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard app?.canRunActions == true, !words.isEmpty else { return "Offline. Draft not sent." }
@@ -640,9 +640,10 @@ final class LeadChatModel {
         let target = ChatThread.lead.key
         let pending = book.outbox.last { $0.threadKey == target && $0.text == words && $0.attachmentIds.isEmpty }
         if pending?.state == .unconfirmed { return "Check delivery in Lead before sending again." }
+        if let pending, pending.state == .sending, pending.setup != setup { return "Check delivery in Lead before changing the plan." }
         let retry = pending?.state == .sending ? pending : nil
         let entry = retry ?? ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: target,
-                                               text: words, createdAt: now(), attachments: [])
+                                               text: words, createdAt: now(), attachments: [], setup: setup)
         if retry == nil { book.send(entry); flushSave() }
         let ticket = fence.ticket()
         var saved: ChatOutboxEntry.State?

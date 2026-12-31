@@ -612,9 +612,19 @@ public struct CanvasWorkspaceView: View {
                         Text(board.route)
                             .font(.system(size: 13, weight: .semibold, design: .monospaced))
                             .foregroundStyle(ToolrollPalette.ink)
-                        Text(store.canvasPage(board) != nil || store.canvasServer?.routes.contains(board.path) == true ? "Ready to capture" : "No capture yet")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ToolrollPalette.muted)
+                        if store.activeProfile.isDemo {
+                            Button("Add screen") { isAddingRoute = true }
+                                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                        } else if store.captureRoot != nil && store.canvasTarget == nil && store.canvasServer == nil {
+                            captureControls
+                        } else if store.canvasPage(board) != nil || store.canvasServer?.routes.contains(board.path) == true {
+                            Button("Capture") { store.captureOrSetUp() }
+                                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                                .disabled(!store.hydratingBoardIds.isEmpty || store.canvasServerProgress != nil)
+                        } else {
+                            Text(store.captureRoot == nil ? "Open a local project to capture" : "Screen unavailable in this project")
+                                .font(.caption).foregroundStyle(ToolrollPalette.muted)
+                        }
                     }
                     .frame(width: scaledW, height: scaledH)
                     .background(ToolrollPalette.codeBg)

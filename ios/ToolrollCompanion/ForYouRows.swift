@@ -133,7 +133,7 @@ struct WaitingRow: View {
         HStack {
             VStack(alignment: .leading, spacing: -1) {
                 Button { open(row.id) } label: {
-                    WorkRowCard(row: row, steps: steps, diff: nil, liveTile: tile, offline: offline)
+                    WorkRowCard(row: row, steps: steps, diff: nil, liveTile: tile, offline: offline, linkedSummary: waits.words)
                         .equatable()
                 }
                 .buttonStyle(.plain)

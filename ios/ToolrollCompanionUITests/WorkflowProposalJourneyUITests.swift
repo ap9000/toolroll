@@ -99,6 +99,16 @@ final class WorkflowProposalJourneyUITests: JourneyCase {
         field.tap()
         field.typeText("Make lists work offline")
         let send = app.buttons["Send"].firstMatch
+        let plan = app.buttons["composer.plan"].firstMatch
+        XCTAssertTrue(plan.isHittable)
+        plan.tap()
+        let together = choice("Workflow + crew")
+        XCTAssertTrue(together.waitForExistence(timeout: 10))
+        together.tap()
+        XCTAssertEqual(field.value as? String, "Make lists work offline")
+        shot("compact-plan")
+        plan.tap()
+        choice("Use default").tap()
         send.press(forDuration: 0.8)
         XCTAssertTrue(choice("Both").waitForExistence(timeout: 10))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
