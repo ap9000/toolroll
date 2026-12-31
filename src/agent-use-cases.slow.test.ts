@@ -92,7 +92,7 @@ async function inventory(w: Wire, prove: Proof) {
   const { agents: found } = await detectAgents({ env, home, check, clock: now, acpChecked: id => id === provider });
   expect(found.map(one => one.id).sort()).toEqual([...agents].sort());
   const agent = found.find(a => a.id === provider)!;
-  expect(agent.state).toBe(acp && !w.login && provider !== "antigravity" ? "unknown" : "signed-in");
+  expect(agent.state).toBe(acp && !w.login && provider !== "antigravity" && provider !== "cursor" ? "unknown" : "signed-in");
   const { build, chat } = agentUsesOf(agent, found);
   expect(chat.supported || (provider === "antigravity" && chat.reason?.includes("Gemini"))).toBe(true);
   if (agent.state === "unknown") expect(agent.signIn).toBeTruthy();

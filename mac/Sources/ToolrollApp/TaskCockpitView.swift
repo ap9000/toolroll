@@ -1617,12 +1617,18 @@ public struct TaskCockpitView: View {
         )
         let checks = row.checkSummary(steps: store.stepCards)
         let checkLine = DecisionRecommendation.deduplicatedCheckLabel(checks.label, blockers: blockers)
-        let secondaryItemCount = (handoff?.changes.count ?? 0)
-            + (handoff?.decisions.count ?? 0)
-            + (handoff?.risks.count ?? 0)
-            + (handoff?.notDone.count ?? 0)
-            + (handoff?.verification.count ?? 0)
-            + (handoff?.followUps.count ?? 0)
+        let secondaryItemCount: Int = {
+            guard let handoff else { return 0 }
+            let counts = [
+                handoff.changes.count,
+                handoff.decisions.count,
+                handoff.risks.count,
+                handoff.notDone.count,
+                handoff.verification.count,
+                handoff.followUps.count,
+            ]
+            return counts.reduce(0, +)
+        }()
         let hasDetails = secondaryItemCount > 0 || result.screenshots.count > 2
 
         return VStack(alignment: .leading, spacing: 12) {

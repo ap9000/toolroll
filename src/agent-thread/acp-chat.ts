@@ -47,7 +47,7 @@ export type AcpChatAdmission = { ok: true; attestation: AcpAttestation } | { ok:
  */
 export function admitAcpChat(store: Pick<Store, "listRunners" | "acpAttestationFor">, provider: AcpProviderId, model: string): AcpChatAdmission {
   const name = ACP_AGENTS[provider].name;
-  const check = (again: boolean) => `Enable it${again ? " again" : ""} in Settings → Agents on this computer.`;
+  const check = (again: boolean) => `Enable it${again ? " again" : ""} in Settings → Agents.`;
   const attestation = localAcpAttestation(store, provider);
   if (attestation === null) return { ok: false, error: `${name} hasn't passed its one-time check on this computer, so it can't chat yet. ${check(false)}` };
   if (attestation.provider !== provider) return { ok: false, error: `${name}'s check is for another agent, so nothing was started. ${check(true)}` };
