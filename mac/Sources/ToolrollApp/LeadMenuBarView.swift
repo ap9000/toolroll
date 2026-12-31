@@ -11,6 +11,26 @@ private struct LeadMenuBarHeightKey: PreferenceKey {
     }
 }
 
+private struct LeadMenuBarHeightObserver: ViewModifier {
+    let onChange: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _, height in
+                onChange(height)
+            }
+        } else {
+            content
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: LeadMenuBarHeightKey.self, value: geo.size.height)
+                    }
+                )
+                .onPreferenceChange(LeadMenuBarHeightKey.self, perform: onChange)
+        }
+    }
+}
+
 @MainActor
 enum LeadMenuBarSurface {
     static func fill(solid: Bool) -> Color {
@@ -24,6 +44,7 @@ struct LeadMenuBarRootView: View {
 
     var body: some View {
         LeadMenuBarView(store: store, controller: controller)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .foregroundStyle(ToolrollPalette.ink)
             .tint(ToolrollPalette.tint)
             .workspaceTheme()
@@ -85,15 +106,26 @@ struct LeadMenuBarView: View {
         RoundedRectangle(cornerRadius: DesignTokens.Radius.shelf, style: .continuous)
     }
 
+    private var showsDrawer: Bool {
+        showConversation || controller.showingNeeds
+    }
+
     var body: some View {
         VStack(spacing: 8) {
             floatingHeader
                 .padding(.top, 10)
                 .padding(.horizontal, 14)
+                .layoutPriority(1)
             if showConversation {
-                conversationArea.transition(.opacity)
+                conversationArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .transition(.opacity)
             } else if controller.showingNeeds {
-                needsDrawer.padding(.horizontal, 14).transition(.opacity)
+                needsDrawer
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
             }
             composerContainer
                 .padding(.horizontal, 12)
@@ -101,8 +133,13 @@ struct LeadMenuBarView: View {
                 .layoutPriority(1)
         }
         .frame(maxWidth: LeadMenuBarLayout.panelWidth - 8)
-        .frame(height: showConversation || controller.showingNeeds ? controller.expandedHeight : nil)
-        .fixedSize(horizontal: false, vertical: !showConversation && !controller.showingNeeds)
+        .frame(
+            minHeight: showsDrawer ? 0 : nil,
+            idealHeight: showsDrawer ? controller.expandedHeight : nil,
+            maxHeight: showsDrawer ? controller.expandedHeight : nil,
+            alignment: .top
+        )
+        .fixedSize(horizontal: false, vertical: !showsDrawer)
         .background(LeadMenuBarSurface.fill(solid: reduceTransparency || !WorkspaceThemeEngine.shared.glass), in: panelShape)
         .toolrollGlassPanel(cornerRadius: DesignTokens.Radius.shelf)
         .overlay {
@@ -113,13 +150,13 @@ struct LeadMenuBarView: View {
         .shadow(color: floatingShadowColor, radius: 24, y: 8)
         .padding(.horizontal, 4)
         .padding(.bottom, 12)
-        .background(
-            GeometryReader { geo in
-                Color.clear.preference(key: LeadMenuBarHeightKey.self, value: geo.size.height)
+        .modifier(LeadMenuBarHeightObserver { height in
+            if !showsDrawer {
+                controller.updatePanelHeight(height)
             }
-        )
-        .onPreferenceChange(LeadMenuBarHeightKey.self) { height in
-            controller.updatePanelHeight(height)
+        })
+        .onChange(of: showsDrawer, initial: true) { _, expanded in
+            controller.setDrawerExpanded(expanded)
         }
         .onChange(of: controller.isVisible ? controller.openSessionId : nil, initial: true) { _, session in
             composerFocused = session != nil && !controller.offscreen
@@ -295,7 +332,7 @@ struct LeadMenuBarView: View {
 
     private var conversationArea: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(visibleMessages) { message in
                         LeadMessageRow(
@@ -372,9 +409,9 @@ struct LeadMenuBarView: View {
             }
             .padding(.horizontal, 4)
 
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(store.turboNeeds.prefix(5), id: \.id) { need in
+                    ForEach(store.turboNeeds, id: \.id) { need in
                         if let id = need.turboThreadId {
                             needRowButton(title: store.turboTitle(need), subtitle: "Allow this step?") {
                                 controller.openMainWindow()
@@ -383,7 +420,7 @@ struct LeadMenuBarView: View {
                         }
                     }
 
-                    ForEach(store.waitingEverywhere.prefix(6)) { row in
+                    ForEach(store.waitingEverywhere) { row in
                         needRowButton(title: row.title, subtitle: row.project) {
                             controller.openMainWindow(selectingTaskId: row.id)
                         }
@@ -391,7 +428,7 @@ struct LeadMenuBarView: View {
                     }
 
                     if store.workRowsResponse.forYou != nil {
-                        ForEach(store.otherAsks.prefix(5), id: \.id) { ask in
+                        ForEach(store.otherAsks, id: \.id) { ask in
                             needRowButton(title: ask.words, subtitle: nil) {
                                 controller.openMainWindow()
                                 store.openAsk(ask)
@@ -399,8 +436,9 @@ struct LeadMenuBarView: View {
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(10)
         .background(
