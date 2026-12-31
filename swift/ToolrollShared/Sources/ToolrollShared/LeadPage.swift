@@ -50,7 +50,10 @@ public struct LeadPage: Codable, Identifiable, Hashable, Sendable {
                  title: id == 1 ? "Refund policy" : "How should we round discounts?",
                  action: ["Created", "Updated Discounts", "Updated Discounts and Refunds"][id - 1],
                  actor: "Lead", at: "2026-12-21T18:1\(id):00.000Z", chosenOption: id == 1 ? nil : "B",
-                 options: id == 1 ? [] : [.init(key: "A", title: "Per item"), .init(key: "B", title: "Per order")])
+                 options: id == 1 ? [] : [
+                     .init(key: "A", title: "Per item", preview: "Show the rounded discount on every receipt line."),
+                     .init(key: "B", title: "Per order", preview: "Add all discounts first, then round once at checkout.", recommended: true)
+                 ])
     }
 
     public static let taskExamples = [

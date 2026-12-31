@@ -18,27 +18,44 @@ public struct PastedSecretView: View {
     public var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: DesignTokens.spaceSm) {
-                Text(verbatim: question.words)
+                noticeText
                 Spacer(minLength: DesignTokens.spaceMd)
                 buttons
             }
             .lineLimit(1)
             VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
-                Text(verbatim: question.words).fixedSize(horizontal: false, vertical: true)
+                noticeText.fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: DesignTokens.spaceSm) { buttons }.lineLimit(1).fixedSize()
             }
             VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
-                Text(verbatim: question.words).fixedSize(horizontal: false, vertical: true)
+                noticeText.fixedSize(horizontal: false, vertical: true)
                 buttons
             }
         }
         .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(DesignTokens.statusNeeds.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+                .strokeBorder(DesignTokens.statusNeeds.opacity(0.28), lineWidth: 1)
+        )
         #if os(macOS)
         // A split view measures this at no width at all: words wrapped that narrow would push the message box out of the window.
         .frame(minWidth: 240, alignment: .leading)
         #endif
         .disabled(busy)
         .onChange(of: question.request, initial: true) { AccessibilityNotification.Announcement(question.words).post() }
+    }
+
+    private var noticeText: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(DesignTokens.textNeeds)
+                .accessibilityHidden(true)
+            Text(verbatim: question.words)
+        }
     }
 
     @ViewBuilder private var buttons: some View {
