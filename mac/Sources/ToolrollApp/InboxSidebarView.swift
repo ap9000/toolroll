@@ -11,6 +11,7 @@ import struct ToolrollShared.ForYouGroup
 public struct InboxSidebarView: View {
     @Bindable var store: WorkbenchStore
     public var showsInsetCard: Bool = true
+    @State private var showAdvice = false
     @State private var isSearchOpen: Bool = false
     @State private var collapsedProjects: Set<String> = []
     @FocusState private var searchFocused: Bool
@@ -131,6 +132,15 @@ public struct InboxSidebarView: View {
 
             List {
                 Section { navigationRows }
+                    .sheet(isPresented: $showAdvice) {
+                        if let client = store.client {
+                            AdviceReview {
+                                try await client.adviceInbox()
+                            } decide: { id, send in
+                                try await client.decideAdvice(id: id, send: send)
+                            }.frame(minWidth: 420, minHeight: 460)
+                        }
+                    }
                 if store.pinsUnavailable || !store.pinnedLeads.isEmpty {
                     Section {
                         if store.pinsUnavailable {
@@ -465,6 +475,8 @@ public struct InboxSidebarView: View {
                     Label(pending > 0 ? "\(store.leadChat.leadName) (\(pending) pending)" : store.leadChat.leadName, systemImage: "sparkles")
                 }
                 if store.client != nil {
+                    Button("Advice requests", systemImage: "person.2.wave.2") { showAdvice = true }
+                        .accessibilityIdentifier("advice.requests")
                     Button("Manage Leads in browser", systemImage: "arrow.up.right") { store.openInBrowser(path: "/chat?team=1") }
                 }
                 if store.decideController.isEnabled {

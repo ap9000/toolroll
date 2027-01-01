@@ -143,7 +143,7 @@ export function startBlock(config: TriggerConfig, paused: boolean): StartBlock {
       return config.kind === "schedule" ? made(when, "alarm.fill", config.script || /\{\{/.test(config.title) ? "Request" : config.title)
         : made(when + ", look over the last day", "alarm.fill", "Problem");
     }
-    case "github": if (!["checks", "pulls", "issues"].includes(config.watch) || config.subject || config.textContains || config.exceptFrom || !["team","anyone"].includes(String(config.from)) || Array.isArray(config.from))
+    case "github": if (!["checks", "pulls", "issues"].includes(config.watch) || config.subject || config.textContains || config.exceptFrom || (config.from != null && config.from !== "team" && config.from !== "anyone"))
       return made(githubDescription(config), "bolt.fill", "GitHub event");
       return config.watch === "checks" ? made(`When checks fail on ${config.branch} in ${config.repo}`, "bolt.fill", "Failed check")
       : config.watch === "pulls" ? made(`When a pull request${about(config.label)} opens in ${config.repo}`, "bolt.fill", "Pull request")

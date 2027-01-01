@@ -123,6 +123,16 @@ test("no recursion, impersonation, out-of-scope references, transcripts or secre
   expect(readConsultation(ctx, row.id).status).toBe("dispatched");
 });
 
+test("a full inbox preserves live requests and reclaims an expired receipt after its retry window", () => {
+  const { ctx, input, root } = f;
+  for (let index = 0; index < 256; index++) proposeConsultation(ctx, { ...input, requestId: "request-" + index });
+  expect(() => proposeConsultation(ctx, input)).toThrow(/full/);
+  const later = { ...ctx, now: new Date(ctx.now.getTime() + 32 * 86400000) };
+  const next = proposeConsultation(later, input);
+  expect(proposeConsultation(later, input)).toEqual(next);
+  expect(readdirSync(join(root, "consultations"))).toHaveLength(256);
+});
+
 test("declined or expired requests never dispatch", () => {
   const { ctx, input } = f;
   const row = proposeConsultation(ctx, input);

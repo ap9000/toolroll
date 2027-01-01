@@ -869,6 +869,20 @@ public actor ToolrollClient {
         return result.pins
     }
 
+    public func adviceInbox() async throws -> AdviceInbox {
+        try await send(makeRequest(path: "/api/consultations?pending=1"), as: AdviceInbox.self, allowRedirects: false)
+    }
+
+    public func decideAdvice(id: String, send shouldSend: Bool) async throws {
+        struct Reply: Decodable { let ok: Bool }
+        guard let uuid = UUID(uuidString: id) else { throw ToolrollClientError.refused("Reload requests.") }
+        let action = shouldSend ? "confirm" : "decline"
+        let path = "/api/consultations/\(uuid.uuidString.lowercased())/\(action)"
+        let request = try makeRequest(path: path, method: "POST", body: Data("{}".utf8), includeMutationKey: true)
+        let reply = try await send(request, as: Reply.self, allowRedirects: false)
+        guard reply.ok else { throw ToolrollClientError.refused("Reload requests.") }
+    }
+
     public func fetchTeam() async throws -> TeamLeadsRead {
         let reply = try await send(try makeRequest(path: "/api/team"), as: TeamReply.self)
         guard reply.ok, let snapshot = reply.snapshot else { return TeamLeadsRead() }

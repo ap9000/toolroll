@@ -1,3 +1,5 @@
+import { consultationFixture } from "../../test/consultation.js";
+import { proposeConsultation, listConsultations } from "../lead-consultation.js";
 import { connectJobChat } from "../task-setup.js";
 import { Crew } from "../crew/board.js";
 /**
@@ -46,7 +48,8 @@ let clockAt = T0.getTime();
 const clock = () => new Date(clockAt);
 const liveTurns = new Map<number, LiveTurn>();
 
-function pairPhone(deviceId: string, account = "alex"): PairedDevicePrincipal {
+function pairPhone(deviceId: string, account = "alex", database = store): PairedDevicePrincipal {
+  const store = database;
   const identity = store.workspaceIdentity();
   savePendingDevice(store.handle, { deviceId, accountName: account, deviceName: "iPhone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
     devicePsk: Buffer.alloc(32, 3), recoveryGeneration: identity.recoveryGeneration, accountGeneration: store.accountOf(account)!.generation, createdAt: clock().toISOString() });
@@ -58,7 +61,8 @@ const unlockedPhone = (id = "dev-a") => unlockPhone(store, clock, pairPhone(id))
 
 const enablement = (): ChatEnablement => ({ ok: true, billing: "subscription", config: CONFIG as ChatConfig & { provider: "claude-subscription" }, key: null, keySource: null, price: null, credentialKey: subscriptionCredentialKey("claude-subscription") });
 
-function harness(options: { enabled?: () => ChatEnablement; kick?: () => void; repos?: string[] } = {}) {
+function harness(options: { enabled?: () => ChatEnablement; kick?: () => void; repos?: string[] } = {}, database = store) {
+  const store = database;
   const queue = new PersonalQueue(store);
   const chat = createCompanionChat({
     runtime: {
@@ -95,6 +99,32 @@ beforeEach(() => {
   for (const id of ["t-1", "t-2"]) if (!fileTaskProposal(store, { id, title: `Task ${id}`, repo: REPO, filedVia: "cli" }, T0).ok) throw new Error("task");
 });
 afterEach(() => store.close());
+
+test("a paired phone reviews and confirms only its own saved advice request, once", () => {
+  const f = consultationFixture();
+  try {
+    const { ctx, input, security, repos } = f;
+    clockAt = ctx.now.getTime();
+    loadOrCreateCompanionHostKeys(ctx.store.handle, clock());
+    const phone = pairPhone("dev-a", "alex", ctx.store);
+    const other = pairPhone("dev-b", "lee", ctx.store);
+    const { chat } = harness({ repos }, ctx.store);
+    const row = proposeConsultation(ctx, input);
+    const request = { advice: row.id, idempotencyKey: KEY(1) };
+    const pending = { pendingAdvice: true };
+    expect(chat.chatRead(other, pending)).toEqual({ result: [] });
+    expect(() => chat.chatCardConfirm(other, request)).toThrow();
+    expect(chat.chatRead(phone, pending)).toEqual({ result: [row] });
+    expect(() => chat.chatCardConfirm(phone, { ...request, destination: "other" })).toThrow();
+    expect(chat.chatCardConfirm(phone, request)).toMatchObject({ ok: true });
+    expect(chat.chatCardConfirm(phone, request)).toMatchObject({ ok: true });
+    expect(chat.chatRead(phone, pending)).toEqual({ result: [] });
+    expect(listConsultations({ ...ctx, thread: security.threadId })).toEqual([{ ...row, status: "dispatched" }]);
+    revokePairedDeviceRecord(ctx.store.handle, "dev-a", clock(), "removed");
+    expect(() => chat.chatCardConfirm(phone, request)).toThrow();
+    expect(() => chat.chatRead(phone, pending)).toThrow();
+  } finally { f.dispose(); }
+});
 
 describe("chat.send: the order of checks (F6)", () => {
   test("phone chat can send immediately after a crash without a cost review", () => {

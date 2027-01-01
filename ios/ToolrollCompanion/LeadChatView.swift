@@ -417,6 +417,7 @@ struct LeadChatView: View {
     @State private var showThreads = false
     /// Picked on that page: the conversation follows, and the page stays for its model.
     @State private var pickedInSettings: ChatThread?
+    @State private var showAdvice = false
     @State private var showConversations = false
     @State private var workflow: PhoneChatCard?
     @State private var showWorkflows = false
@@ -1226,7 +1227,11 @@ struct LeadChatView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 }
-                if !showArchived { leadSwitcher }
+                if !showArchived {
+                    Button("Advice requests", systemImage: "person.2.wave.2") { showAdvice = true }
+                        .accessibilityIdentifier("advice.requests")
+                    leadSwitcher
+                }
                 if choices.isEmpty {
                     Section {
                         ContentUnavailableView(showArchived ? "Nothing archived" : "No conversations", systemImage: "bubble.left.and.bubble.right")
@@ -1259,6 +1264,14 @@ struct LeadChatView: View {
             .phoneTitle(chat.pinnedLeads.isEmpty && chat.teamLeads?.leads.isEmpty != false ? "Conversations" : "Leads and chats")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { showConversations = false } }
+            .sheet(isPresented: $showAdvice) {
+                let scope = appState.chatScope
+                AdviceReview {
+                    try await appState.chatFetch(scope: scope) { try await $0.adviceInbox() }
+                } decide: { id, send in
+                    try await appState.chatFetch(scope: scope) { try await $0.decideAdvice(id: id, send: send) }
+                }.id(scope)
+            }
             .task { await appState.loadLists() }
             .task(id: appState.chatScope) { await chat.loadTeamLeads() }
             .task(id: appState.chatScope) { if !chat.usesTabs { await chat.readDirectList() } }

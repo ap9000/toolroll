@@ -151,6 +151,8 @@ test("consultations require a live browser account and CSRF proof and deliver on
     const get = async (thread: string) => (await (await fetch(path + "?thread=" + thread, { headers: cookie })).json()).result;
     expect((await fetch(path)).status).toBe(401);
     expect(await get(design.thread.conversationId)).toEqual([row]);
+    const inbox = async () => (await (await fetch(path + "?pending=1", { headers: cookie })).json()).result;
+    expect(await inbox()).toEqual([row]);
     expect(await get(security.thread.conversationId)).toEqual([]);
     for (const action of ["confirm", "decline", "answer"]) expect((await post(action, {}, "wrong")).status).toBe(403);
     live = false;
@@ -158,6 +160,7 @@ test("consultations require a live browser account and CSRF proof and deliver on
     live = true;
     expect((await post("confirm", { destination: "other" })).status).toBe(400);
     expect((await post("confirm")).status).toBe(200);
+    expect(await inbox()).toEqual([]);
     expect((await post("decline")).status).toBe(409);
     expect((await post("answer", { author: "other", summary: "OK", recommendations: [] })).status).toBe(400);
     expect((await post("answer", { summary: "Check totals.", recommendations: [] })).status).toBe(200);

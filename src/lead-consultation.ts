@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, unlinkSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { canonicalJson } from "./canonical-json.js";
@@ -60,7 +60,16 @@ function files(store: Store, create = true) {
   }
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700) denied();
   const ownerUid = stat.uid;
-  const names = readdirSync(dir).filter(name => /^[a-f0-9]{64}\.[a-f0-9]{24}\.[a-f0-9]{24}\.[a-f0-9-]{36}\.json$/.test(name));
+  const names: string[] = [];
+  const entries = opendirSync(dir);
+  try {
+    for (let count = 0; ; count++) {
+      const entry = entries.readSync();
+      if (!entry) break;
+      if (count >= 512) invalid("The advice inbox needs maintenance.");
+      if (/^[a-f0-9]{64}\.[a-f0-9]{24}\.[a-f0-9]{24}\.[a-f0-9-]{36}\.json$/.test(entry.name)) names.push(entry.name);
+    }
+  } finally { entries.closeSync(); }
   function filename(row: LeadConsultation) {
     return [digest([row.requestedBy, row.requestId]), routeKey(address(row.source)), routeKey(address(row.destination)), row.id, "json"].join(".");
   }
@@ -247,6 +256,16 @@ export function proposeConsultation(ctx: Context, value: unknown): LeadConsultat
     const { source, destination } = fields;
     if (address(source) === address(destination)) invalid("Choose a different destination.");
     safe([source.name, destination.name, "roomTitle" in destination && destination.roomTitle]);
+    // Keep retries and answers for at least 30 days after expiry. Never evict a live request.
+    if (db.names.length >= 256) {
+      let remaining = db.names.length;
+      for (const name of db.names) {
+        if (Date.parse(db.load(name).record.expiresAt) + 30 * 86400000 >= now.getTime()) continue;
+        unlinkSync(join(dirname(realpathSync(store.databaseFile()!)), "consultations", name));
+        if (--remaining < 256) break;
+      }
+      if (remaining >= 256) invalid("The advice inbox is full. Try again after older requests expire.");
+    }
     const record: LeadConsultation = {
       version: 1, id: randomUUID(), ...fields, purpose: input.purpose, brief: input.brief, requestedBy: who.name,
       requestId: input.requestId, depth: 1, expiresAt: new Date(now.getTime() + 86400000).toISOString(), status: "proposed",
@@ -297,6 +316,12 @@ export function listConsultations(ctx: Context) {
     return rows.sort((a, b) => b.expiresAt.localeCompare(a.expiresAt));
   };
   return ctx.display ? ctx.store.readAtOnce(read) : ctx.store.transact(read);
+}
+
+/** Present one complete brief at a time, never a truncated approval. */
+export function pendingAdvice(store: Store, who: VerifiedApprover, now: Date) {
+  return listConsultations({ store, who, now, display: true })
+    .filter(row => row.status === "proposed" && row.requestedBy === who.name).slice(0, 1);
 }
 
 /** Inline only in the signed-in browser projection. A page visit never creates storage or changes a receipt. */

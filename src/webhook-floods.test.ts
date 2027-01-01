@@ -298,9 +298,9 @@ describe("GitHub and Linear deliveries under the same rules", () => {
     const made = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "github", repo: "acme/shop", watch: "issues", delivery: "webhook", from: "anyone" }, "alex", T0, dir, { ingress: "proved" });
     if (!made.ok) throw new Error(made.message);
     const token = made.reveal!.path.slice("/hooks/flow/".length), secret = made.reveal!.secret!;
-    const send = (number: number, url: string, now = T0) => {
+    const send = (number: number, url: string, now = T0, text = "") => {
       const body = JSON.stringify({ action: "opened", repository: { full_name: "acme/shop" }, sender: { login: "sam" },
-        issue: { number, title: `Issue ${number}`, body: "", html_url: url, user: { login: "sam" }, author_association: "OWNER", labels: [], created_at: now.toISOString(), updated_at: now.toISOString() } });
+        issue: { number, title: `Issue ${number}`, body: text, html_url: url, user: { login: "sam" }, author_association: "OWNER", labels: [], created_at: now.toISOString(), updated_at: now.toISOString() } });
       return receiveFlowHook(store, token, { headers: { "x-github-event": ["issues"], "x-hub-signature-256": [`sha256=${createHmac("sha256", secret).update(body).digest("hex")}`] }, body: Buffer.from(body) }, dir, now);
     };
     return { id: made.id, send };
@@ -310,7 +310,9 @@ describe("GitHub and Linear deliveries under the same rules", () => {
     const hook = github();
     for (let i = 1; i <= CARDS_PER_HOUR; i++) expect(hook.send(i, `https://github.com/acme/shop/issues/${i}`, at(i)).status).toBe(202);
     const token = ["ghp", "Q".repeat(36)].join("_");
-    expect(hook.send(99, `https://github.com/acme/shop/issues/99?access_token=${token}#frag`, at(40))).toEqual({ status: 202, said: "Held: it will be added when there's room." });
+    const url = `https://github.com/acme/shop/issues/99?access_token=${token}#frag`;
+    expect(hook.send(99, url, at(40), token)).toEqual({ status: 202, said: "Skipped a delivery containing a credential." });
+    expect(hook.send(99, url, at(40))).toEqual({ status: 202, said: "Held: it will be added when there's room." });
     const held = store.heldFlowReceipts(hook.id, 1)[0]!;
     expect(held.itemJson).not.toContain(token);
     expect(JSON.parse(held.itemJson)).toMatchObject({ source: { kind: "github", label: "GitHub issue #99", url: "https://github.com/acme/shop/issues/99" } });

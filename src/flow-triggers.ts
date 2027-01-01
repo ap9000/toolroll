@@ -1063,7 +1063,7 @@ const loginList = (names: string | string[]) => (Array.isArray(names) ? names : 
 export function githubDescription(c: GithubConfig): string {
   const name = lifecycle(c.watch) ? watchNames[c.watch] : c.watch === "checks" ? "Failed checks" : c.watch === "issues" ? "GitHub issues" : "Pull requests";
   const machine = ["checks", "ci_failed", "security_alert", "deploy_finished"].includes(c.watch);
-  const from = c.from === "team" ? machine ? "" : ", from people with write access" : c.from === "anyone" ? ", from anyone"
+  const from = c.from == null || c.from === "team" ? machine ? "" : ", from people with write access" : c.from === "anyone" ? ", from anyone"
     : ", from " + loginList(c.from).map(s => "@" + s).join(", ") + (machine ? "" : " with write access");
   return name + (c.branch ? " on " + c.branch : "") + " in " + c.repo + (c.label ? " labeled " + c.label : "") + from
     + (c.exceptFrom ? ", excluding " + loginList(c.exceptFrom).map(s => "@" + s).join(", ") : "")
@@ -1389,11 +1389,22 @@ export function receiveFlowHook(store: Store, token: string, delivery: HookDeliv
   try { payload = JSON.parse(delivery.body.toString("utf8")); } catch { return { status: 400, said: "Send JSON." }; }
   let items: Found[] = [];
   if (config.kind === "github") {
+    // Verify the signed bytes first. Only the canonical issue or pull link can reach a card.
+    const itemKey = config.watch === "issues" ? "issue" : config.watch === "pulls" ? "pull_request" : null;
+    const item = itemKey && isRecord(payload) ? payload[itemKey] : null;
+    let screened = delivery.body.toString("utf8");
+    if (isRecord(item) && typeof item["html_url"] === "string") {
+      const link = safeLink(item["html_url"], [{ host: "github.com", subdomains: false }]);
+      if (link && link !== item["html_url"]) {
+        item["html_url"] = link;
+        try { screened = JSON.stringify(payload); } catch { return { status: 400, said: "Invalid delivery." }; }
+      }
+    }
     const event = header(delivery, "x-github-event"), body = readGithubEvent(payload), action = body.action ?? "";
     const repository = body.repository?.full_name ?? "";
     if (event === "ping") return written(() => { note("GitHub connected."); return { status: 200, said: "Connected." }; });
     if (repository.toLowerCase() !== config.repo.toLowerCase()) return { status: 202, said: "Not this repository." };
-    if (!lifecycle(config.watch) && looksSecret(delivery.body.toString("utf8"))) return { status: 202, said: "Skipped a delivery containing a credential." };
+    if (!lifecycle(config.watch) && looksSecret(screened)) return { status: 202, said: "Skipped a delivery containing a credential." };
     // A label trigger takes the moment its label is added (or an issue opened with it); a plain one takes new issues.
     const labeledNow = action === "labeled" && config.label !== null && (body.label?.name ?? "").toLowerCase() === config.label.toLowerCase();
     const found = config.watch === "issues" && event === "issues" && (action === "opened" || labeledNow) ? githubItem(config, body.issue, "issue")

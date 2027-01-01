@@ -1192,7 +1192,7 @@ function consult(ctx: LeadToolContext, run: (source: Participant) => unknown): L
 
 const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
   ask_advice: {
-    description: "Ask another Lead (leadId is a unique Lead name, ID or personal, plus conversationId if ambiguous), thread or task agent for advice. Share only the short brief and selected refs. Reuse requestId on retry. A person must send the card in browser Chat. Never forward a transcript or credentials.",
+    description: "Ask another Lead (leadId is a unique Lead name, ID or personal, plus conversationId if ambiguous), thread or task agent for advice. Share only the short brief and selected refs. Reuse requestId on retry. A person must confirm in Advice requests or Chat. Never forward a transcript or credentials.",
     handle: (ctx, args) => consult(ctx, source => {
       const { id, status, audienceNote } = proposeConsultation(ctx, { source, ...args });
       return { id, status, audienceNote };

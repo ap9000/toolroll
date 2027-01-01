@@ -1,4 +1,4 @@
-import { answerConsultation, confirmAndDispatchConsultation, ConsultationRefusal, declineConsultation, listConsultations } from "./lead-consultation.js";
+import { pendingAdvice, answerConsultation, confirmAndDispatchConsultation, ConsultationRefusal, declineConsultation, listConsultations } from "./lead-consultation.js";
 import { verifyApproverStanding } from "./principal.js";
 import type { Store } from "./store.js";
 import { adapterPolicy } from "./server/route-policy.js";
@@ -110,6 +110,7 @@ export async function handleTeamHttp(request: IncomingMessage, response: ServerR
         if (!proof.ok) throw new ConsultationRefusal("access", "Sign in again.");
         const ctx = { store, who: proof.who, now: runtime.clock() };
         if (!action) {
+          if (url.searchParams.get("pending") === "1") return pendingAdvice(store, proof.who, ctx.now);
           const key = url.searchParams.get("thread");
           if (key === null) return listConsultations({ ...ctx, display: true });
           const thread = /^lead:[1-9]\d*$/.test(key) ? Number(key.slice(5)) :

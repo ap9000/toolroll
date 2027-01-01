@@ -62,7 +62,7 @@ configuration and pairing. Slack transport tests also use scripted responses.
 | `get_task_conversation` | direct | Read during a turn: what the person and the lead said in one task's own chat, including what was confirmed there. | task chat (`lead-doors.test.ts`), same turn path | none |
 | `get_attachment` | direct | Read during a turn: a file the person attached to a message in this conversation (from the iPhone), its text 32 KB at a time; a PDF's own text decoded. | companion attachments (`companion/chat-attachments.test.ts`), same turn path | Attaching files is on the iPhone app; a chat app's own attachments aren't read. |
 | `get_flows` | direct | Read during a turn: a person's flows, each one's steps in order and its cards — where each card is, what it waits on, whether it needs them, its owner and its discussion. | flows in chat (`flows-chat.test.ts`), same turn path | none |
-| `ask_advice` | handoff | Prepares a request in the original chat. | consultations (`lead-consultation.test.ts`, `team-http.test.ts`) | Incomplete phone action. Review and send it in browser Chat. |
+| `ask_advice` | handoff | Prepares a request in the original chat. | consultations (`lead-consultation.test.ts`, `team-http.test.ts`) | Incomplete phone action in Telegram. Send from Advice requests in Toolroll or browser Chat. |
 | `list_advice` | direct | Lists requests in this conversation. | consultations (`lead-consultation.test.ts`) | none |
 | `read_advice` | direct | Reads shared details and the current reply. | consultations (`lead-consultation.test.ts`) | none |
 | `give_advice` | direct | Sends advice back to the original conversation. | consultations (`lead-consultation.test.ts`) | none |

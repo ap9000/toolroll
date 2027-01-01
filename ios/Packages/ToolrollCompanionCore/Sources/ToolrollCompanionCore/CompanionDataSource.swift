@@ -1,3 +1,4 @@
+import struct ToolrollShared.AdviceInbox
 import struct ToolrollShared.LeadPins
 import struct ToolrollShared.AlertTarget
 import struct ToolrollShared.TaskRecovery
@@ -244,6 +245,8 @@ public protocol CompanionDataSource: Sendable {
     /// `chat.new` (chat.new.v1): this place's conversation moves to Earlier, words kept; the next message starts fresh.
     func chatNew(thread: ChatThread) async throws -> ChatNewResult
     /// `team.leads.v1`: the leads on this server and the projects a new one may take.
+    func adviceInbox() async throws -> AdviceInbox
+    func decideAdvice(id: String, send: Bool) async throws
     func teamLeads() async throws -> TeamLeadsRead
     func leadPins() async throws -> LeadPins
     /// `team.lead.create.v1`: a new lead with a name and projects (their phone ids).
@@ -514,6 +517,8 @@ public extension CompanionDataSource {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to start a new conversation here.")
     }
     func crewChat(_ request: CrewCall) async throws -> CrewResult { throw URLError(.unsupportedURL) }
+    func adviceInbox() async throws -> AdviceInbox { throw URLError(.unsupportedURL) }
+    func decideAdvice(id: String, send: Bool) async throws { throw URLError(.unsupportedURL) }
     func teamLeads() async throws -> TeamLeadsRead { TeamLeadsRead() }
     func leadPins() async throws -> LeadPins { throw URLError(.unsupportedURL) }
     func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated {
@@ -1363,6 +1368,19 @@ public struct LiveCompanionSource: CompanionDataSource {
     public func leadPins() async throws -> LeadPins {
         struct Empty: Encodable, Sendable {}
         return try await client.call("lead.pins.read", params: Empty())
+    }
+
+    public func adviceInbox() async throws -> AdviceInbox {
+        struct Query: Encodable, Sendable { let pendingAdvice: Bool }
+        return try await client.call("chat.read", params: Query(pendingAdvice: true))
+    }
+
+    public func decideAdvice(id: String, send: Bool) async throws {
+        struct Decision: Encodable, Sendable { let advice, idempotencyKey: String }
+        struct Reply: Decodable, Sendable { let ok: Bool }
+        let params = Decision(advice: id, idempotencyKey: UUID().uuidString.lowercased())
+        let reply: Reply = try await client.call(send ? "chat.card.confirm" : "chat.card.dismiss", params: params)
+        guard reply.ok else { throw URLError(.badServerResponse) }
     }
 
     public func teamLeads() async throws -> TeamLeadsRead {
