@@ -747,7 +747,20 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     public var changedFilesCount: Int
     public var mainDirtyFiles: [String]
     public var usage: DirectChatUsage?
-    public var messages: [AgentChatMessage]
+    private var renderedTurns: [DirectChatTurnDTO] = []
+    private var detailRevision: String?
+    public var messages: [AgentChatMessage] {
+        didSet {
+            renderedTurns = []
+            detailRevision = nil
+        }
+    }
+
+    public func matchesDetail(_ summary: DirectChatSummaryDTO) -> Bool {
+        id == summary.id && detailRevision == summary.updatedAt && running == summary.running
+            && lastStatus == summary.lastStatus && sessionView == summary.sessionView
+            && provider == summary.provider && modelId == summary.modelId
+    }
     public var attachments: [DirectChatArtifact]
     public var ships: [DirectChatShipSummary]
     public var sessionView: SessionView?
@@ -823,6 +836,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.mainDirtyFiles = summary.mainDirtyFiles
         self.usage = summary.usage ?? existing?.usage
         self.messages = existing?.messages ?? []
+        self.renderedTurns = existing?.renderedTurns ?? []
+        self.detailRevision = existing?.detailRevision
         self.attachments = existing?.attachments ?? []
         self.ships = existing?.ships ?? []
         self.sessionView = summary.sessionView ?? existing?.sessionView
@@ -831,7 +846,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.updatedAt = DirectChatDateParser.parse(summary.updatedAt) ?? existing?.updatedAt ?? Date()
     }
 
-    public init(detail: DirectChatDetailResponse) {
+    public init(detail: DirectChatDetailResponse, preserving existing: AgentChatThread? = nil) {
         self.seen = detail.thread.seen
         self.opening = detail.opening
         self.id = detail.thread.id
@@ -852,7 +867,9 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.changedFilesCount = max(detail.thread.changedFilesCount, detail.diff.changedFiles.count)
         self.mainDirtyFiles = detail.thread.mainDirtyFiles
         self.usage = detail.thread.usage
-        self.messages = Self.messagesFromTurns(detail.turns)
+        self.messages = Self.messagesFromTurns(detail.turns, preserving: existing?.id == detail.thread.id ? existing : nil)
+        self.renderedTurns = detail.turns
+        self.detailRevision = detail.thread.updatedAt
         self.attachments = detail.attachments
         self.ships = detail.ships
         self.sessionView = detail.sessionView
@@ -875,10 +892,22 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         return "\(secs / 86_400)d"
     }
 
-    public static func messagesFromTurns(_ turns: [DirectChatTurnDTO]) -> [AgentChatMessage] {
-        var out: [AgentChatMessage] = []
+    public static func messagesFromTurns(_ turns: [DirectChatTurnDTO], preserving existing: AgentChatThread? = nil) -> [AgentChatMessage] {
+        let previous = existing?.renderedTurns ?? []
+        var prefix = 0
+        while prefix < min(previous.count, turns.count), previous[prefix] == turns[prefix] { prefix += 1 }
+        if prefix == turns.count, prefix == previous.count, prefix > 0, let existing { return existing.messages }
+        var out = prefix == 0 ? [] : existing?.messages ?? []
+        if out.count > prefix * 2 { out.removeLast(out.count - prefix * 2) }
         out.reserveCapacity(turns.count * 2)
-        for turn in turns {
+        let remaining = Dictionary(previous.indices.dropFirst(prefix).map { (previous[$0].id, $0) },
+                                   uniquingKeysWith: { first, _ in first })
+        for turn in turns.dropFirst(prefix) {
+            if let index = remaining[turn.id], previous[index] == turn, let existing {
+                out.append(existing.messages[index * 2])
+                out.append(existing.messages[index * 2 + 1])
+                continue
+            }
             let created = DirectChatDateParser.parse(turn.createdAt) ?? Date()
             let finished = turn.finishedAt.flatMap(DirectChatDateParser.parse) ?? created
             out.append(AgentChatMessage(
@@ -930,13 +959,11 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
 }
 
 public enum DirectChatDateParser {
+    private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plain = Date.ISO8601FormatStyle()
+
     public static func parse(_ iso: String) -> Date? {
-        let withFrac = ISO8601DateFormatter()
-        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFrac.date(from: iso) { return d }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: iso)
+        try? (iso.contains(".") ? fractional : plain).parse(iso)
     }
 
     public static func makeHex32RequestId() -> String {

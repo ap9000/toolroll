@@ -714,9 +714,9 @@ struct TaskBeforeAfterProofLoader: View {
             }
         }
         guard let board, let basePath = board.baselineImagePath ?? board.latestImagePath,
-              let before = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 1440) else { return nil }
+              let before = await CanvasThumbnailCache.shared.load(atPath: basePath, maxPixelDimension: 1440) else { return nil }
         if let latest = board.latestImagePath, latest != basePath,
-           let after = CanvasThumbnailCache.shared.image(atPath: latest, maxPixelDimension: 1440) {
+           let after = await CanvasThumbnailCache.shared.load(atPath: latest, maxPixelDimension: 1440, revision: board.captureKey) {
             return Proof(before: before, after: after, title: board.title ?? board.route)
         }
         if let shot = screenshots.first, let data = await store.loadTaskEvidenceImage(urlPath: shot.url),

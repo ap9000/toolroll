@@ -541,62 +541,129 @@ public struct KitButtonStyle: PrimitiveButtonStyle {
     }
 }
 
+struct CanvasPinSource: Sendable {
+    let root: String
+    let project: String
+    let recorded: [ProjectRef]
+}
+
+private actor CanvasImageDecoder {
+    struct Stamp: Equatable, Sendable {
+        let modified: Date?
+        let size: Int?
+        let inode: UInt64?
+    }
+
+    enum Result {
+        case unchanged
+        case decoded(CGImage, Stamp)
+        case unavailable
+    }
+
+    func decode(path: String, pixels: Int, captureFolder: String?, pin: CanvasPinSource?, previous: Stamp?) -> Result {
+        autoreleasepool {
+            let url: URL
+            if let pin {
+                guard CanvasProjectRoot.resolve(projectName: pin.project, recorded: pin.recorded) == pin.root else { return .unavailable }
+                let folder = URL(fileURLWithPath: pin.root, isDirectory: true).resolvingSymlinksInPath()
+                url = URL(fileURLWithPath: path, relativeTo: folder).resolvingSymlinksInPath()
+                guard url.path.hasPrefix(folder.path + "/") else { return .unavailable }
+            } else {
+                url = URL(fileURLWithPath: path)
+            }
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return .unavailable }
+            let stamp = Stamp(modified: attrs[.modificationDate] as? Date, size: attrs[.size] as? Int,
+                              inode: attrs[.systemFileNumber] as? UInt64)
+            if previous == stamp { return .unchanged }
+            let source: CGImageSource?
+            if let captureFolder {
+                guard let data = AppSurfaceStorage.captureImage(path: path, within: captureFolder) else { return .unavailable }
+                source = CGImageSourceCreateWithData(data as CFData, nil)
+            } else {
+                source = CGImageSourceCreateWithURL(url as CFURL, nil)
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: pixels
+            ]
+            guard let source, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return .unavailable
+            }
+            return .decoded(image, stamp)
+        }
+    }
+}
+
 @MainActor
 public final class CanvasThumbnailCache {
     public static let shared = CanvasThumbnailCache()
-    private let cache = NSCache<NSString, NSImage>()
+
+    @Observable fileprivate final class Entry {
+        var image: NSImage?
+        var waiting = true
+        @ObservationIgnored var stamp: CanvasImageDecoder.Stamp?
+        @ObservationIgnored var checked = ContinuousClock.now
+        @ObservationIgnored var loading: Task<Void, Never>?
+    }
+
+    private let decoder = CanvasImageDecoder()
+    private let cache = NSCache<NSString, Entry>()
+    private var pending: [NSString: Entry] = [:]
 
     private init() {
         cache.countLimit = 48
         cache.totalCostLimit = 96 * 1024 * 1024
     }
 
-    public func image(key path: String, maxPixelDimension: Int? = nil, data load: () -> Data?) -> NSImage? {
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let key = "data:\(path)#\(Int(mtime))#\(maxPixelDimension ?? 0)" as NSString
-        if let hit = cache.object(forKey: key) { return hit }
-        guard let data = load(), let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let opts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelDimension ?? 4096,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else { return nil }
-        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        cache.setObject(img, forKey: key, cost: cg.bytesPerRow * cg.height)
-        return img
+    func image(atPath path: String, maxPixelDimension: Int, revision: String? = nil,
+               captureFolder: String? = nil, pin: CanvasPinSource? = nil) -> NSImage? {
+        entry(path, maxPixelDimension, revision, captureFolder, pin).image
     }
 
-    public func image(atPath path: String, maxPixelDimension: Int? = nil) -> NSImage? {
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let key = "\(path)#\(Int(mtime))#\(maxPixelDimension ?? 0)" as NSString
-        if let hit = cache.object(forKey: key) {
+    func waiting(for path: String, pixels: Int, revision: String?, captureFolder: String? = nil) -> Bool {
+        entry(path, pixels, revision, captureFolder, nil).waiting
+    }
+
+    func load(atPath path: String, maxPixelDimension: Int, revision: String? = nil) async -> NSImage? {
+        let item = entry(path, maxPixelDimension, revision, nil, nil)
+        await item.loading?.value
+        return Task.isCancelled ? nil : item.image
+    }
+
+    private func entry(_ path: String, _ pixels: Int, _ revision: String?, _ captureFolder: String?, _ pin: CanvasPinSource?) -> Entry {
+        let key = [path, String(pixels), revision, captureFolder, pin?.root, pin?.project].map { part in
+            part.map { "\($0.utf8.count):\($0)" } ?? "-"
+        }.joined() as NSString
+        if let item = pending[key] { return item }
+        let hit = cache.object(forKey: key)
+        if let hit, (revision != nil && hit.image != nil) || hit.checked.duration(to: .now) < .seconds(2) {
             return hit
         }
-
-        let url = URL(fileURLWithPath: path)
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-
-        let cgImage: CGImage?
-        if let maxDim = maxPixelDimension {
-            let opts: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxDim,
-            ]
-            cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
-        } else {
-            let opts: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
-            cgImage = CGImageSourceCreateImageAtIndex(source, 0, opts as CFDictionary)
+        let item = hit ?? Entry()
+        pending[key] = item
+        item.loading = Task {
+            let result = await decoder.decode(path: path, pixels: pixels, captureFolder: captureFolder,
+                                              pin: pin, previous: item.stamp)
+            item.waiting = false
+            item.checked = .now
+            item.loading = nil
+            pending[key] = nil
+            switch result {
+            case .unchanged:
+                break
+            case .unavailable:
+                item.stamp = nil
+                if item.image != nil { item.image = nil }
+                cache.setObject(item, forKey: key)
+            case .decoded(let cg, let stamp):
+                item.stamp = stamp
+                item.image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                cache.setObject(item, forKey: key, cost: cg.bytesPerRow * cg.height)
+            }
         }
-
-        guard let cg = cgImage else { return nil }
-        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        let cost = cg.bytesPerRow * cg.height
-        cache.setObject(img, forKey: key, cost: cost)
-        return img
+        return item
     }
 }
 

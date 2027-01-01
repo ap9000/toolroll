@@ -340,6 +340,7 @@ extension WorkbenchStore {
                     let tail = try await read.client.fetchTaskTail(run: run, cursor: cursor)
                     guard current(read), session.generation == generation, session.cursor == cursor, session.chat.live?.run == run, session.newest == nil else { return }
                     let window = tail.window
+                    if window.ok { acceptMainWindow(tail.runWindow, for: run, cursor: cursor) }
                     guard tail.live, window.ok, window.restarted != true, let next = window.cursor else {
                         refreshTaskChat(resume: window.restarted == true)
                         return

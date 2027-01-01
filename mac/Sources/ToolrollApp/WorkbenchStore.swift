@@ -11,16 +11,15 @@ import Combine
 import CryptoKit
 import Foundation
 import Observation
+import os
 import SwiftUI
 import ToolrollCore
 import class ToolrollShared.LeadSettingsCache
-import class ToolrollShared.LiveRead
 #if DEBUG
 import enum ToolrollShared.CrewSample
 #endif
 import enum ToolrollShared.CanvasNote
 import class ToolrollShared.CanvasPageDraftStore
-import enum ToolrollShared.ChatImageLimits
 import class ToolrollShared.ChatSecrets
 import struct ToolrollShared.FeedbackNote
 import struct ToolrollShared.ForYouFolds
@@ -265,7 +264,10 @@ public final class WorkbenchStore {
     private(set) var hasFullLocalSession = false
     public private(set) var sseConnected: Bool = false {
         didSet {
-            if sseConnected != oldValue { sessionInfo.connectionChanged(sseConnected) }
+            if sseConnected != oldValue {
+                sessionInfo.connectionChanged(sseConnected)
+                ensureDirectChatPolling()
+            }
         }
     }
     let sessionInfo = SessionInfoController()
@@ -294,6 +296,7 @@ public final class WorkbenchStore {
             if !openingTaskNotification { notifier.discardTap() }
             if !activeProfile.isDemo { preferences.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode") }
             if workspaceMode != oldValue {
+                liveDiffVisibilityChanged()
                 restartSSE()
                 detachHiddenTerminals()
                 if workspaceMode == .fleet {
@@ -343,6 +346,7 @@ public final class WorkbenchStore {
         didSet {
             if !activeProfile.isDemo { preferences.set(isInspectorVisible, forKey: "toolroll.inspectorVisible") }
             roadmapController.isInspectorVisible = isInspectorVisible
+            if oldValue != isInspectorVisible { liveDiffVisibilityChanged() }
             if isInspectorVisible && !oldValue && inspectorTab == .session {
                 let responder = NSApp?.keyWindow?.firstResponder
                 if let editor = responder as? NSTextView, editor.isFieldEditor {
@@ -370,6 +374,7 @@ public final class WorkbenchStore {
     }
     public var inspectorTab: InspectorTab = .diff {
         didSet {
+            if inspectorTab != oldValue { liveDiffVisibilityChanged() }
             if inspectorTab != oldValue && inspectorTab != .terminal {
                 drawerFocused = false
                 detachHiddenTerminals()
@@ -492,7 +497,9 @@ public final class WorkbenchStore {
         showSettings(.agents)
     }
 
-    public var isSetupOpen: Bool = false
+    public var isSetupOpen: Bool = false {
+        didSet { if oldValue != isSetupOpen { liveDiffVisibilityChanged() } }
+    }
     public var isNeedsExpanded: Bool = ThreadBucket.needsYou.defaultExpanded
     public var isRunningExpanded: Bool = ThreadBucket.running.defaultExpanded
     public var isWaitingExpanded: Bool = ThreadBucket.waiting.defaultExpanded
@@ -690,6 +697,8 @@ public final class WorkbenchStore {
     public private(set) var liveRunDiff: ResultDiffResponse? = nil
     public private(set) var pausedRunIds: Set<Int> = []
     private var lastLiveDiffFetchAt: [Int: Date] = [:]
+    @ObservationIgnored private var liveDiffRead: UUID?
+    @ObservationIgnored private var liveDiffRevision: [String?] = []
     public private(set) var isLoadingLiveRun: Bool = false
     public private(set) var approvalCard: ApprovalCard?
     public var approvalSecuritySettings: ApprovalSecuritySettings = .default
@@ -1109,6 +1118,7 @@ public final class WorkbenchStore {
                 shelfFeed.reset()
                 resetRunReads()
                 directReads.reset()
+                liveInvalidations.reset()
                 pickerReads.reset()
                 pickerReadProject = nil
                 appliedChatRead.removeAll()
@@ -1141,7 +1151,7 @@ public final class WorkbenchStore {
 
     deinit { sseTask?.cancel() }
     private var sseRooms: [String] = []
-    private var lastLiveFrameAt = Date.distantPast
+    private let liveInvalidations = LiveInvalidations()
     private let liveClock: @Sendable () -> Date
     private var demoApprovedTasks: Set<String> = []
 
@@ -3048,14 +3058,17 @@ public final class WorkbenchStore {
             runningChatThreadIds = nextRunning
             let newlyFinished = previousRunning.subtracting(nextRunning)
             for finishedId in newlyFinished where !deletingChatThreadIds.contains(finishedId) {
-                await refreshDirectChatDetail(threadId: finishedId)
+                await enqueueLiveRead(.directChat(finishedId)).value
                 guard self.client === client else { return }
                 if let thread = chats.indexedThread(finishedId), !thread.running {
                     recordDirectChatCompletion(thread: thread, visible: legacyChatVisible(thread.id))
                 }
             }
-            if let sel = selectedChatThreadId, !sel.hasPrefix("pending-"), !newlyFinished.contains(sel) {
-                await refreshDirectChatDetail(threadId: sel)
+            if let sel = selectedChatThreadId, !sel.hasPrefix("pending-"), !newlyFinished.contains(sel),
+               !deletingChatThreadIds.contains(sel), appliedChatRead[sel, default: 0] <= beforeList,
+               let summary = list.threads.first(where: { $0.id == sel }),
+               existingById[sel]?.matchesDetail(summary) != true {
+                await reconcileDirectChat(sel)
             }
         } catch {
             guard self.client === client else { return }
@@ -3103,6 +3116,8 @@ public final class WorkbenchStore {
         let order = chatReadOrder
         do {
             let detail = try await client.fetchDirectChatDetail(threadId: threadId)
+            guard self.client === client else { return false }
+            let updated = await AccountChats.render(detail, preserving: chats.indexedThread(threadId))
             guard self.client === client, !deletingChatThreadIds.contains(threadId),
                   version == detailVersions[threadId, default: 0], openIfCurrent?() != false else { return false }
             guard detail.thread.id == threadId else { throw ToolrollClientError.decoding("Wrong chat.") }
@@ -3112,7 +3127,6 @@ public final class WorkbenchStore {
                 return true
             }
             appliedChatRead[threadId] = order
-            let updated = AgentChatThread(detail: detail)
             let priorStep = chats.indexedThread(threadId)?.pendingStep
             if priorStep?.id != updated.pendingStep?.id {
                 Task { await refreshTurboNeeds() }
@@ -3269,63 +3283,60 @@ public final class WorkbenchStore {
             || terminalStore.summaries.contains(where: { $0.threadId != nil && $0.endedAt == nil })
     }
 
+    struct ChatPolling: Equatable {
+        let connected: Bool
+        let pending: Set<String>
+
+        func interval(attempt: Int) -> Duration {
+            if connected && pending.isEmpty { return .seconds(15) }
+            return .milliseconds(min(2_000, 450 << min(attempt / 4, 3)))
+        }
+    }
+
+    @ObservationIgnored private(set) var polling: ChatPolling?
+
     private func ensureDirectChatPolling() {
-        let shouldPoll = !activeProfile.isDemo && isLocalSession && (
-            !runningChatThreadIds.isEmpty
-            || !queuedChatIDs.isEmpty
-            || !waitingToOpenChatTerminal.isEmpty
-            || !chats.queuedTerminalMessagesByThread.isEmpty
-            || hasOpenDirectChatTerminal
-        )
-        if !shouldPoll {
+        let pending = Set(queuedChatIDs).union(waitingToOpenChatTerminal.keys)
+            .union(chats.queuedTerminalMessagesByThread.keys)
+            .union(directChatSessionViews.compactMap { $0.value.isWaitingToSwitch ? $0.key : nil })
+        let active = !runningChatThreadIds.isEmpty || !pending.isEmpty || hasOpenDirectChatTerminal
+        guard !activeProfile.isDemo, isLocalSession, client != nil, active else {
             directChatPollTask?.cancel()
             directChatPollTask = nil
+            polling = nil
             return
         }
-        guard directChatPollTask == nil else { return }
+        let policy = ChatPolling(connected: sseConnected, pending: pending)
+        guard directChatPollTask == nil || polling != policy else { return }
+        directChatPollTask?.cancel()
+        polling = policy
         directChatPollTask = Task { [weak self] in
+            var attempt = 0
+            var reconciliation = ContinuousClock.now
             while !Task.isCancelled {
-                let connected = self?.sseConnected ?? false
-                let fastPoll = self.map { !$0.waitingToOpenChatTerminal.isEmpty || $0.hasOpenDirectChatTerminal || !$0.chats.queuedTerminalMessagesByThread.isEmpty } ?? false
-                let intervalMs = fastPoll ? 450 : (connected ? 1500 : 350)
-                try? await Task.sleep(for: .milliseconds(intervalMs))
-                guard let self, !Task.isCancelled else { break }
-                let queued = self.queuedChatIDs
-                for id in queued {
+                do { try await Task.sleep(for: policy.interval(attempt: attempt)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                attempt = min(12, attempt + 1)
+                var ids = pending
+                let before = self.chatReadOrder
+                let reconcile = !policy.connected || pending.isEmpty || ContinuousClock.now >= reconciliation + .seconds(15)
+                if reconcile {
+                    reconciliation = .now
+                    if let id = self.selectedChatThreadId,
+                       self.runningChatThreadIds.contains(id) || self.sessionView(for: id)?.open == true {
+                        ids.insert(id)
+                    }
+                    if self.runningChatThreadIds.contains(where: { !ids.contains($0) })
+                        || self.directChatSessionViews.contains(where: { $0.value.open && !ids.contains($0.key) })
+                        || (ids.isEmpty && self.hasOpenDirectChatTerminal) {
+                        await self.refreshDirectChats()
+                    }
+                }
+                for id in ids where self.appliedChatRead[id, default: 0] <= before {
                     guard !Task.isCancelled else { return }
-                    await self.refreshDirectChatDetail(threadId: id)
+                    await self.reconcileDirectChat(id)
                 }
-                for id in Array(self.waitingToOpenChatTerminal.keys) where !queued.contains(id) {
-                    guard !Task.isCancelled else { return }
-                    await self.refreshDirectChatDetail(threadId: id)
-                }
-                guard !Task.isCancelled else { return }
-                let stillActive = !self.runningChatThreadIds.isEmpty
-                    || !self.queuedChatIDs.isEmpty
-                    || !self.waitingToOpenChatTerminal.isEmpty
-                    || !self.chats.queuedTerminalMessagesByThread.isEmpty
-                    || self.hasOpenDirectChatTerminal
-                if !stillActive { break }
-                let selectedId = self.selectedChatThreadId
-                let otherOpenTerminal = self.hasOpenDirectChatTerminal && (
-                    selectedId == nil
-                    || self.directChatSessionViews.contains(where: { $0.key != selectedId && $0.value.open })
-                    || self.terminalStore.summaries.contains(where: { $0.endedAt == nil && $0.threadId != nil && $0.threadId != selectedId })
-                )
-                if otherOpenTerminal || self.runningChatThreadIds.contains(where: { $0 != selectedId }) {
-                    await self.refreshDirectChats()
-                    continue
-                }
-                if let sel = selectedId, queued.contains(sel) { continue }
-                if let sel = selectedId,
-                   self.runningChatThreadIds.contains(sel) || self.sessionView(for: sel)?.open == true || self.chats.queuedTerminalMessagesByThread[sel] != nil {
-                    await self.refreshDirectChatDetail(threadId: sel)
-                } else if !self.runningChatThreadIds.isEmpty || self.hasOpenDirectChatTerminal {
-                    await self.refreshDirectChats()
-                }
-            }
-            if let self, !Task.isCancelled {
-                self.directChatPollTask = nil
+                if !Task.isCancelled { self.ensureDirectChatPolling() }
             }
         }
     }
@@ -3646,7 +3657,8 @@ public final class WorkbenchStore {
     ) async throws -> [String] {
         var clonePaths: [String] = []
         for item in attachments where item.kind == .image {
-            guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: item.path)), !bytes.isEmpty else {
+            let url = URL(fileURLWithPath: item.path)
+            guard let bytes = try? await AttachmentPreparation.shared.read(url, limit: 10 * 1024 * 1024), !bytes.isEmpty else {
                 throw ToolrollClientError.refused("Couldn’t read \(item.displayName).")
             }
             let ext = URL(fileURLWithPath: item.path).pathExtension.lowercased()
@@ -3658,6 +3670,8 @@ public final class WorkbenchStore {
             default: nil
             }
             let filename = URL(fileURLWithPath: item.path).lastPathComponent
+            try Task.checkCancellation()
+            guard self.client === client else { throw ToolrollClientError.refused(Sender.accountChanged) }
             let res = try await client.attachDirectChatFile(
                 threadId: threadId,
                 filename: filename,
@@ -6000,23 +6014,13 @@ public final class WorkbenchStore {
     private func readRunWindows(_ runId: Int, task: String?, client: ToolrollClient) async {
         let mainCursor = liveRunMainCursorById[runId]
         let subCursor = liveRunSubCursorById[runId]
-        async let mainReq = client.fetchLiveRunWindow(runId: runId, file: "main", cursor: mainCursor)
         async let subReq = client.fetchLiveRunWindow(runId: runId, file: "sub", cursor: subCursor)
-
-        let main = try? await mainReq
-        guard !Task.isCancelled, self.client === client, selectedTaskId == task else { return }
-        if let main {
-            if !main.live { endedLiveRuns.insert(runId) }
-            if mainCursor == nil || main.restarted || !main.records.isEmpty {
-                let updated = mergeLiveRecords(existing: mainCursor == nil ? [] : (liveRunRecordsById[runId] ?? []), incoming: main)
-                liveRunRecordsById[runId] = updated
-                if selectedLiveRunId == runId {
-                    liveRunRecords = updated
-                }
-            }
-            if let nextCursor = main.cursor, !nextCursor.isEmpty {
-                liveRunMainCursorById[runId] = nextCursor
-            }
+        if let mainCursor, taskChat.chat.live?.run == runId, taskChat.cursor == mainCursor,
+           let shared = followTaskChat(run: runId) {
+            await shared.value
+        } else if let main = try? await client.fetchLiveRunWindow(runId: runId, file: "main", cursor: mainCursor) {
+            guard !Task.isCancelled, self.client === client, selectedTaskId == task else { return }
+            acceptMainWindow(main, for: runId, cursor: mainCursor)
         }
 
         let sub = try? await subReq
@@ -6036,24 +6040,54 @@ public final class WorkbenchStore {
         }
     }
 
-    public func refreshLiveRunDiff(runId: Int, force: Bool = false) async {
-        guard !activeProfile.isDemo, let client else { return }
-        let task = selectedTaskId
-        let now = liveClock()
-        if !force, let last = lastLiveDiffFetchAt[runId], now.timeIntervalSince(last) < 2.5 {
-            return
+    func acceptMainWindow(_ main: LiveRunWindowResponse, for runId: Int, cursor: String?) {
+        guard liveRunMainCursorById[runId] == cursor else { return }
+        if !main.live { endedLiveRuns.insert(runId) }
+        if cursor == nil || main.restarted || !main.records.isEmpty {
+            let existing = cursor == nil ? [] : (liveRunRecordsById[runId] ?? [])
+            let updated = mergeLiveRecords(existing: existing, incoming: main)
+            liveRunRecordsById[runId] = updated
+            if selectedLiveRunId == runId { liveRunRecords = updated }
         }
+        if let next = main.cursor, !next.isEmpty { liveRunMainCursorById[runId] = next }
+    }
+
+    private var liveDiffVisible: Bool {
+        workspaceMode == .workbench && isInspectorVisible && inspectorTab == .diff && !isSetupOpen
+            && selectedTaskId != nil && selectedDiffRunId == nil
+    }
+
+    private func liveDiffVisibilityChanged() {
+        liveDiffRead = nil
+        guard liveDiffVisible, let run = stepCards?.liveRun ?? (selectedRow?.status == .running ? selectedLiveRunId : nil) else { return }
+        Task { [weak self] in await self?.refreshLiveRunDiff(runId: run, force: true) }
+    }
+
+    public func refreshLiveRunDiff(runId: Int, force: Bool = false) async {
+        guard liveDiffVisible, !activeProfile.isDemo, let client,
+              stepCards?.liveRun == runId || (stepCards?.liveRun == nil && selectedLiveRunId == runId) else { return }
+        let task = selectedTaskId
+        let revision = [liveRunMainCursorById[runId], liveRunSubCursorById[runId]]
+        let now = liveClock()
+        if !force, liveRunDiff?.run == runId, let last = lastLiveDiffFetchAt[runId] {
+            if now.timeIntervalSince(last) < 2.5 { return }
+            if revision == liveDiffRevision, !diffFileFailed, now.timeIntervalSince(last) < 15 { return }
+        }
+        guard liveDiffRead == nil || force else { return }
+        let read = UUID()
+        liveDiffRead = read
+        defer { if liveDiffRead == read { liveDiffRead = nil } }
+        guard let diff = try? await client.fetchLiveRunDiff(runId: runId), liveDiffRead == read,
+              self.client === client, selectedTaskId == task, !Task.isCancelled, liveDiffVisible,
+              stepCards?.liveRun == runId || (stepCards?.liveRun == nil && selectedLiveRunId == runId),
+              diff.run == nil || diff.run == runId else { return }
+        let changed = liveRunDiff != diff || revision != liveDiffRevision
         lastLiveDiffFetchAt[runId] = now
-        guard let diff = try? await client.fetchLiveRunDiff(runId: runId) else { return }
-        guard self.client === client, selectedTaskId == task, !Task.isCancelled else { return }
-        guard stepCards?.liveRun == runId || selectedLiveRunId == runId else { return }
-        liveRunDiff = diff
-        if isShowingLiveRunDiff {
-            if let current = selectedDiffPath, diff.files.contains(where: { $0.path == current }) {
-                await selectDiffFile(path: current)
-            } else if let first = diff.files.first?.path {
-                await selectDiffFile(path: first)
-            }
+        liveDiffRevision = revision
+        if liveRunDiff != diff { liveRunDiff = diff }
+        guard isShowingLiveRunDiff, force || changed || selectedDiffFile == nil else { return }
+        if let path = (diff.files.first { $0.path == selectedDiffPath } ?? diff.files.first)?.path {
+            await selectDiffFile(path: path)
         }
     }
 
@@ -6294,12 +6328,12 @@ public final class WorkbenchStore {
             candidatesResponse = fetchedCandidates
         }
         if let runId = activeLiveRun {
-            await refreshLiveRunDiff(runId: runId, force: true)
+            await refreshLiveRunDiff(runId: runId, force: liveRunDiff?.run != runId)
             guard selectedTaskId == taskId, self.client === client else { return }
         } else {
             liveRunDiff = nil
         }
-        if let activeDiff = effectiveDiffResponse,
+        if activeLiveRun == nil || liveDiffVisible, let activeDiff = effectiveDiffResponse,
            let first = activeDiff.files.first?.path,
            !isShowingLiveRunDiff {
             if let path = selectedDiffPath, activeDiff.files.contains(where: { $0.path == path }) {
@@ -6483,6 +6517,10 @@ public final class WorkbenchStore {
             selectedDiffRunId = runId
             diffResponse = diff
             selectedDiffFile = nil
+            if runId == nil, let live = stepCards?.liveRun, liveDiffVisible {
+                await refreshLiveRunDiff(runId: live, force: true)
+                if isShowingLiveRunDiff { return }
+            }
             let files = effectiveDiffResponse?.files ?? []
             if let path = (files.first { $0.path == selectedDiffPath } ?? files.first)?.path {
                 await selectDiffFile(path: path)
@@ -8922,82 +8960,6 @@ public final class WorkbenchStore {
         return await sendLeadMessage(message, from: sender)
     }
 
-    private func encodeLeadImages(from attachments: [ComposerAttachment]) throws -> [ToolrollClient.LeadImageUpload] {
-        let imageItems = attachments.filter { $0.kind == .image }.prefix(4)
-        var uploads: [ToolrollClient.LeadImageUpload] = []
-        for item in imageItems {
-            let url = URL(fileURLWithPath: item.path)
-            guard let nsImage = NSImage(contentsOf: url) else { continue }
-            var pixelSize = nsImage.size
-            if let rep = nsImage.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
-                pixelSize = NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
-            }
-            let maxSide: CGFloat = 1600
-            let full = UserDefaults.standard.bool(forKey: "toolroll.fullResolution")
-            if full && !ChatImageLimits.accepts(width: Int(pixelSize.width), height: Int(pixelSize.height)) {
-                throw ToolrollClientError.refused(ChatImageLimits.dimensionMessage)
-            }
-            let scale = full ? 1.0 : min(1.0, maxSide / max(pixelSize.width, pixelSize.height, 1))
-            let targetW = max(1, Int((pixelSize.width * scale).rounded()))
-            let targetH = max(1, Int((pixelSize.height * scale).rounded()))
-            guard let bitmap = NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: targetW,
-                pixelsHigh: targetH,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ) else { continue }
-            bitmap.size = NSSize(width: targetW, height: targetH)
-            NSGraphicsContext.saveGraphicsState()
-            if let ctx = NSGraphicsContext(bitmapImageRep: bitmap) {
-                NSGraphicsContext.current = ctx
-                ctx.imageInterpolation = .high
-                nsImage.draw(
-                    in: NSRect(x: 0, y: 0, width: targetW, height: targetH),
-                    from: .zero,
-                    operation: .copy,
-                    fraction: 1.0
-                )
-            }
-            NSGraphicsContext.restoreGraphicsState()
-            let jpegData = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.82])
-            let pngData = bitmap.representation(using: .png, properties: [:])
-            let chosenData: Data
-            let mediaType: String
-            if let jpegData, let pngData {
-                if pngData.count <= 450_000 || pngData.count <= jpegData.count {
-                    chosenData = pngData
-                    mediaType = "image/png"
-                } else {
-                    chosenData = jpegData
-                    mediaType = "image/jpeg"
-                }
-            } else if let jpegData {
-                chosenData = jpegData
-                mediaType = "image/jpeg"
-            } else if let pngData {
-                chosenData = pngData
-                mediaType = "image/png"
-            } else {
-                continue
-            }
-            guard chosenData.count <= 4 * 1_024 * 1_024 else {
-                throw ToolrollClientError.refused("The encoded image exceeds 4 MB. Choose a smaller image or turn off full resolution.")
-            }
-            uploads.append(ToolrollClient.LeadImageUpload(
-                filename: item.displayName,
-                mediaType: mediaType,
-                dataBase64: chosenData.base64EncodedString()
-            ))
-        }
-        return uploads
-    }
-
     private func leadAttachmentMimeType(for attachment: ComposerAttachment) -> String {
         let ext = URL(fileURLWithPath: attachment.path).pathExtension.lowercased()
         switch ext {
@@ -9026,7 +8988,9 @@ public final class WorkbenchStore {
     private func uploadLeadAttachments(
         _ attachments: [ComposerAttachment],
         using client: ToolrollClient,
-        requireUpload: Bool
+        requireUpload: Bool,
+        fullResolution: Bool,
+        prepared: inout [UUID: AttachmentPreparation.Image]
     ) async throws -> (attachmentIds: [String], endpointMissing: Bool, unuploaded: [ComposerAttachment]) {
         var ids: [String] = []
         var unuploaded: [ComposerAttachment] = []
@@ -9039,18 +9003,16 @@ public final class WorkbenchStore {
             let uploadData: Data?
             let mime: String
             if item.kind == .image {
-                guard let encoded = try encodeLeadImages(from: [item]).first, let decoded = Data(base64Encoded: encoded.dataBase64) else {
-                    throw ToolrollClientError.refused("Couldn’t read this image. Choose another image and try again.")
-                }
-                uploadData = decoded
-                mime = encoded.mediaType
-            } else if let raw = try? Data(contentsOf: url), raw.count <= 12_000_000 {
-                uploadData = raw
-                mime = leadAttachmentMimeType(for: item)
+                let image = try await AttachmentPreparation.shared.prepare(url, fullResolution: fullResolution)
+                prepared[item.id] = image
+                uploadData = image.data
+                mime = image.mime
             } else {
-                uploadData = nil
+                uploadData = try? await AttachmentPreparation.shared.read(url, limit: 12_000_000)
                 mime = leadAttachmentMimeType(for: item)
             }
+            try Task.checkCancellation()
+            guard self.client === client else { throw ToolrollClientError.refused(Sender.accountChanged) }
             guard let data = uploadData, !data.isEmpty else {
                 if requireUpload { throw ToolrollClientError.refused("Couldn’t attach \(item.displayName). Check the file and its size.") }
                 unuploaded.append(item)
@@ -9163,9 +9125,12 @@ public final class WorkbenchStore {
         guard let client = sender.client else { return .failed("Not connected to Toolroll.") }
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
+        var prepared: [UUID: AttachmentPreparation.Image] = [:]
+        let fullResolution = UserDefaults.standard.bool(forKey: "toolroll.fullResolution")
         if !attachments.isEmpty {
             do {
-                let upload = try await uploadLeadAttachments(attachments, using: client, requireUpload: homeRequestID != nil)
+                let upload = try await uploadLeadAttachments(attachments, using: client, requireUpload: homeRequestID != nil,
+                                                               fullResolution: fullResolution, prepared: &prepared)
                 attachmentIds = upload.attachmentIds
                 fallbackAttachments = upload.endpointMissing ? attachments : upload.unuploaded
             } catch {
@@ -9175,12 +9140,17 @@ public final class WorkbenchStore {
 
         let imageUploads: [ToolrollClient.LeadImageUpload]
         do {
-            imageUploads = try encodeLeadImages(from: fallbackAttachments)
+            if fallbackAttachments.contains(where: { $0.kind == .image }) {
+                imageUploads = try await AttachmentPreparation.shared.inline(fallbackAttachments, prepared: prepared, fullResolution: fullResolution)
+            } else {
+                imageUploads = []
+            }
+            try Task.checkCancellation()
+            guard still(sender)?.client === client else { return .failed(Sender.accountChanged) }
         } catch {
             return .failed(error.localizedDescription)
         }
-        if UserDefaults.standard.bool(forKey: "toolroll.fullResolution"),
-           imageUploads.count < fallbackAttachments.filter({ $0.kind == .image }).count {
+        if fullResolution, imageUploads.count < fallbackAttachments.filter({ $0.kind == .image }).count {
             return .failed("Couldn’t attach every image. Choose up to four readable images.")
         }
         var finalMessage = baseMessage
@@ -10252,17 +10222,18 @@ public final class WorkbenchStore {
             var retrying = false
             while !Task.isCancelled {
                 guard self?.client === client else { return }
-                let stream = await client.streamLive(rooms: rooms)
+                let heartbeat = OSAllocatedUnfairLock(initialState: liveClock())
+                let stream = await client.streamLive(rooms: rooms) {
+                    heartbeat.withLock { $0 = liveClock() }
+                }
                 let reconnecting = retrying
-                self?.lastLiveFrameAt = liveClock()
-                let watchTick: @Sendable () async -> Void = { [weak self] in
+                let watchTick: @Sendable () async -> Void = {
                     while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(15))
-                        guard let self else { return }
-                        let stale = await MainActor.run {
-                            liveClock().timeIntervalSince(self.lastLiveFrameAt) > LiveStreamPolicy.tickTimeout
+                        do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                        if liveClock().timeIntervalSince(heartbeat.withLock { $0 }) > LiveStreamPolicy.tickTimeout {
+                            stream.cancel()
+                            return
                         }
-                        if stale { return }
                     }
                 }
                 let readStream: @Sendable () async -> Void = { [weak self] in
@@ -10277,14 +10248,14 @@ public final class WorkbenchStore {
                     await group.next()
                     group.cancelAll()
                 }
+                stream.cancel()
                 guard !Task.isCancelled, self?.client === client else { return }
                 retrying = true
                 if self?.sseConnected == true { backoffSeconds = 1 }
                 self?.sseConnected = false
                 if let self, self.mountedShelves > 0 {
-                    await self.refreshLiveFleet()
-                    if let rows = await self.rowsInOrder(client) { self.applyWorkRows(rows) }
-                    if self.client === client, self.isLocalSession { await self.refreshDirectChats() }
+                    self.enqueueLiveRead(.fleet)
+                    self.enqueueLiveRead(.workList)
                 }
                 try? await Task.sleep(nanoseconds: backoffSeconds * 1_000_000_000)
                 backoffSeconds = min(backoffSeconds * 2, 16)
@@ -10294,12 +10265,12 @@ public final class WorkbenchStore {
 
     func receiveLiveStreamSignal(_ signal: LiveSignal, reconnecting: Bool) async {
         guard !Task.isCancelled else { return }
-        lastLiveFrameAt = liveClock()
         if !sseConnected {
             sseConnected = true
             threadRefresh &+= 1
-            if signal != .reload && (reconnecting || (notifier.hasPendingTap && !isLoading)) { await refreshAll() }
-            guard !Task.isCancelled else { return }
+            if signal != .reload && (reconnecting || (notifier.hasPendingTap && !isLoading)) {
+                enqueueLiveRead(.everything)
+            }
         }
         switch signal {
         case .hello, .ended:
@@ -10311,15 +10282,27 @@ public final class WorkbenchStore {
             sessionInfo.receive(signal, task: selectedTaskId)
         case .leadTurn(let room, let turn):
             if turn.done { threadRefresh &+= 1 }
-            await handleLiveLeadTurn(room: room, turn: turn)
+            handleLiveLeadTurn(room: room, turn: turn)
         case .change, .turn, .gone, .reload:
             threadRefresh &+= 1
             sessionInfo.receive(signal, task: selectedTaskId)
-            if let route = LiveRoomRoute.of(signal) { await handleLiveRoute(route) }
+            if let route = LiveRoomRoute.of(signal) { enqueueLiveRead(route) }
         }
     }
 
-    private func handleLiveLeadTurn(room: String, turn: LiveLeadTurn) async {
+    @discardableResult
+    private func enqueueLiveRead(_ route: LiveRoomRoute, pushed: Bool = true) -> Task<Void, Never> {
+        liveInvalidations.request(route, pushed: pushed) { [weak self, client] in
+            guard let self, self.client === client else { return }
+            await self.handleLiveRoute(route)
+        }
+    }
+
+    private func reconcileDirectChat(_ id: String) async {
+        await enqueueLiveRead(.directChat(id), pushed: false).value
+    }
+
+    private func handleLiveLeadTurn(room: String, turn: LiveLeadTurn) {
         guard room == "chat" || room.hasPrefix("chat?") else { return }
         if turn.done && !turn.ok {
             liveLeadTurn = nil
@@ -10328,62 +10311,64 @@ public final class WorkbenchStore {
             if leadTurnStartedAt == nil { leadTurnStartedAt = Date() }
             liveLeadTurn = turn.keepingWords(of: liveLeadTurn)
         }
-        if turn.done, let client {
-            if let chat = try? await client.fetchLeadChat(project: leadProjectPath), self.client === client {
+        if turn.done { enqueueLiveRead(.leadChat) }
+    }
+
+    private(set) var threadRefresh = 0
+
+    private func handleLiveRoute(_ route: LiveRoomRoute) async {
+        switch route {
+        case .everything:
+            if let id = selectedChatThreadId, !id.hasPrefix("pending-"), isLocalSession {
+                enqueueLiveRead(.directChat(id))
+            }
+            await refreshAll()
+        case .workList:
+            if leadChat.crew != nil { crewRefresh &+= 1 }
+            let cutoff = Date.now
+            if mountedShelves > 0 && isLocalSession {
+                directReads.request(pushed: true) { [weak self] in await self?.readDirectChats() }
+            } else if isLocalSession, let client, let list = try? await client.fetchDirectChats(), self.client === client {
+                let quiet = Set(list.threads.filter { $0.seen == true }.map(\.id))
+                quietDirectChats(quiet, before: cutoff)
+                for summary in list.threads {
+                    if let index = chatThreads.firstIndex(where: { $0.id == summary.id && $0.seen != summary.seen }) {
+                        chatThreads[index] = AgentChatThread(summary: summary, preserving: chatThreads[index])
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if leadChat.messages.contains(where: { $0.cards.contains { $0.taskHeadline != nil } }) {
+                enqueueLiveRead(.leadChat)
+            }
+            await refreshWorkList(includeFleet: false)
+            await loadOptionsReceipts()
+        case .fleet:
+            shelfFeed.fleet(pushed: true) { [weak self] usage in await self?.readFleet(usage: usage) }
+        case .run(let runId):
+            let task = selectedTaskId
+            await pollLiveRunIncremental(runId: runId, includeDiff: true)
+            guard !Task.isCancelled, selectedTaskId == task else { return }
+            if taskChat.chat.live?.run != runId || taskChat.cursor == nil {
+                followTaskChat(run: runId)
+            } else if taskChat.cursor != liveRunMainCursorById[runId], taskChat.newest == nil, taskChat.retry == nil {
+                refreshTaskChat()
+            }
+        case .leadChat:
+            if leadChat.crew != nil { crewRefresh &+= 1 }
+            guard let client else { return }
+            let project = leadProjectPath
+            let turn = liveLeadTurn
+            if let chat = try? await client.fetchLeadChat(project: project), self.client === client,
+               leadProjectPath == project, !Task.isCancelled {
                 leadChat = chat
+                guard liveLeadTurn == turn else { return }
                 if !chat.busy {
                     leadBusyPollTask?.cancel()
                     clearLeadTurn()
                 } else if liveLeadTurn?.done == true {
                     liveLeadTurn = nil
                     leadTurnStartedAt = Date()
-                }
-            }
-        }
-    }
-
-    private(set) var threadRefresh = 0
-    private let liveWorkRead = LiveRead()
-
-    private func handleLiveRoute(_ route: LiveRoomRoute) async {
-        switch route {
-        case .everything:
-            await refreshAll()
-        case .workList:
-            if leadChat.crew != nil { crewRefresh &+= 1 }
-            liveWorkRead.request { [weak self] in
-                guard let self else { return }
-                let cutoff = Date.now
-                if mountedShelves > 0 && isLocalSession {
-                    directReads.request(pushed: true) { [weak self] in await self?.readDirectChats() }
-                } else if isLocalSession, let client, let list = try? await client.fetchDirectChats(), self.client === client {
-                    let quiet = Set(list.threads.filter { $0.seen == true }.map(\.id))
-                    quietDirectChats(quiet, before: cutoff)
-                    for summary in list.threads {
-                        if let index = chatThreads.firstIndex(where: { $0.id == summary.id && $0.seen != summary.seen }) {
-                            chatThreads[index] = AgentChatThread(summary: summary, preserving: chatThreads[index])
-                        }
-                    }
-                }
-                if leadChat.messages.contains(where: { $0.cards.contains { $0.taskHeadline != nil } }) {
-                    await refreshLeadChat()
-                }
-                await refreshWorkList(includeFleet: false)
-                await loadOptionsReceipts()
-            }
-        case .fleet:
-            shelfFeed.fleet(pushed: true) { [weak self] usage in await self?.readFleet(usage: usage) }
-        case .run(let runId):
-            followTaskChat(run: runId)
-            await pollLiveRunIncremental(runId: runId, includeDiff: true)
-        case .leadChat:
-            if leadChat.crew != nil { crewRefresh &+= 1 }
-            guard let client else { return }
-            if let chat = try? await client.fetchLeadChat(project: leadProjectPath), self.client === client {
-                leadChat = chat
-                if !chat.busy {
-                    leadBusyPollTask?.cancel()
-                    clearLeadTurn()
                 }
             }
         case .directChat(let chatId):
@@ -10398,11 +10383,13 @@ public final class WorkbenchStore {
             }
         case .task(let taskId):
             await loadOptionsReceipts()
+            guard !Task.isCancelled else { return }
             if let selectedTaskId, taskId == selectedTaskId || taskId == stepCards?.task.id {
                 await loadSelectedTaskDetails(taskId: selectedTaskId)
             }
+            guard !Task.isCancelled else { return }
             let cutoff = Date.now
-            if let client, let rows = await rowsInOrder(client) {
+            if let client, let rows = await rowsInOrder(client), self.client === client, !Task.isCancelled {
                 applyWorkRows(rows)
                 processTaskNotifications(rows.rows, before: cutoff)
                 if let row = rows.rows.first(where: { $0.id == taskId }), row.project == canvasProjectName,

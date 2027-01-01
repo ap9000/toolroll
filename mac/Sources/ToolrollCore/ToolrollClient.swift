@@ -584,6 +584,16 @@ public actor ToolrollClient {
     public struct TaskTail: Decodable, Sendable {
         public let live: Bool
         public let window: LiveWindow
+
+        public var runWindow: LiveRunWindowResponse {
+            let records = (window.records ?? []).map {
+                LiveAgentRecord(k: $0.kind.rawValue, at: $0.at, detail: $0.detail, textLines: $0.text ?? [],
+                                stepId: $0.stepId, kind: $0.stepKind, target: $0.target, once: $0.once,
+                                ok: $0.ok, out: $0.out ?? [], desc: $0.desc, subIndex: $0.stream,
+                                via: $0.via, parent: $0.parent)
+            }
+            return LiveRunWindowResponse(live: live, records: records, cursor: window.cursor, restarted: window.restarted == true)
+        }
     }
 
     public func fetchTaskTail(run: Int, cursor: String) async throws -> TaskTail {
@@ -3450,64 +3460,64 @@ public actor ToolrollClient {
         }
     }
 
-    public func streamLive(rooms: [String]) async -> AsyncStream<LiveSignal> {
-        await renewAfterRestart()
-        return AsyncStream { continuation in
-            let task = Task {
-                do {
-                    let bytes = try await self.liveBytes(rooms: rooms)
-                    defer { bytes.task.cancel() }
-                    var eventName = ""
-                    var dataLines: [String] = []
-                    var lineBytes: [UInt8] = []
-                    lineBytes.reserveCapacity(512)
-                    func flushLine() {
-                        if lineBytes.last == 0x0D {
-                            lineBytes.removeLast()
-                        }
-                        let line = String(decoding: lineBytes, as: UTF8.self)
-                        lineBytes.removeAll(keepingCapacity: true)
-                        if line.isEmpty {
-                            if !eventName.isEmpty || !dataLines.isEmpty {
-                                if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
-                                    continuation.yield(sig)
-                                }
+    public struct LiveFrames: AsyncSequence, Sendable {
+        public typealias Element = LiveSignal
+        fileprivate let bytes: URLSession.AsyncBytes?
+        fileprivate let received: @Sendable () -> Void
+
+        public struct AsyncIterator: AsyncIteratorProtocol {
+            fileprivate var input: URLSession.AsyncBytes.AsyncIterator?
+            fileprivate let received: @Sendable () -> Void
+            fileprivate var finished = false
+            fileprivate var line: [UInt8] = []
+
+            public mutating func next() async -> LiveSignal? {
+                guard !finished else { return nil }
+                var event = ""
+                var data: [String] = []
+                while !Task.isCancelled {
+                    let byte = try? await input?.next()
+                    if let byte, byte != 0x0A {
+                        line.append(byte)
+                        continue
+                    }
+                    if line.last == 0x0D { line.removeLast() }
+                    let text = String(decoding: line, as: UTF8.self)
+                    line.removeAll(keepingCapacity: true)
+                    if text.hasPrefix("event:") {
+                        event = text.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                    } else if text.hasPrefix("data:") {
+                        var value = String(text.dropFirst(5))
+                        if value.hasPrefix(" ") { value.removeFirst() }
+                        data.append(value)
+                    }
+                    if text.isEmpty || byte == nil {
+                        if !event.isEmpty || !data.isEmpty {
+                            received()
+                            if let signal = SSEParser.parseFrame(event: event, data: data.joined(separator: "\n")) {
+                                finished = signal == .ended
+                                return signal
                             }
-                            eventName = ""
-                            dataLines.removeAll(keepingCapacity: true)
-                        } else if line.hasPrefix("event:") {
-                            eventName = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                        } else if line.hasPrefix("data:") {
-                            var value = String(line.dropFirst(5))
-                            if value.hasPrefix(" ") {
-                                value.removeFirst()
-                            }
-                            dataLines.append(value)
+                            event = ""
+                            data.removeAll(keepingCapacity: true)
                         }
+                        if byte == nil { finished = true; return .ended }
                     }
-                    for try await byte in bytes {
-                        if Task.isCancelled { break }
-                        if byte == 0x0A {
-                            flushLine()
-                        } else {
-                            lineBytes.append(byte)
-                        }
-                    }
-                    if !lineBytes.isEmpty {
-                        flushLine()
-                    }
-                    if !eventName.isEmpty || !dataLines.isEmpty {
-                        if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
-                            continuation.yield(sig)
-                        }
-                    }
-                } catch {
                 }
-                continuation.yield(.ended)
-                continuation.finish()
+                return nil
             }
-            continuation.onTermination = { _ in task.cancel() }
         }
+
+        public func makeAsyncIterator() -> AsyncIterator {
+            AsyncIterator(input: bytes?.makeAsyncIterator(), received: received)
+        }
+
+        public func cancel() { bytes?.task.cancel() }
+    }
+
+    public func streamLive(rooms: [String], received: @escaping @Sendable () -> Void = {}) async -> LiveFrames {
+        await renewAfterRestart()
+        return LiveFrames(bytes: try? await liveBytes(rooms: rooms), received: received)
     }
 
     nonisolated static func validateTerminalId(_ id: String) throws {

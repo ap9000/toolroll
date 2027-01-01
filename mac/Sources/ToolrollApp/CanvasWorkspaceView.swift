@@ -118,14 +118,14 @@ public struct CanvasWorkspaceView: View {
                                 sectionHeaderPlaced(id: section.id) { appSectionHeader(section) }
                             }
                         }
-                        ForEach(store.canvasArtboards) { board in
+                        ForEach(store.canvasArtboards.filter { $0.isHydrating || $0.isLiveInteractive || visible($0, in: geo.size) }) { board in
                             artboardView(board)
                                 .position(
                                     x: (board.x + board.width / 2) * zoom + panOffset.width,
                                     y: (board.y + board.height / 2) * zoom + panOffset.height
                                 )
                         }
-                        ForEach(store.canvasAppArtboards) { board in
+                        ForEach(store.canvasAppArtboards.filter { visible($0, in: geo.size) }) { board in
                             appArtboardView(board)
                                 .position(
                                     x: (board.x + board.width / 2) * zoom + panOffset.width,
@@ -502,6 +502,12 @@ public struct CanvasWorkspaceView: View {
         .background(ToolrollPalette.ground)
     }
 
+    private func visible(_ board: CanvasArtboard, in size: CGSize) -> Bool {
+        let frame = CGRect(x: board.x * zoom + panOffset.width, y: board.y * zoom + panOffset.height,
+                           width: board.width * zoom, height: board.height * zoom)
+        return frame.intersects(CGRect(origin: .zero, size: size).insetBy(dx: -100, dy: -100))
+    }
+
     private func artboardView(_ board: CanvasArtboard) -> some View {
         let session = store.canvasSession
         let pinsForBoard = store.canvasPins(on: board)
@@ -558,7 +564,7 @@ public struct CanvasWorkspaceView: View {
                    let basePath = board.baselineImagePath,
                    let latestPath = board.latestImagePath,
                    let baseImg = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 1080),
-                   let latestImg = CanvasThumbnailCache.shared.image(atPath: latestPath, maxPixelDimension: 1080) {
+                   let latestImg = CanvasThumbnailCache.shared.image(atPath: latestPath, maxPixelDimension: 1080, revision: board.captureKey) {
                     beforeAfterScrubView(board: board, before: baseImg, after: latestImg, width: scaledW, height: scaledH)
                 } else if needsWebView, let target = store.canvasTarget, let page = store.canvasPage(board) {
                     let logW = store.canvasViewport.logicalWidth
@@ -601,12 +607,15 @@ public struct CanvasWorkspaceView: View {
                     .frame(width: scaledW, height: scaledH, alignment: .topLeading)
                     .clipped()
                     .allowsHitTesting(board.isLiveInteractive)
-                } else if let imgPath = board.latestImagePath, let img = CanvasThumbnailCache.shared.image(atPath: imgPath, maxPixelDimension: 1080) {
+                } else if let imgPath = board.latestImagePath, let img = CanvasThumbnailCache.shared.image(atPath: imgPath, maxPixelDimension: 1080, revision: board.captureKey) {
                     Image(nsImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .frame(width: scaledW, height: scaledH)
                         .clipped()
+                } else if let path = board.latestImagePath,
+                          CanvasThumbnailCache.shared.waiting(for: path, pixels: 1080, revision: board.captureKey) {
+                    ToolrollPalette.codeBg.frame(width: scaledW, height: scaledH)
                 } else {
                     VStack(spacing: 8) {
                         Text(board.route)
@@ -1288,9 +1297,7 @@ extension CanvasWorkspaceView {
     }
 
     static func relativeTime(_ iso: String) -> String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        let date = DirectChatDateParser.parse(iso)
         guard let date else { return iso }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
@@ -1298,8 +1305,10 @@ extension CanvasWorkspaceView {
     }
 
     fileprivate func appTileImage(_ board: CanvasArtboard) -> NSImage? {
-        guard let path = board.latestImagePath else { return nil }
-        return CanvasThumbnailCache.shared.image(key: path, maxPixelDimension: 1080) { store.appCaptureImage(board) }
+        guard let path = board.latestImagePath,
+              let folder = store.canvasAppSections.first(where: { $0.id == board.surface })?.captures?.folder else { return nil }
+        return CanvasThumbnailCache.shared.image(atPath: path, maxPixelDimension: 1080, revision: board.captureKey,
+                                                 captureFolder: folder)
     }
 
     fileprivate func appArtboardView(_ board: CanvasArtboard) -> some View {
@@ -1346,12 +1355,16 @@ extension CanvasWorkspaceView {
                             .aspectRatio(contentMode: desktop ? .fit : .fill)
                             .frame(width: screenW, height: screenH, alignment: .top)
                             .clipped()
+                    } else if let path = board.latestImagePath,
+                              let folder = store.canvasAppSections.first(where: { $0.id == board.surface })?.captures?.folder,
+                              CanvasThumbnailCache.shared.waiting(for: path, pixels: 1080, revision: board.captureKey, captureFolder: folder) {
+                        ToolrollPalette.codeBg.frame(width: screenW, height: screenH)
                     } else {
                         VStack(spacing: 6) {
                             Text(board.title ?? board.route)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(ToolrollPalette.ink)
-                            Text("Not captured yet")
+                            Text(board.latestImagePath == nil ? "Not captured yet" : "Couldn’t load the preview")
                                 .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }

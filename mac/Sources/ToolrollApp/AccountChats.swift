@@ -52,6 +52,11 @@ final class AccountChats {
         return positions[id].map { current[$0] }
     }
 
+    @concurrent
+    static func render(_ detail: DirectChatDetailResponse, preserving thread: AgentChatThread?) async -> AgentChatThread {
+        AgentChatThread(detail: detail, preserving: thread)
+    }
+
     func replaceDetail(_ thread: AgentChatThread) {
         guard let index = positions[thread.id] else { threads.insert(thread, at: 0); return }
         updatingDetail = true
