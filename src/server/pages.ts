@@ -963,8 +963,14 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     if (root === null || root === "no-answer") return projectsScreen(response, who, "that projects root does not resolve right now", 400, "/", "link");
     const creating = body.get("create-private") === "1";
     if (creating && (!store.isInstanceOperator(who.name) || who.role !== "approver")) return refuse(response, who, 403, "Only an operator can create a repository.");
+    if (creating && /\.git$/i.test(shape.name)) return projectsScreen(response, who, "Give the new repository a name without .git.", 400, "/", "link");
+    if (creating) {
+      try {
+        if (lstatSync(join(root, shape.name), { throwIfNoEntry: false })) return projectsScreen(response, who, "That folder already exists. Choose a different name or folder.", 409, "/", "link");
+      } catch { return projectsScreen(response, who, "Check access to the project folder.", 400, "/", "link"); }
+    }
     const createOwnerId = creating ? await personalGithubOwner(shape.owner) : null;
-    if (creating && !createOwnerId) return projectsScreen(response, who, "Use the exact username signed in to GitHub CLI on this computer.", 400, "/", "link");
+    if (creating && !createOwnerId) return projectsScreen(response, who, "Couldn’t verify the owner. Check GitHub CLI sign-in, the exact username and your connection.", 400, "/", "link");
     const previewed = createOwnerId ? { ok: true as const, preview: {
       nameWithOwner: shape.owner + "/" + shape.name, visibility: "private", diskUsageKib: 0, description: "",
     } } : await (options.ghPreview ?? previewGithubRepo)(shape.owner, shape.name);
@@ -1049,13 +1055,13 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
         try { return approved() && !lstatSync(record.target, { throwIfNoEntry: false }); } catch { return false; }
       });
       if (result === "refused") return projectsScreen(response, who, "Check the account and destination folder, then review again. Nothing was created.", 409, "/", "link");
-      if (result !== "created" || !approved()) return projectsScreen(response, who, "Check GitHub for " + record.nameWithOwner + ". If it exists, choose it from the repository list to connect it.", 409, "/", "link");
+      if (result !== "created" || !approved()) return projectsScreen(response, who, "Check GitHub for " + record.nameWithOwner + ". If it exists, choose it from the repository list to connect it.", 409, "/", "remote");
     }
     const cloned = await (options.ghClone ?? cloneGithubRepo)(record.nameWithOwner, root, async (cwd: string) => {
       const answer = await execRun("git", ["rev-parse", "--show-toplevel"], { cwd, timeoutMs: 15_000 });
       return { code: answer.code, stdout: answer.stdout };
     });
-    if (!cloned.ok) return projectsScreen(response, who, record.createOwnerId ? "Created " + record.nameWithOwner + " on GitHub. Choose it from existing repositories to reconnect. " + cloned.message : cloned.message, 400, "/", "clone");
+    if (!cloned.ok) return projectsScreen(response, who, record.createOwnerId ? "Created " + record.nameWithOwner + " on GitHub. Choose it from existing repositories to reconnect. " + cloned.message : cloned.message, 400, "/", record.createOwnerId ? "remote" : "clone");
     // The clone answer is BOUND to the record's exact target (verification
     // finding 2): whatever produced it — the real primitive or a test
     // hook — an answer naming any other path never enrolls or opens.
@@ -1958,7 +1964,7 @@ function projectsViewData(data: {
   const pathProblem = data.problemAt === "path" ? data.problem : null;
   const topProblem = data.problem === null || said !== null || linkProblem !== null || pathProblem !== null || reviewHasProblem
     ? null
-    : data.problemAt === "clone" ? pageSentence(data.problem) : pageRefused(data.problem);
+    : data.problemAt === "clone" || data.problemAt === "remote" ? pageSentence(data.problem) : pageRefused(data.problem);
 
   let review: BrowserProjectCloneReview | null = null;
   if (data.onboard !== null && data.onboard.enabled && data.onboard.record !== null) {

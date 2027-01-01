@@ -918,21 +918,30 @@ esac
       };
       const confirmNew = (key: string, consent = "1") => w.post("/projects/onboard-confirm", cookie,
         { csrf, nonce: key, token: approverToken, "create-private": consent });
-      await confirmNew(await previewNew(), "");
+      expect((await confirmNew(await previewNew(), "")).status).toBe(403);
       const stale = await previewNew();
       viewer("U_2");
-      await confirmNew(stale);
+      expect((await confirmNew(stale)).status).toBe(409);
       expect(existsSync(log)).toBe(false);
       viewer("U_1");
       const fresh = await previewNew();
       const connected = await confirmNew(fresh);
       expect(await connected.text()).toContain("is ready");
-      await confirmNew(fresh);
+      expect((await confirmNew(fresh)).status).toBe(400);
       const writes = readFileSync(log, "utf8").trim().split("\n");
       expect(writes).toHaveLength(1);
       expect(writes[0]).toContain("ownerId:$owner,name:$name,visibility:PRIVATE");
       expect(writes[0]).toContain("owner=U_1 -f name=booking");
       expect(store.listProjects().some(one => one.path.endsWith("/booking"))).toBe(true);
+      const preview = (repo: string) => w.post("/projects/onboard-preview", cookie, {csrf, repo, root:"0", "create-private":"1"});
+      expect((await preview("ap9000/booking")).status).toBe(409);
+      expect((await preview("ap9000/test.git")).status).toBe(400);
+      const uncertain = await (await preview("ap9000/different")).text();
+      const outcome = await confirmNew(/name="nonce" value="([0-9a-f]{32})"/.exec(uncertain)![1]!);
+      const warning = await outcome.text();
+      expect(warning).toContain("Check GitHub for ap9000/different");
+      expect(warning).not.toContain("Nothing changed.");
+      expect(existsSync(join(root, "different"))).toBe(false);
     } finally { vi.unstubAllEnvs(); }
 
   });

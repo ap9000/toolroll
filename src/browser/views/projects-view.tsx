@@ -65,7 +65,7 @@ function CloneReview({ review }: { review: BrowserProjectCloneReview }) {
     ]} />
     <KSlots
       status={<h2>{review.createPrivate ? "Create private repository" : "Clone " + review.nameWithOwner}</h2>}
-      text={review.createPrivate ? <>Clone this empty private repository and add the project without granting build permissions.</> : <>Review before anything is downloaded. Clones into <span className="k-mono">{review.shortTarget}</span> and adds it as a project. Large-file (LFS) objects aren’t downloaded.</>}
+      text={review.createPrivate ? <>Create an empty private repository on your personal account, then clone and add it without build permissions.</> : <>Review before anything is downloaded. Clones into <span className="k-mono">{review.shortTarget}</span> and adds it as a project. Large-file (LFS) objects aren’t downloaded.</>}
       acts={<PostForm action="/projects/onboard-confirm" className="k-approve" data-approval-kind="step-up">
         <input type="hidden" name="nonce" value={review.nonce} />
         {review.createPrivate && <input type="hidden" name="create-private" value="1" />}
@@ -76,7 +76,6 @@ function CloneReview({ review }: { review: BrowserProjectCloneReview }) {
       terms={review.terms}
       err={review.problem}
     />
-
   </div>;
 }
 

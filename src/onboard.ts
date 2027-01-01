@@ -386,7 +386,7 @@ export async function personalGithubOwner(owner: string): Promise<string | null>
 
 export async function createPrivateGithubRepo(fullName: string, ownerId: string, stillApproved: () => boolean) {
   const shape = parseGithubRepo(fullName);
-  if (!ownerId || !shape.ok || fullName !== shape.owner + "/" + shape.name ||
+  if (!ownerId || !shape.ok || /\.git$/i.test(shape.name) || fullName !== shape.owner + "/" + shape.name ||
       await personalGithubOwner(shape.owner) !== ownerId || !stillApproved()) return "refused";
   const data = await githubData(
     "mutation($owner:ID!, $name:String!){createRepository(input:{ownerId:$owner,name:$name,visibility:PRIVATE}){repository{nameWithOwner isPrivate owner{id}}}}",
