@@ -830,7 +830,7 @@ export const CHAT_ACTION_PARITY: Record<
   get_task_conversation: { support: "direct", how: "Read during a turn: what the person and the lead said in one task's own chat, including what was confirmed there.", gap: null },
   get_attachment: { support: "direct", how: "Read during a turn: a file the person attached to a message in this conversation (from the iPhone), its text 32 KB at a time; a PDF's own text decoded.", gap: "Attaching files is on the iPhone app; a chat app's own attachments aren't read." },
   get_flows: { support: "direct", how: "Read during a turn: a person's flows, each one's steps in order and its cards — where each card is, what it waits on, whether it needs them, its owner and its discussion.", gap: null },
-  ask_advice: { support: "handoff", how: "Prepares a request in the original chat.", gap: "Review and send it in web Chat." },
+  ask_advice: { support: "handoff", how: "Prepares a request in the original chat.", gap: "Incomplete phone action. Review and send it in browser Chat." },
   list_advice: { support: "direct", how: "Lists requests in this conversation.", gap: null },
   read_advice: { support: "direct", how: "Reads shared details and the current reply.", gap: null },
   give_advice: { support: "direct", how: "Sends advice back to the original conversation.", gap: null },
@@ -1018,7 +1018,7 @@ export const CHAT_ACTION_PARITY: Record<
   propose_update: {
     support: "handoff",
     how: "Review update opens Settings → Updates. The card makes no changes.",
-    gap: "Incomplete phone action. Confirm the update or rollback in the signed-in console.",
+    gap: "Incomplete phone action. Confirm the update or rollback in Settings → Updates.",
   },
   get_usage_limits: {
     support: "direct",

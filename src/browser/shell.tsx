@@ -1,5 +1,3 @@
-import { pinHref, useLeadPins } from "./lead-pins.js";
-import { AgentFace } from "./ui/agent-face.js";
 import { clearPageDrafts } from "./canvas/page-drafts.js";
 /**
  * The app shell (UI revamp wave B; prototype app.js `rail`, `phoneHeader`, `dock`): the slim rail at a desk, the
@@ -19,10 +17,10 @@ import { isPhone, openMenu, openOverlay } from "./ui/kit/behavior.js";
 import type { KitIcon } from "../design/kit.js";
 import { PostForm } from "./ui/index.js";
 import { statusStateOf } from "../design/kit.js";
-import { chimeOn, setChime } from "./chime.js";
+import { chimeOn, setChime } from "./chime-setting.js";
 import { showListBadgeFor, useNotificationPreferences } from "./notifications.js";
 import { useLiveConnection } from "./live.js";
-import { ON_SERVER, useBrowserState } from "./render-env.js";
+import { ON_SERVER, renderMatches, useBrowserState } from "./render-env.js";
 
 /** The one Needs-you count, its words and the list it opens. */
 export type Needs = { count: number; saturated: boolean; label: string; href: string; scope: string | null };
@@ -100,20 +98,36 @@ function Destinations({ workspace, needs }: { workspace: BrowserWorkspace; needs
   })}</>;
 }
 
-function PinnedLeads({ workspace }: { workspace: BrowserWorkspace }) {
-  const { pins, error, reload } = useLeadPins(workspace.csrf);
-  if (error) return <KButton variant="ghost" label="Retry loading pinned Leads" onClick={() => void reload()} />;
-  if (!pins?.length) return null;
-  const active = workspace.team?.selected?.leadId ?? new URL(workspace.path, "http://local").searchParams.get("lead");
-  return <section aria-label="Pinned Leads" className="so-rail-projects" style={{ overflowY: "auto", maxHeight: "36vh", minHeight: 68 }}>
-    <p className="so-rail-h">Pinned Leads</p>
-    {pins.map(row => <a className="so-nav so-nav-sub" key={row.leadId} href={pinHref(row)}
-      aria-current={active === row.leadId ? "page" : undefined} title={[row.name, row.domain_summary].filter(Boolean).join(" · ")}>
-      <AgentFace shape={row.avatar_shape} color={row.avatar_color} accessory={row.avatar_accessory}
-        size={26} status={row.status === "paused" ? "waiting" : "unknown"} />
-      <span className="so-nav-l">{row.name}</span>{row.status === "paused" && <span className="so-nav-n">Paused</span>}
-    </a>)}
-  </section>;
+/** The rail's width (workspace.css hides `.so-sidebar` at 760px and narrower): a phone never draws it, so the server
+ * leaves it out of the page and the app never hydrates it; turned wider (a phone on its side), it appears. Read as the
+ * server drew it while the page hydrates (render-env.ts), then from the browser. */
+const PHONE_QUERY = "(max-width: 760px)";
+export function useDeskWidth(): boolean {
+  const [phone, setPhone] = useBrowserState(() => renderMatches(PHONE_QUERY), () => window.matchMedia(PHONE_QUERY).matches);
+  useEffect(() => {
+    const query = window.matchMedia(PHONE_QUERY);
+    const sync = () => setPhone(query.matches);
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
+  return !phone;
+}
+
+// Pin data is client-only. Keep its editor and avatar assets off the initial page.
+type PinLoader = () => Promise<typeof import("./pinned-leads.js")>;
+function PinnedLeads({ workspace, load }: { workspace: BrowserWorkspace; load: PinLoader }) {
+  const [Pins, setPins] = useState<typeof import("./pinned-leads.js").default | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (failed) return;
+    let current = true;
+    void load().then(module => {
+      if (current) setPins(() => module.default);
+    }, () => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [failed, load]);
+  if (failed) return <KButton variant="ghost" label="Retry loading pinned Leads" onClick={() => setFailed(false)} />;
+  return Pins && <Pins workspace={workspace} />;
 }
 
 const stateTone = { "needs-you": "needs", failed: "failed", stuck: "ask", paused: "ask", working: "live", done: "done", waiting: "", idle: "" } as const;
@@ -226,7 +240,7 @@ export function Account({ workspace }: { workspace: BrowserWorkspace }) {
 
 /** The desk rail: the brand with New task as a plus beside it, Search (⌘K), the destinations (Library after Home), the
  * projects, and the account. */
-export function Rail({ workspace, states, current }: { workspace: BrowserWorkspace; states: BrowserProjectState[] | null; current: string | null }) {
+export function Rail({ workspace, states, current, loadPins }: { loadPins: PinLoader; workspace: BrowserWorkspace; states: BrowserProjectState[] | null; current: string | null }) {
   const needs = useNeeds(workspace);
   return <nav className="so-rail" aria-label="Main">
     <div className="so-rail-top"><Brand /><span className="k-grow" />
@@ -236,7 +250,7 @@ export function Rail({ workspace, states, current }: { workspace: BrowserWorkspa
       <KIcon name="search" /><span className="so-nav-l">Search</span><kbd className="so-kbd" aria-hidden="true">⌘K</kbd></a>
     {!workspace.sensitive && states && <Activity states={states} />}
     <Destinations workspace={workspace} needs={needs} />
-    {workspace.sharedThreadsHref && !workspace.sensitive && <PinnedLeads key={workspace.user} workspace={workspace} />}
+    {workspace.sharedThreadsHref && !workspace.sensitive && <PinnedLeads key={workspace.user} workspace={workspace} load={loadPins} />}
     <RailProjects workspace={workspace} states={workspace.sensitive ? null : states} current={current} />
     <span className="k-grow" />
     <Account workspace={workspace} />
@@ -306,3 +320,25 @@ export function LiveState({ quietOffline = false }: { quietOffline?: boolean }) 
 
 /** Work, filtered to one project. */
 function workHrefOf(path: string): string { return `/?project=${encodeURIComponent(path)}`; }
+
+export function useWindowStaysPut(epoch: number) {
+  useEffect(() => {
+    const settle = () => { if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0); };
+    const reveal = () => {
+      const id = decodeURIComponent(window.location.hash.slice(1));
+      // A Settings area's ?section=<id> (settings plan v2 §2.5) with no fragment: that section, scrolled to and focused.
+      const section = id === "" ? new URLSearchParams(window.location.search).get("section") : null;
+      const asked = section !== null && /^[a-z][a-z-]{0,39}$/.test(section) ? document.querySelector<HTMLElement>(`[data-section="${section}"]`) : null;
+      const target = asked ?? (id === "" || id === "workspace-main" ? null : document.getElementById(id));
+      // A link to exact lines inside a folded file (a result's mismatch, a check log) opens its folds first.
+      for (let node = target?.parentElement ?? null; node !== null; node = node.parentElement) if (node instanceof HTMLDetailsElement) node.open = true;
+      target?.scrollIntoView({ block: "start" });
+      asked?.focus({ preventScroll: true });
+      settle();
+    };
+    const frame = requestAnimationFrame(reveal);
+    window.addEventListener("scroll", settle, { passive: true });
+    window.addEventListener("hashchange", reveal);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("scroll", settle); window.removeEventListener("hashchange", reveal); };
+  }, [epoch]);
+}

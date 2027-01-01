@@ -57,7 +57,7 @@ type Streak = { action: Action; termsDigest: string; evidence: AutonomyDecision[
  * evidence and proposed expiry. The owner of a dismissal can persist its key with Store.setServiceCursor(key, 1, now). */
 export function suggestAutonomy(store: Store, request: Request) {
   const { actor, repo, history, now, days = MODE_MAX_DAYS, dailyCapCents = MAX_DAILY_CENTS } = request;
-  if (!positive(days) || days > MODE_MAX_DAYS || !positive(dailyCapCents) || dailyCapCents > MAX_DAILY_CENTS ||
+  if (store.isDemo() || !positive(days) || days > MODE_MAX_DAYS || !positive(dailyCapCents) || dailyCapCents > MAX_DAILY_CENTS ||
       !store.handle.prepare("SELECT 1 FROM project WHERE path = ?").get(repo) ||
       !store.accountCanAccess(actor, repo) || store.accountOf(actor)?.role !== "approver") return [];
   const expiry = new Date(now.getTime() + days * 86_400_000);
@@ -79,13 +79,16 @@ export function suggestAutonomy(store: Store, request: Request) {
       groups.set(key, group);
     }
     const { taskId, runId } = row;
-    const distinct = (taskId === null || !group.tasks.has(taskId)) && (runId === null || !group.runs.has(runId));
-    if (taskId !== null) group.tasks.add(taskId);
-    if (runId !== null) group.runs.add(runId);
     if (row.approver !== "person" || row.decision !== "approved" || row.edited !== false || row.outcome !== "succeeded" ||
         (taskId === null && runId === null) || (taskId !== null && (!taskId || taskId.trim() !== taskId)) || (runId !== null && !positive(runId))) {
       group.evidence = [];
-    } else if (distinct) group.evidence.push(row);
+      group.tasks.clear();
+      group.runs.clear();
+    } else if ((taskId === null || !group.tasks.has(taskId)) && (runId === null || !group.runs.has(runId))) {
+      if (taskId !== null) group.tasks.add(taskId);
+      if (runId !== null) group.runs.add(runId);
+      group.evidence.push(row);
+    }
   }
 
   const absoluteExpiry = expiry.toISOString();

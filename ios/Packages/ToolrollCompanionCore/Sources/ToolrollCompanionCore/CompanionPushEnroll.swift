@@ -32,9 +32,8 @@ public struct CompanionPushEnroll: Sendable {
     private let keyId: String
 
     public init(origin: String, environment: Environment, relayMachinePub: Data, deviceToken: Data, keyId: String) throws {
-        guard let url = URL(string: origin), let host = url.host, !host.isEmpty,
-              origin == "https://" + host, host == host.lowercased(),
-              host.range(of: #"^[a-z0-9.-]+$"#, options: .regularExpression) != nil,
+        guard let url = URL(string: origin), let host = url.host, Self.isValidHost(host),
+              origin == "https://" + host,
               relayMachinePub.count == 32, relayMachinePub.contains(where: { $0 != 0 }),
               (32...128).contains(deviceToken.count),
               let key = Data(base64Encoded: keyId), key.count == 32, key.base64EncodedString() == keyId
@@ -47,10 +46,25 @@ public struct CompanionPushEnroll: Sendable {
         self.keyId = keyId
     }
 
+    private static func isValidHost(_ host: String) -> Bool {
+        guard !host.isEmpty, host.utf8.count <= 253, host == host.lowercased() else { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, let tld = labels.last, tld.contains(where: { $0.isLetter }) else { return false }
+        return labels.allSatisfy { label in
+            label.range(of: #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"#, options: .regularExpression) != nil
+        }
+    }
+
+    private static func isValidKeyReceipt(_ receipt: String) -> Bool {
+        (1..<512).contains(receipt.utf8.count) &&
+            receipt.range(of: #"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil
+    }
+
     private func post(_ url: URL, fields: [String: String]) throws -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.httpMethod = "POST"
         request.httpShouldHandleCookies = false
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body = fields
         body["relayMachinePub"] = relayMachinePub
@@ -85,18 +99,27 @@ public struct CompanionPushEnroll: Sendable {
             guard (1...18432).contains(attestation.count) else { throw Failure.invalidEvidence }
             fields["attestation"] = attestation.base64EncodedString()
         case .renewal(let receipt):
-            guard (1..<512).contains(receipt.utf8.count),
-                  receipt.range(of: #"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil
-            else { throw Failure.invalidEvidence }
+            guard Self.isValidKeyReceipt(receipt) else { throw Failure.invalidEvidence }
             fields["keyReceipt"] = receipt
         }
         return try post(endpoint, fields: fields)
+    }
+
+    public func parseGrant(_ data: Data, now: Date = Date()) throws -> Grant {
+        guard let grant = try? JSONDecoder().decode(Grant.self, from: data) else { throw Failure.invalidEvidence }
+        let nowSec = Int64(now.timeIntervalSince1970)
+        guard grant.cap.range(of: #"^[A-Za-z0-9_-]{64,2048}$"#, options: .regularExpression) != nil,
+              grant.exp > nowSec, grant.exp <= nowSec + 31 * 86_400 + 60,
+              Self.isValidKeyReceipt(grant.keyReceipt)
+        else { throw Failure.invalidEvidence }
+        return grant
     }
 
     #if os(iOS)
     public func signedRequest(_ challenge: Challenge, keyReceipt: String? = nil) async throws -> URLRequest {
         let service = DCAppAttestService.shared
         guard service.isSupported else { throw Failure.unsupported }
+        if let keyReceipt, !Self.isValidKeyReceipt(keyReceipt) { throw Failure.invalidEvidence }
         let hash = try clientDataHash(challenge)
         let proof: Proof
         if let keyReceipt {

@@ -23,6 +23,7 @@ struct CompanionPushEnrollTests {
         #expect(request.url?.absoluteString == "https://push.toolroll.dev/v1/ios/enroll/challenge")
         #expect(request.httpMethod == "POST")
         #expect(!request.httpShouldHandleCookies)
+        #expect(request.value(forHTTPHeaderField: "Accept") == "application/json")
         let target = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
         #expect(target.count == 3)
         #expect(target["deviceToken"] == String(repeating: "ab", count: 32))
@@ -43,9 +44,10 @@ struct CompanionPushEnrollTests {
         }
     }
 
-    @Test("No credentials in origins, malformed token or expired proof")
+    @Test("No credentials in origins, malformed token, bad grant or expired proof")
     func invalid() throws {
-        for origin in ["http://test.dev", "https://a@b.dev", "https://a.dev/path", "https://a.dev?x", "https://a.dev#x"] {
+        for origin in ["http://test.dev", "https://a@b.dev", "https://a.dev/path", "https://a.dev?x", "https://a.dev#x",
+                       "https://..", "https://a..b", "https://-bad.dev", "https://127.0.0.1", "https://localhost"] {
             #expect(throws: CompanionPushEnroll.Failure.invalidTarget) { try client(origin) }
         }
         #expect(throws: CompanionPushEnroll.Failure.invalidTarget) { try client(tokenSize: 31) }
@@ -55,6 +57,19 @@ struct CompanionPushEnrollTests {
         }
         #expect(throws: CompanionPushEnroll.Failure.invalidEvidence) {
             try sender.enrollmentRequest(challenge, proof: .initial(attestation: Data()), assertion: Data([1]), now: now)
+        }
+        let receipt = "key." + String(repeating: "z", count: 43)
+        let cap = String(repeating: "c", count: 64)
+        let good = Data(#"{"cap":"\#(cap)","exp":1900086400,"keyReceipt":"\#(receipt)"}"#.utf8)
+        let grant = try sender.parseGrant(good, now: now)
+        #expect(grant.cap == cap && grant.keyReceipt == receipt)
+        for bad in [
+            Data(#"{"cap":"short","exp":1900086400,"keyReceipt":"\#(receipt)"}"#.utf8),
+            Data(#"{"cap":"\#(cap)","exp":1900000000,"keyReceipt":"\#(receipt)"}"#.utf8),
+            Data(#"{"cap":"\#(cap)","exp":1903000000,"keyReceipt":"\#(receipt)"}"#.utf8),
+            Data(#"{"cap":"\#(cap)","exp":1900086400,"keyReceipt":"bad"}"#.utf8),
+        ] {
+            #expect(throws: CompanionPushEnroll.Failure.invalidEvidence) { try sender.parseGrant(bad, now: now) }
         }
     }
 }

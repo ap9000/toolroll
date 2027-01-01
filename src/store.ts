@@ -4858,8 +4858,8 @@ export class Store {
     finally { this.transacting = false; }
   }
 
-  /** Reads that must see one moment of the database (the chain and its seals). */
-  private readAtOnce<T>(body: () => T): T {
+  /** Synchronous reads that need one database snapshot without taking the writer lock. */
+  readAtOnce<T>(body: () => T): T {
     if (this.transacting) return body();
     this.db.exec("BEGIN");
     try { const result = body(); this.db.exec("COMMIT"); return result; }

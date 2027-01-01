@@ -104,24 +104,25 @@ export async function handleTeamHttp(request: IncomingMessage, response: ServerR
       return reject(400, "invalid", "Use the saved request.");
     try {
       const { store } = runtime;
-      const result = store.transact(() => {
+      const runConsult = () => {
         if (!options.revalidate(request, actor)) throw new ConsultationRefusal("access", "Sign in again.");
         const proof = verifyApproverStanding(store, actor.name, actor.generation, runtime.repos(), "personal");
         if (!proof.ok) throw new ConsultationRefusal("access", "Sign in again.");
         const ctx = { store, who: proof.who, now: runtime.clock() };
         if (!action) {
           const key = url.searchParams.get("thread");
-          if (key === null) return listConsultations(ctx);
+          if (key === null) return listConsultations({ ...ctx, display: true });
           const thread = /^lead:[1-9]\d*$/.test(key) ? Number(key.slice(5)) :
             Number(store.handle.prepare("SELECT thread FROM team_conversation WHERE id=?").get(key)?.thread);
           if (!Number.isSafeInteger(thread)) throw new ConsultationRefusal("access", "Reopen this conversation.");
-          return listConsultations({ ...ctx, thread });
+          return listConsultations({ ...ctx, thread, display: true });
         }
         const id = action[1]!;
         if (action[2] === "confirm") return confirmAndDispatchConsultation(ctx, id);
         if (action[2] === "decline") return declineConsultation(ctx, id);
         return answerConsultation(ctx, id, payload);
-      });
+      };
+      const result = action ? store.transact(runConsult) : runConsult();
       send(response, 200, { version: 1, ok: true, code: "ok", message: "", result });
     } catch (error) {
       if (error instanceof ConsultationRefusal)

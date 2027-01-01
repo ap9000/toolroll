@@ -24,14 +24,13 @@ export type Attest = (params: VerifyAttestationParams) => {
   keyId: string; publicKey: string; environment: "production" | "development";
 };
 
-const apple: Attest = params => {
+const verifyApple = (nowMs: number): Attest => params => {
   const { attStmt } = cbor<{ attStmt: { x5c: Uint8Array[] } }>(params.attestation, cborOptions);
   if (!Array.isArray(attStmt.x5c) || attStmt.x5c.length !== 2) throw new Error("Invalid chain");
-  const now = Date.now();
   for (const [index, der] of attStmt.x5c.entries()) {
     if (!(der instanceof Uint8Array)) throw new Error("Invalid certificate");
     const cert = new X509Certificate(der);
-    if (cert.ca !== (index === 1) || !(Date.parse(cert.validFrom) <= now && now < Date.parse(cert.validTo))) {
+    if (cert.ca !== (index === 1) || !(Date.parse(cert.validFrom) <= nowMs && nowMs < Date.parse(cert.validTo))) {
       throw new Error("Invalid certificate");
     }
   }
@@ -48,7 +47,7 @@ function base64(value: unknown, max: number) {
 }
 
 export async function enroll(body: Record<string, unknown>, env: EnrollmentEnv, issue: boolean,
-  seconds: () => number, attest: Attest = apple) {
+  seconds: () => number, attest?: Attest) {
   // These are the signed companion's identifiers, never supplied by the caller.
   if (env.APP_ATTEST_ENABLED !== "true" || env.APNS_TEAM_ID !== "R2LSGQ532L" || env.APNS_TOPIC !== "dev.toolroll.ios"
     || !/^[\w-]{43}$/.test(env.PUSH_ROUTE_KEY)) return jsonResponse(503, { code: "unavailable" });
@@ -88,10 +87,12 @@ export async function enroll(body: Record<string, unknown>, env: EnrollmentEnv, 
       // Apple attests a key once. The phone carries its authenticated public
       // key back on renewal, and must still prove possession on every request.
       const [pem, tag, extra] = keyReceipt.split(".");
-      if (!pem || !tag || extra !== undefined || !timingSafeEqual(signKey(pem), decode(tag))) return invalid();
+      if (!pem || !tag || extra !== undefined) return invalid();
+      const expectedTag = signKey(pem), actualTag = decode(tag);
+      if (actualTag.length !== expectedTag.length || !timingSafeEqual(expectedTag, actualTag)) return invalid();
       publicKey = Buffer.from(decode(pem)).toString();
     } else if (keyReceipt === undefined) {
-      const verified = attest({ ...app, keyId, challenge: payload, attestation: base64(attestation, 24576),
+      const verified = (attest ?? verifyApple(now * 1000))({ ...app, keyId, challenge: payload, attestation: base64(attestation, 24576),
         allowDevelopmentEnvironment: env.APNS_ENV === "sandbox" });
       if (verified.keyId !== keyId || verified.environment !== (env.APNS_ENV === "production" ? "production" : "development")) return invalid();
       publicKey = verified.publicKey;
@@ -103,7 +104,8 @@ export async function enroll(body: Record<string, unknown>, env: EnrollmentEnv, 
     // globally monotonic counter without a device registry.
     verifyAssertion({ ...app, payload, assertion: bytes, publicKey, signCount: 0 });
     const iat = seconds();
-    if (iat < issued || !reserve({ tr_mid: "enroll:" + mid, jti: challenge, exp: expires }, iat)) return busy();
+    if (iat < issued || expires <= iat) return invalid();
+    if (!reserve({ tr_mid: "enroll:" + mid, jti: challenge, exp: expires }, iat)) return busy();
     const exp = iat + lifetime;
     const cap = await sealRoute(env, { relayMachinePub, token: deviceToken, iat, exp });
     const pem = Buffer.from(publicKey).toString("base64url");

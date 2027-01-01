@@ -1,9 +1,9 @@
 import { createTeamRuntime } from "./team-runtime.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { readdirSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, readdirSync, statSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { consultationFixture } from "../test/consultation.js";
-import { answerConsultation, confirmAndDispatchConsultation, declineConsultation, listConsultations, proposeConsultation, readConsultation } from "./lead-consultation.js";
+import { answerConsultation, confirmAndDispatchConsultation, consultationCards, declineConsultation, listConsultations, proposeConsultation, readConsultation } from "./lead-consultation.js";
 import { verifyApproverStanding } from "./principal.js";
 import { openStore } from "./store.js";
 
@@ -133,9 +133,24 @@ test("declined or expired requests never dispatch", () => {
   expect(() => confirmAndDispatchConsultation(ctx, pending.id)).toThrow();
 });
 
-test("a redirected private store cannot receive a brief", () => {
-  symlinkSync(f.root, join(f.root, "consultations"));
-  expect(() => proposeConsultation(f.ctx, f.input)).toThrow();
+test("a redirected private store cannot receive a brief, and display reads stay read-only", () => {
+  expect(listConsultations({ ...f.ctx, display: true })).toEqual([]);
+  expect(existsSync(join(f.root, "consultations"))).toBe(false);
+  const { ctx, input, task, run } = f;
+  run();
+  const toTask = proposeConsultation(ctx, { ...input, destination: task, requestId: "task-display" });
+  confirmAndDispatchConsultation(ctx, toTask.id);
+  expect(consultationCards(ctx.store, ctx.who, ctx.now, null, task.taskId)).toMatchObject({ consultations: [{ id: toTask.id, status: "dispatched" }] });
+  ctx.store.handle.exec("UPDATE run SET head_revision='changed'");
+  const before = ctx.store.handle.prepare("SELECT total_changes() AS n").get();
+  expect(consultationCards(ctx.store, ctx.who, ctx.now, null, task.taskId)).toEqual({});
+  expect(ctx.store.handle.prepare("SELECT total_changes() AS n").get()).toEqual(before);
+  const bad = consultationFixture();
+  try {
+    symlinkSync(bad.root, join(bad.root, "consultations"));
+    expect(() => proposeConsultation(bad.ctx, bad.input)).toThrow();
+    expect(consultationCards(bad.ctx.store, bad.ctx.who, bad.ctx.now, bad.design.threadId)).toEqual({ consultations: null });
+  } finally { bad.dispose(); }
 });
 
 test("named Lead tools carry one person-confirmed brief and the reply across live turns", async () => {

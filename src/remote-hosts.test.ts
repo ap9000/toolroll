@@ -28,7 +28,7 @@ const input = {
 };
 const lookup = async () => ["192.0.2.20"];
 const result = (stdout: string, code = 0): ExecResult => ({ code, stdout, stderr: "private diagnostic", timedOut: false, notFound: false });
-const keys = result("other ssh-ed25519 YWJj\n* " + key + "\n");
+const keys = result("other ssh-ed25519 YWJj\r\n* " + key + "\r\n");
 const event: RunHostEvent = {
   v: 1, seq: 1, at: "2026-01-01T00:00:00.000Z", kind: "stream-event",
   event: { type: "host-status", capabilities: ["status", "run-host-v1"] },
@@ -129,7 +129,8 @@ test("only a verified SSH connection and one valid status event advance last see
   for (const [, , options] of calls) expect(resolveChildEnv(options!)).toEqual({ LC_ALL: "C" });
   expect(calls[1]![2]!.stdin).toBe('{"v":1,"kind":"status"}\n');
   expect(JSON.stringify(calls)).not.toContain("frontend");
-  for (const answer of [result(reply, 255), result(reply + reply), result("private text"), result(JSON.stringify({ ...event, v: 2 }) + "\n")]) {
+  for (const answer of [result(reply, 255), result(reply + reply), result("private text"), result(JSON.stringify({ ...event, v: 2 }) + "\n"),
+    result(JSON.stringify({ ...event, event: { ...event.event, capabilities: ["status", "status"] } }) + "\n")]) {
     const failed = await probeRemoteHostStatus(state, hostId, { lookup, exec: async file => file.endsWith("keyscan") ? keys : answer });
     expect(failed).toMatchObject({ availability: "unavailable", lastSeenAt: probe.lastSeenAt });
     expect(JSON.stringify(failed)).not.toContain("private");

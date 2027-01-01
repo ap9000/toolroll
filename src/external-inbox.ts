@@ -1,5 +1,6 @@
 /** Server-only, recent outside work. No polling, card creation or filing on a read. */
 import { createHash } from "node:crypto";
+import { dirname } from "node:path";
 import { z } from "zod";
 import { readLinearAnswer } from "./contracts/trigger-payloads.js";
 import { importedRequest, type ImportedWorkflow } from "./contracts/workflow-draft.js";
@@ -34,15 +35,16 @@ const fold = (text: string) => text.trim().toLowerCase();
 const unsafe = (text: string) => hasDisguisedText(text) || carriesKey(text) ||
   /(?:^|[\W_])(?:pass(?:word|wd)|api[ _-]?key|secret|token)["']?\s*(?:[=:]|\bis\b)\s*\S|\blin_oauth_\w+/i.test(text);
 
-function feedsFor(store: Store, actor: string, filter: Filter): Feed[] {
+function feedsFor(store: Store, actor: string, filter: Filter, state: string): Feed[] {
   const feeds: Feed[] = [];
+  const allowPr = !state || state === "open" || state === "closed" || state === "merged";
+  const allowIssue = !state || state === "open" || state === "closed";
   for (const { path: repo, remoteUrl } of store.listProjects()) {
     if ((filter.project !== undefined && filter.project !== repo) || !store.accountCanAccess(actor, repo)) continue;
     const slug = githubRepoOf(remoteUrl)?.toLowerCase();
     if (slug && /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/.test(slug) && !/\/\.+$/.test(slug) && !unsafe(slug)) {
-      for (const source of ["github-pr", "github-issue"] as const) {
-        if (!filter.source || source === filter.source) feeds.push({ repo, source, slug });
-      }
+      if (allowPr && (!filter.source || filter.source === "github-pr")) feeds.push({ repo, source: "github-pr", slug });
+      if (allowIssue && (!filter.source || filter.source === "github-issue")) feeds.push({ repo, source: "github-issue", slug });
     }
     if (filter.source && filter.source !== "linear") continue;
     const seen = new Set<string>();
@@ -108,9 +110,11 @@ async function github(feed: Extract<Feed, { slug: string }>, state: string, exec
   return { items, limited: rows.length >= 50 };
 }
 
-async function linear(feed: Extract<Feed, { source: "linear" }>, io: Readers) {
+async function linear(store: Store, feed: Extract<Feed, { source: "linear" }>, io: Readers) {
   const { repo, source, config } = feed;
-  const key = (io.linearKey ?? readLinearKey)(io.dir ?? null);
+  const db = store.databaseFile();
+  const dir = io.dir !== undefined ? io.dir : db && db !== ":memory:" ? dirname(db) : null;
+  const key = (io.linearKey ?? readLinearKey)(dir);
   if (!key) throw Error();
   const filter = {
     team: { key: { eqIgnoreCase: config.team } },
@@ -147,15 +151,16 @@ function identity(item: ExternalItem) {
 
 /** At most four provider calls in flight, one recent page per distinct scope. Check access again after I/O. */
 export async function readExternalInbox(store: Store, actor: string, filter: Filter = {}, io: Readers = {}) {
+  if (store.isDemo()) return { items: [], problems: [], limited: false };
   const state = fold(filter.state ?? ""), search = fold(filter.search ?? "");
-  const feeds = feedsFor(store, actor, filter);
+  const feeds = feedsFor(store, actor, filter, state);
   const results = new Map<Feed, { items: ExternalItem[]; limited: boolean } | null>();
   let next = 0;
   async function worker() {
     for (let feed = feeds[next++]; feed; feed = feeds[next++]) {
       if (!current(store, actor, feed)) continue;
       try {
-        const result = feed.source === "linear" ? await linear(feed, io) : await github(feed, state, io.exec ?? execute);
+        const result = feed.source === "linear" ? await linear(store, feed, io) : await github(feed, state, io.exec ?? execute);
         results.set(feed, result);
       } catch { results.set(feed, null); } // Never forward stderr, provider messages or credentials.
     }

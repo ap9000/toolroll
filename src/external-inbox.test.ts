@@ -61,6 +61,13 @@ test("only enrolled, accessible projects and visible team triggers reach the pin
     ["linear", "ENG-3", "in progress"], ["github-pr", "acme/shop#9", "merged"], ["github-issue", "acme/shop#7", "open"],
   ]);
   expect((await readExternalInbox(store, actor, { source: "linear", project: repo, state: " IN PROGRESS ", search: " RETRY " }, io)).items).toEqual([result.items[0]]);
+  const ghCalls: string[] = [];
+  const counted = { ...io, exec: async (file: string, args: readonly string[], options: Parameters<GhExec>[2]) => { ghCalls.push(String(args.at(-1))); return exec(file, args, options); } };
+  expect((await readExternalInbox(store, actor, { state: "in progress" }, counted)).items).toEqual([result.items[0]]);
+  expect(ghCalls).toEqual([]);
+  expect((await readExternalInbox(store, actor, { state: "merged" }, counted)).items).toEqual([result.items[1]]);
+  expect(ghCalls).toHaveLength(1);
+  expect(ghCalls[0]).toContain("/pulls?");
   expect((await readExternalInbox(store, actor, { state: "open", search: "checkout" }, io)).items).toEqual([result.items[2]]);
   expect((await readExternalInbox(store, "alex", { project: other, source: "github-issue" }, {
     exec: async () => ok([{ ...issue, html_url: "https://github.com/acme/private/issues/7" }]),

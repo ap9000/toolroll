@@ -757,7 +757,7 @@ function encryptedPush(pairing: PushPairing, kind: PushKind, payload: object, ex
   const padded = Buffer.alloc(1024, 32);
   const json = Buffer.from(JSON.stringify({ exp, payload }));
   // Fallback is encrypted too. Don't truncate a UTF-8 sequence or leak the original length.
-  const fallback = { aps: { alert: { title: "Toolroll", body: "Update from your Mac" } } };
+  const fallback = { aps: { alert: { title: "Toolroll", body: "Toolroll update" } } };
   (json.length <= padded.length ? json : Buffer.from(JSON.stringify({ exp, payload: fallback }))).copy(padded);
   cipher.setAAD(aad, { plaintextLength: padded.length });
   const ct = Buffer.concat([nonce, cipher.update(padded), cipher.final(), cipher.getAuthTag()]);

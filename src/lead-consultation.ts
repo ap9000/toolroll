@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { canonicalJson } from "./canonical-json.js";
@@ -42,13 +42,24 @@ const routeKey = (key: string) => digest(key).slice(0, 24);
 
 // One immutable request identity, one atomic receipt. All writers take the same orders.db
 // BEGIN IMMEDIATE lock *before* looking for a receipt. No transcript, session, or second delivery queue.
-function files(store: Store) {
+function files(store: Store, create = true) {
   const db = store.databaseFile();
-  if (!db) return denied();
+  if (!db || db === ":memory:") return denied();
   const dir = join(dirname(realpathSync(db)), "consultations");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(dir);
+  let stat = lstatSync(dir, { throwIfNoEntry: false });
+  if (!stat) {
+    if (!create) {
+      return {
+        names: [] as string[], projects: () => [] as string[],
+        load(_name: string): Saved { return denied(); },
+        save(_data: Saved) { denied(); },
+      };
+    }
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    stat = lstatSync(dir);
+  }
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700) denied();
+  const ownerUid = stat.uid;
   const names = readdirSync(dir).filter(name => /^[a-f0-9]{64}\.[a-f0-9]{24}\.[a-f0-9]{24}\.[a-f0-9-]{36}\.json$/.test(name));
   function filename(row: LeadConsultation) {
     return [digest([row.requestedBy, row.requestId]), routeKey(address(row.source)), routeKey(address(row.destination)), row.id, "json"].join(".");
@@ -57,7 +68,7 @@ function files(store: Store) {
     const fd = openSync(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = fstatSync(fd);
-      if (!info.isFile() || info.nlink !== 1 || info.uid !== stat.uid || (info.mode & 0o777) !== 0o600 || info.size > 65536) denied();
+      if (!info.isFile() || info.nlink !== 1 || info.uid !== ownerUid || (info.mode & 0o777) !== 0o600 || info.size > 65536) denied();
       const data = saved.parse(JSON.parse(readFileSync(fd, "utf8")));
       if (filename(data.record) !== name) denied();
       return data;
@@ -204,8 +215,8 @@ function current(ctx: Context, db: ReturnType<typeof files>, data: Saved) {
     delete row.answer;
     if (!ctx.display) db.save(data);
   }
-  // A changed room must not inherit the original audience’s brief, even on a stale card.
-  if (status === "revoked" || (status === "stale" && (!mine || (thread !== undefined && matches(row.destination))))) denied();
+  // A changed room or task must not inherit the original audience’s brief, even on a stale card.
+  if (status === "revoked" || (status === "stale" && (!mine || ((thread !== undefined || ctx.task !== undefined) && matches(row.destination))))) denied();
   if (row.projectIds.some(p => !who.repos.includes(p))) denied();
   if (!mine) {
     try { resolve(store, who, row, db.projects()); }
@@ -272,9 +283,9 @@ function visit(ctx: Context, id: string, change?: (row: LeadConsultation) => voi
 export function readConsultation(ctx: Context, id: string) { return visit(ctx, id); }
 
 export function listConsultations(ctx: Context) {
-  return ctx.store.transact(() => {
+  const read = () => {
     authorized(ctx);
-    const db = files(ctx.store), rows: LeadConsultation[] = [];
+    const db = files(ctx.store, !ctx.display), rows: LeadConsultation[] = [];
     const place = ctx.thread !== undefined ? addressOfThread(ctx.store, ctx.thread) : ctx.task ? "task:" + ctx.task : null;
     const key = place ? "." + routeKey(place) + "." : null;
     for (const name of db.names) {
@@ -284,14 +295,16 @@ export function listConsultations(ctx: Context) {
       catch (e) { if (!(e instanceof ConsultationRefusal && e.code === "access")) throw e; }
     }
     return rows.sort((a, b) => b.expiresAt.localeCompare(a.expiresAt));
-  });
+  };
+  return ctx.display ? ctx.store.readAtOnce(read) : ctx.store.transact(read);
 }
 
 /** Inline only in the signed-in browser projection. A page visit never creates storage or changes a receipt. */
 export function consultationCards(store: Store, who: VerifiedApprover, now: Date, thread: number | null, task?: string) {
   const db = store.databaseFile();
-  if (!db || (!thread && !task) || !existsSync(join(dirname(db), "consultations")) || store.isDemo()) return {};
+  if (!db || db === ":memory:" || (!thread && !task) || store.isDemo()) return {};
   try {
+    if (!lstatSync(join(dirname(realpathSync(db)), "consultations"), { throwIfNoEntry: false })) return {};
     const rows = listConsultations({ store, who, now, display: true, ...(thread ? { thread } : { task: task! }) });
     return rows.length ? { consultations: rows } : {};
   } catch { return { consultations: null }; }

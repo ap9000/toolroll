@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,6 +80,11 @@ test("local delivery keeps credentials at the chosen topic, redacts prompts and 
     symlinkSync("other.json", path);
     expect(await ntfyPass(store, { ...options, env: {} })).toBeUndefined();
     unlinkSync(path);
+    linkSync(join(configDir, "other.json"), path);
+    expect(await ntfyPass(store, { ...options, env: {} })).toBeUndefined();
+    unlinkSync(path);
+    writeFileSync(path, JSON.stringify({ url, showTitles: "yes" }), { mode: 0o600 });
+    expect(await ntfyPass(store, { ...options, env: {} })).toBeUndefined();
     writeFileSync(path, config, { mode: 0o600 });
     expect(await ntfyPass(store, { ...options, env: { TOOLROLL_NTFY_TOKEN: secret } })).toBeUndefined();
     expect((await pushPass(store, options)).ntfy).toEqual({ sent: 1, failed: 0 });
@@ -87,6 +92,12 @@ test("local delivery keeps credentials at the chosen topic, redacts prompts and 
     expect(calls[2]!.headers.authorization).toBeUndefined();
     expect(calls[2]!.headers["x-title"]).toBe("Toolroll: Decision needed");
     expect(JSON.stringify(calls)).not.toMatch(/Secret prompt|Users|alex|decision:2|other/);
+    // Receipts are scoped to each URL. Resolve earlier episodes before switching destinations.
+    store.resolveEpisode("decision:1", clock());
+    store.resolveEpisode("decision:2", clock());
+    store.enqueueNotification({ ...alert, dedupeKey: "decision:ip" }, clock());
+    expect(await ntfyPass(store, { ...options, env: { TOOLROLL_NTFY_URL: "http://127.0.0.1:" + address.port + "/example-topic" } })).toEqual({ sent: 1, failed: 0 });
+    expect(calls).toHaveLength(4);
   } finally {
     server.close();
     store.close();

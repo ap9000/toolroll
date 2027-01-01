@@ -1,4 +1,4 @@
-import { ConsultationCards } from "./consultation-cards.js";
+import { ConsultationCards } from "./lazy-consultations.js";
 import { avatarAccessories, avatarColors, avatarShapes, type LeadPin, type LeadProfile, type TeamLead } from "../team-contract.js";
 import { pinHref, refreshLeadPins, useLeadPins } from "./lead-pins.js";
 import { AgentFace } from "./ui/agent-face.js";

@@ -17,7 +17,7 @@ import { ensurePrivateStateFolder } from "./runner-process.js";
 const ENDPOINT = "127.0.0.1:47123";
 const MAX_BYTES = 1024 * 1024;
 const project = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
-const capabilities = z.array(z.enum(["status", "run-host-v1"])).max(2);
+const capabilities = z.array(z.enum(["status", "run-host-v1"])).max(2).refine(list => new Set(list).size === list.length);
 const target = z.string().max(320).refine(value => {
   const parts = /^(?:[a-zA-Z_][a-zA-Z0-9_.-]{0,63}@)?([a-zA-Z0-9.-]+)$/.exec(value);
   const name = parts?.[1];
@@ -122,8 +122,10 @@ function withRegistryLock<T>(stateDir: string, work: (file: string) => T): T {
 function change(stateDir: string, edit: (hosts: RemoteExecutionHost[]) => RemoteExecutionHost): RemoteExecutionHost {
   return withRegistryLock(stateDir, file => {
     const hosts = listRemoteHosts(stateDir);
+    const before = JSON.stringify(hosts);
     const result = edit(hosts);
-    replace(file, JSON.stringify(registry.parse(hosts)));
+    const after = JSON.stringify(registry.parse(hosts));
+    if (after !== before) replace(file, after);
     return result;
   });
 }
@@ -174,7 +176,7 @@ function active(host: RemoteExecutionHost): RemoteExecutionHost {
 // A fingerprint isn't a known_hosts entry. Only use the public key whose wire bytes match the operator's pin.
 // Never copy the server-supplied name, comments, markers or extra keys into OpenSSH's trust file.
 function knownHost(host: RemoteExecutionHost, output: string): string {
-  for (const line of output.split("\n")) {
+  for (const line of output.split(/\r?\n/)) {
     const match = /^\S+ (ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([a-zA-Z0-9+/]+={0,2})$/.exec(line);
     if (!match) continue;
     const blob = Buffer.from(match[2]!, "base64");
@@ -201,7 +203,7 @@ export async function buildHardenedSshTunnelArgs(stateDir: string, id: string, p
   const addresses = await (transport.lookup ?? lookupAll)(name).catch(() => []);
   if (!addresses.length || addresses.some(addressRefused)) throw unavailable();
   const address = addresses[0]!;
-  const scan = await (transport.exec ?? run)("/usr/bin/ssh-keyscan", ["-T", "5", "-p", String(host.port), address], options);
+  const scan = await (transport.exec ?? run)("/usr/bin/ssh-keyscan", ["-T", "5", "-p", String(host.port), "--", address], options);
   if (scan.code !== 0 || !scan.stdout.trim()) throw unavailable();
   const line = knownHost(host, scan.stdout);
   const dir = folder(stateDir);

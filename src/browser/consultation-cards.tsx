@@ -17,10 +17,13 @@ function Card({ row, csrf, incoming, refresh }: { row: LeadConsultation; csrf: s
     setProblem("");
     try {
       const response = await fetch("/api/consultations/" + row.id + "/" + action, { method: "POST",
-        headers: keyed({ "content-type": "application/json", "x-csrf-token": csrf }),
+        credentials: "same-origin",
+        signal: AbortSignal.timeout(20_000),
+        headers: keyed({ accept: "application/json", "content-type": "application/json", "x-csrf-token": csrf }),
         body: JSON.stringify(action === "answer" ? { summary, recommendations: [], candidateDigest: row.candidateDigest } : {}) });
-      const value = await response.json();
-      if (!response.ok || !value.ok) setProblem(value.message || "Refresh and try again.");
+      const value = await response.json().catch(() => null) as { ok?: boolean; message?: string } | null;
+      if (!response.ok || !value?.ok) setProblem(value?.message || "Refresh and try again.");
+      else if (action === "answer") setSummary("");
       if (response.ok || response.status === 409 || response.status === 403) refresh();
     } catch { setProblem("Delivery uncertain. Retry to check the saved request."); }
     finally { setPending(false); }
@@ -56,13 +59,13 @@ function Card({ row, csrf, incoming, refresh }: { row: LeadConsultation; csrf: s
       </div>
     </details>}
     {status === "proposed" && <div className="flex flex-wrap justify-end gap-2">
-      <Button variant="ghost" className="min-h-11" disabled={pending} onClick={() => void send("decline")}>Cancel</Button>
-      <Button className="min-h-11" disabled={pending} onClick={() => void send("confirm")}>{name.length > 18 ? "Send request" : "Ask " + name}</Button>
+      <Button variant="ghost" className="min-h-11 whitespace-nowrap" disabled={pending} onClick={() => void send("decline")}>Cancel</Button>
+      <Button className="min-h-11 whitespace-nowrap" disabled={pending} onClick={() => void send("confirm")}>{name.length > 16 ? "Send request" : "Ask " + name}</Button>
     </div>}
     {status === "dispatched" && (incoming ? <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void send("answer"); }}>
       {row.source.shared && <p>Your reply goes to a shared thread.</p>}
       <Textarea aria-label="Reply" value={summary} onChange={event => setSummary(event.target.value)} maxLength={1000} required rows={2} />
-      <Button className="min-h-11 justify-self-end" type="submit" disabled={pending || !summary.trim()}>Send reply</Button>
+      <Button className="min-h-11 justify-self-end whitespace-nowrap" type="submit" disabled={pending || !summary.trim()}>Send reply</Button>
     </form> : <a className="min-h-11 py-3 underline" href={href}>View conversation</a>)}
     {problem && <p role="alert">{problem}</p>}
   </article>;
@@ -71,7 +74,7 @@ function Card({ row, csrf, incoming, refresh }: { row: LeadConsultation; csrf: s
 export function ConsultationCards({ thread, csrf, rows, task, refresh }: {
   thread: string | null; csrf: string; rows: LeadConsultation[] | null; task?: string | null; refresh: () => void;
 }) {
-  if (!rows) return <p role="alert">Couldn’t check requests. <Button variant="ghost" onClick={refresh}>Retry</Button></p>;
+  if (!rows) return <p role="alert">Couldn’t check requests. <Button variant="ghost" className="min-h-11 whitespace-nowrap" onClick={refresh}>Retry</Button></p>;
   return <>{rows.map(row => {
     const p = row.destination;
     const incoming = p.kind === "task" ? p.taskId === task : p.conversationId === thread || (p.kind === "lead" && p.leadId === thread);

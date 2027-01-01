@@ -843,6 +843,10 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   propose_flow: ["flow", "automation", "workflow", "schedule", "trigger", "every", "when", "email", "inbox", "sort", "follow-up", "nudge"],
   get_findings: ["finding", "findings", "review", "handover", "follow-through", "failed check", "send back"],
   get_flows: ["flow", "automation", "workflow", "running", "card"],
+  ask_advice: ["consult", "consultation", "ask another lead", "cross-lead", "second opinion", "advice", "review"],
+  list_advice: ["consult", "consultation", "requests", "replies", "advice"],
+  read_advice: ["consult", "consultation", "request", "brief", "advice"],
+  give_advice: ["consult", "consultation", "reply", "advice", "respond"],
   get_flow_insights: ["flow", "insights", "stats", "how flows"],
   propose_subagent: ["subagent", "assistant", "rep", "support", "sales", "teammate", "rules", "persona"],
   get_subagents: ["subagent", "assistant", "teammate", "rules"],
@@ -1160,7 +1164,7 @@ function consult(ctx: LeadToolContext, run: (source: Participant) => unknown): L
 
 const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
   ask_advice: {
-    description: "Ask another Lead (leadId is a unique Lead name, ID or personal, plus conversationId if ambiguous), thread or task agent for advice. Share only the short brief and selected refs. Reuse requestId on retry. A person must send the card in web Chat. Never forward a transcript or credentials.",
+    description: "Ask another Lead (leadId is a unique Lead name, ID or personal, plus conversationId if ambiguous), thread or task agent for advice. Share only the short brief and selected refs. Reuse requestId on retry. A person must send the card in browser Chat. Never forward a transcript or credentials.",
     handle: (ctx, args) => consult(ctx, source => {
       const { id, status, audienceNote } = proposeConsultation(ctx, { source, ...args });
       return { id, status, audienceNote };
@@ -4111,7 +4115,7 @@ const taskFields: Partial<Record<LeadToolName, string[]>> = {
   get_brief: ["projects.*.cards.*.task", "assignments.*.taskId", "assignments.*.rootId", "assignments.*.nextAction.target.taskId"],
   get_project_activity: ["families.*.task", "families.*.root"],
   get_recent_updates: ["tasksReady.*.task", "tasksReady.*.execution", "tasksFailed.*.task", "tasksCompleted.*.task", "openDecisions.*.task", "recentActions.*.task"],
-  get_flows: ["cards.*.task"], get_sweep: ["items.*.task"], get_findings: ["findings.*.task"],
+  get_flows: ["cards.*.task"], get_sweep: ["items.*.task"], get_findings: ["findings.*.task"], read_advice: ["taskId"],
   queue: ["columns.*.tasks.*.task", "columns.*.tasks.*.dispatch.blockerTaskId"],
   list_decisions: ["decisions.*.task"], tidy_preview: ["groups.*.tasks.*.task"],
   recap: ["waitsOnYou.decisions.*.task", "waitsOnYou.scopesAwaitingApproval.*.task", "running.*.task"],

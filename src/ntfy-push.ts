@@ -28,14 +28,17 @@ function targetOf(dir: string, env: NodeJS.ProcessEnv): Target | null {
       if (!file.isFile()) return null;
       fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.dev !== file.dev || stat.ino !== file.ino || stat.size > 4096 ||
+      if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== file.dev || stat.ino !== file.ino || stat.size > 4096 ||
           (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o022) !== 0))) return null;
       const bytes = Buffer.alloc(stat.size);
       if (readSync(fd, bytes) !== stat.size) return null;
-      const config = JSON.parse(bytes.toString("utf8"));
-      if (!config || Object.keys(config).some(key => key !== "url" && key !== "showTitles")) return null;
-      raw = config.url;
-      showTitles = config.showTitles === true;
+      const config: unknown = JSON.parse(bytes.toString("utf8"));
+      if (!config || typeof config !== "object" || Array.isArray(config)) return null;
+      const record = config as Record<string, unknown>;
+      if (Object.keys(record).some(key => key !== "url" && key !== "showTitles")) return null;
+      if (record["showTitles"] !== undefined && typeof record["showTitles"] !== "boolean") return null;
+      raw = record["url"];
+      showTitles = record["showTitles"] === true;
     } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
   }
   if (typeof raw !== "string" || raw.length > 2048 || !URL.canParse(raw)) return null;
@@ -65,6 +68,8 @@ function publish(target: Target, row: Notification, resolve: Lookup, held: () =>
   const send = url.protocol === "https:" ? https : http;
   // Pin the checked IP at connection time, preserving Host, SNI and TLS
   // verification. No pooled socket, proxy, redirect or response body is used.
+  // Recheck the claim here too: Node skips custom lookup for IP literals.
+  if (!held()) return Promise.reject(new Error("Unavailable destination"));
   return new Promise((done, reject) => {
     const req = send(url, {
       method: "POST", agent: false,
@@ -72,10 +77,10 @@ function publish(target: Target, row: Notification, resolve: Lookup, held: () =>
       headers: { "Content-Type": "text/plain; charset=utf-8", "X-Title": title, "X-Cache": "no",
         ...(token && { Authorization: "Bearer " + token }) },
       lookup: (_name, opts, callback) => {
-        const addresses = host === "localhost" ? Promise.resolve(["127.0.0.1"]) : resolve(host);
+        const addresses = host === "localhost" ? Promise.resolve(["127.0.0.1"]) : isIP(host) ? Promise.resolve([host]) : resolve(host);
         void addresses.then(all => {
           const ip = all[0];
-          if (!ip || !all.every(address => isIP(address) && (host === "localhost" ? loopback(address) : isPublicAddress(address))) || !held()) {
+          if (!ip || !all.every(address => isIP(address) && (loopback(host) ? loopback(address) : isPublicAddress(address))) || !held()) {
             throw new Error("Unavailable destination");
           }
           if (opts.all) callback(null, all.map(address => ({ address, family: isIP(address) })));

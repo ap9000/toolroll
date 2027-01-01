@@ -8,21 +8,26 @@ import {
 import { machineActing } from "./scope.js";
 
 function parsePair(args: string[]) {
-  const usage = new RemoteHostError("usage", "Use toolroll host pair <user@host> --label <name> --host-key <SHA256:fingerprint> [--project <id>].");
+  const usage = new RemoteHostError("usage", "Use toolroll host pair <user@host> --label <name> --host-key <SHA256:fingerprint> [--port <port>] [--project <id>].");
   const [sshTarget, ...flags] = args;
   if (!sshTarget || sshTarget.startsWith("-")) throw usage;
-  let label: string | undefined, hostKeyFingerprint: string | undefined;
+  let label: string | undefined, hostKeyFingerprint: string | undefined, port: number | undefined;
   const allowedProjects: string[] = [];
   for (let i = 0; i < flags.length; i += 2) {
     const value = flags[i + 1];
     if (!value || value.startsWith("-")) throw usage;
     if (flags[i] === "--label" && label === undefined) label = value;
     else if (flags[i] === "--host-key" && hostKeyFingerprint === undefined) hostKeyFingerprint = value;
-    else if (flags[i] === "--project") allowedProjects.push(value);
+    else if (flags[i] === "--port" && port === undefined) {
+      if (!/^[1-9]\d{0,4}$/.test(value)) throw usage;
+      const parsed = Number(value);
+      if (parsed < 1 || parsed > 65535) throw usage;
+      port = parsed;
+    } else if (flags[i] === "--project") allowedProjects.push(value);
     else throw usage;
   }
   if (!label || !hostKeyFingerprint) throw usage;
-  return { sshTarget, label, hostKeyFingerprint, allowedProjects };
+  return { sshTarget, label, hostKeyFingerprint, allowedProjects, ...(port !== undefined ? { port } : {}) };
 }
 
 const describe = (host: RemoteExecutionHost) => `${host.label} (${host.sshTarget})  ${host.hostId}`;
@@ -60,8 +65,14 @@ export async function runRemoteHostCommand(
     }
     if (verb === "status" && id !== "") {
       const ids = id === undefined ? listRemoteHosts(stateDir).map(host => host.hostId) : [id];
-      const hosts = [];
-      for (const hostId of ids) hosts.push(await probe(stateDir, hostId));
+      const hosts: Awaited<ReturnType<typeof probe>>[] = new Array(ids.length);
+      let next = 0;
+      async function worker() {
+        for (let index = next++; index < ids.length; index = next++) {
+          hosts[index] = await probe(stateDir, ids[index]!);
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(ids.length, 4) }, worker));
       const lines = hosts.map(host => `${describe(host)}  ${host.availability === "unavailable" ? host.message : host.availability}`);
       const failed = hosts.find(host => host.availability === "unavailable");
       if (failed) return answer(3, lines.join("\n"), { hosts, reason: failed.reason, message: failed.message });

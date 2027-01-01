@@ -42,6 +42,8 @@ function inventory() {
 
 // PHYSICAL. Pairing or restoring trust requires the code on an independent, trusted screen.
 const physical = [
+  "ToolrollCompanionApp.swift 159@YoepVLVHpnVb 168@EJUIb_SZufVt",
+  "settings-phone.ts 475@60CK3Zya60F4",
   "CompanionConnectionPolicy.swift 75@MoAZXBeFSoqV 76@29l-OIlVgk1x 77@_IusAEnpMZu5 78@dSuv96rf6wad 79@qK566k1QtqYJ 146@uzv7Melk7-Zj 172@kdXjNdvvSWp3 177@DgZwyFiF7c0-",
   "CompanionPaths.swift 46@763him_7ulZX 48@nQQju6K4TBaR",
   "CompanionWorkSource.swift 398@qE4dNWHBqmDc",
@@ -114,7 +116,6 @@ const remaining = [
   "lead-failure-copy.ts 27@N4bqgAai4J49 31@e_GGaeHjh_eq",
   "lead-tools.ts 926@gF1qaO01oldO 1566@XT9twKSzv1DF 1576@Vb4V1O7iCzIS 1647@4Mgy_E0Am7IM 2762@LTF58zNAl_Pt 3245@jb4j5Ba6BIVh 3248@Mq2RYb__D1V4 4407@Mq2RYb__D1V4",
   "lead-unstick.ts 29@on_MvrLZ64As",
-  "model-catalog.ts 471@U56rCroEQn28",
   "needs-you.ts 70@WckiQP2IG-g4 238@fu2cH7nhvc7c 369@Y6hQeekBsJRH",
   "releases.ts 141@RF_Ws7MGQn3H",
   "bare-auth-pages.ts 115@Bl5AHVwNb8b0 117@dFfITdKwkGoP 118@JumAWaIcyUCr 175@SRZQ5BbGVRsP 262@I7KA9PglVZ_6 263@VBkVRSRIRnWG 265@6hKfRRM6f5JS",
@@ -218,7 +219,6 @@ const expanded = [
   "mcp-core.ts 110@0yubOgTPSXvu 111@Cla0_TlH_a8h",
   "mcp-person.ts 76@8FIjm-R5lc2D 160@4SDNi0tenPtD",
   "missing-tools.ts 51@Q8E3F9ttvCkO 52@19GOycPVxxRl 68@v3w-kYBHu5nE",
-  "model-catalog.ts 415@6DrRNBJWzTGP",
   "model-choices.ts 613@qaUS82b2-DuS 633@l_xY86elGevA",
   "modes.ts 248@uWKZBewWruJ7 250@IYpdqaVeYHEf",
   "oidc.ts 141@HfqyfmMtHF7d",

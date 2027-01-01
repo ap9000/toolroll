@@ -1,4 +1,4 @@
-import { ConsultationCards } from "./consultation-cards.js";
+import { ConsultationCards } from "./lazy-consultations.js";
 /** The lead chat (/chat and the Ask panel beside a page): the thread, the live reply and the composer, in the revamp's
  * chat look (DESIGN.md "Composer"; prototype pages/setup.js chatView). Yours: a soft bubble on the right, its
  * time and Edit below it. The lead's: plain text under its mark and name, code blocks with Copy, what it proposed as
@@ -627,7 +627,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const lastStopped = lastThreadMsg?.role === "assistant" && splitStoppedNotice(lastThreadMsg.blocks, lastThreadMsg.text).stopped;
   const failureIsStoppedCopy = chat.failure != null && (/was stopped before it finished/i.test(chat.failure) || isStoppedText(chat.failure));
   const showFailure = !showingLive && chat.failure != null && chat.failure !== "" && !(lastStopped && failureIsStoppedCopy);
-  const empty = chat.messages.length === 0 && previous.length === 0;
+  const empty = chat.messages.length === 0 && previous.length === 0 && !chat.consultations?.length;
   const projectName = chat.project ? workspace.projects.find(one => one.path === chat.project)?.name ?? chat.project.split("/").filter(Boolean).at(-1) ?? chat.project : null;
   // New conversation (/chat/mate/new): this place's conversation moves to Earlier with its words kept. An earlier
   // conversation is read only: no composer, and a way back to the current one.

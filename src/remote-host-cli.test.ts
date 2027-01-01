@@ -43,6 +43,8 @@ test("the local CLI pairs, lists, checks and revokes the same host, including ou
   expect(await json("revoke", host.hostId)).toMatchObject({ code: 0, data: { command: "host revoke", host: { status: "revoked" } } });
   expect(await json("status", host.hostId)).toMatchObject({ code: 3, data: { reason: "revoked", hosts: [{ availability: "revoked" }] } });
   expect(await json("status")).toMatchObject({ code: 0, data: { hosts: [{ status: "revoked" }] } });
+  const customPort = await json("pair", "bob@build.example", "--label", "Alt port", "--host-key", "SHA256:" + "A".repeat(43), "--port", "2222");
+  expect(customPort).toMatchObject({ code: 0, data: { host: { port: 2222 } } });
 });
 
 test("disconnected status stays distinct from pairing and never prints transport diagnostics", async () => {
@@ -58,7 +60,7 @@ test("disconnected status stays distinct from pairing and never prints transport
 
 test("invalid input, machine callers and unreadable state return safe, distinct errors", async () => {
   for (const args of [["pair", "-oProxyCommand=secret", ...pair.slice(2)], [...pair, "--label", "secret"],
-    [...pair, "--token", "secret"], [...pair, "--project"], ["revoke"], ["list", "extra"], ["status", "--unknown"]]) {
+    [...pair, "--token", "secret"], [...pair, "--port", "0"], [...pair, "--port", "70000"], [...pair, "--project"], ["revoke"], ["list", "extra"], ["status", "--unknown"]]) {
     const answer = await json(...args);
     expect(answer).toMatchObject({ code: 2, data: { reason: "usage" } });
     expect(JSON.stringify(answer)).not.toContain("secret");

@@ -563,7 +563,7 @@ export async function checkModels(store: Store, now: Date, given: CatalogSeams =
   for (const runtime of runtimes.filter(one => one.behind)) {
     if ((runtime.tool === "claude" || runtime.tool === "codex") && maintenancePolicy(store, runtime.tool) === "off") continue;
     store.enqueueNotification({ dedupeKey: `runtime-update:${runtime.tool}:${runtime.latest}`, kind: "runtime-update",
-      subject: `${runtime.name} ${runtime.latest} is available`, body: `This computer has ${runtime.installed}. ${runtime.updateCommand === null ? runtime.instructions : "Update it in Settings → Models when no work is running."}`,
+      subject: `${runtime.name} ${runtime.latest} is available`, body: `Installed version: ${runtime.installed}. ${runtime.updateCommand === null ? runtime.instructions : "Update it in Settings → Models when no work is running."}`,
       link: "/settings/models", source: { installation: true } }, now);
   }
   return { ok: fetched.ok, added, runtimes, problem };

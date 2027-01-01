@@ -28,16 +28,14 @@ import { updateNoticeWords } from "../update-notice.js";
 import { shortAge } from "../when.js";
 import { setLiveQuiet, updateProgress, useLiveRoom } from "./live.js";
 import { knownWork, usePageWork } from "./page-work.js";
-import { createChime } from "./chime.js";
 import { ActivityLine, useWorkspaceLive } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
-import { completeKitSprite, KButton, KIcon, KLinkButton } from "./ui/kit/index.js";
+import { KButton, KIcon, KLinkButton } from "./ui/kit/index.js";
 import { returnSends } from "./return-sends.js";
 import { PhoneHeader } from "./phone-header.js";
-import { LiveState, PhoneTabs, publishNeeds, Rail, useNeeds } from "./shell.js";
+import { LiveState, PhoneTabs, publishNeeds, Rail, useDeskWidth, useNeeds, useWindowStaysPut } from "./shell.js";
 import { SearchMenu } from "./search-menu.js";
 import "./workspace.css";
-import { followAppearance } from "./appearance.js";
 // Styles of modules a split chunk may share land in the one stylesheet only when the entry imports them itself.
 import "./shell.css";
 import "./search.css";
@@ -45,10 +43,10 @@ import "./lead-chat.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
 import { ActionCards, DeferredPart, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
-import { installLazyDiffs } from "./lazy-diff.js";
-import { installShortcuts } from "./shortcuts.js";
+
+import { toast } from "./toast.js";
 import { PresenceSeed } from "./presence.js";
-import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderMatches, renderNow, renderNowMs, renderPinned, searchOf, useBrowserState, whenHydrated, type RenderEnv } from "./render-env.js";
+import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderNow, renderNowMs, renderPinned, searchOf, whenHydrated, type RenderEnv } from "./render-env.js";
 
 
 function isSettingsFrame(pathname: string): boolean {
@@ -627,25 +625,19 @@ function AttentionMarks({ workspace }: { workspace: BrowserWorkspace }) {
   const states = useProjectStates(workspace);
   // The tab's "(N)" is the one Needs-you count the rail and phone header show (workspace.needsYou), never a second sum.
   const count = useLiveNeeds(workspace).count;
-  // The chime hears every snapshot this page sees (it plays only when this browser turned it on).
-  const chime = useRef<ReturnType<typeof createChime> | null>(null);
+  const [Preferences, setPreferences] = useState<typeof import("./after-hydration.js").Preferences>();
   useEffect(() => {
-    // What this tab shows: a task's page, or one agent opened on the Agents board.
-    chime.current = createChime(undefined, () => {
-      const at = new URL(window.location.href);
-      const task = at.pathname.startsWith("/t/") ? decodeURIComponent(at.pathname.slice(3).split("/")[0] ?? "") || null : null;
-      const run = at.pathname === "/agents" && /^[1-9][0-9]{0,9}$/.test(at.searchParams.get("run") ?? "") ? Number(at.searchParams.get("run")) : null;
-      return { visible: document.visibilityState === "visible", task, run };
-    });
-    return () => { chime.current?.close(); chime.current = null; };
+    let active = true;
+    void enhancements().then(module => { if (active) setPreferences(() => module.Preferences); },
+      () => { /* The document installer reports a failed download once. */ });
+    return () => { active = false; };
   }, []);
-  useEffect(() => { if (states !== null) chime.current?.see(states); }, [states]);
   useEffect(() => {
     document.title = titleWithCount(document.title, count);
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]');
     if (icon !== null) icon.href = count > 0 ? "/icon-attention.svg" : "/icon.svg";
   }, [count, workspace.title]);
-  return null;
+  return Preferences ? <Preferences user={workspace.user} csrf={workspace.csrf} states={states} /> : null;
 }
 
 /** A page's own scope wins, including null (all projects). Only pages without one inherit the session. */
@@ -761,28 +753,6 @@ function DemoNotice({ demo }: { demo: BrowserWorkspace["demo"] }) {
   </Alert>;
 }
 
-function useWindowStaysPut(epoch: number) {
-  useEffect(() => {
-    const settle = () => { if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0); };
-    const reveal = () => {
-      const id = decodeURIComponent(window.location.hash.slice(1));
-      // A Settings area's ?section=<id> (settings plan v2 §2.5) with no fragment: that section, scrolled to and focused.
-      const section = id === "" ? new URLSearchParams(window.location.search).get("section") : null;
-      const asked = section !== null && /^[a-z][a-z-]{0,39}$/.test(section) ? document.querySelector<HTMLElement>(`[data-section="${section}"]`) : null;
-      const target = asked ?? (id === "" || id === "workspace-main" ? null : document.getElementById(id));
-      // A link to exact lines inside a folded file (a result's mismatch, a check log) opens its folds first.
-      for (let node = target?.parentElement ?? null; node !== null; node = node.parentElement) if (node instanceof HTMLDetailsElement) node.open = true;
-      target?.scrollIntoView({ block: "start" });
-      asked?.focus({ preventScroll: true });
-      settle();
-    };
-    const frame = requestAnimationFrame(reveal);
-    window.addEventListener("scroll", settle, { passive: true });
-    window.addEventListener("hashchange", reveal);
-    return () => { cancelAnimationFrame(frame); window.removeEventListener("scroll", settle); window.removeEventListener("hashchange", reveal); };
-  }, [epoch]);
-}
-
 /** The views built from the revamp kit; a server page says so with `data-kit-page` on its root, or by drawing the kit's
  * own phone header (`k-ph`: pageHeader, phoneHeader, settingsShell), which the shell's phone header replaces. */
 const KIT_VIEWS = new Set([
@@ -806,21 +776,6 @@ export function isKitPage(workspace: BrowserWorkspace): boolean {
   return false;
 }
 
-/** The rail's width (workspace.css hides `.so-sidebar` at 760px and narrower): a phone never draws it, so the server
- * leaves it out of the page and the app never hydrates it; turned wider (a phone on its side), it appears. Read as the
- * server drew it while the page hydrates (render-env.ts), then from the browser. */
-const PHONE_QUERY = "(max-width: 760px)";
-function useDeskWidth(): boolean {
-  const [phone, setPhone] = useBrowserState(() => renderMatches(PHONE_QUERY), () => window.matchMedia(PHONE_QUERY).matches);
-  useEffect(() => {
-    const query = window.matchMedia(PHONE_QUERY);
-    const sync = () => setPhone(query.matches);
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
-  }, []);
-  return !phone;
-}
-
 /** The root has hydrated (render-env.ts pinForHydration lets go of the server's env once every boundary has too); a
  * page whose env read differently from this browser's own draws again with its own (start). */
 let redrawWorkspace: (() => void) | null = null;
@@ -833,21 +788,22 @@ function useRenderEnvReleased(): void {
   }, []);
 }
 
+function afterHydration() { return new Promise<void>(resolve => whenHydrated(() => setTimeout(resolve, 0))); }
+const enhancements = () => afterHydration().then(() => import("./after-hydration.js"));
+const loadPins = () => import("./pinned-leads.js");
+const QuoteSelection = lazy(() => import("./quote-selection.js").then(module => ({ default: module.QuoteSelection })));
+
 /**
  * The workspace (docs/plans/live-pages-and-home.md A1.3): a shell mounted once per document (the providers, the rail,
  * the phone header and its drawer, the notices, Search) around the page, which is keyed by the
  * page's epoch: an in-place change remounts the header's page parts, `#workspace-main` and the side panels from the new
  * workspace, so page state (a live task, the agents board, a pinned approval, a guarded region) starts from it.
  */
-const QuoteSelection = lazy(() => import("./quote-selection.js").then(module => ({ default: module.QuoteSelection })));
-
 export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
-  useEffect(() => followAppearance(initial.csrf), [initial.csrf]);
   useRenderEnvReleased();
   const controller = useWorkspace(initial);
   const epoch = controller.epoch;
   // Set before the parts' rooms settle (a layout effect runs before their passive ones); kept in step on a re-read.
-  useEffect(() => installShortcuts(controller.workspace.user), [controller.workspace.user]);
   useLayoutEffect(() => { setLiveQuiet(controller.workspace.sensitive); }, [controller.workspace.sensitive]);
   const resultHost = useRef<HTMLDivElement>(null);
   const [teamSnapshot, setTeamSnapshot] = useState<TeamSnapshot | undefined>(initial.team);
@@ -970,7 +926,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       setPhoneView(next.result || next.focus ? "work" : "chat");
       setPanelTab("chat");
     }),
-  }), [adopt]);
+  }, enhancements().then(module => module.prefetch)), [adopt]);
   // On a phone the result opens as a sheet over the chat (workspace.css): the chat stays in view, dimmed, and out of
   // reach — no tab stop or tap lands under the sheet until it is put away.
   const mainColumn = useRef<HTMLDivElement>(null);
@@ -986,7 +942,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   }, [sheet]);
   return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><FastOwnerActsContext.Provider value={new Set(workspace.fastActs ?? [])}><StepUpContext.Provider value={workspace.stepUp}><LocalStepUpContext.Provider value={workspace.localStepUp}><PresenceSeed.Provider value={workspace.presence ?? null}><PagePath.Provider value={workspace.path}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
-    <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} />}</aside>
+    <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} loadPins={loadPins} />}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
       <PhoneHeader key={workspace.path} workspace={workspace} title={phoneTitle} back={back} states={states} current={current} trailing={<>
         {isChat && hasWork && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
@@ -1124,7 +1080,11 @@ export function documentRenderEnv(mount: HTMLElement): RenderEnv | null {
  * read when opened (lazy-diff.ts), and the keyboard shortcuts (shortcuts.ts). */
 function installPageBehavior(): void {
   installKitBehavior();
-  installLazyDiffs();
+  // The document already contains every visible icon. Complete the set for in-place navigation.
+  void enhancements().then(module => {
+    module.completeKitSprite();
+    module.installLazyDiffs();
+  }, () => toast.error("Reload to restore keyboard shortcuts, icons, sounds and file previews."));
 }
 
 /** This build's bundle has run, so its scripts are cached: the next page's head asks for them only after its stylesheets
@@ -1141,7 +1101,6 @@ export const WORKSPACE_HYDRATED = "standing-orders:workspace-hydrated";
 
 /** Start the workspace in this document: hydrate the server's markup of it, or render it afresh. */
 function start(): void {
-  completeKitSprite();
   window.addEventListener("pageswap", settleFade);
   window.addEventListener("pagereveal", settleFade);
   // The viewer's zone and width, for the next document the server draws (workspace-ssr.ts reads and checks them).

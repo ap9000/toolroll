@@ -20,7 +20,7 @@ More: toolroll <command> --help (read, wait, task, repos, host, config, models, 
 
 export const HOST_HELP = `toolroll host: manage remote computers over SSH
 
-  toolroll host pair <user@host> --label <name> --host-key <SHA256:fingerprint> [--project <id>]
+  toolroll host pair <user@host> --label <name> --host-key <SHA256:fingerprint> [--port <port>] [--project <id>]
   toolroll host list
   toolroll host status [hostId]
   toolroll host revoke <hostId>

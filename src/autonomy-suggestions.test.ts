@@ -46,6 +46,8 @@ test.each([
   const interrupted = [...five, approved(6, change), ...[7, 8, 9, 10].map(id => approved(id))];
   expect(suggest(interrupted)).toEqual([]);
   expect(suggest([...interrupted, approved(11)])[0]?.evidence.map(row => row.id)).toEqual([7, 8, 9, 10, 11]);
+  const retried = [...five, approved(6, change), approved(7, { taskId: "task-6" }), ...[8, 9, 10, 11].map(id => approved(id))];
+  expect(suggest(retried)[0]?.evidence.map(row => row.id)).toEqual([7, 8, 9, 10, 11]);
 });
 
 test("normalizes class names without merging people, projects, permissions, revisions, tasks or runs", () => {
