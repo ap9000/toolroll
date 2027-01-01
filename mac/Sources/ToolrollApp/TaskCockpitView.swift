@@ -913,8 +913,14 @@ public struct TaskCockpitView: View {
                     }
                 }
                 Divider()
-                Button("Cancel task", role: .destructive) {
-                    Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
+                if store.canArchiveTasks {
+                    Button(row.status == .running ? "Stop & Archive" : "Archive") {
+                        Task { [sender = store.sender] in await store.archiveTask(row, from: sender) }
+                    }
+                } else {
+                    Button("Archive in Browser…") {
+                        store.openTaskInBrowser(taskId: row.id)
+                    }
                 }
             }
             Divider()
@@ -1909,7 +1915,7 @@ public struct TaskCockpitView: View {
 
     private var readyGeminiAgent: AgentRow? {
         store.agentsRead.agents.first {
-            ($0.id == "antigravity" || $0.id == "gemini") && $0.ready
+            $0.id == "antigravity" && $0.ready
         }
     }
 
@@ -1920,18 +1926,18 @@ public struct TaskCockpitView: View {
     }
 
     private func inPlaceKeyAgentRow(for row: WorkRow) -> AgentRow {
-        if let gemini = store.agentsRead.agents.first(where: { $0.id == "gemini" }) {
-            return gemini
+        if let agy = store.agentsRead.agents.first(where: { $0.id == "antigravity" }) {
+            return agy
         }
         if let openrouter = store.agentsRead.agents.first(where: { $0.id == "openrouter" }) {
             return openrouter
         }
         return AgentRow(
-            id: "gemini",
-            name: "Gemini",
+            id: "antigravity",
+            name: "Antigravity (Gemini)",
             state: "signed-out",
             how: nil,
-            signIn: nil,
+            signIn: "agy login",
             ready: false,
             next: nil,
             setup: AgentSetup()

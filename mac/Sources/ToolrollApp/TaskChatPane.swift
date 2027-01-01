@@ -35,7 +35,6 @@ struct TaskChatPane: View, Equatable {
     let proxy: ScrollViewProxy
     let decision: String?
     @State private var positions = ChatPositions()
-    @State private var expanded = Set<String>()
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.session === rhs.session && lhs.store === rhs.store && lhs.elsewhere == rhs.elsewhere && lhs.decision == rhs.decision
@@ -213,33 +212,6 @@ struct TaskChatPane: View, Equatable {
     }
 
     private func steps(_ group: TaskChatSteps) -> some View {
-        let open = expanded.contains(group.id)
-        return VStack(alignment: .leading, spacing: 4) {
-            Button {
-                if open { expanded.remove(group.id) } else { expanded.insert(group.id) }
-            } label: {
-                HStack {
-                    Image(systemName: group.symbol).frame(width: 16).accessibilityHidden(true)
-                    Text(verbatim: group.words).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if group.failed > 0 { Text("\(group.failed) failed").fixedSize() }
-                    if let duration = group.chatDuration(now: .now) { Text(duration).monospacedDigit().fixedSize() }
-                    Image(systemName: open ? "chevron.down" : "chevron.right").accessibilityHidden(true)
-                }
-                .frame(minHeight: DesignTokens.targetDesktop).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-                .accessibilityValue(ChatAttribution.expansion(open))
-            if open {
-                ForEach(group.steps) { step in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: step.words).textSelection(.enabled)
-                        if let why = step.why { quiet(why) }
-                        if step.ok == false { Text("Failed").foregroundStyle(ToolrollPalette.danger) }
-                        else if step.working { Text("Working") }
-                    }.padding(.leading, 24)
-                }
-            }
-        }
-        .font(DesignTokens.typeCallout).foregroundStyle(DesignTokens.textSecondaryOpaque)
+        TaskStepsDisclosureRow(group: group, compactTouch: false)
     }
 }

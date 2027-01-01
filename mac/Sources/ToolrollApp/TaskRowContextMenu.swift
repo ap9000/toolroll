@@ -84,25 +84,6 @@ struct TaskRowMenuItems: View {
                 Label("Archive in Browser…", systemImage: "archivebox")
             }
         }
-        if isCancellable && !store.canArchiveTasks {
-            Button {
-                store.openTaskInBrowser(taskId: row.id)
-            } label: {
-                Label("Cancel in Browser…", systemImage: "xmark.circle")
-            }
-        } else if isCancellable {
-            Button(role: .destructive) {
-                Task { [sender = store.sender] in await store.prepareCancel(taskId: row.id, alsoArchive: false, from: sender) }
-            } label: {
-                Label("Cancel Task…", systemImage: "xmark.circle")
-            }
-            Button(role: .destructive) {
-                Task { [sender = store.sender] in await store.prepareCancel(taskId: row.id, alsoArchive: true, from: sender) }
-            } label: {
-                Label("Cancel & Archive…", systemImage: "trash")
-            }
-            .disabled(!store.canArchiveTasks)
-        }
     }
 }
 

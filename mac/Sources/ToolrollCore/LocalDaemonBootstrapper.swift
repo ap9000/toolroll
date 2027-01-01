@@ -19,6 +19,7 @@ public enum LocalDaemonLaunchPlan: Equatable, Sendable {
 public struct LocalDaemonBootstrapResult: @unchecked Sendable {
     public let connected: Bool
     public let credentials: LocalSessionCredentials?
+    public let passwordProtected: LocalConsoleDescriptor?
     public let process: Process?
     public let message: String
     public let installCommand: String?
@@ -27,6 +28,7 @@ public struct LocalDaemonBootstrapResult: @unchecked Sendable {
     public init(
         connected: Bool,
         credentials: LocalSessionCredentials?,
+        passwordProtected: LocalConsoleDescriptor? = nil,
         process: Process?,
         message: String,
         installCommand: String? = nil,
@@ -34,6 +36,7 @@ public struct LocalDaemonBootstrapResult: @unchecked Sendable {
     ) {
         self.connected = connected
         self.credentials = credentials
+        self.passwordProtected = passwordProtected
         self.process = process
         self.message = message
         self.installCommand = installCommand
@@ -266,6 +269,15 @@ public enum LocalDaemonBootstrapper {
                 message: "Connected to Local Toolroll at \(existing.origin)."
             )
         }
+        if let protected = await LocalConsoleConnector.discoverPasswordProtectedConsoleAsync() {
+            return LocalDaemonBootstrapResult(
+                connected: false,
+                credentials: nil,
+                passwordProtected: protected,
+                process: nil,
+                message: "Sign in to Local Toolroll at \(protected.origin)."
+            )
+        }
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let env = ProcessInfo.processInfo.environment
@@ -351,6 +363,16 @@ public enum LocalDaemonBootstrapper {
                     credentials: creds,
                     process: proc,
                     message: "Connected to Local Toolroll at \(creds.origin).",
+                    logPath: logURL.path
+                )
+            }
+            if let protected = await LocalConsoleConnector.discoverPasswordProtectedConsoleAsync() {
+                return LocalDaemonBootstrapResult(
+                    connected: false,
+                    credentials: nil,
+                    passwordProtected: protected,
+                    process: proc,
+                    message: "Sign in to Local Toolroll at \(protected.origin).",
                     logPath: logURL.path
                 )
             }

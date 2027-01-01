@@ -740,6 +740,7 @@ public final class WorkbenchStore {
     public private(set) var directChatModels: [DirectChatModelOption] = AgentChatProvider.fallbackCatalogModels
     public var useLeadForNextChat: Bool = false
     private var managedLocalEngineProcess: Process? = nil
+    private var transientRefreshNotice: String? = nil
     private var directChatPollTask: Task<Void, Never>? = nil
     private var knownAgentRequestIds: Set<String> = []
     private var agentRequestPollTask: Task<Void, Never>?
@@ -1370,6 +1371,14 @@ public final class WorkbenchStore {
             missingRuntimeInstallCommand = nil
             await adoptConnectedLocalSession(creds, silent: silent)
             await refreshSetupState()
+            return
+        }
+        if let descriptor = result.passwordProtected {
+            missingRuntimeInstallCommand = nil
+            let capabilities = await TouchIDVault.readCapabilities()
+            guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return }
+            resetWorkspaceForPendingLocalSignIn(descriptor, capabilities: capabilities)
+            await promptForLocalSignIn()
             return
         }
         if !silent {
@@ -3645,6 +3654,32 @@ public final class WorkbenchStore {
         }
     }
 
+    public var runningTaskCount: Int {
+        workRowsResponse.rows.count { $0.status == .running }
+    }
+
+    public var hasActiveLocalWork: Bool {
+        !runningChatThreadIds.isEmpty || runningTaskCount > 0
+    }
+
+    public func stopAllRunningWorkAndWait() async {
+        await stopAllRunningChatsAndWait()
+        guard let client, isLocalSession else { return }
+        let running = workRowsResponse.rows.filter { $0.status == .running }
+        for row in running {
+            if let steps = try? await client.fetchSteps(taskId: row.id), let live = steps.liveRun {
+                _ = try? await client.stopTask(taskId: steps.task.id, runId: live)
+            }
+        }
+        for _ in 0..<10 {
+            if let rows = await rowsInOrder(client) {
+                applyWorkRows(rows)
+            }
+            if runningTaskCount == 0 { break }
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+    }
+
     public func stopAllRunningChatsAndWait() async {
         cancelQueuedReplies()
         guard let client, isLocalSession else { return }
@@ -4888,7 +4923,7 @@ public final class WorkbenchStore {
         if !activeProfile.isDemo && client == nil {
             isAutoConnectingLocal = true
             let generation = terminalStore.sessionGeneration
-            if await connectToLocalConsoleIfAvailable(silent: true) {
+            if await connectToLocalConsoleIfAvailable(silent: true, autoStart: false) {
                 isAutoConnectingLocal = false
                 return
             }
@@ -5354,7 +5389,7 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func connectToLocalConsoleIfAvailable(silent: Bool = false) async -> Bool {
+    public func connectToLocalConsoleIfAvailable(silent: Bool = false, autoStart: Bool = true) async -> Bool {
         if silent && activeProfile.isDemo { return false }
         leavePreviewForLocalWorkspace()
         let generation = terminalStore.sessionGeneration
@@ -5373,10 +5408,35 @@ public final class WorkbenchStore {
             await promptForLocalSignIn()
             return true
         }
+        if autoStart {
+            let (canStart, install) = await Task.detached(priority: .utility) { () -> (Bool, String?) in
+                if LocalDaemonBootstrapper.canAutoStartLocally() { return (true, nil) }
+                if case .missingRuntime(let command) = LocalDaemonBootstrapper.resolvePlan() { return (false, command) }
+                return (false, nil)
+            }.value
+            guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
+            if canStart {
+                await startLocalEngine(silent: silent, allowNpxFallback: false)
+                if client != nil || pendingLocalConsole != nil { return true }
+                return false
+            } else if let install {
+                missingRuntimeInstallCommand = install
+            }
+        }
         if !silent {
-            notice = WorkbenchNotice(kind: .refusal, message: "No running local Toolroll console found. Run `toolroll up` or pair a remote workspace.")
+            notice = WorkbenchNotice(kind: .refusal, message: "Local Toolroll couldn't start automatically. Install the Toolroll CLI or connect a remote workspace.")
         }
         return false
+    }
+
+    public func ensureLocalConsoleOnReopen() async {
+        guard !activeProfile.isDemo, client == nil, !isAutoConnectingLocal, pendingLocalConsole == nil else { return }
+        isAutoConnectingLocal = true
+        defer { isAutoConnectingLocal = false }
+        _ = await connectToLocalConsoleIfAvailable(silent: true, autoStart: true)
+        if client == nil && pendingLocalConsole == nil && !activeProfile.isDemo {
+            startLocalReconnectLoopIfNeeded()
+        }
     }
 
     func resetWorkspaceForPendingLocalSignIn(_ descriptor: LocalConsoleDescriptor, capabilities: TouchIDVault.Capabilities? = nil) {
@@ -5508,6 +5568,10 @@ public final class WorkbenchStore {
 
     private func applyWorkRows(_ rows: WorkRowsResponse) {
         if workRowsResponse != rows { workRowsResponse = rows }
+        if let transient = transientRefreshNotice, notice?.kind == .refusal, notice?.message == transient {
+            notice = nil
+            transientRefreshNotice = nil
+        }
         loadCachedGeminiSubscription()
     }
 
@@ -5605,14 +5669,16 @@ public final class WorkbenchStore {
             }
             guard self.client === client, order == needsOrder else { return }
             if isAuthFailure && isLocalSession {
-                if await connectToLocalConsoleIfAvailable(silent: true) {
+                if await connectToLocalConsoleIfAvailable(silent: true, autoStart: false) {
                     return
                 }
                 guard self.client === client, order == needsOrder else { return }
             }
+            let message = error.localizedDescription
+            transientRefreshNotice = isAuthFailure ? nil : message
             notice = WorkbenchNotice(
                 kind: .refusal,
-                message: error.localizedDescription,
+                message: message,
                 action: isAuthFailure ? .signIn : nil
             )
         }

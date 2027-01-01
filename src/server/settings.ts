@@ -2969,7 +2969,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       ? detected.some(one => one.id === id && one.state === "not-installed")
       : (id in RUNTIME_TOOLS) && runtimes.length > 0 && !(installed as ReadonlySet<string>).has(id);
     const makerLabel = (id: ProviderId): string => id === "gemini" ? "Gemini CLI" : ASSISTANTS[id]?.name ?? id;
-    const makers: { label: string; provider: ProviderId; on: boolean }[] = PROVIDER_IDS.map(provider => {
+    const makers: { label: string; provider: ProviderId; on: boolean }[] = PROVIDER_IDS.filter(provider => provider !== "gemini").map(provider => {
       const base = makerLabel(provider);
       return {
         provider,
@@ -4440,7 +4440,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return [
       { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || (states?.claude !== "unverified" && detectedReady("claude")) },
       { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || (states?.codex !== "unverified" && detectedReady("codex")) },
-      { provider: "gemini-subscription", agent: "gemini", label: "Gemini", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
+      { provider: "gemini-subscription", agent: "antigravity", label: "Gemini", billing: "subscription", ready: detectedReady("antigravity") },
       { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
       { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },
       { provider: "anthropic-api", agent: "anthropic", label: "Anthropic API", billing: "metered", ready: chatKeyFor("anthropic-api") !== null },
@@ -4643,7 +4643,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { who, response, url } = ctx;
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     const { scope } = modelScope(url.searchParams);
-    const models = stepModels(store, scope, runtime.localAgents?.agents ?? null);
+    const models = stepModels(store, scope);
     response.setHeader("cache-control", "no-store");
     return respond(response, 200, "application/json", JSON.stringify({ scope, models, custom: customStepAgents() }));
   }

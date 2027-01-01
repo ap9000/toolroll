@@ -137,6 +137,9 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             DesktopNotifier.shared.active = true
             Task { await DesktopNotifier.shared.deliver() }
+            if let store = Self.activeStore {
+                Task { await store.ensureLocalConsoleOnReopen() }
+            }
         }
     }
 
@@ -162,6 +165,9 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 sender.activate(ignoringOtherApps: true)
             }
+            if let store = Self.activeStore {
+                Task { await store.ensureLocalConsoleOnReopen() }
+            }
         }
         return true
     }
@@ -170,19 +176,28 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             guard let store = Self.activeStore,
                   store.canManageBackgroundService,
-                  !store.runningChatThreadIds.isEmpty,
+                  store.hasActiveLocalWork,
                   !store.directChatBackgroundOn
             else {
                 return .terminateNow
             }
 
-            let count = store.runningChatThreadIds.count
+            let runningTasks = store.runningTaskCount
+            let runningChats = store.runningChatThreadIds.count
             let alert = NSAlert()
             alert.alertStyle = .informational
-            alert.messageText = count == 1 ? "A Direct Chat is still running" : "\(count) Direct Chats are still running"
-            alert.informativeText = "Turn on Toolroll's background service to let running chats finish after you quit, or stop them now."
+            if runningTasks > 0 && runningChats > 0 {
+                alert.messageText = "Tasks and chats are still running"
+                alert.informativeText = "Turn on Toolroll's background service so active work finishes after you quit, or stop everything now."
+            } else if runningTasks > 0 {
+                alert.messageText = runningTasks == 1 ? "A task is still running" : "\(runningTasks) tasks are still running"
+                alert.informativeText = "Turn on Toolroll's background service so running tasks finish after you quit, or stop them now."
+            } else {
+                alert.messageText = runningChats == 1 ? "A Direct Chat is still running" : "\(runningChats) Direct Chats are still running"
+                alert.informativeText = "Turn on Toolroll's background service to let running chats finish after you quit, or stop them now."
+            }
             alert.addButton(withTitle: "Keep Running & Quit")
-            alert.addButton(withTitle: "Stop Chats & Quit")
+            alert.addButton(withTitle: runningTasks > 0 ? "Stop Work & Quit" : "Stop Chats & Quit")
             alert.addButton(withTitle: "Cancel")
 
             let choice = alert.runModal()
@@ -199,7 +214,7 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
                 return .terminateLater
             case .alertSecondButtonReturn:
                 Task { @MainActor in
-                    await store.stopAllRunningChatsAndWait()
+                    await store.stopAllRunningWorkAndWait()
                     sender.reply(toApplicationShouldTerminate: true)
                 }
                 return .terminateLater
