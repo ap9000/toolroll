@@ -26,6 +26,7 @@ import {
   WEB_ACCESS_REVOKED_MESSAGE,
   type FetchPublicHttpsOptions,
   type WebSearchDeps,
+  type WebSearchResult,
 } from "./web-research.js";
 
 const LEAD_WEB_TOOLS = ["search_web", "read_web_page", "read_github"] as const;
@@ -47,6 +48,8 @@ export type LeadWebToolContext = {
 };
 
 export type LeadWebToolDeps = {
+  /** Owned by one dispatcher. Never persist searches or share them across conversations. */
+  completedSearches?: Map<string, Extract<WebSearchResult, { ok: true }>>;
   search?: Omit<WebSearchDeps, "stillAllowed">;
   http?: Omit<FetchPublicHttpsOptions, "stillAllowed" | "signal">;
   github?: Omit<ReadPublicGitHubOptions, "stillAllowed" | "signal">;
@@ -202,7 +205,11 @@ export async function runLeadWebTool(
   if (!checked.ok) return checked;
 
   if (checked.kind === "search_web") {
-    const found = await searchWeb(
+    // Validate input and re-prove standing even for a hit. A replacement turn generation starts fresh.
+    const cache = deps.completedSearches;
+    const key = JSON.stringify([ctx.who.name, ctx.who.ceilingDigest, ctx.thread, ctx.turn, expectedTurnGeneration, checked.question]);
+    const prior = cache?.get(key);
+    const found = prior ?? await searchWeb(
       ctx.store,
       {
         question: checked.question,
@@ -218,10 +225,12 @@ export async function runLeadWebTool(
       return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE };
     }
     if (!found.ok) return { ok: false, message: found.message };
+    if (cache && !prior && !found.partial && !found.timedOut && !found.truncated) cache.set(key, found);
     return {
       ok: true,
       body: {
         enabled: true,
+        ...(prior && { reused: true }),
         searcher: found.searcher,
         question: found.question,
         answer: found.answer,
