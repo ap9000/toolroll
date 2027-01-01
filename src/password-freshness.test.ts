@@ -1413,7 +1413,8 @@ describe("the tripwire", () => {
   test("every mention in the production source is the reviewed one, in the function it sits in", () => {
     const files = sources("src").map(path => ({ path, text: readFileSync(path, "utf8") }));
     // Read historical window proofs, but never write one for a paired phone.
-    expect(files.filter(file => file.text.includes("passkey-fresh")).map(file => file.path)).toEqual(["src/person-proof.ts"]);
+    const legacy = files.flatMap(file => Array.from(file.text.matchAll(/passkey-fresh/g), () => file.path.replaceAll("\\", "/")));
+    expect(legacy).toEqual(["src/person-proof.ts"]);
     const actual = places(files);
     expect(actual).toEqual(TRIPWIRE_PINS);
   });
