@@ -450,7 +450,7 @@ struct SessionTitle<Title: View>: View {
     @Environment(CompanionAppState.self) private var app
     @ViewBuilder let title: (Bool) -> Title
     var body: some View {
-        if let until = app.approvalsUnlockedUntil(now: .now) {
+        if !app.isLoginOnlyPasskeys, let until = app.approvalsUnlockedUntil(now: .now) {
             TimelineView(SessionTicks(until: until)) { tick in
                 if tick.date < until {
                     VStack(spacing: 0) {
@@ -468,7 +468,7 @@ struct SessionIndicator: View {
     @Environment(CompanionAppState.self) private var app
 
     var body: some View {
-        if let until = app.approvalsUnlockedUntil(now: .now) {
+        if !app.isLoginOnlyPasskeys, let until = app.approvalsUnlockedUntil(now: .now) {
             TimelineView(SessionTicks(until: until)) { tick in
                 SessionMenu(until: until, now: tick.date)
             }
@@ -482,7 +482,7 @@ struct SessionIndicatorBar: View {
     @Environment(CompanionAppState.self) private var app
 
     var body: some View {
-        if let until = app.approvalsUnlockedUntil(now: .now) {
+        if !app.isLoginOnlyPasskeys, let until = app.approvalsUnlockedUntil(now: .now) {
             TimelineView(SessionTicks(until: until)) { tick in
                 if tick.date < until {
                     HStack(spacing: DesignTokens.spaceSm) {

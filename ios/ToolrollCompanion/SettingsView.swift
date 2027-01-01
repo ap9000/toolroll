@@ -92,7 +92,7 @@ struct SettingsView: View {
         case .lead: models?.shortName("lead") ?? (models == nil ? nil : "Off")
         case .projects: models.map { String($0.projects.count) }
         case .macs: paired ? appState.workspaceLabel : "Not paired"
-        case .approvals: registered ? DeviceUnlockName.current : appState.passkeyStatus == nil ? nil : "Set up"
+        case .approvals: appState.unlockOnOpen ? DeviceUnlockName.current : "Off"
         case .notifications: alerts
         case .appearance: appearance.model.value.palette.name
         case .about: version
@@ -113,10 +113,7 @@ struct SettingsView: View {
         links += [
             SettingsLink(.agents, "Project defaults", "scope", "all projects overrides reset"),
             SettingsLink(.approvals, "Fast", "fast", "lead plans green releases"),
-            SettingsLink(.approvals, "Approval frequency", "policy", "passkey prompt ask every time minutes hours"),
-            SettingsLink(.approvals, "Unlock on open", "unlock", "unlock approvals when I open Toolroll"),
-            SettingsLink(.approvals, "Always ask", "always", DeviceUnlockName.current),
-            SettingsLink(.approvals, "Passkeys", "keys", "iCloud keychain"),
+            SettingsLink(.approvals, "Unlock on open", "unlock", "unlock Toolroll with \(DeviceUnlockName.current)"),
             SettingsLink(.appearance, "Color scheme", "theme", "theme auto system light dark"),
             SettingsLink(.appearance, "Interface style", "interface", "glass classic"),
             SettingsLink(.appearance, "Theme", "palette", Theme.allCases.map(\.name).joined(separator: " ")),
@@ -129,7 +126,7 @@ struct SettingsView: View {
             links.append(SettingsLink(.lead, "Default setup", "leadSetup", "planning communication crew chat drafted workflow"))
         }
         if updates { links.append(SettingsLink(.general, "Toolroll updates", "updates", "Mac release")) }
-        if appState.approvalsUnlockedUntil(now: .now) != nil { links.append(SettingsLink(.approvals, "Lock now", "lock")) }
+        if !appState.isLoginOnlyPasskeys, appState.approvalsUnlockedUntil(now: .now) != nil { links.append(SettingsLink(.approvals, "Lock now", "lock")) }
         if appState.isDemoMode { links.append(SettingsLink(.demo, "Exit demo", "exit", "sample work")) }
         if paired {
             links += [
@@ -612,7 +609,7 @@ struct SettingsView: View {
                         savingFast = false
                     }
                 }))
-                .disabled(!registered || savingFast || appState.actionInFlight || fast.problem != nil)
+                .disabled(savingFast || appState.actionInFlight || fast.problem != nil)
                 .id("fast")
                 Text(FastApprovals.summary)
                 if !fast.projects.isEmpty {
@@ -620,71 +617,20 @@ struct SettingsView: View {
                 }
                 if let restore = fast.restore { Text(restore) }
                 if let problem = fast.problem ?? fastProblem { Text(problem).foregroundStyle(ToolrollTheme.danger) }
-                if !registered { Text("Set up a passkey below to use Fast.") }
             } footer: {
                 Text(FastApprovals.exceptions)
             }
             .tint(appearance.toggleTint)
         }
-        Section {
-            SessionIndicator().id("lock")
-            if let policy = appState.passkeyStatus?.policy, paired {
-                Picker(selection: Binding(
-                    get: { min(60, policy.minutes) },
-                    set: { chosen in Task { policyProblem = await appState.setApprovalPolicy(minutes: chosen) } }
-                )) {
-                    ForEach([0, policy.minutes == 15 ? 15 : 60], id: \.self) { minutes in
-                        Text(ApprovalPolicyPicker.title(minutes)).tag(minutes)
-                    }
-                } label: {
-                    labelStack("Approvals", policy.source == "phone" ? "Saved on your Mac for this \(CompanionDeviceName.current)" : "Uses your Mac’s setting")
-                }
-                .pickerStyle(.menu)
-                .accessibilityLabel("Passkey prompt")
-                .accessibilityValue(ApprovalPolicyPicker.title(min(60, policy.minutes)))
-                .id("policy")
-                if let policyProblem { Text(policyProblem).foregroundStyle(ToolrollTheme.danger) }
-            } else {
-                LabeledContent("Passkey prompt", value: windowText).id("policy")
-            }
-        } footer: {
-            Text("Releases, secrets, protected work and exceptions always ask.")
-        }
 
         Section {
             Toggle(isOn: $appState.unlockOnOpen) {
-                Text("Unlock changes when I open Toolroll")
+                Text("Unlock Toolroll with \(DeviceUnlockName.current)")
             }.id("unlock")
-            Toggle(isOn: $appState.alwaysAsk) {
-                labelStack("Always ask on this \(CompanionDeviceName.current)", "\(DeviceUnlockName.current) for every approval, whatever the Mac allows")
-            }.id("always")
+        } footer: {
+            Text("Ask for \(DeviceUnlockName.current) once when you open Toolroll. Actions inside the app don’t ask again.")
         }
         .tint(appearance.toggleTint)
-
-        Section {
-            if let list = appState.passkeyStatus?.passkeys, !list.isEmpty {
-                ForEach(Array(list.enumerated()), id: \.offset) { _, key in
-                    LabeledContent { Text("Active") } label: { labelStack(key.label, addedText(key.createdAt)) }
-                }
-            } else {
-                LabeledContent("Passkeys", value: passkeyCountText)
-            }
-            if paired {
-                Button {
-                    Task { _ = await appState.enrollPasskey() }
-                } label: {
-                    HStack {
-                        Text(registered ? "Add another passkey" : "Set up passkey")
-                        if appState.actionInFlight { ProgressView() }
-                    }
-                }
-                .disabled(!appState.canRunActions || appState.actionInFlight)
-                .id("enroll")
-            }
-            if let message = appState.passkeyMessage {
-                Text(message.text).font(.footnote).foregroundStyle(message.isError ? ToolrollTheme.danger : ToolrollTheme.success)
-            }
-        }.id("keys")
     }
 
     private var secured: some View {
@@ -825,7 +771,7 @@ struct RoutingSettings: View {
                         ForEach(routing.changes) { change in
                             Section {
                                 Text(verbatim: change.terms)
-                                Button("Turn on with passkey") {
+                                Button("Turn on") {
                                     let pairing = loadedPairing
                                     Task { await enable(ModelChange(settings: settings, rule: change), pairing: pairing) }
                                 }

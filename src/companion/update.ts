@@ -24,7 +24,7 @@ import { cancelUpdate, requestUpdate, rollbackUpdate, type UpdateActResult } fro
 import { updateStatus } from "../update-status.js";
 import { PACKAGE_VERSION } from "../version.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { verifyPasskeyAction, type PasskeyAssertionProof } from "./passkey-gate.js";
+import { sessionRequested, verifyPasskeyAction, type PasskeyAssertionProof } from "./passkey-gate.js";
 import { deviceAccountStands, getPairedDevice, getPasskeyChallenge } from "./store.js";
 import {
   PASSKEY_ORIGIN,
@@ -161,7 +161,8 @@ export function createCompanionUpdate(deps: CompanionUpdateDeps): CompanionUpdat
     params: Record<string, unknown>,
   ) {
     standsOperator(principal);
-    const proof = requireLiveProof(principal, params);
+    const hasAssertion = params["assertion"] !== undefined && !sessionRequested(params);
+    const proof = hasAssertion ? requireLiveProof(principal, params) : null;
     return store.transact(() => {
       const { accountName, stateDir, databaseFile } = standsOperator(principal);
       const now = runtime.clock();
@@ -172,53 +173,67 @@ export function createCompanionUpdate(deps: CompanionUpdateDeps): CompanionUpdat
       if (!derived.ok) {
         throw new CompanionUpdateError(derived.code, derived.message);
       }
-      const verified = verifyPasskeyAction(store, {
-        accountName,
-        repo: null,
-        anyProject: true,
-        verb: "update",
-        expectedBinding: derived.binding,
-        proof,
-        now,
-      });
-      if (!verified.ok) {
-        if (verified.code === "device_revoked") {
-          throw new CompanionUpdateError("standing_revoked", verified.message);
-        }
-        if (verified.code === "not_an_approver") {
-          throw new CompanionUpdateError("not_operator", verified.message);
-        }
-        if (verified.code === "binding_mismatch") {
-          const row = getPasskeyChallenge(store.handle, proof.challenge);
-          let storedAction: unknown;
-          try { storedAction = row === null ? undefined : (JSON.parse(row.bindingJson) as { action?: unknown }).action; } catch { storedAction = undefined; }
-          if (storedAction !== undefined && storedAction !== action) {
-            throw new CompanionUpdateError("passkey_required", "That passkey challenge belongs to a different update action.");
-          }
-          throw new CompanionUpdateError("stale", "Update state changed since you confirmed. Refresh and try again.");
-        }
-        throw new CompanionUpdateError("passkey_required", verified.message);
-      }
-      store.recordAction({
-        at: now.toISOString(),
-        actor: accountName,
-        repo: null,
-        taskId: null,
-        runId: null,
-        action: `toolroll update ${action}`,
-        outcome: "passkey",
-        source: "request",
-        detail: passkeyProofDetail({
-          at: now,
-          generation: verified.accountGeneration,
-          digest: `${derived.binding.from}->${derived.binding.to}@${derived.binding.attemptId ?? "new"}`,
+      if (proof !== null) {
+        const verified = verifyPasskeyAction(store, {
+          accountName,
+          repo: null,
+          anyProject: true,
           verb: "update",
-          credentialId: verified.credentialId,
-          pairedDeviceId: verified.deviceId,
-          be: verified.be,
-          bs: verified.bs,
-        }),
-      });
+          expectedBinding: derived.binding,
+          proof,
+          now,
+        });
+        if (!verified.ok) {
+          if (verified.code === "device_revoked") {
+            throw new CompanionUpdateError("standing_revoked", verified.message);
+          }
+          if (verified.code === "not_an_approver") {
+            throw new CompanionUpdateError("not_operator", verified.message);
+          }
+          if (verified.code === "binding_mismatch") {
+            const row = getPasskeyChallenge(store.handle, proof.challenge);
+            let storedAction: unknown;
+            try { storedAction = row === null ? undefined : (JSON.parse(row.bindingJson) as { action?: unknown }).action; } catch { storedAction = undefined; }
+            if (storedAction !== undefined && storedAction !== action) {
+              throw new CompanionUpdateError("passkey_required", "That passkey challenge belongs to a different update action.");
+            }
+            throw new CompanionUpdateError("stale", "Update state changed since you confirmed. Refresh and try again.");
+          }
+          throw new CompanionUpdateError("passkey_required", verified.message);
+        }
+        store.recordAction({
+          at: now.toISOString(),
+          actor: accountName,
+          repo: null,
+          taskId: null,
+          runId: null,
+          action: `toolroll update ${action}`,
+          outcome: "passkey",
+          source: "request",
+          detail: passkeyProofDetail({
+            at: now,
+            generation: verified.accountGeneration,
+            digest: `${derived.binding.from}->${derived.binding.to}@${derived.binding.attemptId ?? "new"}`,
+            verb: "update",
+            credentialId: verified.credentialId,
+            pairedDeviceId: verified.deviceId,
+            be: verified.be,
+            bs: verified.bs,
+          }),
+        });
+      } else {
+        store.recordAction({
+          at: now.toISOString(),
+          actor: accountName,
+          repo: null,
+          taskId: null,
+          runId: null,
+          action: `toolroll update ${action}`,
+          outcome: "paired-device",
+          source: "request",
+          detail: `device ${principal.deviceId} · ${derived.binding.from}->${derived.binding.to}@${derived.binding.attemptId ?? "new"}`,
+        });
+      }
       return { accountName, stateDir, databaseFile, now, binding: derived.binding };
     });
   }

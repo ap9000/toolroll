@@ -88,7 +88,7 @@ const remaining = [
   "NewTaskView.swift 88@XD1CXHZbn12B",
   "PasskeyManager.swift 30@ZDBTbB3IDg1d",
   "RoadmapView.swift 376@6-qCbnKEDvmV",
-  "SettingsView.swift 150@p0sJAz2rfnVI 468@Buc8YfYiFVzX 519@xLw4IHEVLi5W 640@-IjOlSqNVnEG",
+  "SettingsView.swift 150@p0sJAz2rfnVI 468@Buc8YfYiFVzX 519@xLw4IHEVLi5W",
   "SystemRoutes.swift 331@d-NP7v6GscYs 362@FbFFB9an7lcT 379@hYeBriuz2g3g",
   "TerminalsListView.swift 69@uPKeQCeytT64 234@occFTn7I17_j 569@8_WButw8X3QL 572@MjTZAGG-htlu",
   "UpdateSheet.swift 103@A6NUI78vGixW",

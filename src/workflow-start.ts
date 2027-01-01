@@ -2,7 +2,6 @@ import { applyChatChange, chatSetting } from "./workflow-chat-change.js";
 import { chatUpdate } from "./contracts/workflow-draft.js";
 import { unknownCost, workflowSpending } from "./workflow-budget.js";
 import { usesChat, withPlanChanges, workflowCardData } from "./workflow-card-data.js";
-import { PhoneProofRequired, workflowNeedsLive } from "./companion/phone-policy.js";
 /** A picker doesn't create a Lead thread. Reconstruct its selection under the caller's current project access on
  * every read and write. The only passkey target is a whole, server-built review, never a chat or Page string. */
 import { randomBytes } from "node:crypto";
@@ -19,7 +18,6 @@ import type { PasskeyActionProof } from "./companion/passkey-gate.js";
 import { changed, checkWorkflowText, manualStart, onMac, workflowDraftTerms, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
 import { hasDisguisedText } from "./decision.js";
 import { scanForSecrets } from "./evidence.js";
-import { crewSwitchNeedsLive, crewSwitchWouldNeedLive } from "./crew/passkey.js";
 import { addCardToFlow, flowCardText, flowDefinitionOf } from "./flow-engine.js";
 import { EVIDENCE_WORDS } from "./approval-summary.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
@@ -410,27 +408,19 @@ export function previewWorkflow(store: Store, who: VerifiedApprover, target: unk
   return { ...display, rows, nonce };
 }
 
-const liveReview = (store: Store, draft: Draft) =>
-  workflowNeedsLive(store, draft.repo, draft.exact, draft.operation);
-
 export function workflowChallenge(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, eligible?: (allowed: boolean) => void) {
-  const { binding, draft } = review(store, who, params["workflow"], now, true);
+  const { binding } = review(store, who, params["workflow"], now, true);
   if (binding.sawDigest !== params["digest"] || typeof params["nonce"] !== "string" || store.isDemo()) throw Error(changed);
   const nonce = hash(params["nonce"]);
   if (!store.handle.prepare("SELECT 1 FROM ceremony_nonce WHERE hash=? AND approver=? AND subject='workflow-phone' AND subject_id=? AND digest=? AND consumed_at IS NULL AND expires_at >= ?")
     .get(nonce, who.name, binding.proposal, binding.sawDigest, now.toISOString())) throw Error(changed);
-  const { chat } = draft;
-  eligible?.(!liveReview(store, draft) && !(chat && crewSwitchWouldNeedLive(store, draft.repo, chat.card, () => applyChatChange(store, who.name, draft.repo, chat, now))));
+  eligible?.(true);
   return { ...binding, review: nonce };
 }
 
-/** `phone` without a proof: only what an iPhone may do without a passkey, which is turning a running job's crew chat off
- * where no protected project or release is involved. */
 export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, root: string, proof?: PasskeyActionProof, phone = !!proof): WorkflowResult {
   return store.transact(() => {
     const { draft, binding, display } = review(store, who, params["workflow"], now, phone);
-    if (phone && !proof && (draft.chat?.enabled !== false || !draft.run)) throw new PhoneProofRequired(false);
-    if (proof?.kind === "lease" && liveReview(store, draft)) throw new PhoneProofRequired(true);
     if (store.isDemo() || display.digest !== params["digest"] || typeof params["nonce"] !== "string" ||
       !store.consumeCeremonyNonce(hash(params["nonce"]), who.name, phone ? "workflow-phone" : "workflow", binding.proposal, display.digest, now)) throw Error(changed);
     const execute = (workflowTap?: WorkflowTap) => {
@@ -441,8 +431,6 @@ export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Rec
       if (!result.ok) throw Error(result.said);
       return { said: draft.workflowDraft?.change ? result.said : !draft.dynamic && binding.operation === "flow_create" ? "Workflow created." : "Workflow started.", ...(result.href ? { href: result.href } : {}) };
     };
-    const result = proof ? withWorkflowTap(store, who, draft.repo, { ...binding, review: hash(params["nonce"]) }, proof, now, execute) : execute();
-    if (phone && (!proof || proof.kind === "lease") && draft.chat && crewSwitchNeedsLive(store, draft.repo, draft.chat)) throw new PhoneProofRequired(true);
-    return result;
+    return proof ? withWorkflowTap(store, who, draft.repo, { ...binding, review: hash(params["nonce"]) }, proof, now, execute) : execute();
   });
 }

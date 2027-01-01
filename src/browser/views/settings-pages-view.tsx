@@ -3796,26 +3796,6 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                       </KActs>
                     </HiddenPostForm>
                   </KDisclose>
-                  {!phone.deviceId.startsWith("mac_") && <SettingsSectionForm
-                    form={{
-                      id: `phone-approvals-${phone.deviceId}`,
-                      proof: "phone-approvals",
-                      action: "/settings/phone/approvals",
-                      hidden: { device: phone.deviceId },
-                      native: true,
-                      save: { label: "Save", variant: "tinted" },
-                      confirm: `Change approvals on ${phone.name}`,
-                      fields: [
-                        {
-                          kind: "select",
-                          name: "minutes",
-                          label: `Approvals on ${phone.name}`,
-                          current: String(phone.minutes),
-                          items: phone.minuteChoices,
-                        },
-                      ],
-                    }}
-                  />}
                   <SettingsSectionForm
                     form={{
                       id: `phone-remove-${phone.deviceId}`,
