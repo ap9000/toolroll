@@ -1,3 +1,4 @@
+import { personalPages } from "../personal-pages.js";
 import { personSetup, readSetup } from "../task-setup.js";
 import { workflowCardData } from "../workflow-card-data.js";
 import { visibleProposal } from "../chat-task-actions.js";
@@ -523,7 +524,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   /** Why sending is off right now (plain words), or null. Phone chat is membership chat, as a paired chat app's is. */
   function sendProblem(who: VerifiedApprover, scope: LeadThreadScope): { problem: string; recovery?: string } | null {
     if (store.isDemo()) return deps.demoLead?.() == null ? { problem: "Chat is unavailable in this demo.", recovery: "demo" } : null;
-    const personal = scope.kind === "lead" && who.allProjects;
+    const personal = !who.repos.length && scope.kind === "lead" && who.allProjects &&
+      !store.listProjects().length && personalPages(store, who.name) !== null;
     if (!who.repos.length && !personal) return chatRecovery("empty", "No projects are available.", who.allProjects);
     const repo = scope.kind === "project" ? scope.key : null;
     const config = leadConfigFor(store, repo);

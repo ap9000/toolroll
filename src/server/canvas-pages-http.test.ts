@@ -89,6 +89,7 @@ describe("Pages HTTP API", () => {
     expect(sent.status,sent.body.slice(0,120)).toBe(303);
     const library = await w.send("/engine/library/items?kind=page",cookie);
     expect(JSON.parse(library.body).items).toContainEqual(expect.objectContaining({project:"Personal",title:"Athlete bookings"}));
+    expect((await w.send("/library?page=athletes",cookie)).status).toBe(200);
     expect(w.store.listProjects()).toHaveLength(0);
   });
 

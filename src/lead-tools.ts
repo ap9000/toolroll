@@ -1141,7 +1141,7 @@ const sectionTooLarge = { ok: false as const, message: "This section is too larg
 function pageDetail(ctx: LeadToolContext, project: string, page: Parameters<typeof pageReturns>[2]) {
   const includeUnscoped = ctx.store.accountOf(ctx.who.name)?.projects === null;
   const personal = ctx.who.repos.includes(project) ? null : ownPages(ctx);
-  const href = personal && personal.path === project ? "/library?" + new URLSearchParams({project:personal.id, page:page.slug}) : null;
+  const href = personal?.path === project ? page.slug : null;
   return { ...(href ? {href} : {}), notice: pageNotice, page, options: pageOptions(page.body, page.frontmatter.genre), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
 }
 
@@ -4121,6 +4121,9 @@ function resultView<T>(ctx: LeadToolContext, tool: LeadToolName, raw: T, view: L
   if (tool === "list_direct_chats") field("chats.*.chat", chat);
   if (tool === "get_recent_updates") field("directChatsUpdated.*.chat", chat);
   if (tool === "page_list" || tool === "page_read" || PAGE_SAVES.has(tool)) {
+    // Build a relative Library link only from the same visible slug as page.slug.
+    // The browser resolves its own private workspace. Never send its digest.
+    field("href", slug => leadIdentifier(slug, view) === slug ? "/library?page=" + encodeURIComponent(slug) : "[redacted]");
     for (const path of ["pages.*.slug", "page.slug", "backlinks.*.slug"]) field(path, id => leadIdentifier(id, view));
     for (const path of ["pages.*.taskIds.*", "page.frontmatter.task_ids.*"]) field(path, task);
     const visibleChat = (id: string) => ctx.store.handle.prepare(
