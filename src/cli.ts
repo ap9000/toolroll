@@ -369,6 +369,10 @@ async function dispatch(
   if (argv[0] === 'internals' && argv.slice(1).every(arg => arg === '--help' || arg === '-h')) { write(INTERNALS_HELP); return 0; }
   // This computer's own service, read here and never on a central server.
   if (argv[0] === 'doctor') return (await import("./doctor.js")).runDoctorCommand(argv.slice(1), write);
+  if (argv[0] === "host") {
+    const database = mainOptions.operate?.databaseFile ?? databasePath(process.env, homedir());
+    return (await import("./remote-host-cli.js")).runRemoteHostCommand(argv.slice(1), write, dirname(database));
+  }
   const central = grokReq.requested ? null : await maybeRunRemoteCommand(argv, mainOptions.remote ?? mainOptions.connect);
   if (typeof central === "number") return central;
   if (central !== null) argv = central.local;
