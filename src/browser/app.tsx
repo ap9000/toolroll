@@ -34,7 +34,7 @@ import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { completeKitSprite, KButton, KIcon, KLinkButton } from "./ui/kit/index.js";
 import { returnSends } from "./return-sends.js";
 import { PhoneHeader } from "./phone-header.js";
-import { LiveState, PhoneTabs, publishNeeds, Rail, useNeeds } from "./shell.js";
+import { LiveState, PhoneTabs, publishNeeds, Rail, useDeskWidth, useNeeds, useWindowStaysPut } from "./shell.js";
 import { SearchMenu } from "./search-menu.js";
 import "./workspace.css";
 import { followAppearance } from "./appearance.js";
@@ -48,7 +48,7 @@ import { ActionCards, DeferredPart, FirstRun, FocusTaskCard, LeadChat, LineSteer
 import { installLazyDiffs } from "./lazy-diff.js";
 import { toast } from "./toast.js";
 import { PresenceSeed } from "./presence.js";
-import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderMatches, renderNow, renderNowMs, renderPinned, searchOf, useBrowserState, whenHydrated, type RenderEnv } from "./render-env.js";
+import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderNow, renderNowMs, renderPinned, searchOf, whenHydrated, type RenderEnv } from "./render-env.js";
 
 
 function isSettingsFrame(pathname: string): boolean {
@@ -761,28 +761,6 @@ function DemoNotice({ demo }: { demo: BrowserWorkspace["demo"] }) {
   </Alert>;
 }
 
-function useWindowStaysPut(epoch: number) {
-  useEffect(() => {
-    const settle = () => { if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0); };
-    const reveal = () => {
-      const id = decodeURIComponent(window.location.hash.slice(1));
-      // A Settings area's ?section=<id> (settings plan v2 §2.5) with no fragment: that section, scrolled to and focused.
-      const section = id === "" ? new URLSearchParams(window.location.search).get("section") : null;
-      const asked = section !== null && /^[a-z][a-z-]{0,39}$/.test(section) ? document.querySelector<HTMLElement>(`[data-section="${section}"]`) : null;
-      const target = asked ?? (id === "" || id === "workspace-main" ? null : document.getElementById(id));
-      // A link to exact lines inside a folded file (a result's mismatch, a check log) opens its folds first.
-      for (let node = target?.parentElement ?? null; node !== null; node = node.parentElement) if (node instanceof HTMLDetailsElement) node.open = true;
-      target?.scrollIntoView({ block: "start" });
-      asked?.focus({ preventScroll: true });
-      settle();
-    };
-    const frame = requestAnimationFrame(reveal);
-    window.addEventListener("scroll", settle, { passive: true });
-    window.addEventListener("hashchange", reveal);
-    return () => { cancelAnimationFrame(frame); window.removeEventListener("scroll", settle); window.removeEventListener("hashchange", reveal); };
-  }, [epoch]);
-}
-
 /** The views built from the revamp kit; a server page says so with `data-kit-page` on its root, or by drawing the kit's
  * own phone header (`k-ph`: pageHeader, phoneHeader, settingsShell), which the shell's phone header replaces. */
 const KIT_VIEWS = new Set([
@@ -806,21 +784,6 @@ export function isKitPage(workspace: BrowserWorkspace): boolean {
   return false;
 }
 
-/** The rail's width (workspace.css hides `.so-sidebar` at 760px and narrower): a phone never draws it, so the server
- * leaves it out of the page and the app never hydrates it; turned wider (a phone on its side), it appears. Read as the
- * server drew it while the page hydrates (render-env.ts), then from the browser. */
-const PHONE_QUERY = "(max-width: 760px)";
-function useDeskWidth(): boolean {
-  const [phone, setPhone] = useBrowserState(() => renderMatches(PHONE_QUERY), () => window.matchMedia(PHONE_QUERY).matches);
-  useEffect(() => {
-    const query = window.matchMedia(PHONE_QUERY);
-    const sync = () => setPhone(query.matches);
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
-  }, []);
-  return !phone;
-}
-
 /** The root has hydrated (render-env.ts pinForHydration lets go of the server's env once every boundary has too); a
  * page whose env read differently from this browser's own draws again with its own (start). */
 let redrawWorkspace: (() => void) | null = null;
@@ -839,6 +802,7 @@ function useRenderEnvReleased(): void {
  * page's epoch: an in-place change remounts the header's page parts, `#workspace-main` and the side panels from the new
  * workspace, so page state (a live task, the agents board, a pinned approval, a guarded region) starts from it.
  */
+const loadPins = () => import("./pinned-leads.js");
 const QuoteSelection = lazy(() => import("./quote-selection.js").then(module => ({ default: module.QuoteSelection })));
 
 export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
@@ -846,7 +810,6 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   useRenderEnvReleased();
   const controller = useWorkspace(initial);
   const epoch = controller.epoch;
-  // Set before the parts' rooms settle (a layout effect runs before their passive ones); kept in step on a re-read.
   const shortcutUser = controller.workspace.user;
   useEffect(() => {
     let active = true;
@@ -858,6 +821,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       }, () => { if (active) toast.error("Reload to use keyboard shortcuts."); });
     return () => { active = false; uninstall?.(); };
   }, [shortcutUser]);
+  // Set before the parts' rooms settle (a layout effect runs before their passive ones); kept in step on a re-read.
   useLayoutEffect(() => { setLiveQuiet(controller.workspace.sensitive); }, [controller.workspace.sensitive]);
   const resultHost = useRef<HTMLDivElement>(null);
   const [teamSnapshot, setTeamSnapshot] = useState<TeamSnapshot | undefined>(initial.team);
@@ -996,7 +960,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   }, [sheet]);
   return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><FastOwnerActsContext.Provider value={new Set(workspace.fastActs ?? [])}><StepUpContext.Provider value={workspace.stepUp}><LocalStepUpContext.Provider value={workspace.localStepUp}><PresenceSeed.Provider value={workspace.presence ?? null}><PagePath.Provider value={workspace.path}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
-    <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current}><PinnedLeads key={workspace.user} workspace={workspace} /></Rail>}</aside>
+    <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} loadPins={loadPins} />}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
       <PhoneHeader key={workspace.path} workspace={workspace} title={phoneTitle} back={back} states={states} current={current} trailing={<>
         {isChat && hasWork && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
@@ -1217,20 +1181,4 @@ function start(): void {
 // for this bundle from an inline script (browser-shell.ts), which may run before the rest of the document is parsed.
 if (typeof document !== "undefined") {
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true }); else start();
-}
-
-// Pin data is client-only. Keep its editor and avatar assets off the initial page.
-function PinnedLeads({ workspace }: { workspace: BrowserWorkspace }) {
-  const [Pins, setPins] = useState<typeof import("./pinned-leads.js").default | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (failed) return;
-    let current = true;
-    void import("./pinned-leads.js").then(module => {
-      if (current) setPins(() => module.default);
-    }, () => { if (current) setFailed(true); });
-    return () => { current = false; };
-  }, [failed]);
-  if (failed) return <KButton variant="ghost" label="Retry loading pinned Leads" onClick={() => setFailed(false)} />;
-  return Pins && <Pins workspace={workspace} />;
 }
