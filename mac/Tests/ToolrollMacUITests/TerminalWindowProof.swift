@@ -88,8 +88,6 @@ func sidePanelTerminalDefaultsToLiveProjectShell() async throws {
     let store = WorkbenchStore(demoMode: true)
     store.isSetupOpen = false
 
-    // Simulate a task with no saved build on a local session by selecting a demo task without a build run,
-    // and also verify a revision task whose stepCards.task.root matches selectedTaskId finds its build run.
     let noBuildTask = "t-no-build"
     store.selectedTaskId = noBuildTask
     store.stepCards = StepCardsResponse(
@@ -97,7 +95,6 @@ func sidePanelTerminalDefaultsToLiveProjectShell() async throws {
     )
     #expect(store.taskBuildRun(noBuildTask) == nil)
 
-    // Revision task: selectedTaskId is the root, stepCards.task.id is the revision with a saved review build.
     let revRoot = "t-rev-root"
     store.stepCards = StepCardsResponse(
         task: StepTaskSummary(id: "t-rev-2", root: revRoot, title: "Revised build", project: "toolroll", state: "review"),
@@ -105,7 +102,6 @@ func sidePanelTerminalDefaultsToLiveProjectShell() async throws {
     )
     #expect(store.taskBuildRun(revRoot) == 42)
 
-    // Switch back to the buildless task and open the side-panel terminal from scratch.
     store.stepCards = StepCardsResponse(
         task: StepTaskSummary(id: noBuildTask, title: "Plan only", project: "toolroll", state: "queued")
     )
@@ -118,7 +114,6 @@ func sidePanelTerminalDefaultsToLiveProjectShell() async throws {
     #expect(store.drawerTaskId == nil)
     #expect(firstSession.isAttached && firstSession.isRendering && !firstSession.isExited)
 
-    // Switching tabs away and back reuses the same live project shell without creating a duplicate.
     store.inspectorTab = .diff
     #expect(!firstSession.isAttached)
     store.toggleInspector(tab: .terminal)
@@ -127,7 +122,6 @@ func sidePanelTerminalDefaultsToLiveProjectShell() async throws {
     #expect(firstSession.isAttached)
     #expect(store.terminalStore.sessions.count == 1)
 
-    // If that shell ends, reopening the side-panel terminal starts a fresh live shell instead of sticking on the ended one.
     store.terminalStore.markExited(terminalId: firstId, code: 0, signal: nil)
     store.inspectorTab = .diff
     store.toggleInspector(tab: .terminal)
