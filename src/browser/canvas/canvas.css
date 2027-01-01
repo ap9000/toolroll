@@ -255,3 +255,8 @@
 .cv-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 16px; }
 .cv-images a { min-height: 44px; overflow-wrap: anywhere; }
 .cv-images img { width: 100%; height: 160px; object-fit: contain; margin-bottom: 8px; }
+
+.cv-format { display: flex; gap: 4px; flex-wrap: wrap; margin-block: 8px; }
+.cv-format button { min-width: 44px; min-height: 44px; padding-inline: 12px; color: var(--tr-text-primary); border-radius: var(--tr-radius-md); }
+.cv-format button:hover, .cv-format button:focus-visible { background: var(--tr-surface-field); }
+.cv-revisions > summary { min-height: 44px; cursor: pointer; }
