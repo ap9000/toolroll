@@ -780,6 +780,14 @@ final class CompanionJourneyUITests: JourneyCase {
             let size = (words as NSString).size(withAttributes: [.font: font])
             XCTAssertTrue(line.frame.width.rounded(.up) >= size.width.rounded(.down) || line.frame.height >= size.height * 2,
                           "A long step summary needs room to wrap")
+            XCTAssertEqual(steps.value as? String, "Collapsed")
+            steps.tap()
+            let expanded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Expanded"), object: steps)
+            XCTAssertEqual(XCTWaiter().wait(for: [expanded], timeout: 5), .completed, "Step fold-out did not expand")
+            shot("76-chat-log-steps-expanded-\(mark)")
+            steps.tap()
+            let collapsed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Collapsed"), object: steps)
+            XCTAssertEqual(XCTWaiter().wait(for: [collapsed], timeout: 5), .completed, "Step fold-out did not collapse")
         }
         shot("76-chat-log-end-\(mark)")
         // Some way up, in the middle of a page.

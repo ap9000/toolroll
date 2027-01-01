@@ -79,6 +79,11 @@ public actor ToolrollClient {
 
     private let session: URLSession
     private let decoder: JSONDecoder
+    private var unavailableRetryDelaysNanoseconds: [UInt64] = [250_000_000, 600_000_000]
+
+    func setUnavailableRetryDelays(_ delays: [UInt64]) {
+        unavailableRetryDelaysNanoseconds = delays
+    }
 
     public init(profile: ConnectionProfile, session: URLSession = .shared) {
         self.transport = .remoteBearer(profile)
@@ -592,16 +597,32 @@ public actor ToolrollClient {
         return request
     }
 
+    private func sendRetryingUnavailable<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+        var attempt = 0
+        while true {
+            do {
+                return try await send(request, as: type)
+            } catch ToolrollClientError.httpStatus(503, _) where attempt < unavailableRetryDelaysNanoseconds.count {
+                let delay = unavailableRetryDelaysNanoseconds[attempt]
+                attempt += 1
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: delay)
+                }
+                try Task.checkCancellation()
+            }
+        }
+    }
+
     public func fetchWorkRows(view: String? = nil, order: NeedsOrder = .newest) async throws -> WorkRowsResponse {
         await renewAfterRestart()
         var request = try workRequest(view: view, order: order, cursor: nil)
         if view == nil { request.setValue("1", forHTTPHeaderField: "X-Toolroll-Alerts") }
-        let first = try await send(request, as: WorkRowsResponse.self)
+        let first = try await sendRetryingUnavailable(request, as: WorkRowsResponse.self)
         guard view == nil, first.next != nil, first.rows.last?.rank == 0 else { return first }
         var waiting: [WorkRow] = []
         var cursor: String? = nil
         repeat {
-            let page = try await send(try workRequest(view: "needs-you", order: order, cursor: cursor), as: WorkRowsResponse.self)
+            let page = try await sendRetryingUnavailable(try workRequest(view: "needs-you", order: order, cursor: cursor), as: WorkRowsResponse.self)
             waiting += page.rows
             cursor = Self.cursor(of: page)
         } while cursor != nil && waiting.count < Self.waitingMax
@@ -610,7 +631,7 @@ public actor ToolrollClient {
     }
 
     public func fetchQueuedRows(cursor: String? = nil) async throws -> (rows: [WorkRow], next: String?) {
-        let page = try await send(try workRequest(view: "queued", order: .newest, cursor: cursor), as: WorkRowsResponse.self)
+        let page = try await sendRetryingUnavailable(try workRequest(view: "queued", order: .newest, cursor: cursor), as: WorkRowsResponse.self)
         return (page.rows, Self.cursor(of: page))
     }
 

@@ -195,6 +195,23 @@ public struct PendingCancel: Equatable, Sendable, Identifiable {
     public let state: String
     public let shownRun: Int?
     public let alsoArchive: Bool
+    public let stopLiveRun: Bool
+
+    public init(
+        taskId: String,
+        title: String,
+        state: String,
+        shownRun: Int?,
+        alsoArchive: Bool,
+        stopLiveRun: Bool = false
+    ) {
+        self.taskId = taskId
+        self.title = title
+        self.state = state
+        self.shownRun = shownRun
+        self.alsoArchive = alsoArchive
+        self.stopLiveRun = stopLiveRun
+    }
 }
 
 public struct DirectChatAlert: Identifiable, Equatable, Sendable {
@@ -740,6 +757,11 @@ public final class WorkbenchStore {
     public private(set) var directChatModels: [DirectChatModelOption] = AgentChatProvider.fallbackCatalogModels
     public var useLeadForNextChat: Bool = false
     private var managedLocalEngineProcess: Process? = nil
+    private var localEngineStartTask: Task<Void, Never>? = nil
+    private var localAutoStartFailures: Int = 0
+    private var localAutoStartNextAllowedAt: Date? = nil
+    private static let maxSilentAutoStartFailures = 5
+    private var transientRefreshNotice: String? = nil
     private var directChatPollTask: Task<Void, Never>? = nil
     private var knownAgentRequestIds: Set<String> = []
     private var agentRequestPollTask: Task<Void, Never>?
@@ -1351,31 +1373,60 @@ public final class WorkbenchStore {
 
     public func startLocalEngine(silent: Bool = false, allowNpxFallback: Bool = true) async {
         if silent && activeProfile.isDemo { return }
-        leavePreviewForLocalWorkspace()
-        busyLabel = silent ? "Connecting to Local Toolroll…" : "Starting Local Toolroll Engine…"
-        defer { busyLabel = nil }
-
-        let generation = terminalStore.sessionGeneration
-        let result = await LocalDaemonBootstrapper.startAndConnect(
-            allowNpxFallback: allowNpxFallback,
-            timeoutSeconds: silent ? 8.0 : 12.0
-        )
-        guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return }
-        if let proc = result.process {
-            managedLocalEngineProcess = proc
+        if !silent {
+            localAutoStartFailures = 0
+            localAutoStartNextAllowedAt = nil
         }
-        missingRuntimeInstallCommand = result.installCommand
-
-        if let creds = result.credentials {
-            missingRuntimeInstallCommand = nil
-            await adoptConnectedLocalSession(creds, silent: silent)
-            await refreshSetupState()
+        if let existing = localEngineStartTask {
+            await existing.value
             return
         }
-        if !silent {
-            let kind: WorkbenchNotice.Kind = result.process != nil ? .info : .refusal
-            notice = WorkbenchNotice(kind: kind, message: result.message)
+        let task = Task { @MainActor in
+            leavePreviewForLocalWorkspace()
+            busyLabel = silent ? "Connecting to Local Toolroll…" : "Starting Local Toolroll Engine…"
+            defer { busyLabel = nil }
+
+            let generation = terminalStore.sessionGeneration
+            let result = await LocalDaemonBootstrapper.startAndConnect(
+                allowNpxFallback: allowNpxFallback,
+                timeoutSeconds: silent ? 8.0 : 12.0
+            )
+            guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return }
+            if let proc = result.process {
+                managedLocalEngineProcess = proc
+            }
+            missingRuntimeInstallCommand = result.installCommand
+
+            if let creds = result.credentials {
+                missingRuntimeInstallCommand = nil
+                localAutoStartFailures = 0
+                localAutoStartNextAllowedAt = nil
+                await adoptConnectedLocalSession(creds, silent: silent)
+                await refreshSetupState()
+                return
+            }
+            if let descriptor = result.passwordProtected {
+                missingRuntimeInstallCommand = nil
+                localAutoStartFailures = 0
+                localAutoStartNextAllowedAt = nil
+                let capabilities = await TouchIDVault.readCapabilities()
+                guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return }
+                resetWorkspaceForPendingLocalSignIn(descriptor, capabilities: capabilities)
+                await promptForLocalSignIn()
+                return
+            }
+            if !silent {
+                let kind: WorkbenchNotice.Kind = result.process != nil ? .info : .refusal
+                notice = WorkbenchNotice(kind: kind, message: result.message)
+            }
         }
+        localEngineStartTask = task
+        defer {
+            if localEngineStartTask == task {
+                localEngineStartTask = nil
+            }
+        }
+        await task.value
     }
 
     public func runAgentSetup(kind: String, agent: AgentRow, password: String? = nil) async {
@@ -3645,18 +3696,87 @@ public final class WorkbenchStore {
         }
     }
 
-    public func stopAllRunningChatsAndWait() async {
+    public var runningTaskCount: Int {
+        workRowsResponse.rows.count { $0.status == .running }
+    }
+
+    public var hasActiveLocalWork: Bool {
+        !runningChatThreadIds.isEmpty || runningTaskCount > 0
+    }
+
+    @discardableResult
+    public func stopAllRunningWorkAndWait() async -> (ok: Bool, message: String?) {
+        let chatsResult = await stopAllRunningChatsAndWait()
+        guard let client, isLocalSession else {
+            if hasActiveLocalWork {
+                return (false, chatsResult.message ?? "Toolroll isn't connected locally, so running work couldn't be stopped.")
+            }
+            return chatsResult
+        }
+        let running = workRowsResponse.rows.filter { $0.status == .running }
+        var firstError: String? = chatsResult.ok ? nil : chatsResult.message
+        for row in running {
+            do {
+                let steps = try await client.fetchSteps(taskId: row.id)
+                if let live = steps.liveRun {
+                    _ = try await client.stopTask(taskId: steps.task.id, runId: live)
+                }
+            } catch {
+                firstError = firstError ?? error.localizedDescription
+            }
+        }
+        if !running.isEmpty {
+            for _ in 0..<10 {
+                if let rows = await rowsInOrder(client) {
+                    applyWorkRows(rows)
+                }
+                if runningTaskCount == 0 { break }
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
+        if hasActiveLocalWork {
+            let reason = firstError.map { " (\($0))" } ?? ""
+            return (false, "Some work is still running and couldn't be stopped\(reason). Keep it running with Background Service or stop it before quitting.")
+        }
+        if let firstError {
+            return (false, "Couldn't confirm all work stopped: \(firstError)")
+        }
+        return (true, nil)
+    }
+
+    @discardableResult
+    public func stopAllRunningChatsAndWait() async -> (ok: Bool, message: String?) {
         cancelQueuedReplies()
-        guard let client, isLocalSession else { return }
+        guard let client, isLocalSession else {
+            if !runningChatThreadIds.isEmpty {
+                return (false, "Toolroll isn't connected locally, so running chats couldn't be stopped.")
+            }
+            return (true, nil)
+        }
         let ids = Array(runningChatThreadIds)
+        var firstError: String? = nil
         for id in ids {
-            _ = try? await client.stopDirectChat(threadId: id)
+            do {
+                _ = try await client.stopDirectChat(threadId: id)
+            } catch {
+                firstError = firstError ?? error.localizedDescription
+            }
         }
-        for _ in 0..<10 {
-            await refreshDirectChats(pushed: true)
-            if runningChatThreadIds.isEmpty { break }
-            try? await Task.sleep(for: .milliseconds(400))
+        if !ids.isEmpty {
+            for _ in 0..<10 {
+                await refreshDirectChats(pushed: true)
+                if runningChatThreadIds.isEmpty { break }
+                try? await Task.sleep(for: .milliseconds(400))
+            }
         }
+        if !runningChatThreadIds.isEmpty {
+            let reason = firstError.map { " (\($0))" } ?? ""
+            return (false, "Some Direct Chats are still running and couldn't be stopped\(reason).")
+        }
+        if let firstError {
+            return (false, "Couldn't confirm all chats stopped: \(firstError)")
+        }
+        return (true, nil)
     }
 
     public func agentName(for provider: AgentChatProvider) -> String {
@@ -4888,7 +5008,7 @@ public final class WorkbenchStore {
         if !activeProfile.isDemo && client == nil {
             isAutoConnectingLocal = true
             let generation = terminalStore.sessionGeneration
-            if await connectToLocalConsoleIfAvailable(silent: true) {
+            if await connectToLocalConsoleIfAvailable(silent: true, autoStart: false) {
                 isAutoConnectingLocal = false
                 return
             }
@@ -5120,7 +5240,7 @@ public final class WorkbenchStore {
             return false
         }
         let keep = selectedTaskId
-        let connected = await connectToLocalConsoleIfAvailable(silent: true)
+        let connected = await connectToLocalConsoleIfAvailable(silent: true, autoStart: false)
         if let keep { await selectTask(keep) }
         guard connected else {
             setPasswordProblem = "Toolroll couldn't reconnect. Run `toolroll` in Terminal, then reopen this window."
@@ -5354,29 +5474,86 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func connectToLocalConsoleIfAvailable(silent: Bool = false) async -> Bool {
+    public func connectToLocalConsoleIfAvailable(silent: Bool = false, autoStart: Bool = false) async -> Bool {
         if silent && activeProfile.isDemo { return false }
         leavePreviewForLocalWorkspace()
         let generation = terminalStore.sessionGeneration
         let discovered = await LocalConsoleConnector.discoverAndConnect()
         guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
         if let creds = discovered {
+            localAutoStartFailures = 0
+            localAutoStartNextAllowedAt = nil
             await adoptConnectedLocalSession(creds, silent: silent)
             return true
         }
         let descriptor = await LocalConsoleConnector.discoverPasswordProtectedConsoleAsync()
         guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
         if let descriptor {
+            localAutoStartFailures = 0
+            localAutoStartNextAllowedAt = nil
             let capabilities = await TouchIDVault.readCapabilities()
             guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
             resetWorkspaceForPendingLocalSignIn(descriptor, capabilities: capabilities)
             await promptForLocalSignIn()
             return true
         }
+        if autoStart {
+            if let existing = localEngineStartTask {
+                await existing.value
+                return client != nil || pendingLocalConsole != nil
+            }
+            let (canStart, install) = await Task.detached(priority: .utility) { () -> (Bool, String?) in
+                if LocalDaemonBootstrapper.canAutoStartLocally() { return (true, nil) }
+                if case .missingRuntime(let command) = LocalDaemonBootstrapper.resolvePlan() { return (false, command) }
+                return (false, nil)
+            }.value
+            guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
+            if canStart {
+                await startLocalEngine(silent: silent, allowNpxFallback: false)
+                if client != nil || pendingLocalConsole != nil { return true }
+                return false
+            } else if let install {
+                missingRuntimeInstallCommand = install
+            }
+        }
         if !silent {
-            notice = WorkbenchNotice(kind: .refusal, message: "No running local Toolroll console found. Run `toolroll up` or pair a remote workspace.")
+            notice = WorkbenchNotice(kind: .refusal, message: "Local Toolroll couldn't start automatically. Install the Toolroll CLI or connect a remote workspace.")
         }
         return false
+    }
+
+    public func canSilentAutoStartOnReopen(now: Date = Date()) -> Bool {
+        guard localAutoStartFailures < Self.maxSilentAutoStartFailures else { return false }
+        if let next = localAutoStartNextAllowedAt, now < next { return false }
+        return true
+    }
+
+    public func recordSilentAutoStartFailure(now: Date = Date()) {
+        localAutoStartFailures += 1
+        let delay = min(300.0, 5.0 * pow(2.0, Double(max(0, localAutoStartFailures - 1))))
+        localAutoStartNextAllowedAt = now.addingTimeInterval(delay)
+    }
+
+    public func ensureLocalConsoleOnReopen(now: Date = Date()) async {
+        guard !activeProfile.isDemo,
+              client == nil,
+              !isAutoConnectingLocal,
+              !isUpdatingBackgroundService,
+              pendingLocalConsole == nil
+        else { return }
+        isAutoConnectingLocal = true
+        defer { isAutoConnectingLocal = false }
+        let allowAutoStart = canSilentAutoStartOnReopen(now: now)
+        let connected = await connectToLocalConsoleIfAvailable(silent: true, autoStart: allowAutoStart)
+        if connected {
+            localAutoStartFailures = 0
+            localAutoStartNextAllowedAt = nil
+        } else if allowAutoStart {
+            recordSilentAutoStartFailure(now: now)
+        }
+        if client == nil && pendingLocalConsole == nil && !activeProfile.isDemo {
+            startLocalReconnectLoopIfNeeded()
+        }
     }
 
     func resetWorkspaceForPendingLocalSignIn(_ descriptor: LocalConsoleDescriptor, capabilities: TouchIDVault.Capabilities? = nil) {
@@ -5434,7 +5611,7 @@ public final class WorkbenchStore {
         cancelModelChange()
         savedLogin.clear()
         if name == "local" {
-            _ = await connectToLocalConsoleIfAvailable(silent: false)
+            _ = await connectToLocalConsoleIfAvailable(silent: false, autoStart: true)
             return
         }
         if activeProfile.isDemo && name == activeProfile.name { return }
@@ -5508,6 +5685,10 @@ public final class WorkbenchStore {
 
     private func applyWorkRows(_ rows: WorkRowsResponse) {
         if workRowsResponse != rows { workRowsResponse = rows }
+        if let transient = transientRefreshNotice, notice?.kind == .refusal, notice?.message == transient {
+            notice = nil
+            transientRefreshNotice = nil
+        }
         loadCachedGeminiSubscription()
     }
 
@@ -5605,14 +5786,16 @@ public final class WorkbenchStore {
             }
             guard self.client === client, order == needsOrder else { return }
             if isAuthFailure && isLocalSession {
-                if await connectToLocalConsoleIfAvailable(silent: true) {
+                if await connectToLocalConsoleIfAvailable(silent: true, autoStart: false) {
                     return
                 }
                 guard self.client === client, order == needsOrder else { return }
             }
+            let message = error.localizedDescription
+            transientRefreshNotice = isAuthFailure ? nil : message
             notice = WorkbenchNotice(
                 kind: .refusal,
-                message: error.localizedDescription,
+                message: message,
                 action: isAuthFailure ? .signIn : nil
             )
         }
@@ -9619,6 +9802,9 @@ public final class WorkbenchStore {
             }
             managedLocalEngineProcess = nil
         }
+        if enabled {
+            await LocalDaemonBootstrapper.terminateTrackedChild()
+        }
         guard client === current, loginTarget == target else { return (false, Self.reconnectedWords) }
         let res = await BackgroundServiceBridge.setEnabled(enabled, databasePath: target.databasePath)
         await refreshBackgroundServiceStatus()
@@ -9629,7 +9815,7 @@ public final class WorkbenchStore {
                 showBackgroundServiceBanner = false
                 for _ in 0..<10 {
                     guard client === current, loginTarget == target else { return res }
-                    if await connectToLocalConsoleIfAvailable(silent: true) {
+                    if await connectToLocalConsoleIfAvailable(silent: true, autoStart: false) {
                         await refreshDirectChats(pushed: true)
                         break
                     }

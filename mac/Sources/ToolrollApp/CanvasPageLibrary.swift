@@ -17,47 +17,176 @@ struct CanvasPageLibrary: View {
                 CanvasPagePane(store: store, pages: pages, hasComposer: false)
             } else {
                 VStack(spacing: 0) {
-                    HStack {
+                    HStack(spacing: 10) {
                         Button { dismiss() } label: {
-                            Label("Close", systemImage: "xmark").labelStyle(.iconOnly)
-                        }.buttonStyle(.borderless)
-                        Text("Library").font(.headline)
-                        Text("Pages").foregroundStyle(.secondary)
-                        if let list = pages.list { Text(verbatim: list.project.name).lineLimit(1) }
-                        Spacer()
-                        if pages.source == source, pages.list?.canEdit == true, pages.list?.draftScope != nil, store.pageDrafts != nil {
-                            Button("New page") { pages.startPage() }.buttonStyle(.borderless)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .frame(width: 26, height: 26)
+                                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+                                .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm)
                         }
-                    }.padding(16).background(.bar)
+                        .buttonStyle(.plain)
+                        .help("Close (Esc)")
+                        .accessibilityLabel("Close")
+
+                        Text("Library")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.ink)
+
+                        if let list = pages.list {
+                            Text(verbatim: list.project.name)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(ToolrollPalette.raised, in: Capsule())
+                        }
+
+                        Spacer(minLength: 8)
+
+                        if pages.source == source,
+                           let list = pages.list,
+                           !list.pages.isEmpty,
+                           list.canEdit,
+                           list.draftScope != nil,
+                           store.pageDrafts != nil {
+                            Button {
+                                pages.startPage()
+                            } label: {
+                                Label("New page", systemImage: "plus")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(ToolrollPalette.paper)
+
+                    HairlineDivider()
+
                     if let list = pages.list, pages.source == source {
                         if !list.invalid.isEmpty {
-                            Text("Some pages couldn’t be read.").foregroundStyle(.secondary).padding()
-                        }
-                        if list.pages.isEmpty {
-                            ContentUnavailableView(list.draftScope == nil ? "No pages yet." : "Create your first page in Canvas.", systemImage: "doc")
-                        } else {
-                            List(list.pages) { page in
-                                Button { pages.show(page.slug) } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(verbatim: page.title).font(.headline).lineLimit(2)
-                                        if page.status == "archived" { Text("Archived").foregroundStyle(.secondary) }
-                                        Text(verbatim: page.preview).foregroundStyle(.secondary).lineLimit(2)
-                                    }
-                                    .padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }.buttonStyle(.plain)
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .font(.system(size: 11))
+                                Text("Some pages couldn’t be read.")
+                                    .font(.system(size: 12))
+                                Spacer()
                             }
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(ToolrollPalette.raised.opacity(0.6))
+                            HairlineDivider()
+                        }
+
+                        if list.pages.isEmpty {
+                            VStack(spacing: 10) {
+                                Image(systemName: "doc.text")
+                                    .font(.system(size: 24, weight: .light))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .frame(width: 48, height: 48)
+                                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+                                Text("No pages yet")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(ToolrollPalette.ink)
+                                Text(list.draftScope == nil
+                                     ? "Saved pages for \(list.project.name) appear here."
+                                     : "Create a page in Canvas to keep notes, specs, and screens here.")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: 320)
+                                if list.canEdit, list.draftScope != nil, store.pageDrafts != nil {
+                                    Button {
+                                        pages.startPage()
+                                    } label: {
+                                        Label("New page", systemImage: "plus")
+                                            .font(.system(size: 12, weight: .medium))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .padding(.top, 4)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(24)
+                        } else {
+                            ScrollView {
+                                LazyVStack(spacing: 8) {
+                                    ForEach(list.pages) { page in
+                                        Button {
+                                            pages.show(page.slug)
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                HStack(spacing: 8) {
+                                                    Image(systemName: "doc.richtext")
+                                                        .font(.system(size: 12, weight: .medium))
+                                                        .foregroundStyle(ToolrollPalette.tint)
+                                                    Text(verbatim: page.title)
+                                                        .font(.system(size: 13.5, weight: .semibold))
+                                                        .foregroundStyle(ToolrollPalette.ink)
+                                                        .lineLimit(1)
+                                                    Spacer(minLength: 8)
+                                                    if page.status == "archived" {
+                                                        Text("Archived")
+                                                            .font(.system(size: 10.5, weight: .medium))
+                                                            .foregroundStyle(ToolrollPalette.muted)
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(ToolrollPalette.raised, in: Capsule())
+                                                    }
+                                                }
+                                                if !page.preview.isEmpty {
+                                                    Text(verbatim: page.preview)
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(ToolrollPalette.muted)
+                                                        .lineLimit(2)
+                                                        .multilineTextAlignment(.leading)
+                                                }
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 12)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                                                    .strokeBorder(ToolrollPalette.line, lineWidth: 1)
+                                            )
+                                            .toolrollHoverSurface(cornerRadius: DesignTokens.Radius.card)
+                                            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(16)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     } else if pages.listFailed || source.client == nil {
-                        ContentUnavailableView {
-                            Label("Couldn’t open Library", systemImage: "books.vertical")
-                        } actions: {
+                        VStack(spacing: 10) {
+                            Image(systemName: "books.vertical")
+                                .font(.system(size: 24, weight: .light))
+                                .foregroundStyle(ToolrollPalette.muted)
+                            Text("Couldn’t open Library")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.ink)
                             Button("Try again") { Task { await pages.refresh() } }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ProgressView("Loading Library").frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ProgressView("Loading Library")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(ToolrollPalette.ground)
             }
         }
         .frame(minWidth: 480, idealWidth: 800, minHeight: 420, idealHeight: 680)

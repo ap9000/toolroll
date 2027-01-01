@@ -577,7 +577,7 @@ async function lead(w: Wire, prove: Proof) {
           expect([offered, opts?.stdin ?? "", ...args].some(part => part.includes('"name":"recap"'))).toBe(true);
           const body = name === "claude" || name === "codex" ? "exec " + quote(join(w.bin, name)) + ' "$@"' : generic;
           return w.buffered(body, args, { cwd: opts?.cwd ?? w.cwd, stdin: opts?.stdin ?? "" });
-        }, () => null);
+        }, bin => (bin === "agy" ? "/opt/agy" : null));
       expect(response).toMatchObject({ ok: true, answer: { calls: [{ name: "recap", args: {} }] } });
     }
   }

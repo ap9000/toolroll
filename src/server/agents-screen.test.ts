@@ -390,7 +390,8 @@ test("models: the workbench adds a second builder for small tasks through the sa
   expect(light).toMatchObject({ label: "Builder for small tasks", current: "" });
   expect(before.roles.find(one => one.key === "build-strong")!.label).toBe("Builder for large or risky tasks");
   const labels = light.choices.map(one => one.label);
-  expect(labels).toContain("Gemini CLI (not installed)");
+  expect(labels).toContain("Gemini (not installed)");
+  expect(labels).not.toContain("Gemini CLI (not installed)");
   expect(labels).toContain("Codex");
   const saved = await post("/settings/models/agent", who, { password: "", scope: "installation", digest: before.digest, "build-light": "claude|claude-haiku-5-5" });
   expect(saved.headers.location).toMatch(/said=/);

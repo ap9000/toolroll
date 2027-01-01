@@ -421,7 +421,8 @@ test("menus load separately, share Threads' models and retain a saved id missing
   const list = JSON.parse((await menus("")).body) as ModelsMenus;
   expect(list.scope).toBe(INSTALLATION_SCOPE);
   expect(list.custom).toContainEqual(expect.objectContaining({ provider: "opencode", steps: ["build", "repair"] }));
-  expect(list.custom).toContainEqual(expect.objectContaining({ provider: "gemini", steps: ["plan", "build", "repair"] }));
+  expect(list.custom).toContainEqual(expect.objectContaining({ provider: "antigravity", steps: ["build", "repair"] }));
+  expect(list.custom.some(one => one.provider === "gemini")).toBe(false);
   const shared = chatModels(store);
   expect(list.models.map(one => one.id)).toEqual(shared.map(one => one.id));
   for (const model of shared.filter(one => one.provider === "codex" || one.provider === "claude")) {
@@ -458,18 +459,21 @@ test("saved custom Pi and attested Antigravity efforts agree before and after lo
   }
 });
 
-test("one Gemini heading separates CLI planning and Antigravity builds according to local presence", () => {
-  const choices = (agy: boolean, cli: boolean) => stepModels(store, INSTALLATION_SCOPE, [
-    { id: "antigravity", state: agy ? "signed-in" : "not-installed" },
-    { id: "gemini", state: cli ? "signed-in" : "not-installed" },
-  ]).filter(one => one.agent === "Gemini");
+test("Gemini models route exclusively to Antigravity (agy) and migrate legacy saved Gemini CLI build/repair selections", () => {
+  const now = new Date("2026-12-31T00:00:00Z");
+  store.setPhaseConfig(INSTALLATION_SCOPE, "build", "gemini", "gemini-4-neon", "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "gemini", "gemini-4-neon", "alex", now);
+  const geminiModels = stepModels(store, INSTALLATION_SCOPE).filter(one => one.agent === "Gemini");
   const id = chatModels(store).find(one => one.provider === "gemini")!.id;
-  expect(choices(true, true).filter(one => one.id === id)).toMatchObject([
-    { provider: "gemini", efforts: [], steps: ["plan"] }, { provider: "antigravity", steps: ["build", "repair"] },
+  expect(geminiModels.filter(one => one.id === id)).toMatchObject([
+    { provider: "antigravity", steps: ["build", "repair"] },
   ]);
-  expect(choices(false, true)[0]).toMatchObject({ provider: "gemini", efforts: [], steps: ["plan", "build", "repair"] });
-  expect(choices(true, false)[0]).toMatchObject({ provider: "antigravity", steps: ["build", "repair"] });
-  expect(choices(false, false)[0]).toMatchObject({ provider: "gemini", steps: ["build", "repair"] });
+  expect(geminiModels.some(one => one.provider === "gemini")).toBe(false);
+  const rows = stepRows(store, INSTALLATION_SCOPE).steps;
+  expect(rows.find(one => one.key === "build")?.effective).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  expect(rows.find(one => one.key === "plan")?.effective).toBeNull();
+  store.clearPhaseConfig(INSTALLATION_SCOPE, "build");
+  store.clearPhaseConfig(INSTALLATION_SCOPE, "plan");
 });
 
 test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports free-text model fallback, and moves repair-strong with build", async () => {
@@ -481,7 +485,7 @@ test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports
   };
   const buildChoices = modelsJson.roles.find(one => one.key === "build")!.choices;
   expect(buildChoices.find(one => one.provider === "antigravity")?.label).toMatch(/^Gemini/);
-  expect(buildChoices.find(one => one.provider === "gemini")?.label).toMatch(/^Gemini CLI/);
+  expect(buildChoices.some(one => one.provider === "gemini")).toBe(false);
   expect(buildChoices.some(one => one.provider === "pi")).toBe(true);
   expect(buildChoices.some(one => one.provider === "opencode")).toBe(true);
   // buildsOnly agents are not offered for planning or review.

@@ -50,13 +50,13 @@ import { claudeResultReport, codexUsageReport, reportedModelOf, type ClaudeInitM
 // additions. No inherited keys, dotenv loaders, Vertex switches or SDK settings.
 // A missing witness never vouches for a launch, including on a resumed step.
 const GEMINI_ENV = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM", "SHELL", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
-/** Gemini CLI can read a paid key from its own settings, so its launch never proves a key-free reply; agy only signs in. */
-function geminiLaunch(request: SubscriptionLeadRequest, ownKeys = false) {
+/** agy only signs in and never reads an API key from the environment. */
+function geminiLaunch(request: SubscriptionLeadRequest) {
   return {
     envAllowlist: GEMINI_ENV,
     beforeSpawn: (names?: readonly string[]) => {
       if (!names || names.some(name => !GEMINI_ENV.includes(name) || ALL_CREDENTIAL_ENV.includes(name))) return false;
-      return !request.signal?.aborted && (ownKeys || (request.onKeyFreeGeminiDispatch?.() ?? true));
+      return !request.signal?.aborted && (request.onKeyFreeGeminiDispatch?.() ?? true);
     },
   };
 }
@@ -464,32 +464,6 @@ function genericJsonOutputWithConversation(stdout: string, requireAgyResult = fa
   return { text, conversationId, tokensIn, tokensOut, report };
 }
 
-/** Unlike agy, Gemini CLI has no final response field in stream mode. Only
- * the completed transcript with a terminal success may supply an answer. */
-function geminiCliOutput(stdout: string): HarnessOutput {
-  let response = "", complete = false, began = false;
-  const invalid = { text: null, tokensIn: 0, tokensOut: 0, report: null };
-  for (const line of stdout.split("\n")) {
-    if (!line.trim()) continue;
-    let event: Record<string, unknown>;
-    // It says "Loaded cached credentials." and the like before its first event.
-    try { event = JSON.parse(line); } catch { if (began) return invalid; continue; }
-    if (!event || typeof event !== "object" || complete || !topLevelEvent(event)) return invalid;
-    began = true;
-    if (event["type"] === "result") {
-      if (event["status"] !== "success") return invalid;
-      complete = true;
-    } else if (event["type"] === "message" && event["role"] === "assistant") {
-      if (event["delta"] !== true || typeof event["content"] !== "string") return invalid;
-      response += event["content"];
-    } else if (event["type"] === "tool_use" || event["type"] === "tool_result") {
-      // A refused tool attempt: what it said before that is not the answer.
-      response = "";
-    } else if (event["type"] !== "init" && !(event["type"] === "message" && event["role"] === "user")) return invalid;
-  }
-  return complete ? genericJsonOutput(JSON.stringify({ response })) : invalid;
-}
-
 function genericJsonOutput(stdout: string): HarnessOutput {
   const { text, tokensIn, tokensOut, report } = genericJsonOutputWithConversation(stdout);
   return { text, tokensIn, tokensOut, report };
@@ -550,25 +524,14 @@ export async function performSubscriptionLeadRequest(
       const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${deterministicJson(schema)}\n\n${parts.userMessage}`;
       stdinPayload = "";
       const agyBin = locate("agy");
-      if (agyBin !== null) {
-        command = agyBin;
-        args = [
-          "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
-          "--output-format", "stream-json",
-          ...LEAD_NATIVE_TOOLS_OFF.agy,
-          ...(request.model === "default" ? [] : ["--model", request.model]),
-        ];
-      } else {
-        command = "gemini";
-        const policy = join(cwd, "lead-policy.toml");
-        writeFileSync(policy, GEMINI_LEAD_POLICY, { mode: 0o600 });
-        args = [
-          "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
-          "--output-format", geminiPreview ? "stream-json" : "json",
-          ...geminiLeadToolsOff(policy),
-          ...(request.model === "default" ? [] : ["-m", request.model]),
-        ];
-      }
+      if (agyBin === null) return { ok: false, problem: "not-found" };
+      command = agyBin;
+      args = [
+        "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
+        "--output-format", "stream-json",
+        ...LEAD_NATIVE_TOOLS_OFF.agy,
+        ...(request.model === "default" ? [] : ["--model", request.model]),
+      ];
     } else if (request.provider === "grok-subscription") {
       cwd = scratchDir!;
       const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${deterministicJson(schema)}\n\n${parts.userMessage}`;
@@ -625,8 +588,8 @@ export async function performSubscriptionLeadRequest(
       omitEnv: ALL_CREDENTIAL_ENV,
       processGroup: true,
       own: { inputs: ownInputs },
-      ...(request.provider === "gemini-subscription" ? geminiLaunch(request, command === "gemini") : {}),
-      ...(geminiPreview ? { onStdout: geminiStreamReader(command === "gemini" ? "gemini" : "agy", request.onText!, RESPONSE_CAP_BYTES) } : {}),
+      ...(request.provider === "gemini-subscription" ? geminiLaunch(request) : {}),
+      ...(geminiPreview ? { onStdout: geminiStreamReader("agy", request.onText!, RESPONSE_CAP_BYTES) } : {}),
       ...(request.onText !== undefined && streaming ? { onStdout: claudeStreamReader(request.onText) } : {}),
     });
     // Whether the harness wrote anything at all before its deadline (v158, responsive-chat.md §7.5): a silent one never
@@ -675,7 +638,7 @@ export async function performSubscriptionLeadRequest(
     const output = request.provider === "codex-subscription"
       ? codexOutput(result.stdout)
       : request.provider === "gemini-subscription" || request.provider === "grok-subscription"
-        ? (geminiPreview ? (command === "gemini" ? geminiCliOutput(result.stdout) : genericJsonOutputWithConversation(result.stdout, true)) : genericJsonOutput(result.stdout))
+        ? (geminiPreview ? genericJsonOutputWithConversation(result.stdout, true) : genericJsonOutput(result.stdout))
         : claudeOutput(resultText, init);
     if (output.text === null) return { ok: false, problem: "malformed-reply" };
     const effectiveReport: ProviderReport | null = output.report === null
@@ -716,22 +679,6 @@ export const LEAD_NATIVE_TOOLS_OFF = {
   agy: ["--sandbox"],
   grok: ["--deny", "*", "--no-subagents", "--disable-web-search", "--no-memory"],
 } as const satisfies Record<string, readonly string[]>;
-
-/** Gemini CLI's admin-tier policy (its highest): every tool, built-in or MCP, denied — and so never offered to the model. */
-export const GEMINI_LEAD_POLICY = [
-  "# Toolroll lead: the only tools are the host tools in the prompt.",
-  "[[rule]]",
-  'toolName = "*"',
-  'decision = "deny"',
-  "priority = 999",
-  'denyMessage = "This chat uses only the host tools in its prompt."',
-  "",
-].join("\n");
-
-/** Gemini CLI with no tools of its own: the deny-all policy above, no MCP server, no extension. */
-function geminiLeadToolsOff(policyFile: string): string[] {
-  return ["--admin-policy", policyFile, "--allowed-mcp-server-names", "standing-orders-none", "--extensions", "none"];
-}
 
 // ---------------------------------------------------------------- warm per-reply subscription sessions (Wave 3 #1)
 

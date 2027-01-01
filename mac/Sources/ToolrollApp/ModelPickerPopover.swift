@@ -371,8 +371,7 @@ public struct ModelPickerPopover: View {
                         let custom = query.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !custom.isEmpty && !custom.contains("|") && taskId == nil {
                             Menu("Use custom model ID") {
-                                let gemini = store.agentsRead.agents.contains { $0.id == "antigravity" && $0.state != "not-installed" }
-                                ForEach(["claude", "codex", gemini ? "antigravity" : "gemini"], id: \.self) { id in
+                                ForEach(["claude", "codex", "antigravity"], id: \.self) { id in
                                     let title = store.agentName(for: AgentChatProvider(rawValue: id))
                                     Button {
                                         applyModelEntry(FlatModelEntry(provider: id, providerLabel: title, option: ModelOption(value: custom, label: custom), title: custom))
