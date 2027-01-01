@@ -576,12 +576,7 @@ test("an operator phone watches over its relay and confirms only increases in Se
     expect(await s.call("terminal.save.v1", { edit: edit(initial, "off") })).toMatchObject({ result: { saved: true } });
     expect(await s.call("terminal.list.v1")).toMatchObject({ result: { accessOff: true, terminals: [] } });
     const watch = edit(await settings(), "watch");
-    const request = await s.call("terminal.save.v1", { edit: watch });
-    if (!request.ok) throw Error(request.code);
-    const { approval } = request.result as { approval: { challenge: string } };
-    expect((await settings()).level).toBe("off");
-    expect(await s.call("terminal.save.v1", { edit: watch, challenge: approval.challenge,
-      assertion: assertionPayload(key, approval.challenge, handle) })).toMatchObject({ result: { saved: true } });
+    expect(await s.call("terminal.save.v1", { edit: watch })).toMatchObject({ result: { saved: true } });
     expect(f.handlers.access.read(p, relay, f.project()).level).toBe("watch");
   } finally { await f.stop(); }
 });

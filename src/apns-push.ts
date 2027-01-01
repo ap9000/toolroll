@@ -21,11 +21,12 @@
  * - Outbound alert text passes `privateValue` before leaving this computer.
  */
 
-import { createPrivateKey, sign as cryptoSign, type KeyObject } from "node:crypto";
+import { createCipheriv, hkdfSync, randomBytes, createPrivateKey, sign as cryptoSign, type KeyObject } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import * as http2 from "node:http2";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { ed25519Sign } from "./companion/relay-auth.js";
 import { privateValue } from "./outbound-privacy.js";
 
 export const APNS_PRODUCTION_AUTHORITY = "https://api.push.apple.com";
@@ -69,6 +70,8 @@ export interface LoadApnsConfigOptions {
 }
 
 interface RawApnsJson {
+  pushUrl?: unknown;
+  pushRoutes?: unknown;
   keyId?: unknown;
   teamId?: unknown;
   bundleId?: unknown;
@@ -432,6 +435,7 @@ export interface ApnsDeliveryResult {
   reason: string | null;
   /** True when APNs explicitly reports the token is dead/invalid (410 Unregistered or BadDeviceToken). */
   invalidToken: boolean;
+  invalidSince?: number;
 }
 
 /** Whether APNs rejected this device token permanently so it must be pruned from storage. */
@@ -609,7 +613,7 @@ export class ApnsSender {
   async sendAlert(
     deviceTokenHex: string,
     alert: ApnsAlertInput,
-    opts: { sandbox?: boolean } = {},
+    opts: AlertOptions = {},
   ): Promise<ApnsDeliveryResult> {
     const token = normalizeApnsToken(deviceTokenHex);
     if (token === null) {
@@ -617,12 +621,16 @@ export class ApnsSender {
       return { ok: false, status: 400, apnsId: null, reason: "MalformedDeviceToken", invalidToken: true };
     }
     const showTitles = alert.showTitles ?? this.config.showTitles ?? false;
-    const payload = buildAlertApnsPayload({ ...alert, showTitles });
+    const exp = Math.floor(this.clock() / 1000) + 300;
+    const payload = opts.pairing
+      ? encryptedPush(opts.pairing, "alert", buildAlertApnsPayload({ ...alert, showTitles }), exp)
+      : buildAlertApnsPayload({ ...alert, showTitles });
     const headers: Record<string, string> = {
       "apns-push-type": "alert",
       "apns-topic": this.config.bundleId,
       "apns-priority": "10",
-      "apns-collapse-id": alert.notificationId.slice(0, 64),
+      "apns-collapse-id": opts.pairing ? randomBytes(16).toString("base64url") : alert.notificationId.slice(0, 64),
+      ...(opts.pairing && { "apns-expiration": String(exp) }),
     };
     if (alert.expirationSec !== undefined) {
       headers["apns-expiration"] = String(Math.floor(alert.expirationSec));
@@ -634,19 +642,22 @@ export class ApnsSender {
   async sendWithdrawal(
     deviceTokenHex: string,
     notificationId: string,
-    opts: { sandbox?: boolean; badge?: number | null } = {},
+    opts: AlertOptions = {},
   ): Promise<ApnsDeliveryResult> {
     const token = normalizeApnsToken(deviceTokenHex);
     if (token === null) {
       await this.onInvalidToken?.(deviceTokenHex, "MalformedDeviceToken");
       return { ok: false, status: 400, apnsId: null, reason: "MalformedDeviceToken", invalidToken: true };
     }
-    const payload = buildWithdrawalApnsPayload(notificationId, opts.badge);
+    const exp = Math.floor(this.clock() / 1000) + 300;
+    const plain = buildWithdrawalApnsPayload(notificationId, opts.badge);
+    const payload = opts.pairing ? encryptedPush(opts.pairing, "withdraw", plain, exp) : plain;
     const headers: Record<string, string> = {
       "apns-push-type": "background",
       "apns-topic": this.config.bundleId,
       "apns-priority": "5",
-      "apns-collapse-id": notificationId.slice(0, 64),
+      "apns-collapse-id": opts.pairing ? randomBytes(16).toString("base64url") : notificationId.slice(0, 64),
+      ...(opts.pairing && { "apns-expiration": String(exp) }),
     };
     return this.deliver(token, opts.sandbox ?? this.config.defaultSandbox ?? false, headers, payload);
   }
@@ -713,10 +724,122 @@ export class ApnsSender {
       apnsId: res.apnsId,
       reason: res.reason,
       invalidToken,
+      ...(typeof res.timestamp === "number" && { invalidSince: res.timestamp }),
     };
   }
 
   close(): void {
     this.ownedHttp2?.close();
+  }
+}
+
+interface PushPairing {
+  machineId: string;
+  deviceId: string;
+  devicePsk: Buffer;
+}
+interface AlertOptions {
+  sandbox?: boolean;
+  badge?: number | null;
+  pairing?: PushPairing;
+}
+type PushKind = "alert" | "withdraw";
+
+// A pairing already has fresh independent key material. Bind the derived key to
+// the machine and purpose so a background withdrawal cannot become an alert.
+function encryptedPush(pairing: PushPairing, kind: PushKind, payload: object, exp: number) {
+  const { machineId, devicePsk } = pairing;
+  if (devicePsk.length !== 32 || !/^[a-z2-7]{26}$/.test(machineId)) throw new Error("Invalid push pairing");
+  const aad = Buffer.from("toolroll/push/ios/" + kind + "/v1\0" + machineId);
+  const key = hkdfSync("sha256", devicePsk, Buffer.from(machineId), aad, 32);
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
+  const padded = Buffer.alloc(1024, 32);
+  const json = Buffer.from(JSON.stringify({ exp, payload }));
+  // Fallback is encrypted too. Don't truncate a UTF-8 sequence or leak the original length.
+  const fallback = { aps: { alert: { title: "Toolroll", body: "Toolroll update" } } };
+  (json.length <= padded.length ? json : Buffer.from(JSON.stringify({ exp, payload: fallback }))).copy(padded);
+  cipher.setAAD(aad, { plaintextLength: padded.length });
+  const ct = Buffer.concat([nonce, cipher.update(padded), cipher.final(), cipher.getAuthTag()]);
+  const aps = kind === "alert" ? { "mutable-content": 1, ...fallback.aps } : { "content-available": 1 };
+  return { aps, tr_v: 1, tr_mid: machineId, tr_ct: ct.toString("base64") };
+}
+
+interface HostedConfig {
+  origin: string;
+  routes: Record<string, string>;
+  showTitles: boolean;
+}
+
+/** undefined selects direct APNs. An explicitly disabled or invalid gateway never falls back. */
+export function hostedPushConfig(opts: LoadApnsConfigOptions = {}): HostedConfig | null | undefined {
+  const env = opts.env ?? process.env;
+  if (parseBoolEnv(env["TOOLROLL_APNS_DISABLED"]) === true) return null;
+  const json = (opts.configDir === undefined ? null : readJsonFile(join(opts.configDir, "apns.json"))) ??
+    readJsonFile(join(opts.homeDir ?? homedir(), ".toolroll", "apns.json"));
+  const raw = env["TOOLROLL_PUSH_URL"] ?? json?.pushUrl;
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.protocol !== "https:" || (raw !== url.origin && raw !== url.origin + "/")) return null;
+  // Only use grants explicitly provisioned for this exact origin.
+  const byOrigin = json?.pushRoutes as Record<string, unknown> | undefined;
+  const routes = byOrigin?.[url.origin];
+  if (!routes || typeof routes !== "object" || Array.isArray(routes) || !Object.keys(routes).length ||
+    !Object.values(routes).every(cap => typeof cap === "string" && /^[A-Za-z0-9_-]{64,2048}$/.test(cap))) return null;
+  return { origin: url.origin, routes: routes as Record<string, string>,
+    showTitles: parseBoolEnv(env["TOOLROLL_APNS_SHOW_TITLES"]) ?? json?.showTitles === true };
+}
+
+const failed = (status: number, reason: string): ApnsDeliveryResult =>
+  ({ ok: false, status, reason, apnsId: null, invalidToken: false });
+
+export class HostedPushSender {
+  constructor(
+    private readonly config: HostedConfig,
+    private readonly machine: { machineId: string; relayPriv: Buffer },
+    private readonly clock: () => number = Date.now,
+    private readonly post: typeof fetch = fetch,
+  ) {}
+
+  sendAlert(token: string, alert: ApnsAlertInput, opts: AlertOptions) {
+    return this.send(token, "alert", buildAlertApnsPayload({ ...alert, showTitles: this.config.showTitles }), opts);
+  }
+  sendWithdrawal(token: string, id: string, opts: AlertOptions) {
+    return this.send(token, "withdraw", buildWithdrawalApnsPayload(id, opts.badge), opts);
+  }
+
+  private async send(token: string, kind: PushKind, plain: object, opts: AlertOptions): Promise<ApnsDeliveryResult> {
+    const { pairing } = opts;
+    if (!pairing || pairing.machineId !== this.machine.machineId || normalizeApnsToken(token) !== token) return failed(403, "InvalidPairing");
+    const cap = this.config.routes[pairing.deviceId];
+    if (typeof cap !== "string") return failed(403, "MissingRoute");
+    const iat = Math.floor(this.clock() / 1000), exp = iat + 300;
+    const jti = randomBytes(16).toString("base64url");
+    const { tr_mid, tr_ct, tr_v } = encryptedPush(pairing, kind, plain, exp);
+    const url = new URL("/v1/ios/alert", this.config.origin);
+    if (url.protocol !== "https:" || url.origin !== this.config.origin) return failed(403, "InvalidGateway");
+    const msg = ["toolroll-push-request-v1", url.host, "POST", url.pathname, opts.sandbox ? "sandbox" : "production",
+      tr_mid, token, kind, iat, exp, jti, cap, tr_ct].join("\0");
+    const sig = ed25519Sign(this.machine.relayPriv, Buffer.from(msg)).toString("base64url");
+    try {
+      const response = await this.post(url, {
+        method: "POST", headers: { "content-type": "application/json" }, redirect: "error",
+        signal: AbortSignal.timeout(APNS_REQUEST_TIMEOUT_MS),
+        body: JSON.stringify({ tr_v, tr_mid, tr_ct, kind, cap, iat, exp, jti, sig }),
+      });
+      const { status } = response;
+      if (status !== 200 && status !== 410) {
+        await response.body?.cancel();
+        return failed(status, "GatewayRejected");
+      }
+      const result = await response.json() as { code: string; invalidSince?: number };
+      if (status === 200 && result.code === "accepted") return { ok: true, status, reason: null, apnsId: null, invalidToken: false };
+      if (status === 410 && result.code === "registration_expired") {
+        return { ...failed(status, "Unregistered"), invalidToken: true,
+          ...(typeof result.invalidSince === "number" && { invalidSince: result.invalidSince }) };
+      }
+      return failed(status, "GatewayRejected");
+    } catch { return failed(0, "NetworkError"); }
   }
 }

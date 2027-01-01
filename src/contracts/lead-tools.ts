@@ -71,6 +71,7 @@ function overBy(limit: number, input: unknown): string {
 
 /** A project as list_repos names it (r1, r2). */
 export const repoId = z.string().regex(/^r[0-9]{1,3}$/);
+const pageWorkspace = z.string().regex(/^(?:r[0-9]{1,3}|personal)$/);
 /** A task's goal or what it leaves out: the length a model is told before it writes, and refused (not cut) beyond. */
 export const scopeText = z.string().max(TEXT_LIMITS.goal, { error: issue => overBy(TEXT_LIMITS.goal, issue.input) })
   .describe(`At most ${TEXT_LIMITS.goal.toLocaleString("en-US")} characters (UTF-16 code units) and ${TEXT_LIMITS.goalBytes.toLocaleString("en-US")} UTF-8 bytes; no control or disguised text. Longer text is refused with its length, not cut: shorten it and call again.`);
@@ -122,7 +123,7 @@ export const LEAD_TOOL_INPUTS = {
   get_brief: z.strictObject({ repo: repoId.optional() }),
   get_project_activity: z.strictObject({ repo: repoId, offset: offset.optional() }),
   get_project_context: z.strictObject({ repo: repoId, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),
-  canvas_list_screens: z.strictObject({ repo: repoId }),
+  canvas_list_screens: z.strictObject({ query: text("memorySearch").min(2).regex(/\S.*\S/).optional(), repo: repoId }),
   // The reader checks the full screen-ID pattern (canvas-reads.ts); the Lead's schema stays small.
   canvas_read_pins: z.strictObject({ repo: repoId, screen: z.string().min(4).max(250) }),
   get_code_map: z.strictObject({ repo: repoId, version: id.optional(), view: z.enum(CODE_MAP_VIEWS), id: text("projectPath").optional(), query: text("contextQuery").optional(), cursor: z.string().max(40).optional() }),
@@ -295,6 +296,8 @@ export const LEAD_TOOL_INPUTS = {
     effort: dcEffort.nullable().optional(),
     title: z.string().min(1).max(160).optional(),
   }),
+  get_update_status: z.strictObject({}),
+  propose_update: z.strictObject({}),
   get_usage_limits: z.strictObject({}),
   get_recent_updates: z.strictObject({
     repo: repoId.optional(),
@@ -358,20 +361,20 @@ export const LEAD_TOOL_INPUTS = {
     acceptance: acceptance.optional(),
     ...handoffIntentCommon,
   }),
-  page_list: z.strictObject({ offset: offset.optional(), repo: repoId.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
-  page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
+  page_list: z.strictObject({ query: text("memorySearch").min(2).regex(/\S.*\S/).optional(), offset: offset.optional(), repo: pageWorkspace.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
+  page_read: z.strictObject({ repo: pageWorkspace.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
   page_create: z.strictObject({
-    repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
+    repo: pageWorkspace.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
     genre: z.enum(PAGE_GENRES).optional(),
     body: z.string().max(64_000).optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), rationale: z.string().min(1).max(500),
   }),
   page_edit: z.strictObject({
-    repo: repoId.optional(), slug: z.string().min(1).max(80), expected_digest: pageDigest,
+    repo: pageWorkspace.optional(), slug: z.string().min(1).max(80), expected_digest: pageDigest,
     sectionId: pageDigest, sectionDigest: pageDigest, operation: z.enum(["append", "replace", "toggle"]),
     value: z.string().max(64_000), rationale: z.string().min(1).max(500),
   }),
   page_write: z.strictObject({
-    repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
+    repo: pageWorkspace.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
     genre: z.enum(PAGE_GENRES).optional(),
     status: z.enum(["draft", "active", "decided", "archived"]).optional(), body: z.string().max(64_000).optional(),
     expected_digest: pageDigest, chosen_option: z.string().regex(/^[A-Z]$/).nullable().optional(),
@@ -597,6 +600,8 @@ export const LEAD_TOOL_OUTPUTS = {
   get_direct_chat: z.looseObject({ chat: str, title: str, provider: str, model: str, running: z.boolean(), turns: list }),
   get_direct_chat_diff: z.looseObject({ chat: str, title: str, branch: str, running: z.boolean(), changedFiles: z.array(str), dirty: z.boolean(), canShip: z.boolean(), canAutoMerge: z.boolean(), recommendedMode: str }),
   manage_direct_chat: z.looseObject({ chat: str, operation: str, said: str }),
+  get_update_status: z.looseObject({ state: str, primary: str, current: str }),
+  propose_update: z.looseObject({ card: int, label: str, action: str }),
   get_usage_limits: z.looseObject({ summary: nullable(str), windows: list, budgets: list }),
   get_recent_updates: z.looseObject({ since: str, headline: str, tasksReady: list, tasksCompleted: list, tasksFailed: list, directChatsUpdated: list, openDecisions: list }),
   get_attachment: z.looseObject({ file: str, name: str, type: str, offset: int, total: int, text: str, nextOffset: nullable(int), notice: str }),

@@ -165,7 +165,7 @@ function makeReleaseTask(store: Store, repo: string, head: string, taskId = "rel
 }
 
 describe("Release approval passkey enforcement on every surface (B4)", () => {
-  test("refuses session-only (even in fast mode), password-now, passkey-fresh lease, chat, and CLI approval; allows live exact-action passkey", async () => {
+  test("refuses session-only (even in fast mode), password-now, unpaired device, chat, and CLI approval; allows live exact-action passkey", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-release-pk-")));
     dirs.push(dir);
     const { repo, head } = initRepo(dir);
@@ -194,11 +194,8 @@ describe("Release approval passkey enforcement on every surface (B4)", () => {
       const chatRes = approve(store, "release-1.2.3", "alex", NOW, digest, "", {}, undefined, { modeDigest: "m", shown: null });
       expect(chatRes).toEqual({ ok: false, reason: "policy", message: RELEASE_PASSKEY_REQUIRED });
 
-      // 4. Negative: passkey window lease (passkey-fresh) is refused
-      // A lease proof with no open window is refused. (A valid window authenticates as "passkey-fresh", which the
-      // release rule in scope.ts refuses; opening a real window needs the companion challenge flow, covered in
-      // companion/gate2-passkey.test.ts.)
-      const leaseRes = approve(store, "release-1.2.3", "alex", LATER(1_000), digest, "", {}, undefined, undefined, { kind: "lease", deviceId: DEVICE_ID });
+      // 4. An unpaired device has no authority, even with the correct release digest.
+      const leaseRes = approve(store, "release-1.2.3", "alex", LATER(1_000), digest, "", {}, undefined, undefined, { kind: "lease", deviceId: "unpaired" });
       expect(leaseRes.ok).toBe(false);
       expect(approvalOf(store.getScope("release-1.2.3")).approved).toBe(false);
 

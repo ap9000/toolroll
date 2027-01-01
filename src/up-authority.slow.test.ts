@@ -348,6 +348,13 @@ describe("start authority (easy-start C4): a laptop start, local mode's link, an
       });
       expect(again).not.toBe(0);
       expect(envelope()).toMatchObject({ ok: false, reason: "already-running", message: `Toolroll is already running at http://127.0.0.1:${p72}` });
+      // Even with an explicit free --port, `up` refuses to start a second console on the same database.
+      lines = [];
+      const explicitPortAgain = await runOperate("up", ["--laptop", "--no-open", "--repo", repo, "--port", String(p73), "--for", "1200", "--json"], line => lines.push(line), {
+        databaseFile: second, inferProjectFromCwd: false, upSeams: { terminal: false, env: {}, home: join(base, "home"), fenceAvailable: () => true },
+      });
+      expect(explicitPortAgain).not.toBe(0);
+      expect(envelope()).toMatchObject({ ok: false, reason: "already-running", message: `Toolroll is already running at http://127.0.0.1:${p72}` });
       const probe = createServer();
       await new Promise<void>((resolve, reject) => { probe.once("error", reject); probe.listen(p73, "127.0.0.1", () => resolve()); });
       probe.close();

@@ -315,6 +315,17 @@ public enum ToolrollPalette {
         return color
     }
 
+    static var usesInsetCanvas: Bool { theme.usesInsetCanvas && custom == nil }
+
+    static func workspaceFrame(_ scheme: ColorScheme) -> Color {
+        usesInsetCanvas && scheme == .dark ? paper : ground
+    }
+
+    static var workspaceCanvas: Color {
+        if usesInsetCanvas { return colors.surfaceContent }
+        return isThemed ? paper : DesignTokens.surfaceContent
+    }
+
     public static var ground: Color { colors.surfaceWindow }
     public static var paper: Color { colors.surfaceCell }
     public static var raised: Color { colors.surfaceRaised }
@@ -367,6 +378,7 @@ public enum ToolrollPalette {
 }
 
 private struct WindowChromeThemeBridge: NSViewRepresentable {
+    let mainWindow: Bool
     let isThemed: Bool
     let backgroundColor: Color
 
@@ -382,31 +394,36 @@ private struct WindowChromeThemeBridge: NSViewRepresentable {
 
     private func apply(to window: NSWindow?) {
         guard let window else { return }
-        if isThemed {
-            window.isOpaque = true
-            window.backgroundColor = NSColor(backgroundColor)
-            window.titlebarAppearsTransparent = true
-        } else {
-            window.backgroundColor = .windowBackgroundColor
-            window.titlebarAppearsTransparent = false
+        let workspace = mainWindow && window.styleMask.contains(.titled)
+        if workspace && !window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.insert(.fullSizeContentView)
         }
+        if workspace || isThemed { window.isOpaque = true }
+        window.backgroundColor = isThemed ? NSColor(backgroundColor) : .windowBackgroundColor
+        window.titlebarAppearsTransparent = workspace || isThemed
+        if workspace { window.titlebarSeparatorStyle = .none }
     }
 }
 
 private struct WorkspaceThemeModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let mainWindow: Bool
+
     func body(content: Content) -> some View {
         let _ = WorkspaceThemeEngine.shared.config
-        let _ = WorkspaceThemeEngine.shared.appearance.value
+        let appearance = WorkspaceThemeEngine.shared.appearance.value
         let themed = ToolrollPalette.isThemed
-        let ground = ToolrollPalette.ground
+        let ground = mainWindow ? ToolrollPalette.workspaceFrame(colorScheme) : ToolrollPalette.ground
         content
+            .environment(\.toolrollInterface, appearance.style(reduced: reduceTransparency))
             .environment(\.toolrollThemeColors, ToolrollPalette.colors)
             .environment(\.toolrollButtonAccent, ToolrollPalette.tint)
             .environment(\.toolrollThemedSurfaces, themed)
             .environment(\.toolrollSecondary, ToolrollPalette.muted)
             .tint(ToolrollPalette.tint)
             .background(
-                WindowChromeThemeBridge(isThemed: themed, backgroundColor: ground)
+                WindowChromeThemeBridge(mainWindow: mainWindow, isThemed: themed, backgroundColor: ground)
                     .allowsHitTesting(false)
             )
     }
@@ -414,8 +431,8 @@ private struct WorkspaceThemeModifier: ViewModifier {
 
 @MainActor
 extension View {
-    func workspaceTheme() -> some View {
-        modifier(WorkspaceThemeModifier())
+    func workspaceTheme(mainWindow: Bool = false) -> some View {
+        modifier(WorkspaceThemeModifier(mainWindow: mainWindow))
     }
 
     func workspaceBackground() -> some View {
@@ -583,7 +600,26 @@ public final class CanvasThumbnailCache {
     }
 }
 
+private struct WorkspaceControlGlass<S: Shape>: ViewModifier {
+    @Environment(\.toolrollInterface) private var style
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let shape: S
+    let interactive: Bool
+
+    func body(content: Content) -> some View {
+        if style == .classic || reduceTransparency {
+            content.background(ToolrollPalette.paper, in: shape)
+        } else if #available(macOS 26.0, *) {
+            content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+        }
+    }
+}
+
 public struct ToolrollGlassGroup<Content: View>: View {
+    @Environment(\.toolrollInterface) private var style
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     public let spacing: CGFloat
     @ViewBuilder public let content: () -> Content
 
@@ -593,7 +629,7 @@ public struct ToolrollGlassGroup<Content: View>: View {
     }
 
     public var body: some View {
-        if #available(macOS 26.0, *), WorkspaceThemeEngine.shared.glass {
+        if #available(macOS 26.0, *), style == .glass, !reduceTransparency {
             GlassEffectContainer(spacing: spacing) {
                 HStack(spacing: spacing) {
                     content()
@@ -666,36 +702,17 @@ public extension View {
         modifier(ToolrollHoverSurfaceModifier(cornerRadius: cornerRadius, isSelected: isSelected))
     }
 
-    @ViewBuilder
     @MainActor
     func toolrollGlassCapsule(interactive: Bool = true) -> some View {
-        if WorkspaceThemeEngine.shared.glass {
-            if #available(macOS 26.0, *) {
-                self.glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
-            } else {
-                self
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-        } else {
-            self
-                .background(ToolrollPalette.paper, in: Capsule())
-        }
+        modifier(WorkspaceControlGlass(shape: Capsule(), interactive: interactive))
     }
 
-    @ViewBuilder
     @MainActor
     func toolrollGlassPanel(cornerRadius: CGFloat = 10, interactive: Bool = false) -> some View {
-        if WorkspaceThemeEngine.shared.glass {
-            if #available(macOS 26.0, *) {
-                self.glassEffect(interactive ? .regular.interactive() : .regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            } else {
-                self
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            }
-        } else {
-            self
-                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
+        modifier(WorkspaceControlGlass(
+            shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+            interactive: interactive
+        ))
     }
 
     @MainActor
@@ -710,6 +727,7 @@ public enum FloatingInsetKind {
 }
 
 private struct FloatingInsetSurfaceModifier: ViewModifier {
+    @Environment(\.toolrollInterface) private var style
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let kind: FloatingInsetKind
@@ -721,12 +739,12 @@ private struct FloatingInsetSurfaceModifier: ViewModifier {
         let shadowOpacity = colorScheme == .dark ? 0.28 : 0.06
         content
             .background {
-                if kind == .sidebar && WorkspaceThemeEngine.shared.glass && !reduceTransparency && !ToolrollPalette.isThemed {
+                if kind == .sidebar && style == .glass && !reduceTransparency && !ToolrollPalette.isThemed {
                     shape.fill(.regularMaterial)
                 } else if kind == .pane {
-                    shape.fill(ToolrollPalette.isThemed ? ToolrollPalette.paper : DesignTokens.surfaceContent)
+                    shape.fill(ToolrollPalette.workspaceCanvas)
                 } else {
-                    shape.fill(ToolrollPalette.paper)
+                    shape.fill(ToolrollPalette.usesInsetCanvas ? ToolrollPalette.workspaceFrame(colorScheme) : ToolrollPalette.paper)
                 }
             }
             .clipShape(shape)

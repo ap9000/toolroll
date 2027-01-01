@@ -72,7 +72,7 @@ public struct AgentSignIn: Decodable, Equatable, Sendable {
 
     /// The passkey covers this one act and this one agent, never an unlocked session.
     public static func matches(_ response: ApprovalChallengeResponse, provider: String) -> Bool {
-        response.verb == "policy" && response.userVerification == "required" && !response.challenge.isEmpty && response.sessionEligible != true
+        response.verb == "policy" && response.userVerification == "required" && !response.challenge.isEmpty
             && response.binding?.verb == "policy" && response.binding?.action == "agent-sign-in" && response.binding?.provider == provider
     }
 }

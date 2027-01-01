@@ -220,7 +220,7 @@ describe("buildHandoffBrief & renderHandoffBrief (v2)", () => {
 });
 
 describe("task worktree handoff, relay chains, and live tiles", () => {
-  test("preserves uncommitted worktree changes across claude -> codex -> gemini handoffs and populates agentsLiveOf tiles", () => {
+  test("preserves uncommitted worktree changes across claude -> codex -> antigravity handoffs and populates agentsLiveOf tiles", () => {
     const dir = makeTempDir("toolroll-handoff-wt-");
     const repoDir = join(dir, "repo");
     mkdirSync(repoDir, { recursive: true });
@@ -266,7 +266,7 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       // The preview offers exactly the configured builders, each with the model a handoff uses.
       expect(preview!.readyAgents).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: "codex", model: "gpt-6-astra" }),
-        expect.objectContaining({ id: "gemini", model: "gemini-4-neon" }),
+        expect.objectContaining({ id: "antigravity", model: "gemini-4-neon" }),
       ]));
       expect(preview!.readyAgents.map(one => one.id)).not.toContain("pi");
 
@@ -355,10 +355,10 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(previewTaskHandoff(store, "t-handoff", { now })!.readyAgents.map(one => one.id)).not.toContain("codex");
       expect(store.listSteerNotes(ref.id)).toHaveLength(1);
 
-      // Hop 2: codex -> gemini, no model named: the configured one is used.
+      // Hop 2: codex -> antigravity, no model named: the configured one is used.
       const hop2 = withActor({ account: "operator", lead: true }, () => executeTaskHandoff(store, {
         taskId: "t-handoff",
-        toAgent: "gemini",
+        toAgent: "antigravity",
         note: "Final architecture polish.",
         by: "operator",
         now: new Date(now.getTime() + 1_000),
@@ -366,9 +366,9 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(store.listSteerNotes(ref.id).find(one => one.note.includes("Final architecture polish."))?.author).toBe("lead for operator");
       expect(hop2.ok).toBe(true);
       if (!hop2.ok) throw new Error("expected hop2 ok");
-      expect(hop2.relayChain).toEqual(["claude", "codex", "gemini"]);
+      expect(hop2.relayChain).toEqual(["claude", "codex", "antigravity"]);
       expect(hop2.toModel).toBe("gemini-4-neon");
-      expect(store.lookupRef("t-handoff")!.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "gemini", model: "gemini-4-neon" });
+      expect(store.lookupRef("t-handoff")!.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
 
       // A build-controlled config must never execute on the host during a handoff preview.
       const marker = join(dir, "fsmonitor-ran");
@@ -388,7 +388,7 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       const tiles = agentsLiveOf(store, new Date(now.getTime() + 2_000), { canSee: () => true, localRunner: "local-mac" });
       expect(tiles).toHaveLength(1);
       expect(tiles[0]!.coordinator).toBe("gemini");
-      expect(tiles[0]!.relayChain).toEqual(["claude", "codex", "gemini"]);
+      expect(tiles[0]!.relayChain).toEqual(["claude", "codex", "antigravity"]);
     } finally {
       store.close();
     }
@@ -810,7 +810,7 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
       expect(asTokenRequest(() => executeTaskHandoff(store, {
         taskId: task, toAgent: "codex", by: who.name, note: "Keep testing.", now,
       }), who.name)).toMatchObject({ ok: true });
-      const request = { task, toAgent: "gemini" };
+      const request = { task, toAgent: "antigravity" };
       for (const invalid of ["Check\u202ethis", "x".repeat(1_001)]) {
         expect.soft(() => prepareSharedAction(store, who, "task_handoff", { ...request, note: invalid }, undefined, now)).toThrow();
       }

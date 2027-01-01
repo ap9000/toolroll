@@ -71,6 +71,10 @@
   --tr-presence-7: #00c7be;
   --tr-presence-8: #a2845e;
   --tr-shadow-float: 0 8px 24px rgba(0,0,0,.12);
+  --tr-glass-coverage: 94%;
+  --tr-glass-filter: saturate(180%) blur(24px);
+  --tr-glass-rim: rgba(20,35,56,.11);
+  --tr-glass-edge: rgba(255,255,255,.86);
   --tr-text-muted: var(--tr-text-secondary);
   --tr-live: #0058bd;
   --tr-success: var(--tr-diff-added);
@@ -112,6 +116,7 @@
   --tr-row-inset: calc(var(--tr-space-lg) + 22px + var(--tr-space-md));
   --tr-font-sans: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
   --tr-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --tr-quota-height: 24px;
   --tr-phone-block: 14px;
   --tr-phone-card: 12px;
   --tr-phone-gap: 12px;
@@ -298,6 +303,9 @@
   --tr-presence-7: #66d4cf;
   --tr-presence-8: #ac8e68;
   --tr-shadow-float: 0 8px 24px rgba(0,0,0,.40);
+  --tr-glass-coverage: 89%;
+  --tr-glass-rim: rgba(255,255,255,.075);
+  --tr-glass-edge: rgba(255,255,255,.12);
   --tr-live: #83c2ff;
   --tr-danger-soft: rgb(255 151 125 / .12);
   --tr-field-line: #6b6b6b;
@@ -388,6 +396,9 @@
   --tr-presence-7: #66d4cf;
   --tr-presence-8: #ac8e68;
   --tr-shadow-float: 0 8px 24px rgba(0,0,0,.40);
+  --tr-glass-coverage: 89%;
+  --tr-glass-rim: rgba(255,255,255,.075);
+  --tr-glass-edge: rgba(255,255,255,.12);
   --tr-live: #83c2ff;
   --tr-danger-soft: rgb(255 151 125 / .12);
   --tr-field-line: #6b6b6b;
@@ -405,7 +416,7 @@
   --tr-warning-soft: rgb(255 202 22 / .12);
   --tr-seg-thumb: var(--tr-surface-raised);
 }
-[data-theme="catppuccin"], [data-theme="fern-print"], [data-theme="flexoki"], [data-theme="night-ferry"], [data-theme="rose-pine"], [data-theme="salt-air"], [data-theme="tokyo-night"], [data-theme="violet-index"] {
+[data-theme="slate-glass"], [data-theme="obsidian-ink"], [data-theme="catppuccin"], [data-theme="fern-print"], [data-theme="flexoki"], [data-theme="night-ferry"], [data-theme="rose-pine"], [data-theme="salt-air"], [data-theme="tokyo-night"], [data-theme="violet-index"] {
   --tr-surface-input: light-dark(rgba(118,118,128,.14), rgba(255,255,255,.085));
   --tr-composer-control: light-dark(#dcdcdf, #3a3a3a);
   --tr-code-bg: light-dark(#fafafa, #111111);

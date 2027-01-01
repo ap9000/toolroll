@@ -205,8 +205,6 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ca
       onlyKeys(params, ["provider", "assertion", "challenge"]);
       operator(p);
       const agent = agentOf(params), { name } = AGENTS[agent], binding = bindingOf(agent);
-      // An unlocked session never starts one: this always takes a passkey of its own.
-      if (proof.kind === "lease") refuse("passkey_step_up_required", "Confirm this sign-in with your passkey.");
       if (closed) refuse("refused", failed(agent));
       const before = await runtime.connectionCheck(agent, true);
       if (closed) refuse("refused", failed(agent));

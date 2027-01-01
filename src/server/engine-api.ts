@@ -971,8 +971,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (requestedTask !== null && !focus) return refusal(response, 404, "conversation");
     const room = requestedTask !== null ? "chat?task=" + encodeURIComponent(requestedTask) : chatProject === null ? "chat" : `chat?project=${encodeURIComponent(chatProject)}`;
     const leadName = leadNameOf(store, who.name);
-    const enabled = runtime.chatEnablement(chatProject);
     const principal = runtime.leadPrincipal(who, "read");
+    const enabled = runtime.chatEnablement(chatProject, () => who.via === "cookie" && requestedTask === null &&
+      principal?.allProjects === true && store.isInstanceOperator(who.name));
     if (principal === null) {
       return sendChecked(response, 200, "leadChat", {
         version: ENGINE_API_VERSION, room, session: null, leadName, canSend: false,
@@ -1217,6 +1218,21 @@ export type UpdateEngineRuntime = Pick<ServerRuntime, "store" | "clock" | "check
 
 const UPDATE_GUARD_FIELDS: ReadonlySet<string> = new Set(CONSOLE_FORMS.mutationGuard.fields);
 
+/** Both authenticated POST routes require the exact backup the person reviewed. Older clients
+ * without an identity must reopen Updates. The updater repeats both checks under its state lock. */
+export async function reviewedRollback(deps: UpdateActDeps, posted: URLSearchParams): Promise<UpdateActResult> {
+  const status = updateStatus({ stateDir: deps.stateDir, current: deps.current.version, now: deps.now });
+  if (!status.rollbackAttemptId || !status.rollbackTo) {
+    return { ok: false, error: "nothing", message: "There is no completed update to roll back.", id: null };
+  }
+  if (posted.getAll("attemptId").length !== 1 || posted.getAll("version").length !== 1 ||
+      posted.get("attemptId") !== status.rollbackAttemptId || posted.get("version") !== status.rollbackTo ||
+      posted.has("when") || posted.has("at") || posted.has("escalate")) {
+    return { ok: false, error: "stale", message: "The available backup changed. Review it again.", id: null };
+  }
+  return rollbackUpdate(deps, { expectedAttemptId: status.rollbackAttemptId, expectedVersion: status.rollbackTo });
+}
+
 /** Builds UpdateActDeps from the console's runtime seams, shared by `/engine/update` and companion `update.*.v1` RPCs. */
 export function updateActDeps(input: {
   stateDir: string;
@@ -1289,7 +1305,7 @@ export function createUpdateEngineHandlers(runtime: UpdateEngineRuntime) {
     const at = stateDirOf();
     if (at === null || !operatorOf(ctx)) return refusal(ctx.response, 403, "operator");
     if (!runtime.authenticate(ctx.who, ctx.posted.get("password") ?? "")) return acted(ctx.response, at.stateDir, { ok: false, error: "password", message: "Enter your Toolroll password to roll back." });
-    return acted(ctx.response, at.stateDir, await rollbackUpdate(depsOf(ctx, at)));
+    return acted(ctx.response, at.stateDir, await reviewedRollback(depsOf(ctx, at), ctx.posted));
   }
   /** POST /engine/update/check: ask the release server now; never downloads. */
   async function updateCheck(ctx: HandlerContext): Promise<void> {

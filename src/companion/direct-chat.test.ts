@@ -150,12 +150,10 @@ test.each(["phone", "mac"])("a %s move checks its grant and retries a lost recei
     const check = { project, destination, base, provider, model, source: threadId };
     await expect(to("check", { ...check, base: "0".repeat(40) })).rejects.toThrow(/base commit/);
     expect(await to("check", check)).toEqual({ ready: true });
-    if (from) await expect(from("seal", { threadId, destination, digest })).rejects.toMatchObject({ code: "passkey_step_up_required" });
     expect(source.getThreadRecord("alex", threadId)?.isLegacy).toBe(false);
     const { data } = !from ? { data: source.sealMove("alex", threadId, String(destination), String(digest), () => {}) }
       : await from("seal", { threadId, destination, digest }, true);
     expect(source.getThreadRecord("alex", threadId)?.isLegacy).toBe(true);
-    if (mode === "phone") await expect(to("receive", { digest, data })).rejects.toMatchObject({ code: "passkey_step_up_required" });
     const result = await to("receive", { digest, data }, true);
     expect(result).toMatchObject({ started: true });
     const received = host.getThreadRecord("alex", String(result.threadId))!;
@@ -204,13 +202,9 @@ test("a paired owner can deny a step, pause while locked and resume only with se
   expect(await call("list", {})).toMatchObject({ chats: [expect.objectContaining({ id: threadId, seen: true })] });
   const params = {threadId,step:step.id,digest:step.digest,decision:"deny"};
   for (const kind of ["lead","token","model"]) await expect(direct.call({...phone,kind} as PairedDevicePrincipal,"chat.direct.step",params)).rejects.toThrow();
-  await expect(call("step",{...params,decision:"allow"})).rejects.toMatchObject({code:"passkey_step_up_required"});
-  expect(await call("read",{threadId})).toMatchObject({guardrails:{pending:[{id:step.id,digest:step.digest}]}});
   expect(await call("step",params)).toMatchObject({ok:true});
   expect(await call("steps",{threadId})).toMatchObject({steps:[{outcome:"denied"}]});
   expect(await call("turbo",{threadId,action:"pause"})).toMatchObject({ok:true});
-  await expect(call("turbo",{threadId,action:"resume"})).rejects.toMatchObject({code:"passkey_step_up_required"});
-  await unlock();
   expect(await call("turbo",{threadId,action:"resume"})).toMatchObject({ok:true});
 });
 
@@ -253,7 +247,6 @@ test("a secret card is read and answered against its own turn, and its follow-up
   };
   const open = await direct.call(phone, "chat.direct.read", { threadId }, null, () => true) as { turns: { secretCard: { id: string } }[] };
   const answer = { threadId, turn: later, secretCard: open.turns[1]!.secretCard.id, destination: "decline" };
-  await expect(direct.call(phone, "chat.direct.secret", answer, null, () => true)).rejects.toMatchObject({ code: "passkey_step_up_required" });
   const salt = "s".repeat(32), digest = phoneSecretDigest(salt, "chat.direct.secret", answer);
   const { challenge } = await actions.approvalChallenge(phone, { verb: "policy", action: "secret", digest }) as { challenge: string };
   const wrong = { ...answer, secretCard: "closed" };
@@ -277,7 +270,6 @@ test("a pasted key spends one live proof with dispatch and a lost reply replays 
   const send = (fields: Record<string, unknown>) => direct.call(phone, method, fields, null, () => true);
   const warned = await send(params) as { pastedSecret: { sendAnyway: string } };
   const confirmed = { ...params, sendAnyway: warned.pastedSecret.sendAnyway };
-  await expect(send(confirmed)).rejects.toMatchObject({ code: "passkey_step_up_required" });
   const digest = phoneSecretDigest(salt, method, confirmed);
   const { challenge } = await actions.approvalChallenge(phone, { verb: "policy", action: "secret", digest }) as { challenge: string };
   const signed = { ...confirmed, secretProof: JSON.stringify({ salt, challenge, assertion: assertionPayload(passkey, challenge, handle) }) };
@@ -305,8 +297,6 @@ test("a complete, unlocked card starts once, streams changes, queues replies, an
   const prompt = "Check totals. ".repeat(170).trim();
   const card = draft(prompt);
   expect(direct.card(phone, store.getLeadProposal(card.card)!)).toMatchObject({ lines: [prompt, expect.any(String), expect.any(String)], stamp: expect.any(String) });
-  await expect(call("start", card)).rejects.toMatchObject({ code: "passkey_step_up_required" });
-  await unlock();
   expect(confirmLeadProposal(store, who, card.card, now, { via: "phone", deviceId: phone.deviceId, authority: "full" }).ok).toBe(false);
   const { threadId } = await call("start", card);
   expect(await call("start", card)).toMatchObject({ threadId, replayed: true });
@@ -339,8 +329,6 @@ test("a complete, unlocked card starts once, streams changes, queues replies, an
   await call("start", reply);
   expect(direct.card(phone, store.getLeadProposal(reply.card)!)).toMatchObject({ threadId, queued: true });
   expect(await call("read", { threadId })).toMatchObject({ waiting: "Check tax too\n\nCheck fees" });
-  clearPasskeyLeases(store);
-  await expect(call("send", { ...message, idempotencyKey: key(56) })).rejects.toMatchObject({ code: "passkey_step_up_required" });
   await call("stop", { threadId });
   expect(custody.signaled.length).toBeGreaterThan(0);
   expect(await call("list")).toMatchObject({ chats: [{ id: threadId }] });
@@ -451,7 +439,7 @@ test("a phone cannot change a proposal, act on hidden words, or use a dismissed 
   expect(launches).toBe(0);
 });
 
-test.each(["removed", "revoked", "viewer", "restricted", "hidden", "dismissed", "locked"])("launch checks after async preparation: %s", async change => {
+test.each(["removed", "revoked", "viewer", "restricted", "hidden", "dismissed"])("launch checks after async preparation: %s", async change => {
   await unlock();
   const card = draft();
   const create = host.createThread.bind(host);
@@ -463,35 +451,27 @@ test.each(["removed", "revoked", "viewer", "restricted", "hidden", "dismissed", 
     if (change === "restricted") store.handle.prepare("UPDATE approver SET projects_json='[]'").run();
     if (change === "hidden") visible = false;
     if (change === "dismissed") store.casLeadProposal(card.card, "confirming", "dismissed", "alex", {}, now);
-    if (change === "locked") clearPasskeyLeases(store);
     return create(input);
   });
   await expect(call("start", card)).rejects.toThrow();
   expect(launches).toBe(0);
-  expect(store.getLeadProposal(card.card)?.state).toBe(change === "dismissed" ? "dismissed" : change === "locked" ? "pending" : "refused");
-  if (change === "locked") {
-    await unlock();
-    expect(await call("start", card)).toMatchObject({ threadId: expect.any(String) });
-    expect(launches).toBe(1);
-  }
+  expect(store.getLeadProposal(card.card)?.state).toBe(change === "dismissed" ? "dismissed" : "refused");
 });
 
-test.each(["removed", "locked"])("the launched card settles before the phone loses its answer: %s", async change => {
+test("the launched card settles before the phone loses its answer when removed", async () => {
   await unlock();
   const card = draft();
   const create = host.createThread.bind(host);
   vi.spyOn(host, "createThread").mockImplementationOnce(async input => {
     const result = await create(input);
-    if (change === "removed") revokePairedDeviceRecord(store.handle, phone.deviceId, now);
-    else clearPasskeyLeases(store);
+    revokePairedDeviceRecord(store.handle, phone.deviceId, now);
     return result;
   });
-  await expect(call("start", card)).rejects.toMatchObject({ code: change === "removed" ? "standing_revoked" : "passkey_step_up_required" });
+  await expect(call("start", card)).rejects.toMatchObject({ code: "standing_revoked" });
   const threadId = host.listThreads("alex")[0]!.id;
   expect(store.getLeadProposal(card.card)).toMatchObject({ state: "confirmed", outcome: { href: `/direct-chats/${threadId}` } });
   const receipt = getDeviceIdempotency(store.handle, phone.deviceId, card.idempotencyKey);
-  if (change === "removed") expect(receipt).toBeNull();
-  else expect(receipt?.outcomeJson).toContain(threadId);
+  expect(receipt).toBeNull();
 });
 
 test("only the paired, live solo owner can enter, never demo or automation", async () => {
@@ -1203,9 +1183,6 @@ test("the phone changes what waits with the same rights as its send, and never s
   visible = false;
   await expect(call("queue", remove)).rejects.toMatchObject({ code: "not_found" });
   visible = true;
-  clearPasskeyLeases(store);
-  await expect(call("queue", remove)).rejects.toMatchObject({ code: "passkey_step_up_required" });
-  await unlock();
   expect(await call("queue", remove)).toMatchObject({ ok: true, queue: { items: [{ id: log!.id }, { id: lead!.id }] } });
 });
 

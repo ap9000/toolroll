@@ -15,7 +15,7 @@ export function withWorkflowTap<T>(store: Store, who: VerifiedApprover, repo: st
   const verified = verifyBoundPhoneAction(store, { accountName: who.name, repo, verb: "flow", expectedBinding: binding, proof, now });
   if (!verified.ok && proof.kind === "lease") throw new PhoneProofRequired(true);
   if (!verified.ok) throw Error(verified.message);
-  store.recordAction({ at: now.toISOString(), actor: who.name, repo, taskId: null, runId: null, action: "workflow confirmed", outcome: proof.kind === "lease" ? "passkey-fresh" : "passkey", source: "request",
+  store.recordAction({ at: now.toISOString(), actor: who.name, repo, taskId: null, runId: null, action: "workflow confirmed", outcome: proof.kind === "lease" ? "paired-device" : "passkey", source: "request",
     detail: passkeyProofDetail({ at: now, provedAtMs: verified.provedAtMs, generation: verified.accountGeneration, digest: binding.sawDigest, verb: "flow",
       credentialId: verified.credentialId, pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }) });
   const tap = Object.freeze({ principal: who, proposal: binding.proposal, device: verified.deviceId, stamp: binding.stamp });

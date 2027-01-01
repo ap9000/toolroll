@@ -36,6 +36,7 @@ import {
   KTextarea,
 } from "../ui/kit/index.js";
 import { FastOwnerActsContext, ReauthProof, StepUpField } from "../ui/index.js";
+import { updateProgress } from "../live.js";
 import { keyed } from "../mutation-key.js";
 import {
   HiddenPostForm,
@@ -694,17 +695,19 @@ export function ModelsPageView({
 
         <KSettingsSection id="tools" title="AI tools on this computer">
           {view.runtimes.length === 0 ? (
-            <KNote>No Claude, Codex or Gemini CLI found on this computer yet.</KNote>
+            <KNote>No CLI versions found. Check now to look again.</KNote>
           ) : (
             view.runtimes.map((one) => {
-              const state =
-                one.installed === null ? "Version unknown" : one.behind ? `${one.installed} · ${one.latest} available` : `${one.installed} · up to date`;
+              const source = ({ "claude-native": "Native", "codex-native": "Standalone", cask: "Homebrew cask", formula: "Homebrew formula",
+                bundled: "App bundle", volta: "Volta", nix: "Nix", unknown: "Unknown installer" } as Record<string, string>)[one.method] ?? one.method;
+              const state = [one.installed ?? "Version unknown", source, one.latest === null ? null :
+                one.behind ? `${one.latest} available` : "Up to date", ...one.modelHints].filter(Boolean).join(" · ");
               return (
                 <KFormRow key={one.tool} label={one.name} hint={one.problem === null ? state : `${state} · ${one.problem}`} variant="inline">
                   {manage && one.behind && one.updateCommand !== null ? (
                     <PostButton action="/settings/models/update" fields={{ tool: one.tool }} label={`Update ${one.name}`} />
-                  ) : one.behind ? (
-                    <span className="k-note">{one.tool === "claude" ? "Run claude update in a terminal" : "Update it the way you installed it"}</span>
+                  ) : manage && (one.behind || one.latest === null) ? (
+                    <span className="k-note">{one.instructions}</span>
                   ) : null}
                 </KFormRow>
               );
@@ -2236,52 +2239,44 @@ export function UpdatesPageView({
   problem: string | null;
 }): React.ReactElement {
   const [journal, setJournal] = useState<UpdateJournalData | null>(view.journal);
-  const [running, setRunning] = useState(view.running);
   const [reconnecting, setReconnecting] = useState(false);
-  const [servedVersion, setServedVersion] = useState(view.current);
-  const [expectedRestartSeconds, setExpectedRestartSeconds] = useState<number>(view.journal?.expectedRestartSeconds ?? view.expectedRestartSeconds ?? 60);
-  const [carryingOver, setCarryingOver] = useState<number>(view.journal?.carryingOver ?? view.carryingOver ?? 0);
-
+  const [progress, setProgress] = useState<ReturnType<typeof updateProgress>>(null);
+  const servedVersion = view.current;
+  const expectedRestartSeconds = progress?.expectedRestartSeconds ?? view.expectedRestartSeconds ?? 60;
+  const carryingOver = progress?.carryingOver ?? view.carryingOver ?? 0;
   const isActive = journal !== null && !TERMINAL_UPDATE_PHASES.has(journal.phase);
-  const shouldPoll = view.active || isActive || running || reconnecting;
 
+  // Password pages never join a live room. Serialize reads and discard a late response after navigation.
   useEffect(() => {
-    if (!shouldPoll) return;
-    let cancelled = false;
-    const poll = () => {
-      void fetch("/settings/updates?format=status", { cache: "no-store" })
-        .then((r) => {
-          if (!r.ok) {
-            if (!cancelled) setReconnecting(true);
-            return null;
-          }
-          return r.json() as Promise<{ done?: boolean; journal?: UpdateJournalData | null; running?: boolean; version?: string; expectedRestartSeconds?: number; carryingOver?: number }>;
-        })
-        .then((data) => {
-          if (cancelled || !data) return;
-          setReconnecting(false);
-          if (data.journal !== undefined) setJournal(data.journal);
-          if (data.running !== undefined) setRunning(data.running);
-          if (typeof data.expectedRestartSeconds === "number") setExpectedRestartSeconds(data.expectedRestartSeconds);
-          if (typeof data.carryingOver === "number") setCarryingOver(data.carryingOver);
-          if (data.version && data.version !== view.current) {
-            setServedVersion(data.version);
-            clearInterval(id);
-            if (typeof window !== "undefined") window.location.reload();
-            return;
-          }
-          if (data.done) {
-            clearInterval(id);
-            if (data.journal?.phase === "complete" && typeof window !== "undefined") window.location.reload();
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setReconnecting(true);
-        });
+    if (!isActive) return;
+    const controller = new AbortController();
+    let timer: number;
+    const poll = async () => {
+      try {
+        const response = await fetch("/engine/update", { cache: "no-store", credentials: "same-origin", redirect: "error",
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
+        if (controller.signal.aborted) return;
+        if (response.status === 401 || response.status === 403) { window.location.reload(); return; }
+        const next = response.ok ? updateProgress(await response.json()) : null;
+        if (controller.signal.aborted) return;
+        if (!next) throw Error("Update status unavailable");
+        if (next.id !== view.journal?.id || ["done", "cancelled", "failed", "rolled-back", "idle", "available"].includes(next.state)) {
+          window.location.reload();
+          return;
+        }
+        setReconnecting(false);
+        setProgress(next);
+        setJournal(old => old && ({ ...old, cancellable: next.cancellable, error: next.error,
+          steps: next.steps.map(step => ({ name: step.label, state: step.status === "current" ? "now" : step.status === "pending" ? "waiting" : "done", detail: null })) }));
+      } catch {
+        if (controller.signal.aborted) return;
+        setReconnecting(true);
+      }
+      timer = window.setTimeout(() => { void poll(); }, 1500);
     };
-    const id = setInterval(poll, 1500);
-    return () => { cancelled = true; clearInterval(id); };
-  }, [shouldPoll, view.current]);
+    void poll();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [isActive, view.journal?.id]);
 
   const carrySummary = carryingOver > 0
     ? `Expected restart: about ${expectedRestartSeconds}s · ${carryingOver} running ${carryingOver === 1 ? "agent" : "agents"} ${journal?.phase === "complete" ? "carried over" : "will carry over"}.`
@@ -2301,19 +2296,19 @@ export function UpdatesPageView({
 
   const journalFailed = journal !== null && FAILED_UPDATE_PHASES.has(journal.phase);
   const progressTitle = reconnecting
-    ? "Restarting Toolroll"
-    : journal === null
+    ? "Reconnecting to Toolroll"
+    : progress ? progress.primary : journal === null
       ? ""
       : journal.phase === "complete"
-        ? `Updated to ${journal.targetVersion}`
+        ? `${journal.kind === "rollback" ? "Rolled back" : "Updated"} to ${journal.targetVersion}`
         : journal.phase === "cancelled"
           ? `Update to ${journal.targetVersion} cancelled`
           : journalFailed
             ? `Update to ${journal.targetVersion} stopped`
-            : `Updating to ${journal.targetVersion}`;
+            : `${journal.kind === "rollback" ? "Rolling back" : "Updating"} to ${journal.targetVersion}`;
 
   return (
-    <KSettingsShell group="system" title="Updates" lead={`Installed Toolroll ${servedVersion} (${view.method}).`} sub back="/settings/system">
+    <KSettingsShell group="system" title="Updates" sub back="/settings/system">
       <SettingsAnswer said={said} problem={problem} />
       {view.waiting && !isActive ? (
         <KNotice>{view.waiting.words}</KNotice>
@@ -2335,7 +2330,7 @@ export function UpdatesPageView({
       {journal ? (
         <KSettingsSection id="update-live" title={progressTitle} data-update-phase={journal.phase}>
           {reconnecting ? (
-            <KInfoLine>Reconnecting automatically once the new version is ready. {carrySummary}</KInfoLine>
+            <KInfoLine>The last update status is shown.</KInfoLine>
           ) : journal.error ? (
             <KNotice>{journal.error}</KNotice>
           ) : isActive ? (
@@ -2358,9 +2353,9 @@ export function UpdatesPageView({
               );
             })}
           </div>
-          {journal.cancellable ? (
+          {journal.cancellable && !reconnecting ? (
             <KActs>
-              <PostButton action="/settings/updates/cancel" label="Cancel update" variant="tinted" />
+              <PostButton action="/settings/updates/cancel" fields={{ attemptId: journal.id }} label="Cancel update" variant="tinted" />
             </KActs>
           ) : null}
         </KSettingsSection>
@@ -2374,7 +2369,7 @@ export function UpdatesPageView({
               id: "updates-install-form",
               proof: "updates",
               action: "/settings/updates",
-              hidden: { version: newerVersion },
+              hidden: { version: newerVersion, attemptId: journal?.id ?? "" },
               fields: [
                 {
                   kind: "radios",
@@ -2398,20 +2393,23 @@ export function UpdatesPageView({
         <KFacts rows={[["Installed", <KCode>{servedVersion}</KCode>], ["Latest", latestText], ["Install method", view.method]]} />
         <KActs>
           <PostButton action="/settings/updates/check" label="Check now" />
-          {view.rollbackTo ? (
+        </KActs>
+        {view.rollbackTo && view.rollbackAttemptId && !isActive && !reconnecting ? (
+          <KDisclose summary="Review rollback">
+            <KNote>Restore the previous version and its database backup. Newer changes will be kept separately. Agents that cannot continue will stop safely.</KNote>
             <SettingsSectionForm
               form={{
                 id: "updates-rollback-form",
                 proof: "updates",
-                action: "/settings/updates",
-                hidden: { version: view.rollbackTo },
-                save: { label: `Roll back to ${view.rollbackTo}`, variant: "tinted", sm: true },
-                confirm: `Roll back to ${view.rollbackTo}`,
+                action: "/settings/updates/rollback",
+                hidden: { version: view.rollbackTo, attemptId: view.rollbackAttemptId },
+                save: { label: `Roll back to ${view.rollbackTo}`, variant: "tinted" },
+                confirm: `Restore Toolroll ${view.rollbackTo} and its database backup?`,
                 fields: [],
               }}
             />
-          ) : null}
-        </KActs>
+          </KDisclose>
+        ) : null}
       </KSettingsSection>
 
       {view.whatsNew ? (
@@ -3796,26 +3794,6 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                       </KActs>
                     </HiddenPostForm>
                   </KDisclose>
-                  {!phone.deviceId.startsWith("mac_") && <SettingsSectionForm
-                    form={{
-                      id: `phone-approvals-${phone.deviceId}`,
-                      proof: "phone-approvals",
-                      action: "/settings/phone/approvals",
-                      hidden: { device: phone.deviceId },
-                      native: true,
-                      save: { label: "Save", variant: "tinted" },
-                      confirm: `Change approvals on ${phone.name}`,
-                      fields: [
-                        {
-                          kind: "select",
-                          name: "minutes",
-                          label: `Approvals on ${phone.name}`,
-                          current: String(phone.minutes),
-                          items: phone.minuteChoices,
-                        },
-                      ],
-                    }}
-                  />}
                   <SettingsSectionForm
                     form={{
                       id: `phone-remove-${phone.deviceId}`,

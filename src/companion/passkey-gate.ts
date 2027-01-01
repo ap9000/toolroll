@@ -78,6 +78,7 @@ type ConsumedApprovalRecord = {
   readonly accountName: string;
   readonly bindingJson: string;
   readonly challenge: string;
+  readonly pairedDeviceId?: string;
 };
 
 const CONSUMED_APPROVALS = new WeakMap<object, ConsumedApprovalRecord>();
@@ -136,6 +137,13 @@ export function verifyConsumedPasskeyApproval(
   ) {
     return false;
   }
+  if (rec.pairedDeviceId !== undefined) {
+    const standing = standingProblem(store as Store, {
+      accountName: input.accountName, repo: null, anyProject: true,
+      deviceId: rec.pairedDeviceId, credentialId: "", requirePasskey: false,
+    });
+    return "account" in standing;
+  }
   const row = getPasskeyChallenge(store.handle, rec.challenge);
   return (
     row !== null &&
@@ -148,6 +156,29 @@ export function verifyConsumedPasskeyApproval(
   );
 }
 
+/** Mints an unforgeable release-approval witness for a standing paired approver device (login-only passkey model). */
+export function mintPairedDeviceApprovalWitness(
+  store: Store,
+  input: { accountName: string; deviceId: string; repo: string | null; taskId: string; sawDigest: string; binding?: PlanBinding },
+): ConsumedPasskeyApproval | null {
+  const standing = standingProblem(store, {
+    accountName: input.accountName, repo: input.repo, deviceId: input.deviceId, credentialId: "", requirePasskey: false,
+  });
+  if (!("account" in standing)) return null;
+  const identity = store.workspaceIdentity();
+  const witness = Object.freeze({} as ConsumedPasskeyApproval);
+  CONSUMED_APPROVALS.set(witness, {
+    ...(input.binding && { binding: { ...input.binding } }),
+    workspaceId: identity.id,
+    recoveryGeneration: identity.recoveryGeneration,
+    accountName: input.accountName,
+    bindingJson: canonicalJson({ verb: "approve", taskId: input.taskId, sawDigest: input.sawDigest }),
+    challenge: "",
+    pairedDeviceId: input.deviceId,
+  });
+  return witness;
+}
+
 type GateInput = {
   accountName: string;
   /** The project acted on; `null` refuses. Unlocking approvals names no project: pass `anyProject: true`. */
@@ -156,9 +187,10 @@ type GateInput = {
   deviceId: string;
   credentialId: string;
   consoleOrigin?: boolean;
+  requirePasskey?: boolean;
 };
 
-/** Account, project, paired-device and credential standing, read now. */
+/** Account, project, paired-device and (when required) credential standing, read now. */
 function standingProblem(store: Store, input: GateInput): { code: string; message: string } | { account: NonNullable<ReturnType<Store["accountOf"]>> } {
   const identity = store.workspaceIdentity();
   const account = store.accountOf(input.accountName);
@@ -185,15 +217,17 @@ function standingProblem(store: Store, input: GateInput): { code: string; messag
       return { code: "device_revoked", message: "This iPhone is no longer paired or your account changed." };
     }
   }
-  const cred = getAccountPasskey(store.handle, input.credentialId);
-  if (
-    cred === null ||
-    cred.revokedAt !== null ||
-    cred.workspaceId !== identity.id ||
-    cred.accountName !== input.accountName ||
-    cred.recoveryGeneration !== identity.recoveryGeneration
-  ) {
-    return { code: "credential_not_allowed", message: "That passkey is not active for your account on this Mac." };
+  if (input.requirePasskey !== false) {
+    const cred = getAccountPasskey(store.handle, input.credentialId);
+    if (
+      cred === null ||
+      cred.revokedAt !== null ||
+      cred.workspaceId !== identity.id ||
+      cred.accountName !== input.accountName ||
+      cred.recoveryGeneration !== identity.recoveryGeneration
+    ) {
+      return { code: "credential_not_allowed", message: "That passkey is not active for your account on this Mac." };
+    }
   }
   return { account };
 }
@@ -500,14 +534,6 @@ export const PHONE_COVERAGE = {
   exception: "live", vote: "live", pair: "live", enroll: "live",
 } satisfies Record<PhoneAct, "routine" | "session" | "live">;
 
-export function coverageOf(binding: VerbChallengeBinding) {
-  if (binding.verb === "accept" && binding.publish) return PHONE_COVERAGE.publish;
-  if (binding.verb === "flow" && "exception" in binding && binding.exception) return PHONE_COVERAGE.exception;
-  if (binding.verb === "ship" && binding.anyway) return "live";
-  const key = "action" in binding ? `${binding.verb}.${binding.action}` as PhoneAct : binding.verb;
-  return Object.hasOwn(PHONE_COVERAGE, key) ? PHONE_COVERAGE[key] : "live";
-}
-
 export function phoneSecretDigest(salt: string, method: string, params: Record<string, unknown>) {
   const fields = ["threadId", "turn", "secretCard", "secretName", "destination", "secretValue", "secretRef", "replace", "githubRepo",
     "message", "sendAnyway", "session", "itemId", "field", "text"];
@@ -518,8 +544,9 @@ export function phoneStanding(store: Store, result: Extract<PasskeyGateResult, {
   const identity = store.workspaceIdentity();
   const key = () => getPairedDevice(store.handle, result.deviceId)?.phoneStaticPub.toString("base64url");
   const device = key();
+  const requirePasskey = result.credentialId !== "paired-device";
   return () => {
-    const current = standingProblem(store, { ...result, repo, ...(repo === null && { anyProject: true as const }) });
+    const current = standingProblem(store, { ...result, repo, ...(repo === null && { anyProject: true as const }), requirePasskey });
     return !!device && key() === device && identity.id === store.workspaceIdentity().id &&
       identity.recoveryGeneration === store.workspaceIdentity().recoveryGeneration &&
       "account" in current && current.account.generation === result.accountGeneration;
@@ -528,13 +555,31 @@ export function phoneStanding(store: Store, result: Extract<PasskeyGateResult, {
 
 export function provePhoneSecret(store: Store, p: { deviceId: string; accountName: string }, repo: string | null,
   method: string, params: Record<string, unknown>, now: Date) {
-  if (sessionRequested(params) || typeof params.secretProof !== "string") return null;
+  const scope = { repo, ...(repo === null ? { anyProject: true as const } : {}) };
+  if (typeof params.secretProof !== "string") {
+    const standing = standingProblem(store, { accountName: p.accountName, ...scope, deviceId: p.deviceId, credentialId: "", requirePasskey: false });
+    if (!("account" in standing)) return null;
+    const pairedResult: Extract<PasskeyGateResult, { ok: true }> = {
+      ok: true, accountName: p.accountName, accountGeneration: standing.account.generation,
+      deviceId: p.deviceId, credentialId: "paired-device", be: false, bs: false, provedAtMs: now.getTime(),
+    };
+    const valid = phoneStanding(store, pairedResult, repo);
+    let spent = false;
+    const stands = () => valid();
+    return Object.assign(stands, { spend(at: Date) {
+      if (!(store.handle as { isTransaction?: boolean }).isTransaction || spent || !stands())
+        throw Error("This iPhone's access changed.");
+      spent = true;
+      store.recordAction({ at: at.toISOString(), actor: p.accountName, repo, taskId: null, runId: null,
+        action: method + " proved", outcome: "paired-device", source: "request",
+        detail: passkeyProofDetail({ ...pairedResult, at, generation: pairedResult.accountGeneration, digest: phoneSecretDigest("paired-device", method, params), verb: "policy", pairedDeviceId: p.deviceId }) });
+    } });
+  }
   let proof;
   try { proof = JSON.parse(params.secretProof); } catch { return null; }
   if (typeof proof?.salt !== "string" || proof.salt.length < 32 || typeof proof.challenge !== "string") return null;
   // The random salt travels only inside Noise so the saved challenge cannot serve as a password verifier.
   const digest = phoneSecretDigest(proof.salt, method, params);
-  const scope = { repo, ...(repo === null ? { anyProject: true as const } : {}) };
   const result = checkPasskeyAction(store, {
     accountName: p.accountName, ...scope, now, verb: "policy",
     expectedBinding: { verb: "policy", action: "secret", digest },
@@ -567,17 +612,19 @@ export function verifyBoundPhoneAction(store: Store, input: Omit<Parameters<type
   if (!usesPasskeyLease(input.proof)) return input.preview ? checkPasskeyAction(store, { ...input, proof: input.proof })
     : verifyPasskeyAction(store, { ...input, proof: input.proof });
   const { proof, expectedBinding: binding, now } = input;
-  const row = proof.challenge && getPasskeyChallenge(store.handle, proof.challenge);
-  const mismatch = { ok: false, code: "binding_mismatch", message: "This request changed or expired. Review it again." } as const;
-  if (!row || row.kind !== binding.verb || row.deviceId !== proof.deviceId || row.accountName !== input.accountName ||
-      row.workspaceId !== store.workspaceIdentity().id || row.recoveryGeneration !== store.workspaceIdentity().recoveryGeneration ||
-      row.bindingJson !== canonicalJson(binding) || row.consumedAt !== null || !(Date.parse(row.expiresAt) > now.getTime())) return mismatch;
   const verified = verifyPasskeyLease(store, { ...input, proof, binding });
   if (!verified.ok) return verified;
-  if (!input.preview && !consumePasskeyChallenge(store.handle, row.challenge, now)) return mismatch;
+  if (typeof proof.challenge === "string" && proof.challenge.length > 0) {
+    const row = getPasskeyChallenge(store.handle, proof.challenge);
+    const mismatch = { ok: false, code: "binding_mismatch", message: "This request changed or expired. Review it again." } as const;
+    if (!row || row.kind !== binding.verb || row.deviceId !== proof.deviceId || row.accountName !== input.accountName ||
+        row.workspaceId !== store.workspaceIdentity().id || row.recoveryGeneration !== store.workspaceIdentity().recoveryGeneration ||
+        row.bindingJson !== canonicalJson(binding) || row.consumedAt !== null || !(Date.parse(row.expiresAt) > now.getTime())) return mismatch;
+    if (!input.preview && !consumePasskeyChallenge(store.handle, row.challenge, now)) return mismatch;
+  }
   if (!input.preview && binding.verb === "terminal") {
     store.recordAction({ at: now.toISOString(), actor: input.accountName, repo: input.repo, taskId: null, runId: null,
-      source: "request", action: "terminal " + binding.action, outcome: "passkey-fresh",
+      source: "request", action: "terminal " + binding.action, outcome: "paired-device",
       detail: passkeyProofDetail({ ...verified, at: now, generation: verified.accountGeneration, digest: binding.scopeDigest,
         verb: "terminal", pairedDeviceId: proof.deviceId }) });
   }
@@ -585,26 +632,20 @@ export function verifyBoundPhoneAction(store: Store, input: Omit<Parameters<type
 }
 
 export function verifyPasskeyLease(store: Store, input: { accountName: string; repo: string | null; proof: PasskeyLeaseUse; now: Date; verb?: PhoneAct; binding?: VerbChallengeBinding; anyProject?: true }): PasskeyGateResult {
-  const lease = activePasskeyLease(store, input.proof.deviceId, input.accountName, input.now);
-  const coverage = input.binding ? (input.binding.verb === input.verb ? coverageOf(input.binding) : "live")
-    : input.verb && Object.hasOwn(PHONE_COVERAGE, input.verb) ? PHONE_COVERAGE[input.verb] : "live";
-  if (!lease || (input.proof.sessionId !== undefined && input.proof.sessionId !== lease.id) ||
-      !(coverage === "routine" || (coverage === "session" && lease.session))) {
-    return { ok: false, code: "step_up_required", message: "Confirm with your passkey." };
+  if (input.proof.deviceId === CONSOLE_PASSKEY_DEVICE_ID) {
+    return { ok: false, code: "device_revoked", message: "That browser confirmation isn't valid here." };
   }
-  const standing = standingProblem(store, { ...input, deviceId: lease.deviceId, credentialId: lease.credentialId });
+  const standing = standingProblem(store, { ...input, deviceId: input.proof.deviceId, credentialId: "", requirePasskey: false });
   if (!("account" in standing)) return { ok: false, ...standing };
-  // Read-only (Codex final #2): a use renews the window only once its act committed (renewPasskeyLease), never here,
-  // where the act may still be refused.
   return {
     ok: true,
     accountName: input.accountName,
-    accountGeneration: lease.accountGeneration,
-    deviceId: lease.deviceId,
-    credentialId: lease.credentialId,
-    be: lease.be,
-    bs: lease.bs,
-    provedAtMs: lease.provedAtMs,
+    accountGeneration: standing.account.generation,
+    deviceId: input.proof.deviceId,
+    credentialId: "paired-device",
+    be: false,
+    bs: false,
+    provedAtMs: input.now.getTime(),
   };
 }
 

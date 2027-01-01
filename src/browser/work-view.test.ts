@@ -372,7 +372,7 @@ test("the one Needs-you count moves when work does: the summary snapshot carries
     needs: [{ key: "decide", label: "Decide", count: 3, rows: rows.slice(0, 3) }, { key: "unblock", label: "Unblock", count: 1, rows: rows.slice(3) }] } }), { status: 200 }); }));
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {} }));
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  await act(async () => root!.render(createElement("div", null, createElement(Rail, { workspace, states: null, current: null }), createElement(NeedsDock, { workspace }))));
+  await act(async () => root!.render(createElement("div", null, createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace, states: null, current: null }), createElement(NeedsDock, { workspace }))));
   expect(host.querySelector("[data-needs-count]")?.textContent).toBe("3");
   // New task is a plus beside the brand.
   expect(host.querySelector('.so-rail-top a[aria-label="New task"]')?.getAttribute("href")).toBe("/tasks/new");
@@ -395,7 +395,7 @@ test("the one Needs-you count moves when work does: the summary snapshot carries
   // On Work the filter already opens this list. Returning there removes the duplicate shortcuts.
   const work = { ...workspace, path: "/", view: view() };
   await act(async () => root!.render(createElement("div", null,
-    createElement(Rail, { workspace: work, states: null, current: null }), createElement(NeedsDock, { workspace: work }),
+    createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace: work, states: null, current: null }), createElement(NeedsDock, { workspace: work }),
     createElement(WorkView, { view: work.view, workspace: work }))));
   expect(host.querySelector("[data-needs-count], [aria-haspopup=dialog].k-dock-needs")).toBeNull();
   await act(async () => { publishNeeds([], 5); });
@@ -416,16 +416,16 @@ test("a project's Needs-you figures follow the snapshot: the badge scoped to it 
   vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push(url); return new Response("{}", { status: 200 }); }));
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const figures = () => [host.querySelector("[data-needs-count]")?.textContent ?? null, [...host.querySelectorAll(".so-rail-projects .so-nav-n")].map(one => one.textContent)];
-  await act(async () => root!.render(createElement(Rail, { workspace, states: null, current: null })));
+  await act(async () => root!.render(createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace, states: null, current: null })));
   expect(figures()).toEqual(["1", ["1"]]);
   // A snapshot without the figures (an older server) leaves the page's; one with them moves both.
   const before = [row(shop), row(ops)], after = [row(shop, 3), row(ops, 2)];
-  await act(async () => { publishNeeds(before, 9); root!.render(createElement(Rail, { workspace, states: before, current: null })); });
+  await act(async () => { publishNeeds(before, 9); root!.render(createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace, states: before, current: null })); });
   expect(figures()).toEqual(["1", ["1"]]);
-  await act(async () => { publishNeeds(after, 9); root!.render(createElement(Rail, { workspace, states: after, current: null })); });
+  await act(async () => { publishNeeds(after, 9); root!.render(createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace, states: after, current: null })); });
   expect(figures()).toEqual(["3", ["3", "2"]]);
   // The highlighted project already has its own total in Work. The other project stays visible.
-  await act(async () => root!.render(createElement(Rail, { workspace, states: after, current: shop })));
+  await act(async () => root!.render(createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace, states: after, current: shop })));
   expect(figures()).toEqual(["3", ["2"]]);
   expect(asked).toEqual([]);
 });
@@ -781,7 +781,7 @@ test("Activity follows the live projects across a filtered view and is unavailab
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const draw = async (sensitive: boolean) => {
     const workspace = { sensitive, path: "/", projects: [], navigation: [], user: "Alex", projectStates: states } as unknown as import("../browser-workspace.js").BrowserWorkspace;
-    await act(async () => root!.render(createElement(Rail, { workspace, states, current: "/shop" })));
+    await act(async () => root!.render(createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace, states, current: "/shop" })));
   };
   const shortcut = () => act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, cancelable: true })));
   await draw(false);

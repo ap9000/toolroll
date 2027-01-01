@@ -219,7 +219,9 @@ struct WorkbenchSettings: View {
         case .terminal:
             TerminalSettingsView(store: store)
         case .about:
-            AboutUpdateView()
+            AboutUpdateView(client: store.activeProfile.isDemo ? nil : store.client) {
+                store.openInBrowser(path: "/settings/updates")
+            }
         }
     }
 
@@ -413,7 +415,7 @@ struct WorkbenchSettings: View {
                     }
                 }
                 Button(store.isLocalSession ? "Reconnect to this Mac" : "Connect to running Toolroll on this Mac") {
-                    Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false) }
+                    Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false, autoStart: true) }
                 }
                 Button("Connect to a remote server…") { store.isPairSheetOpen = true }
                 if !profile.isDemo && store.client != nil {

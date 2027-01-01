@@ -44,6 +44,7 @@ const RENAMED: Record<Surface, Record<string, { from: string; fields: Record<str
 // No historical tools are removed without a replacement today. Future removals must record their decision here.
 const REMOVED: Record<Surface, Record<string, string>> = { lead: {}, gateway: {} };
 const DESCRIPTION_CHANGES: Record<string, string> = {
+  show_control: "Projects now offers operator-reviewed private GitHub repository creation as well as connection",
   get_skills: "0.9.134: list installed plug-ins and name their Settings controls; source text grants no tools",
   propose_action: "0.9.134: GitHub plug-in installation uses plugin_install; local folders use Settings",
   get_models: "results routing slices 2-3: also lists cheaper models a project's results suggest, its earned rules, Not now, trial offers, trials and Stop",
@@ -207,6 +208,8 @@ describe("the lead and gateway tool registries", () => {
       const old = OLD.leadDescriptions[historicalName("lead", tool.name)];
       if (old !== undefined && !DESCRIPTION_CHANGES[tool.name]) expect(tool.description, tool.name).toBe(old);
     }
+    expect(LEAD_TOOLS.find(one => one.name === "show_control")!.description).toBe(
+      "Show a control button. User acts there. For private GitHub repo creation or connection use projects. Never ask for secrets.");
     for (const [tool, why] of Object.entries(DESCRIPTION_CHANGES)) {
       expect(NAMES.lead, why).toContain(tool);
       expect(OLD.leadDescriptions, why).toHaveProperty(historicalName("lead", tool));

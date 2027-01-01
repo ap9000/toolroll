@@ -79,6 +79,11 @@ public actor ToolrollClient {
 
     private let session: URLSession
     private let decoder: JSONDecoder
+    private var unavailableRetryDelaysNanoseconds: [UInt64] = [250_000_000, 600_000_000]
+
+    func setUnavailableRetryDelays(_ delays: [UInt64]) {
+        unavailableRetryDelaysNanoseconds = delays
+    }
 
     public init(profile: ConnectionProfile, session: URLSession = .shared) {
         self.transport = .remoteBearer(profile)
@@ -592,16 +597,32 @@ public actor ToolrollClient {
         return request
     }
 
+    private func sendRetryingUnavailable<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+        var attempt = 0
+        while true {
+            do {
+                return try await send(request, as: type)
+            } catch ToolrollClientError.httpStatus(503, _) where attempt < unavailableRetryDelaysNanoseconds.count {
+                let delay = unavailableRetryDelaysNanoseconds[attempt]
+                attempt += 1
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: delay)
+                }
+                try Task.checkCancellation()
+            }
+        }
+    }
+
     public func fetchWorkRows(view: String? = nil, order: NeedsOrder = .newest) async throws -> WorkRowsResponse {
         await renewAfterRestart()
         var request = try workRequest(view: view, order: order, cursor: nil)
         if view == nil { request.setValue("1", forHTTPHeaderField: "X-Toolroll-Alerts") }
-        let first = try await send(request, as: WorkRowsResponse.self)
+        let first = try await sendRetryingUnavailable(request, as: WorkRowsResponse.self)
         guard view == nil, first.next != nil, first.rows.last?.rank == 0 else { return first }
         var waiting: [WorkRow] = []
         var cursor: String? = nil
         repeat {
-            let page = try await send(try workRequest(view: "needs-you", order: order, cursor: cursor), as: WorkRowsResponse.self)
+            let page = try await sendRetryingUnavailable(try workRequest(view: "needs-you", order: order, cursor: cursor), as: WorkRowsResponse.self)
             waiting += page.rows
             cursor = Self.cursor(of: page)
         } while cursor != nil && waiting.count < Self.waitingMax
@@ -610,7 +631,7 @@ public actor ToolrollClient {
     }
 
     public func fetchQueuedRows(cursor: String? = nil) async throws -> (rows: [WorkRow], next: String?) {
-        let page = try await send(try workRequest(view: "queued", order: .newest, cursor: cursor), as: WorkRowsResponse.self)
+        let page = try await sendRetryingUnavailable(try workRequest(view: "queued", order: .newest, cursor: cursor), as: WorkRowsResponse.self)
         return (page.rows, Self.cursor(of: page))
     }
 
@@ -1490,6 +1511,29 @@ public actor ToolrollClient {
             ],
             defaultDone: "Review note saved."
         )
+    }
+
+    public struct PrivateRepoReview: Decodable, Sendable {
+        public let nonce, nameWithOwner, target: String
+        public let passwordRequired: Bool
+    }
+
+    private func githubForm<T: Decodable>(_ step: String, fields: [(String, String)], as type: T.Type) async throws -> T {
+        guard case .localSession(let local) = transport else { throw ToolrollClientError.unauthenticated }
+        let form = [("csrf", local.csrf), ("create-private", "1")] + fields
+        let request = try makeRequest(path: "/projects/onboard-\(step)?format=json", method: "POST",
+                                      body: Data(Self.formEncoded(form).utf8), contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: type, allowRedirects: false, fields: form)
+    }
+
+    public func reviewPrivateRepository(name: String) async throws -> PrivateRepoReview {
+        try await githubForm("preview", fields: [("repo", name), ("root", "0")], as: PrivateRepoReview.self)
+    }
+
+    public func createPrivateRepository(_ review: PrivateRepoReview, password: String) async throws {
+        struct Result: Decodable { let added: String }
+        let result = try await githubForm("confirm", fields: [("nonce", review.nonce), ("token", password)], as: Result.self)
+        guard result.added == review.target else { throw ToolrollClientError.refused("Check Projects before trying again.") }
     }
 
     public func openLocalProject(path folderPath: String) async throws -> String {
@@ -3762,5 +3806,41 @@ extension ToolrollClient {
             throw ToolrollClientError.refused("Couldn’t confirm the saved move. Review the original chat again.")
         }
         return reply.data
+    }
+}
+
+public struct ServiceUpdate: Decodable, Sendable, Equatable {
+    public let version: Int
+    public let state: String
+    public let id: String?
+    public let kind: String?
+    public let from: String
+    public let to: String?
+    public let primary: String
+    public let secondary: String
+    public let running: Bool
+    public let rollbackTo: String?
+    public let rollbackAttemptId: String?
+}
+
+extension ToolrollClient {
+    public func serviceUpdate(check: Bool = false) async throws -> ServiceUpdate {
+        struct Reply: Decodable {
+            let ok: Bool
+            let message: String
+            let status: ServiceUpdate
+        }
+        let status: ServiceUpdate
+        if check {
+            guard transport.isLocalSession else { throw ToolrollClientError.refused("Check for updates locally.") }
+            let request = try makeRequest(path: "/engine/update/check", method: "POST", body: Data("{}".utf8))
+            let reply = try await send(request, as: Reply.self, allowRedirects: false)
+            guard reply.ok else { throw ToolrollClientError.refused(reply.message) }
+            status = reply.status
+        } else {
+            status = try await send(makeRequest(path: "/engine/update"), as: ServiceUpdate.self, allowRedirects: false)
+        }
+        guard status.version == 1 else { throw ToolrollClientError.refused("Unknown update status format.") }
+        return status
     }
 }

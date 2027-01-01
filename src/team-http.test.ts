@@ -27,6 +27,10 @@ describe('shared team transport', () => {
     const { url, execute } = await fixture({ authenticate: () => actor }, true);
     const cookieHeaders = { 'content-type': 'application/json', 'x-csrf-token': 'csrf' };
     expect((await fetch(url + '/api/team')).status).toBe(200);
+    expect((await fetch(url + '/api/team?pins=1')).status).toBe(200);
+    expect(execute).toHaveBeenLastCalledWith(actor, { operation: 'pins', args: {} });
+    expect((await fetch(url + '/api/team?lead=design')).status).toBe(200);
+    expect(execute).toHaveBeenLastCalledWith(actor, { operation: 'list', args: { leadId: 'design' } });
     expect((await fetch(url + '/api/team', { method: 'POST', headers: cookieHeaders, body: JSON.stringify({ operation: 'list', args: {} }) })).status).toBe(200);
     execute.mockClear();
     const input = { operation: 'send', args: { conversationId: 'room', requestId: 'cookie-role', text: 'Keep the settings simple.' } };

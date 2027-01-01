@@ -211,7 +211,8 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
   const verified = verifyApproverByPassword(store, input.credentials.name, input.credentials.token, input.repos, restricted ? "restricted" : "personal");
   if (!verified.ok) return refuse("unauthenticated", "that is not an approver, or the password does not match");
   const who = verified.who, repos = who.repos;
-  if (!repos.length) return refuse("empty-ceiling", "The lead has no projects to look at. Name some with --repo, or add projects in the console.", LEAD_CLI_EXIT.usage);
+  const personalTerminal = who.allProjects && !restricted && !activeRemote() && store.isInstanceOperator(who.name);
+  if (!repos.length && (!personalTerminal || store.listProjects().length)) return refuse("empty-ceiling", "No projects are available. Use --repo to select a connected project.", LEAD_CLI_EXIT.usage);
   const changed = () => refuse("projects", "Open chat without a project filter to manage the full conversation.");
   let now = clock();
   if (restricted) {
@@ -324,7 +325,7 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     // The live block draws only on a real terminal; its last draw is erased before the answer or failure is printed.
     const watch = input.liveTerminal === undefined || json ? null : startTerminalLive(input.liveTerminal, { appOrigin: input.appOrigin ?? null, asked: message }, { standing });
     try {
-      return await runLeadTurn({ store, who, session: live, thread, config, key, message, channel: "terminal", ...(input.setup && { queueContext: { setup: input.setup } }), ...(watch === null ? {} : { onProgress: watch.progress }), ...(seams.fetcher === undefined ? {} : { fetcher: seams.fetcher }), ...(seams.subscriptionRunner === undefined ? {} : { subscriptionRunner: seams.subscriptionRunner }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), clock });
+      return await runLeadTurn({ store, who, session: live, thread, config, key, message, channel: "terminal", personalTerminal, ...(input.setup && { queueContext: { setup: input.setup } }), ...(watch === null ? {} : { onProgress: watch.progress }), ...(seams.fetcher === undefined ? {} : { fetcher: seams.fetcher }), ...(seams.subscriptionRunner === undefined ? {} : { subscriptionRunner: seams.subscriptionRunner }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), clock });
     } finally {
       await watch?.finish();
     }

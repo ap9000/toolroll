@@ -177,7 +177,7 @@ describe("companion push.register.v1 RPC & token lifecycle", () => {
 });
 
 describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Auto-Prune", () => {
-  test("away from Mac delivers APNs alert immediately; resolving notification sends silent withdrawal", async () => {
+  test.each([false, true])("away from Mac delivers an alert and resolving sends a silent withdrawal (encrypted %s)", async encrypted => {
     const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
     const { dir, store, engine, pair } = setupHarness(nowRef);
     const phone = await pair();
@@ -187,7 +187,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
 
     const requests: ApnsRequest[] = [];
     const coordinator = new ApnsPushCoordinator({
-      store,
+      store, encrypted,
       config: {
         keyId: "KEYID12345",
         teamId: DEFAULT_APNS_TEAM_ID,
@@ -220,7 +220,13 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     expect(requests).toHaveLength(1);
     expect(requests[0]!.authority).toBe(APNS_PRODUCTION_AUTHORITY);
     expect(requests[0]!.headers["apns-push-type"]).toBe("alert");
-    expect(requests[0]!.headers["apns-collapse-id"]).toBe(String(notif.id));
+    if (encrypted) {
+      expect(requests[0]!.headers["apns-collapse-id"]).toMatch(/^[\w-]{22}$/);
+      expect(JSON.parse(requests[0]!.body)).toEqual({
+        aps: { "mutable-content": 1, alert: { title: "Toolroll", body: "Toolroll update" } },
+        tr_v: 1, tr_mid: phone.qr.machineId, tr_ct: expect.stringMatching(/^[A-Za-z0-9+/]{1403}=$/),
+      });
+    } else expect(requests[0]!.headers["apns-collapse-id"]).toBe(String(notif.id));
 
     // User answers on Mac/Web -> resolveEpisode triggers immediate silent withdrawal!
     nowRef.value += 2_000;
@@ -231,11 +237,18 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     expect(requests).toHaveLength(2);
     expect(requests[1]!.headers["apns-push-type"]).toBe("background");
     expect(requests[1]!.headers["apns-priority"]).toBe("5");
-    expect(requests[1]!.headers["apns-collapse-id"]).toBe(String(notif.id));
-    expect(JSON.parse(requests[1]!.body)).toMatchObject({
-      aps: { "content-available": 1 },
-      withdrawId: String(notif.id),
-    });
+    if (encrypted) {
+      expect(requests[1]!.headers["apns-collapse-id"]).toMatch(/^[\w-]{22}$/);
+      expect(JSON.parse(requests[1]!.body)).toEqual({
+        aps: { "content-available": 1 }, tr_v: 1, tr_mid: phone.qr.machineId, tr_ct: expect.any(String),
+      });
+    } else {
+      expect(requests[1]!.headers["apns-collapse-id"]).toBe(String(notif.id));
+      expect(JSON.parse(requests[1]!.body)).toMatchObject({
+        aps: { "content-available": 1 },
+        withdrawId: String(notif.id),
+      });
+    }
   });
 
   test.each(["owner", "someone-else"])("decision 65 reaches the phone after 64 unresolved asks for %s", async recipient => {
@@ -762,6 +775,11 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     expect(okRes).toMatchObject({ sent: 1, pruned: 0, failed: 0 });
     expect(requests[0]!.headers["apns-push-type"]).toBe("liveactivity");
     expect(requests[0]!.headers["apns-topic"]).toBe(`${DEFAULT_APNS_BUNDLE_ID}.push-type.liveactivity`);
+
+    // An invalidation older than the current registration must leave it intact.
+    nextResponse = { status: 410, apnsId: null, reason: "Unregistered", timestamp: Date.parse(listActivePushTokens(store)[0]!.updatedAt) - 1 };
+    expect(await coordinator.pushLiveActivityUpdate(content)).toMatchObject({ sent: 0, pruned: 0 });
+    expect(listActivePushTokens(store, { kind: "liveactivity" })).toHaveLength(1);
 
     // Now APNs returns 410 Unregistered -> token auto-pruned from SQLite!
     nextResponse = { status: 410, apnsId: null, reason: "Unregistered" };

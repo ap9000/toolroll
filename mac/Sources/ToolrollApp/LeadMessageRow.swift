@@ -1,4 +1,5 @@
 import AppKit
+import struct ToolrollCompanionCore.ChatSource
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
@@ -7,6 +8,34 @@ import enum ToolrollShared.ChatReplyWords
 import struct ToolrollShared.LeadSetup
 import enum ToolrollShared.RelativeTime
 import enum ToolrollShared.InlineOptionText
+
+private struct LeadSources: View {
+    let text: String
+    @State private var loaded: (String, [ChatSource])?
+
+    var body: some View {
+        Group {
+            if let (answer, sources) = loaded, answer == text, !sources.isEmpty {
+                DisclosureGroup("Sources (\(sources.count))") {
+                    ForEach(sources) { source in
+                        Link(destination: source.url) {
+                            Text(verbatim: source.host + source.url.path)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .help(source.url.absoluteString)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            } else {
+                Color.clear.frame(height: 0).accessibilityHidden(true)
+            }
+        }
+        .task(id: text) {
+            let sources = await Task.detached(priority: .utility) { [text] in ChatSource.sources(in: text) }.value
+            if !Task.isCancelled { loaded = (text, sources) }
+        }
+    }
+}
 
 private struct LocalImageGallerySelection: Identifiable {
     let id = UUID()
@@ -364,6 +393,7 @@ struct LeadMessageRow: View {
     }
 
     @ViewBuilder private var cardsAndQuestion: some View {
+        if message.text.localizedCaseInsensitiveContains("https://") { LeadSources(text: message.text) }
         let told = message.cards.compactMap { card in card.sent.map { LeadSentCard(id: card.id, sent: $0, stopped: card.crew?.stopped == true) } }
         if !told.isEmpty {
             LeadSentList(told, open: onOpenLink.map { open in

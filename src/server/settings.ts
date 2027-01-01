@@ -175,7 +175,7 @@ import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass
 import { checkModels,earlierModels,GEMINI_AGY_MODELS,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
-import { customStepAgents, stepModels, stepRows } from "./step-models.js";
+import { customStepAgents, migrateLegacyGeminiPair, stepModels, stepRows } from "./step-models.js";
 import { dismissReviewSuggestion, reviewSuggestion } from "./review-suggestion.js";
 import { isEffortLevel } from "../contracts/provider.js";
 import { ALL_SLOTS,STARTER_ROUTES,applyModelChoices,browserWords,checkScope,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,newerModels,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
@@ -237,7 +237,9 @@ import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
 import { TEAMS_MESSAGES_PATH } from "../teams.js";
 import { UNSENT_REPLY_MS, hashPairingCode,loadBotToken,mintPairingCode,PAIRING_TTL_MS,redactToken,saveBotToken,TOKEN_ENV } from "../telegram.js";
-import { commandRuntime,consoleDriftWords,currentRuntime,launchRuntimeUpdate,markWhatsNewSeen,runtimeUpdateStatus,runtimeUpdateTerminal,STEP_WORDS,UPDATE_STEPS,updateWaitingOf,type RuntimeUpdateJournal,type UpdateStep,type When } from "../toolroll-update.js";
+import { commandRuntime,consoleDriftWords,currentRuntime,markWhatsNewSeen,runtimeUpdateStatus,runtimeUpdateTerminal,STEP_WORDS,UPDATE_STEPS,updateWaitingOf,type RuntimeUpdateJournal,type UpdateStep,type When } from "../toolroll-update.js";
+import { reviewedRollback, updateActDeps } from "./engine-api.js";
+import { updateStatus } from "../update-status.js";
 import { cancelUpdate, DEFAULT_UPDATE_AT, requestUpdate } from "../update-actions.js";
 import { effectivePrimary,isMessagingChannel,loadPrimary,savePrimary } from "../webhooks.js";
 import type { EdgeContext } from './handler-context.js';
@@ -709,6 +711,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const statusSummary = restartCarryWords(status.expectedRestartSeconds, status.carryingOver, status.journal?.phase === "complete");
     if (url.searchParams.get("fragment") === "steps") return respond(response, 200, "text/html; charset=utf-8", status.journal ? updateStepsFragment(status.journal, status.running, statusSummary) : html`<div id="update-live" data-done="1"></div>`);
     const current = options.updates?.current ?? PACKAGE_VERSION;
+    const canonical = updateStatus({ stateDir: dirname(databaseFile), current, now: clock() });
     const active = status.journal !== null && !runtimeUpdateTerminal(status.journal.phase);
     const journal = status.journal === null ? null : buildUpdateJournalView(status.journal, status.expectedRestartSeconds, status.carryingOver);
     if (url.searchParams.get("format") === "status") {
@@ -745,7 +748,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           notes: (status.whatsNew.notes.length ? status.whatsNew.notes
             : headlines(packagedChangelog().releases, status.whatsNew.version)).slice(0, 3),
         },
-        rollbackTo: status.lastUpdate?.to === current ? status.lastUpdate.from : null,
+        rollbackTo: canonical.rollbackTo,
+        rollbackAttemptId: canonical.rollbackAttemptId ?? null,
         drift: driftStr === null ? null : { installed: newerVersion ?? current, running: current, message: driftStr },
         active,
         waiting: waiting === null ? null : { words: waiting.words, short: waiting.short },
@@ -1538,7 +1542,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return found.ok ? back("said", `Saved. People can sign in with ${saved.settings.label}.`) : back("problem", `Saved, but ${saved.settings.label} didn't answer: ${found.said}`);
   }
   // Settings → Updates: start the `toolroll update` job. A step-up; the job writes the ledger entries.
-  const updatesAct = (op: "update" | "seen" | "cancel") => async (ctx: HandlerContext): Promise<void> => {
+  const updatesAct = (op: "update" | "seen" | "cancel" | "rollback") => async (ctx: HandlerContext): Promise<void> => {
     const { who, response, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.updates);
     const databaseFile = store.databaseFile();
@@ -1547,16 +1551,23 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const back = sayTo(response, "/settings/updates");
     if (op === "seen") { markWhatsNewSeen(stateDir); return redirect(response, "/settings/updates"); }
     // The same acts as POST /engine/update and its /cancel (update-actions.ts): one refusal, one result, everywhere.
-    if (op === "cancel") { const cancelled = cancelUpdate({ stateDir, now: clock() }); return back(cancelled.ok ? "said" : "problem", cancelled.message); }
+    if (op === "cancel") {
+      const expectedAttemptId = body.get("attemptId");
+      if (!expectedAttemptId) return back("problem", "Review the current update again.");
+      const cancelled = cancelUpdate({ stateDir, now: clock() }, { expectedAttemptId });
+      return back(cancelled.ok ? "said" : "problem", cancelled.message);
+    }
     if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to update.");
+    const deps = updateActDeps({ stateDir, databaseFile, actor: who.name, now: clock(), updates: options.updates });
+    if (op === "rollback") {
+      const result = await reviewedRollback(deps, posted);
+      return back(result.ok ? "said" : "problem", result.message);
+    }
     const version = body.get("version") ?? "";
     const when: When | null = ({ now: "now", "when-idle": "when-idle", tonight: "at" } as Record<string, When>)[body.get("when") ?? ""] ?? null;
     if (!/^\d+\.\d+\.\d+$/.test(version) || when === null) return back("problem", "Choose when to update.");
-    const current = options.updates?.current ?? PACKAGE_VERSION;
-    const started = await requestUpdate({
-      stateDir, databaseFile, current: { version: current, dist: options.updates?.dist ?? currentRuntime(current).dist },
-      method: options.updates?.method ?? installMethod(), actor: who.name, now: clock(), launch: options.updates?.launch ?? launchRuntimeUpdate,
-    }, { when, at: when === "at" ? DEFAULT_UPDATE_AT : null, version });
+    const started = await requestUpdate(deps, { when, at: when === "at" ? DEFAULT_UPDATE_AT : null, version,
+      expectedPriorId: body.get("attemptId") || null });
     // The job records its first step within moments; show it rather than the old page.
     return back(started.ok ? "said" : "problem", started.message);
   };
@@ -2111,7 +2122,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     if (action === "update") {
       const tool = body.get("tool") ?? "";
-      if (!(tool in RUNTIME_TOOLS)) return back("Choose Claude Code, Codex or Gemini CLI.", true);
+      if (!Object.hasOwn(RUNTIME_TOOLS, tool)) return back("Choose an installed CLI.", true);
       const updated = await updateRuntime(store, tool as RuntimeTool, who.name, now, modelSeams);
       return back(updated.message, !updated.ok);
     }
@@ -2967,9 +2978,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const detected = runtime.localAgents?.agents ?? null;
     const missing = (id: ProviderId): boolean => detected !== null
       ? detected.some(one => one.id === id && one.state === "not-installed")
-      : (id in RUNTIME_TOOLS) && runtimes.length > 0 && !(installed as ReadonlySet<string>).has(id);
+      : (id === "antigravity" || Object.hasOwn(RUNTIME_TOOLS, id)) && runtimes.length > 0 &&
+        !(installed as ReadonlySet<string>).has(id === "antigravity" ? "agy" : id);
     const makerLabel = (id: ProviderId): string => id === "gemini" ? "Gemini CLI" : ASSISTANTS[id]?.name ?? id;
-    const makers: { label: string; provider: ProviderId; on: boolean }[] = PROVIDER_IDS.map(provider => {
+    const makers: { label: string; provider: ProviderId; on: boolean }[] = PROVIDER_IDS.filter(provider => provider !== "gemini").map(provider => {
       const base = makerLabel(provider);
       return {
         provider,
@@ -2990,8 +3002,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       return read;
     };
     const roles: RoleView[] = SLOTS.map(slot => {
-      const own = rowAt(store, scope, slot);
-      const inherited = repo === null ? null : rowAt(store, INSTALLATION_SCOPE, slot);
+      const own = migrateLegacyGeminiPair(rowAt(store, scope, slot), slot.phase);
+      const inherited = repo === null ? null : migrateLegacyGeminiPair(rowAt(store, INSTALLATION_SCOPE, slot), slot.phase);
       const unset = repo !== null ? (inherited === null ? "Same as the installation (not set)" : `Same as the installation (${inherited.model ?? inherited.provider})`)
         : slot.phase === "repair" ? "Same as the builder" : slot.phase === "review" ? "Same as the planner"
         : slot.tier === "light" ? "Not set: small tasks use the routine builder" : slot.tier === "strong" ? "Not set: uses the routine one" : "Not set";
@@ -3306,6 +3318,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.sign-in-send": signInSave,
     "settings.updates-send": updatesAct("update"),
     "settings.updates-seen-send": updatesAct("seen"),
+    "settings.updates-rollback-send": updatesAct("rollback"),
     "settings.updates-cancel-send": updatesAct("cancel"),
     "settings.retention-send": retentionSave,
     "settings.storage-send": storageAct("cleanup"),
@@ -4440,7 +4453,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return [
       { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || (states?.claude !== "unverified" && detectedReady("claude")) },
       { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || (states?.codex !== "unverified" && detectedReady("codex")) },
-      { provider: "gemini-subscription", agent: "gemini", label: "Gemini", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
+      { provider: "gemini-subscription", agent: "antigravity", label: "Gemini", billing: "subscription", ready: detectedReady("antigravity") },
       { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
       { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },
       { provider: "anthropic-api", agent: "anthropic", label: "Anthropic API", billing: "metered", ready: chatKeyFor("anthropic-api") !== null },
@@ -4643,7 +4656,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { who, response, url } = ctx;
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     const { scope } = modelScope(url.searchParams);
-    const models = stepModels(store, scope, runtime.localAgents?.agents ?? null);
+    const models = stepModels(store, scope);
     response.setHeader("cache-control", "no-store");
     return respond(response, 200, "application/json", JSON.stringify({ scope, models, custom: customStepAgents() }));
   }
@@ -5851,6 +5864,8 @@ function restartCarryWords(expectedRestartSeconds: number, carryingOver: number,
 }
 
 function buildUpdateJournalView(j: RuntimeUpdateJournal, expectedRestartSeconds: number, carryingOver: number): {
+  id: string;
+  kind: string;
   phase: string;
   targetVersion: string;
   startedAt: string;
@@ -5882,6 +5897,8 @@ function buildUpdateJournalView(j: RuntimeUpdateJournal, expectedRestartSeconds:
     return { name, state, detail };
   });
   return {
+    id: j.id,
+    kind: j.kind,
     phase: j.phase,
     targetVersion: j.to.version,
     startedAt: j.at ?? j.startedAt,

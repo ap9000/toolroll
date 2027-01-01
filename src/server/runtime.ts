@@ -131,7 +131,7 @@ export interface ServerRuntime {
   personalQueue: ReturnType<typeof createPersonalQueueRuntime>;
   teamChatProvider: TeamChatProviderResolver;
   pullRequestTargetOf: (runId: number) => string | null;
-  chatEnablement: (project?: string | null) => ChatEnablement;
+  chatEnablement: (project?: string | null, personal?: () => boolean) => ChatEnablement;
   startLeadConversation: (who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true; }>, ceilingUsd: number, follow: LeadFollowStart, now: Date, scope?: LeadThreadScope, request?: string) => number | null;
   projectFamilyPeek: (repo: string, now: Date) => ProjectPeek;
   needsYouBadge: (project: string | null) => { count: number; saturated: boolean; };

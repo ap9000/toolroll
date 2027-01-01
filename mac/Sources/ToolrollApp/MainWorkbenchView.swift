@@ -4,8 +4,8 @@ import ToolrollRoadmapUI
 import ToolrollSharedUI
 
 public struct MainWorkbenchView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var setupWasOpen = false
     @AppStorage("toolroll.bottomTerminalHeight") private var bottomTerminalHeight: Double = 260
@@ -178,12 +178,11 @@ public struct MainWorkbenchView: View {
             }
         }
         .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
-        .environment(\.toolrollInterface, WorkspaceThemeEngine.shared.appearance.value.style(reduced: reduceTransparency))
         .tint(ToolrollPalette.tint)
         .sheet(isPresented: Binding(get: { WorkspaceThemeEngine.shared.appearance.customizing }, set: { _ in })) {
             CustomizeLook(WorkspaceThemeEngine.shared.appearance)
         }
-        .workspaceTheme()
+        .workspaceTheme(mainWindow: true)
         .task(id: store.client.map(ObjectIdentifier.init)) {
             if store.isSetupOpen { setupWasOpen = true }
             else if let client = store.client {
@@ -327,8 +326,9 @@ public struct MainWorkbenchView: View {
             if store.isBottomTerminalOpen {
                 bottomTerminalDrawer
             }
+            WorkspaceQuotaStrip(store: store)
         }
-        .background(ToolrollPalette.ground.ignoresSafeArea())
+        .background(ToolrollPalette.workspaceFrame(colorScheme).ignoresSafeArea())
         .onChange(of: store.selectedTaskId) { _, _ in
             if store.isBottomTerminalOpen {
                 Task { await store.ensureBottomTerminalForCurrentContext() }
@@ -353,70 +353,29 @@ public struct MainWorkbenchView: View {
             InspectorView(store: store)
                 .id(store.accountMark)
                 .modifier(FloatingWorkspaceCardWrapper(wrap: true, leading: 4, trailing: 10))
-                .background(ToolrollPalette.ground.ignoresSafeArea())
+                .background(ToolrollPalette.workspaceFrame(colorScheme).ignoresSafeArea())
                 .inspectorColumnWidth(min: 320, ideal: 460, max: 860)
         }
         .navigationTitle(breadcrumbTitle)
         .navigationSubtitle(breadcrumbProject ?? (store.activeProfile.isDemo ? "Demo workspace" : ""))
         .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                let isRight = WorkspaceThemeEngine.shared.config.isSidebarOnRight
+            ToolbarItem(placement: .navigation) {
                 Button {
                     store.isSidebarVisible.toggle()
                 } label: {
-                    Image(systemName: isRight ? "sidebar.right" : "sidebar.left")
+                    Image(systemName: isRightSidebar ? "sidebar.right" : "sidebar.left")
                         .toolrollTooltip("Toggle Sidebar", shortcut: store.shortcutDisplay(.sidebar))
                 }
                 .accessibilityLabel("Toggle Sidebar")
-
-                Button {
-                    Task { await store.goBack() }
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .toolrollTooltip("Back", shortcut: store.shortcutDisplay(.back))
-                }
-                .disabled(!store.canGoBack)
-                .accessibilityLabel("Back")
-
-                Button {
-                    Task { await store.goForward() }
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .toolrollTooltip("Forward", shortcut: store.shortcutDisplay(.forward))
-                }
-                .disabled(!store.canGoForward)
-                .accessibilityLabel("Forward")
             }
-            ToolbarItemGroup {
-                if store.workspaceMode == .workbench, store.isShowingWorkHome, store.showLeadConversation {
-                    LeadConversationMenu(store: store)
-                }
-                if store.workspaceMode == .workbench, let chat = store.selectedChatThread {
-                    chatTopBarLeading(chat)
-                    chatTopBarTrailing(chat)
-                }
+            ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    if store.isInspectorVisible && store.inspectorTab == .browser {
-                        store.isInspectorVisible = false
-                    } else {
-                        store.openDockedBrowser()
-                    }
+                    store.isCommandPaletteOpen.toggle()
                 } label: {
-                    Image(systemName: "globe")
-                        .toolrollTooltip("Shared Browser", shortcut: "⇧⌘B")
+                    Image(systemName: "magnifyingglass")
+                        .toolrollTooltip("Command Palette", shortcut: "⌘K")
                 }
-                .accessibilityLabel("Shared Browser")
-
-                Button {
-                    store.isActivityOpen.toggle()
-                } label: {
-                    Image(systemName: "waveform.path.ecg")
-                        .toolrollTooltip("Activity", shortcut: "⌘.")
-                }
-                .accessibilityLabel("Activity")
-                .popover(isPresented: $store.isActivityOpen, arrowEdge: .bottom) {
-                    ActivityPopover(store: store)
-                }
+                .accessibilityLabel("Command Palette")
 
                 Button {
                     store.isNotificationBellOpen.toggle()
@@ -431,23 +390,6 @@ public struct MainWorkbenchView: View {
                 }
 
                 Button {
-                    store.isCommandPaletteOpen.toggle()
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .toolrollTooltip("Command Palette", shortcut: "⌘K")
-                }
-                .accessibilityLabel("Command Palette")
-
-                Button {
-                    store.toggleBottomTerminal()
-                } label: {
-                    Image(systemName: "rectangle.bottomthird.inset.filled")
-                        .toolrollTooltip("Toggle Terminal", shortcut: store.shortcutDisplay(.drawer))
-                }
-                .accessibilityLabel(store.isBottomTerminalOpen ? "Hide Terminal" : "Show Terminal")
-                .accessibilityValue(store.isBottomTerminalOpen ? "Showing" : "Hidden")
-
-                Button {
                     store.isInspectorVisible.toggle()
                 } label: {
                     Image(systemName: "sidebar.right")
@@ -455,6 +397,36 @@ public struct MainWorkbenchView: View {
                 }
                 .accessibilityLabel("Toggle Inspector")
                 .accessibilityValue(store.isInspectorVisible ? "Showing" : "Hidden")
+
+                Menu {
+                    if store.workspaceMode == .workbench, let chat = store.selectedChatThread {
+                        Section("Chat") { chatActions(chat) }
+                    } else if store.workspaceMode == .workbench, store.isShowingWorkHome, store.showLeadConversation {
+                        LeadConversationMenu(store: store)
+                        Divider()
+                    }
+                    Button("Back", systemImage: "chevron.left") { Task { await store.goBack() } }
+                        .disabled(!store.canGoBack)
+                    Button("Forward", systemImage: "chevron.right") { Task { await store.goForward() } }
+                        .disabled(!store.canGoForward)
+                    Divider()
+                    Button("Activity", systemImage: "waveform.path.ecg") { store.isActivityOpen = true }
+                    Button("Shared Browser", systemImage: "globe") {
+                        if store.isInspectorVisible && store.inspectorTab == .browser {
+                            store.isInspectorVisible = false
+                        } else {
+                            store.openDockedBrowser()
+                        }
+                    }
+                    Button(store.isBottomTerminalOpen ? "Hide Terminal" : "Show Terminal", systemImage: "terminal") {
+                        store.toggleBottomTerminal()
+                    }
+                } label: {
+                    Label("More", systemImage: "ellipsis")
+                }
+                .popover(isPresented: $store.isActivityOpen, arrowEdge: .bottom) {
+                    ActivityPopover(store: store)
+                }
             }
         }
     }
@@ -489,7 +461,9 @@ public struct MainWorkbenchView: View {
                 store: store,
                 session: store.drawerSessionId.flatMap { store.terminalStore.session(for: $0) },
                 summary: store.terminalSummary(forId: store.drawerSessionId),
-                projectOverride: store.drawerTaskId == nil ? store.currentTerminalContextProjectName : store.selectedRow?.project,
+                projectOverride: store.drawerTaskId == nil
+                    ? (store.currentTerminalContextProjectPath ?? store.currentTerminalContextProjectName)
+                    : store.selectedRow?.project,
                 threadKey: store.drawerTaskId.map(TerminalSessionStore.taskThreadKey) ?? "drawer",
                 onCloseDrawer: { store.closeBottomTerminal() }
             )
@@ -545,7 +519,7 @@ public struct MainWorkbenchView: View {
         case .decide: return "Swipe to decide"
         case .fleet: return "Agents"
         case .canvas: return "Canvas"
-        case .automations: return "Automations"
+        case .automations: return "Flows"
         case .archive: return "Archive"
         case .workbench: break
         }
@@ -567,87 +541,40 @@ public struct MainWorkbenchView: View {
     static let mainPanelMinWidth: CGFloat = 440
 
     @ViewBuilder
-    private func chatTopBarLeading(_ thread: AgentChatThread) -> some View {
-        let isRunning = store.runningChatThreadIds.contains(thread.id)
-        HStack(spacing: 8) {
-            ChatModelMenu(store: store, thread: thread)
-                .disabled(isRunning)
-
-            let efforts = store.directChatAvailableEfforts(provider: thread.pickerChoice, modelId: thread.modelId)
-            let activeEffort = thread.effort ?? (efforts.contains(store.defaultChatEffort) ? store.defaultChatEffort : (efforts.first ?? "high"))
-            Menu {
-                Section("Reasoning Effort") {
-                    ForEach(efforts, id: \.self) { level in
-                        Button {
-                            store.updateChatThreadModel(threadId: thread.id, provider: thread.pickerChoice, modelId: thread.modelId, effort: level)
-                        } label: {
-                            HStack {
-                                Text(DirectChatEffortDisplay.label(for: level))
-                                if activeEffort == level {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
+    private func chatActions(_ thread: AgentChatThread) -> some View {
+        if let diff = store.chatThreadDiffs[thread.id], !diff.isEmpty {
+            Button("Inspect changes (\(diff.changedFiles.count))", systemImage: "doc.text.magnifyingglass") {
+                withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                    store.isChatDiffDrawerOpen.toggle()
                 }
-            } label: {
-                Text(DirectChatEffortDisplay.label(for: activeEffort))
             }
-            .disabled(isRunning)
-            .help("Reasoning effort for the next turn")
         }
-        .padding(.leading, 4)
-    }
+        Button("Ship changes…", systemImage: "arrow.up.right.square") {
+            Task { await store.openChatShipSheet(threadId: thread.id) }
+        }
+        .keyboardShortcut(.return, modifiers: [.command])
+        .disabled(thread.id.hasPrefix("pending-") || store.runningChatThreadIds.contains(thread.id) || thread.running)
 
-    @ViewBuilder
-    private func chatTopBarTrailing(_ thread: AgentChatThread) -> some View {
-        let diff = store.chatThreadDiffs[thread.id] ?? AgentChatGitDiff()
-        HStack(spacing: 6) {
-            if !diff.isEmpty {
-                Button {
-                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                        store.isChatDiffDrawerOpen.toggle()
-                    }
-                } label: {
-                    Label("\(diff.changedFiles.count) changed", systemImage: "doc.text.magnifyingglass")
-                }
-                .toolrollTooltip("Inspect Changes", shortcut: "⌥⌘D")
+        if let rules = thread.guardrails, rules.governed, rules.canPause {
+            Button("Pause Turbo mode") {
+                Task { await store.changeTurbo(thread.id, action: .pause) }
             }
-
-            Button {
-                Task { await store.openChatShipSheet(threadId: thread.id) }
-            } label: {
-                Label("Ship", systemImage: "arrow.up.right.square")
-            }
-            .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(thread.id.hasPrefix("pending-") || store.runningChatThreadIds.contains(thread.id) || thread.running)
-            .toolrollTooltip("Ship Changes", shortcut: "⌘⏎")
-
-            Menu {
-                if let rules = thread.guardrails, rules.governed, rules.canPause {
-                    Button("Pause Turbo mode") {
-                        Task { await store.changeTurbo(thread.id, action: .pause) }
-                    }
-                    .disabled(store.turboSending.contains(thread.id))
-                }
-                Button("Open Terminal") { store.setChatThreadViewMode(.terminal) }
-                Button("Open Canvas for \(thread.projectName)") {
-                    store.activeProject = thread.projectName
-                    store.workspaceMode = .canvas
-                }
-                Button("Refresh Diff") {
-                    Task { await store.refreshChatDiff(threadId: thread.id) }
-                }
-                Button("Repair Git Workspace") {
-                    Task { [sender = store.sender] in await store.repairChatGitBinding(threadId: thread.id, from: sender) }
-                }
-                Divider()
-                Button("Delete Chat", role: .destructive) {
-                    store.deleteChatThread(id: thread.id)
-                }
-            } label: {
-                Label("Chat actions", systemImage: "ellipsis")
-            }
+            .disabled(store.turboSending.contains(thread.id))
+        }
+        Button("Open Terminal") { store.setChatThreadViewMode(.terminal) }
+        Button("Open Canvas for \(thread.projectName)") {
+            store.activeProject = thread.projectName
+            store.workspaceMode = .canvas
+        }
+        Button("Refresh Diff") {
+            Task { await store.refreshChatDiff(threadId: thread.id) }
+        }
+        Button("Repair Git Workspace") {
+            Task { [sender = store.sender] in await store.repairChatGitBinding(threadId: thread.id, from: sender) }
+        }
+        Divider()
+        Button("Delete Chat", role: .destructive) {
+            store.deleteChatThread(id: thread.id)
         }
     }
 
@@ -679,6 +606,54 @@ struct FloatingWorkspaceCardWrapper: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+private struct WorkspaceQuotaStrip: View {
+    let store: WorkbenchStore
+
+    var body: some View {
+        let limits = ProviderLimit.tightestPerProvider(store.workRowsResponse.limits ?? [])
+        let spend = store.workRowsResponse.spend?.todayLabel
+        if !limits.isEmpty || spend != nil {
+            TimelineView(.everyMinute) { context in
+                ScrollView(.horizontal) {
+                    HStack(spacing: DesignTokens.spaceLg) {
+                        ForEach(limits, id: \.provider) { limit in
+                            reading(limit, now: context.date)
+                        }
+                        if let spend { Text(spend) }
+                    }
+                    .font(DesignTokens.typeCallout)
+                    .monospacedDigit()
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .padding(.horizontal, DesignTokens.spaceMd)
+                    .frame(height: DesignTokens.quotaHeight)
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            .frame(height: DesignTokens.quotaHeight)
+        }
+    }
+
+    private func reading(_ limit: ProviderLimit, now: Date) -> some View {
+        HStack(spacing: DesignTokens.spaceXs) {
+            Text(limit.providerLabel)
+            if case .passed = limit.resetState(now: now) {
+                Text("—").accessibilityLabel("Usage unavailable since reset")
+            } else {
+                Text("\(limit.usedPercent.formatted(.number.precision(.fractionLength(0))))% used")
+                    .foregroundStyle(ToolrollPalette.ink)
+                if limit.isReachedNow(now: now) {
+                    Text("Limit reached").foregroundStyle(ToolrollPalette.danger)
+                }
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(limit.windowLabel)
+        .help("\(limit.providerLabel) · \(limit.windowLabel)")
     }
 }
 

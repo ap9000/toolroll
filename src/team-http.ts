@@ -71,8 +71,12 @@ export async function handleTeamHttp(request: IncomingMessage, response: ServerR
   if (!adapterPolicy(policyPrincipal()).ok) return reject(403, 'read-only', 'Your token reads only. Use an act token for this.');
   const conversationId = url.searchParams.get('conversation') ?? undefined;
   let input: TeamRequest;
-  if (request.method === 'GET') input = { operation: conversationId ? 'show' : 'list', args: conversationId ? { conversationId } : {} };
-  else if (request.method === 'POST') {
+  if (request.method === 'GET') {
+    const leadId = url.searchParams.get('lead');
+    if (conversationId) input = { operation: 'show', args: { conversationId } };
+    else if (url.searchParams.get('pins') === '1') input = { operation: 'pins', args: {} };
+    else input = { operation: 'list', args: leadId ? { leadId } : {} };
+  } else if (request.method === 'POST') {
     if (!options.authorizeMutation(request, actor)) return reject(403, 'csrf', 'Your sign-in changed. Reload before sending.');
     if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') return reject(415, 'invalid-content-type', 'Send application/json.');
     if (Number(request.headers['content-length'] ?? 0) > TEAM_REQUEST_BYTES) return reject(413, 'request-too-large', 'That message is too large.');

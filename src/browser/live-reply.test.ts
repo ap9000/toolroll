@@ -82,18 +82,6 @@ test("old snapshots and invalid outcomes never imply success from text, position
   expect(rows().every(row => row.textContent!.includes("Outcome not reported"))).toBe(true);
 });
 
-// Before the disconnect cases: a stream the hub gave up on stays given up for the rest of this file.
-test("a lost connection dims what was written and asks for the saved state", async () => {
-  await emit([step([call("pending", "running"), call("done", "succeeded")])], false, { status: "Writing…", text: "Partway there" });
-  await act(async () => { Events.latest.readyState = Events.CLOSED; Events.latest.dispatchEvent(new Event("error")); });
-  // An unresolved call becomes unknown; the line says so and reloads, never reading as working or finished.
-  expect(rows().map(row => row.dataset.state)).toEqual(["unknown", "succeeded"]);
-  expect(document.querySelector("[data-live-status]")!.textContent).toBe("Connection lost — reloading");
-  expect(document.querySelector("[data-live-reply]")!.hasAttribute("data-live-lost")).toBe(true);
-  expect(document.querySelector("[data-live-text]")!.textContent).toBe("Partway there");
-  expect(done).toHaveBeenCalledOnce();
-});
-
 test.each(["ended"])("an unresolved call becomes unknown when the stream is %s", async how => {
   const steps = [step([call("pending", "running"), call("done", "succeeded")])];
   await emit(steps);
@@ -196,4 +184,19 @@ test("lead live reply draws joined message parts in order, never shows Working o
   expect(document.querySelector("[data-live-text]")!.textContent).toBe("Partial findings before stop.");
   expect(article.querySelector("[data-stopped-answer]")!.textContent).toBe("You stopped this answer.");
   expect(document.querySelector("[data-live-row]")).toBeNull();
+});
+
+// Last: a stream the hub gave up on stays given up for the rest of this file.
+test("a lost connection dims what was written and asks for the saved state", async () => {
+  await emit([step([call("pending", "running"), call("done", "succeeded")])], false, { status: "Writing…", text: "Partway there" });
+  await act(async () => { Events.latest.readyState = Events.CLOSED; Events.latest.dispatchEvent(new Event("error")); });
+  // An unresolved call becomes unknown; the line says so and reloads, never reading as working or finished.
+  expect(rows().map(row => row.dataset.state)).toEqual(["unknown", "succeeded"]);
+  expect(document.querySelector("[data-live-status]")!.textContent).toBe("Connection lost — reloading");
+  expect(document.querySelector("[data-live-reply]")!.hasAttribute("data-live-lost")).toBe(true);
+  expect(document.querySelector("[data-live-text]")!.textContent).toBe("Partway there");
+  // A late turn from the closed stream must not replace the saved-state prompt.
+  await emit([], true, { text: "Late answer" });
+  expect(document.querySelector("[data-live-status]")!.textContent).toBe("Connection lost — reloading");
+  expect(document.querySelector("[data-live-text]")!.textContent).toBe("Partway there");
 });

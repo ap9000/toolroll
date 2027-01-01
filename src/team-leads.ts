@@ -10,7 +10,7 @@ import { pinRequests, orderedPins, personalPin, type PinRequest } from './crew/p
 import { ceilingDigestOf, verifyApproverStanding } from './principal.js';
 import { normalizeProjectAccess, projectAccessAllows, readProjectAccess } from './project-access.js';
 import { tokenProjects } from './api-tokens.js';
-import { teamScopeAllows, type TeamActor, type TeamConversation, type TeamLead, type TeamMessage, type TeamRequest, type TeamResponse, type TeamRole, type TeamSnapshot } from './team-contract.js';
+import { avatarShapes, avatarColors, avatarAccessories, type LeadProfile, type LeadPin, teamScopeAllows, type TeamActor, type TeamConversation, type TeamLead, type TeamMessage, type TeamRequest, type TeamResponse, type TeamRole, type TeamSnapshot } from './team-contract.js';
 
 export type TeamAccess = { conversation: TeamConversation; lead: TeamLead; role: TeamRole };
 export type TeamClaim = {
@@ -25,6 +25,24 @@ function str(value: unknown, label: string, max = 256): string {
   if (typeof value !== 'string' || value.trim().length === 0 || value.length > max || /[\x00]/.test(value)) refuse('invalid', `${label} is required (up to ${max} characters).`);
   return value.trim();
 }
+function profileOf(row: Row, current?: TeamLead): LeadProfile {
+  function choice<T extends string>(field: string, choices: readonly T[], fallback: T): T {
+    const value = row[field] === undefined ? fallback : row[field];
+    const match = choices.find(item => item === value);
+    if (!match) refuse("invalid", "Choose an available Lead appearance.");
+    return match;
+  }
+  const domain = row.domain_summary === undefined ? current?.domain_summary ?? "" : row.domain_summary;
+  if (typeof domain !== "string" || domain.length > 160 || /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/.test(domain)) {
+    refuse("invalid", "Use one line of up to 160 characters for the Lead’s focus.");
+  }
+  return {
+    avatar_shape: choice("avatar_shape", avatarShapes, current?.avatar_shape ?? "arch"),
+    avatar_color: choice("avatar_color", avatarColors, current?.avatar_color ?? "lead"),
+    avatar_accessory: choice("avatar_accessory", avatarAccessories, current?.avatar_accessory ?? "none"),
+    domain_summary: domain.trim(),
+  };
+}
 function leadSettings(actor: TeamActor, args: Record<string, unknown>, current?: TeamLead) {
   const name = args.name === undefined ? current?.name : args.name;
   const instructions = args.instructions === undefined ? current?.instructions ?? "" : args.instructions;
@@ -37,7 +55,12 @@ function leadSettings(actor: TeamActor, args: Record<string, unknown>, current?:
   }
   if (typeof instructions !== "string" || instructions.length > 12000) refuse("invalid", "Lead instructions must be text up to 12,000 characters.");
   if (scanForSecrets(instructions).length > 0) refuse("secret-in-context", "Remove credentials from the lead instructions.");
-  return { name: str(name, "Lead name", 120), instructions };
+  const profile = profileOf(args, current);
+  if ((actor.principal || actor.via === "bearer") && Object.keys(profile).some(field => args[field] !== undefined)) {
+    refuse("forbidden", "Sign in to Toolroll and open Chat to change a Lead’s appearance or focus.");
+  }
+  if (scanForSecrets(profile.domain_summary).length) refuse("secret-in-context", "Remove credentials from the Lead’s focus.");
+  return { name: str(name, "Lead name", 120), instructions, ...profile };
 }
 function messageText(value: unknown): string {
   const text = str(value, 'Message', 2000);
@@ -90,7 +113,7 @@ export class TeamLeads {
   }
   private leadProjects(id: string): string[] { return this.db.prepare('SELECT project FROM team_lead_project WHERE lead=? ORDER BY project').all(id).map(r => String(r['project'])); }
   private leadOf(row: Row): TeamLead {
-    return { id:String(row['id']), name:String(row['name']), instructions:String(row['instructions']), projects:this.leadProjects(String(row['id'])), revision:Number(row['revision']), status:row['status'] === 'paused' ? 'paused' : 'active', createdBy:String(row['created_by']) };
+    return { ...profileOf(row), id:String(row['id']), name:String(row['name']), instructions:String(row['instructions']), projects:this.leadProjects(String(row['id'])), revision:Number(row['revision']), status:row['status'] === 'paused' ? 'paused' : 'active', createdBy:String(row['created_by']) };
   }
   private leadAccess(actor: TeamActor, id: string, required: TeamRole = 'viewer'): { lead:TeamLead; role:TeamRole; member:Row } {
     const account = this.account(actor), lead = this.leadOf(this.leadRow(id));
@@ -166,11 +189,16 @@ export class TeamLeads {
     const account=this.account(actor), repos=this.enrolled().filter(repo=>projectAccessAllows(account.projects,repo));
     const proof=verifyApproverStanding(this.store,actor.name,actor.generation,repos,actor.principal?.projects != null ? "restricted" : "personal");
     if (!proof.ok || account.role!=="approver" || this.store.isDemo()) refuse("forbidden","Sign in as an approver.");
-    const open=(id:string)=>{
-      if (id.startsWith("lead:")) return personalPin(this.store,proof.who,id);
+    const open=(id:string): LeadPin | null => {
+      if (id.startsWith("lead:")) {
+        const pin = personalPin(this.store, proof.who, id);
+        if (!pin || actor.via !== "cookie") return pin;
+        const scope = this.store.getLeadThread(pin.thread)?.scope;
+        return scope && scope.kind !== "lead" ? { ...pin, scope } : pin;
+      }
       try {
         const {lead}=this.leadAccess(actor,id);
-        return lead.projects.length && lead.projects.every(repo=>this.reaches(actor,repo)) ? {leadId:id,name:lead.name} : null;
+        return lead.projects.length && lead.projects.every(repo=>this.reaches(actor,repo)) ? {leadId:id,name:lead.name,status:lead.status,...profileOf(lead)} : null;
       } catch (e) { if (e instanceof TeamRefusal) return null; throw e; }
     };
     return {open, read:(lead:string,page:CrewPageOptions,now:Date)=> {
@@ -247,8 +275,9 @@ export class TeamLeads {
     if(request.operation==='create-lead'){
       if(this.account(actor).role!=='approver')refuse('read-only','An operator account is needed to create a lead.');
       const projects=this.projects(actor,a['projects']),id=randomUUID();
-      const { name, instructions } = leadSettings(actor, a);
-      this.db.prepare('INSERT INTO team_lead(id,name,instructions,status,created_by,created_at) VALUES(?,?,?,?,?,?)').run(id,name,instructions,'active',actor.name,now.toISOString());
+      const { name, instructions, avatar_shape, avatar_color, avatar_accessory, domain_summary } = leadSettings(actor, a);
+      this.db.prepare('INSERT INTO team_lead(id,name,instructions,status,created_by,created_at,avatar_shape,avatar_color,avatar_accessory,domain_summary) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(id,name,instructions,'active',actor.name,now.toISOString(),avatar_shape,avatar_color,avatar_accessory,domain_summary);
       for(const p of projects)this.db.prepare('INSERT INTO team_lead_project(lead,project) VALUES(?,?)').run(id,p);
       this.db.prepare("INSERT INTO team_lead_member(lead,account,role) VALUES(?,?,'manager')").run(id,actor.name);
       this.event(id,null,'lead-created',actor.name,now);return ok('Lead created.',{leadId:id});
@@ -256,10 +285,11 @@ export class TeamLeads {
     if(request.operation==='update-lead'){
       const id=str(a['leadId'],'Lead'),{lead}=this.leadAccess(actor,id,'manager');
       if(lead.revision!==integer(a['expectedRevision']))refuse('conflict','This lead changed. Reload before editing.');
-      const { name, instructions } = leadSettings(actor, a, lead);
+      const { name, instructions, avatar_shape, avatar_color, avatar_accessory, domain_summary } = leadSettings(actor, a, lead);
       const status=a['status']??lead.status;if(status!=='active'&&status!=='paused')refuse('invalid','Choose Active or Paused.');
       if(a['projects']!==undefined)refuse('fixed-scope','Create a new lead for a different project scope. Existing thread history keeps its original scope.');
-      this.db.prepare('UPDATE team_lead SET name=?,instructions=?,status=?,revision=revision+1 WHERE id=?').run(name,instructions,status,id);
+      this.db.prepare('UPDATE team_lead SET name=?,instructions=?,status=?,avatar_shape=?,avatar_color=?,avatar_accessory=?,domain_summary=?,revision=revision+1 WHERE id=?')
+        .run(name,instructions,status,avatar_shape,avatar_color,avatar_accessory,domain_summary,id);
       this.event(id,null,'lead-updated',actor.name,now);return ok('Lead updated.',{leadId:id});
     }
     if(request.operation==='create-conversation'){

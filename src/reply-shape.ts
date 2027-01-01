@@ -130,7 +130,7 @@ type ShapeState = { boldLeft: number; keepIds: Set<IdKind> | "all" };
 function limitBold(text: string, state: ShapeState): string {
   const anchor = (inner: string): string => {
     const words = inner.trim();
-    if (words !== "" && words.length <= BOLD_ANCHOR_CHARS && state.boldLeft > 0) {
+    if (words !== "" && (state.boldLeft === Infinity || words.length <= BOLD_ANCHOR_CHARS) && state.boldLeft > 0) {
       state.boldLeft--;
       return `**${words}**`;
     }
@@ -182,7 +182,7 @@ function shapeWith(text: string, options: ShapeOptions, state: ShapeState): stri
   let body = aside.body;
   // Reuse the native clients' bold spans. Keep links and code as separate pieces.
   const heading = (_line: string, title: string) =>
-    options.structured && !/[*\u0000]/.test(title) ? `**${title}**` : title;
+    options.structured && title.trim() !== "" && !/[*\u0000]/.test(title) ? `**${title}**` : title;
   body = body
     .replace(/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, heading)
     .replace(/^[ \t]{0,3}#{1,6}[ \t]*$/gm, "")

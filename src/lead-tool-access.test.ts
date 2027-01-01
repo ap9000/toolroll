@@ -39,7 +39,7 @@ const BEFORE = {
   },
   found: {
     read: "canvas_list_screens canvas_read_pins get_attachment get_code_map get_findings get_flaky_tests get_flow_insights get_flows get_integrations get_models get_person get_project_knowledge get_project_tools get_skills get_subagents get_sweep get_task_conversation",
-    act: "get_direct_chat get_direct_chat_diff get_recent_updates get_usage_limits handoff_task list_direct_chats list_roadmap manage_direct_chat manage_standing_directions orchestrate_workflow page_attach page_create page_edit page_link page_list page_read page_write propose_direct_chat propose_flow propose_report_followups propose_roadmap_batch propose_roadmap_reorder propose_roadmap_task propose_subagent propose_sweep propose_sweep_cancel read_github read_web_page refresh_code_map release_commitment report_harness_problem roadmap_add roadmap_schema roadmap_update search_web shared_browser show_card tidy_preview toolroll_view_read toolroll_view_set try_stuck_again",
+    act: "get_direct_chat get_direct_chat_diff get_recent_updates get_update_status get_usage_limits handoff_task list_direct_chats list_roadmap manage_direct_chat manage_standing_directions orchestrate_workflow page_attach page_create page_edit page_link page_list page_read page_write propose_direct_chat propose_flow propose_report_followups propose_roadmap_batch propose_roadmap_reorder propose_roadmap_task propose_subagent propose_sweep propose_sweep_cancel propose_update read_github read_web_page refresh_code_map release_commitment report_harness_problem roadmap_add roadmap_schema roadmap_update search_web shared_browser show_card tidy_preview toolroll_view_read toolroll_view_set try_stuck_again",
   },
 };
 const words = (text: string) => text.split(" ");
@@ -313,9 +313,37 @@ test("a control ignores only an admitted extra project and task agents accept bo
   expect(saved).toHaveLength(3);
 });
 
-test("the list is the same 103 tools with the same access; only what a reply starts with is smaller", () => {
+test("only the operator can read service state or draft an update review, and proposing leaves the state unchanged", () => {
+  const root = mkdtempSync(join(tmpdir(), "lead-update-"));
+  const db = openStore(join(root, "orders.db"));
+  try {
+    const saved: Record<string, unknown>[] = [];
+    const ctx = { store: db, who, step: 1, now: NOW, readDecisions: new Map(), draft: (_: string, row: Record<string, unknown>) => saved.push(row) };
+    for (const name of ["get_update_status", "propose_update", "show_control"] as const) {
+      expect(executeLeadTool(ctx, name, name === "show_control" ? { control: "updates" } : {}).ok).toBe(false);
+    }
+    expect(saved).toHaveLength(0);
+    const added = addApprover(db, "alex", NOW);
+    if (!added.ok) throw Error("fixture");
+    const verified = verifyApproverByPassword(db, "alex", added.token, []);
+    if (!verified.ok) throw Error(verified.reason);
+    ctx.who = verified.who;
+    const read = () => executeLeadTool(ctx, "get_update_status", {});
+    const before = read();
+    expect(before).toMatchObject({ ok: true, body: { state: "idle", id: null } });
+    expect(JSON.stringify(before)).not.toContain(root);
+    expect(executeLeadTool(ctx, "propose_update", {}).ok).toBe(true);
+    expect(saved).toEqual([{ control: "updates", task: "", taskTitle: "" }]);
+    expect(read()).toEqual(before);
+  } finally {
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("all tools keep their declared access when loaded on demand", () => {
   expect([...ALL].sort()).toEqual(Object.values(BEFORE).flatMap(one => [...words(one.read), ...words(one.act)]).sort());
-  expect(ALL).toHaveLength(103);
+  expect(ALL).toHaveLength(105);
   expect([...QUICK_READ_TOOLS].sort()).toEqual([...words(BEFORE.loaded.read), ...words(BEFORE.found.read)].sort());
   // Nothing found before is loaded now, so the default set only shrank.
   const loadedBefore = [...words(BEFORE.loaded.read), ...words(BEFORE.loaded.act)];
@@ -415,6 +443,7 @@ test.each(LEAD_TOOL_SCHEMAS.map(one => [one.name, one.inputSchema as Shape] as c
 
 test("a request in a person's words finds each tool that moved, and tidying", () => {
   for (const [asked, name] of [
+    ["research", "page_read"], ["specs", "page_list"], ["designs", "canvas_list_screens"],
     ["make a clickable mockup", "page_create"], ["project tracker", "page_list"], ["update dashboard", "page_write"],
     ["track project progress", "page_create"], ["update design preview", "page_write"],
     ["put away old tasks", "tidy_preview"], ["put this at the top of the queue", "propose_next"], ["reserve this for codex", "propose_reserve"],

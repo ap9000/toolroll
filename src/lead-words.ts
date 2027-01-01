@@ -99,6 +99,8 @@ const WORDS: { [N in LeadToolName]: Words } = {
   get_direct_chat: counted("Reading", "Read", "Direct Chat", "Direct Chats", { subject: body => body["title"] }),
   get_direct_chat_diff: fixed("Reading the Direct Chat's changes", "Read the Direct Chat's changes"),
   manage_direct_chat: counted("Updating", "Updated", "Direct Chat", "Direct Chats"),
+  get_update_status: fixed("Checking Toolroll’s version", "Checked Toolroll’s version"),
+  propose_update: card,
   get_usage_limits: fixed("Checking your usage limits", "Checked your usage limits"),
   get_recent_updates: fixed("Catching up on what changed", "Caught up on what changed"),
   get_attachment: counted("Reading", "Read", "attached file", "attached files"),
@@ -196,6 +198,10 @@ export function answeredWords(tool: string, body: unknown, subject?: string): Le
   const base = callWords(tool), words = wordsFor(tool);
   if (typeof body !== "object" || body === null || Array.isArray(body)) return base;
   const record = body as Body;
+  if (tool === "search_web" && record["reused"] === true) {
+    const query = plainSubject(record["question"]);
+    return { doing: "Checking earlier research", did: "Used earlier research", ...(query && { subject: query }) };
+  }
   const named = words.one === undefined ? null : plainSubject(words.subject?.(record)) ?? plainSubject(subject);
   const n = words.one === undefined ? undefined : words.count?.(record);
   const found = plainSubject(words.found?.(record));

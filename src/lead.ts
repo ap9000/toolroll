@@ -267,6 +267,8 @@ export type LeadTurnInput = {
   instantLocal?: { authority: Authority; evidenceRoot?: string; chatProvider?: TeamChatProviderResolver };
   /** This message came from a person's own signed-in browser or Mac session. A queued one proves its sender by its row. */
   person?: boolean;
+  /** Password-verified local CLI, only for personal Page access. */
+  personalTerminal?: boolean;
   /** Stop a live Direct Chat turn (wired by server/chat.ts for manage_direct_chat). */
   directChatStop?: (owner: string, threadId: string) => { ok: true; stopped: boolean; stopping: boolean } | { ok: false; status: number; error: string };
   /** Read a live Direct Chat's clone diff (wired by server/chat.ts for get_direct_chat_diff). */
@@ -446,7 +448,8 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
       i++;
     }
     const turn = turnOf(turnId);
-    const isStopped = turn?.state === "failed" && turn.failureReason === "stopped";
+    const interrupted = turn?.state === "failed" && (turn.failureReason === "stopped" || turn.failureReason === "timeout" || turn.failureReason === "crashed")
+      ? turn.failureReason : null;
     const assistantRows = group.filter(row => row.role === "assistant");
     const finalAsst = assistantRows.at(-1);
     const parsedWork = finalAsst?.work !== undefined ? readLeadWork(finalAsst.work) : null;
@@ -459,7 +462,9 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
         if (row.role === "operator") {
           expanded.push({ role: "operator", text: formatOperator(row.text, row.id, turnId, messageSender(row.activity)) });
         } else {
-          const text = isStopped && row.work !== undefined ? stoppedTurnHistoryText(row.work, row.text) : row.text;
+          const text = !interrupted || row.work === undefined ? row.text
+            : row === finalAsst && parsedWork ? stoppedPartsHistoryText(parsedWork.parts, row.text, interrupted)
+            : stoppedTurnHistoryText(row.work, row.text, interrupted);
           expanded.push({ role: "assistant", text, calls: [] });
         }
       }
@@ -495,12 +500,12 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
         expanded.push({ role: "operator", text: formatOperator(text, part.message, turnId, sender) });
         trailingStoppedParts = [];
         lastWasAnswerPart = false;
-      } else if (isStopped) {
+      } else if (interrupted) {
         trailingStoppedParts.push(part);
       }
     }
-    const finalText = isStopped && trailingStoppedParts.length > 0
-      ? stoppedPartsHistoryText(trailingStoppedParts, finalAsst.text)
+    const finalText = interrupted && trailingStoppedParts.length > 0
+      ? stoppedPartsHistoryText(trailingStoppedParts, finalAsst.text, interrupted)
       : finalAsst.text;
     if (lastWasAnswerPart) {
       if (finalText !== lastAnswerText && finalText !== "") {
@@ -1243,7 +1248,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   let activeController: AbortController | null = null;
   /** Stop also ends a tool still running for this turn (a web search, a page read). */
   const turnStop = new AbortController();
-  const work = createLeadWorkLog({ asked: message }, handoff?.carriedWorkSeed);
+  const work = createLeadWorkLog({ asked: message, structured: true }, handoff?.carriedWorkSeed);
   const joinMeta: RunningTurnJoinMeta = {
     turnId,
     generation: started.generation,
@@ -1465,6 +1470,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }),
       ...(input.integrations === undefined ? {} : { integrations: input.integrations }),
       ...(setup && {setup}),
+      personalPageAccess: !sharedThread && !byProgram && !input.queueContext?.token && !input.automatic &&
+        (handoff === undefined || handoff.own === true || (input.personalTerminal === true && !handoff.hasJoinedMessage)) && (personalQueued || input.person === true || input.personalTerminal === true),
       operatorMessage: operatorMessages.length === 0 ? null : operatorMessages.join("\n\n"),
       ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }),
       ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }),
@@ -1970,7 +1977,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       await closeLiveSubSession();
       const carriedWorkSeed = work.exportBeforeCurrentStep();
       const carriedWorkCheckpoint = carriedWorkSeed.entries.length > 0 && !input.automatic
-        ? JSON.stringify(createLeadWorkLog({ asked: message }, carriedWorkSeed).checkpoint(Math.max(0, clock().getTime() - turnStartedAt)))
+        ? JSON.stringify(createLeadWorkLog({ asked: message, structured: true }, carriedWorkSeed).checkpoint(Math.max(0, clock().getTime() - turnStartedAt)))
         : null;
       const carriedStepsCompleted = Math.max(0, steps - 1);
       return await runLeadTurnOnce(input, {

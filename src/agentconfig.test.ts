@@ -33,7 +33,7 @@ describe("phase-agent resolution", () => {
     // Gemini appears ONLY when explicitly named — a config row, a flag, or
     // a pin — each a deliberate operator act.
     store.setPhaseConfig(INSTALLATION_SCOPE, "build", "gemini", "gemini-2.5-pro", "alex", T0);
-    expect(resolvePhaseAgent(store, "build", "/repo", {})).toMatchObject({ spec: { provider: "gemini" }, source: "installation" });
+    expect(resolvePhaseAgent(store, "build", "/repo", {})).toMatchObject({ spec: { provider: "antigravity" }, source: "installation" });
     expect(resolvePhaseAgent(store, "build", "/repo", { provider: "gemini", model: "gemini-2.5-pro" })).toMatchObject({
       spec: { provider: "gemini" }, source: "flag",
     });
@@ -86,7 +86,7 @@ describe("phase-agent resolution", () => {
     expect(resolvePhaseAgent(store, "review", "/repo", {})).toMatchObject({ ok: false });
     // build is untouched — the refusal is review-specific.
     store.setPhaseConfig(INSTALLATION_SCOPE, "build", "gemini", "gemini-2.5-pro", "alex", T0);
-    expect(resolvePhaseAgent(store, "build", "/repo", {})).toMatchObject({ ok: true, spec: { provider: "gemini" } });
+    expect(resolvePhaseAgent(store, "build", "/repo", {})).toMatchObject({ ok: true, spec: { provider: "antigravity" } });
 
     expect(resolvePhaseAgent(store, "review", "/repo", { provider: "gemini", model: "gemini-2.5-pro" })).toMatchObject({ ok: false });
 
@@ -248,7 +248,7 @@ describe("route candidates and the task route (v47)", () => {
     const pairs = (list: { provider: string; model: string }[]) => list.map(one => `${one.provider} · ${one.model}`);
     // Each role offers ITS configured agents, not every role's pooled together.
     expect(pairs(bare.plan)).toEqual(["claude · sonnet"]);
-    expect(pairs(bare.build)).toEqual(["claude · sonnet", "gemini · gemini-2.5-pro"]);
+    expect(pairs(bare.build)).toEqual(["claude · sonnet", "antigravity · gemini-2.5-pro"]);
     expect(pairs(bare.review)).toEqual([]);
     // Repair: the configured repair row and the build role's agents, on the build provider.
     expect(pairs(bare.repair)).toEqual(["claude · haiku", "claude · sonnet"]);
@@ -260,12 +260,12 @@ describe("route candidates and the task route (v47)", () => {
     propose(store, { taskId: "t", goal: "g", acceptance: [{ id: "c1", statement: "s", how: null, evidence: ["check"] }], now: T0 });
     const routed = routeOfTask(store, "t", store.refFor(BUILT_IN, "t"), T0);
     if (routed === null || routed.kind !== "route") throw new Error("expected a route");
-    expect(routed.route.legs.find(one => one.phase === "build")).toMatchObject({ provider: "gemini", model: "gemini-2.5-pro" });
+    expect(routed.route.legs.find(one => one.phase === "build")).toMatchObject({ provider: "antigravity", model: "gemini-2.5-pro" });
     const withRoute = agentChoicesFor(store, "/repo", routed.route);
-    // The build leg runs gemini, so repair follows gemini: the configured
+    // The build leg runs agy, so repair follows agy: the configured
     // build agent on that provider is the one selectable choice.
-    expect(pairs(withRoute.repair)).toEqual(["gemini · gemini-2.5-pro"]);
-    expect(withRoute.build.find(one => one.provider === "gemini")).toMatchObject({ current: true, selectable: true });
+    expect(pairs(withRoute.repair)).toEqual(["antigravity · gemini-2.5-pro"]);
+    expect(withRoute.build.find(one => one.provider === "antigravity")).toMatchObject({ current: true, selectable: true });
     expect(withRoute.review.every(one => one.provider !== "gemini")).toBe(true);
     expect(withRoute.review).toEqual([]);
     // A current leg the configuration no longer names (an override typed

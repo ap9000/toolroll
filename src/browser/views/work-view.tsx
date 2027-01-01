@@ -10,7 +10,7 @@
  */
 import { FileOverlap } from "./file-overlap.js";
 import { ResultProof } from "../result-proof.js";
-import { useQuestionKeys } from "../shortcuts.js";
+import { useQuestionKeys } from "../question-keys.js";
 import { createContext, Fragment, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
 import { statusStateOf } from "../../design/kit.js";

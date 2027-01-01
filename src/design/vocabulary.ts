@@ -214,6 +214,14 @@ export const THEMES = [
     "name": "System"
   },
   {
+    "id": "slate-glass",
+    "name": "Slate Liquid Glass"
+  },
+  {
+    "id": "obsidian-ink",
+    "name": "Obsidian Ink"
+  },
+  {
     "id": "catppuccin",
     "name": "Catppuccin"
   },

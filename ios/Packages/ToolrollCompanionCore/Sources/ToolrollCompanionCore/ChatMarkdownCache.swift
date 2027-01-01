@@ -308,3 +308,39 @@ public final class ChatMarkdownCache: @unchecked Sendable {
         insertAtFront(node)
     }
 }
+
+/// Source controls are separate from prose. Never use a model-provided link label as the destination.
+public struct ChatSource: Identifiable, Sendable {
+    public var id: String { url.absoluteString }
+    public let url: URL
+    public let host: String
+
+    public static func sources(in text: String) -> [Self] {
+        guard text.localizedCaseInsensitiveContains("https://") else { return [] }
+        var seen = Set<String>()
+        var results: [Self] = []
+        for case .prose(let prose) in ChatMarkdown.blocks(text) {
+            guard let parsed = try? AttributedString(markdown: prose, options: .init(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { continue }
+            for run in parsed.runs {
+                guard let url = run.link, run.imageURL == nil,
+                      url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+                      url.port == nil || url.port == 443,
+                      let host = url.host(percentEncoded: true)?.lowercased(),
+                      host.wholeMatch(of: /[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}/) != nil,
+                      !host.hasSuffix(".local"), !host.hasSuffix(".localhost"),
+                      host.utf8.count <= 253, host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                          !$0.isEmpty && $0.utf8.count <= 63 && !$0.hasPrefix("-") && !$0.hasSuffix("-")
+                      }), var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { continue }
+                components.scheme = "https"
+                components.host = host
+                components.port = nil
+                components.fragment = nil
+                guard let canonical = components.url, seen.insert(canonical.absoluteString).inserted else { continue }
+                results.append(Self(url: url, host: host))
+                if results.count == 32 { return results }
+            }
+        }
+        return results
+    }
+}

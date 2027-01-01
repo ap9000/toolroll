@@ -1,4 +1,5 @@
 import { Crew } from "./crew/board.js";
+import { pinGemini } from "../test/gemini-pin.js";
 import { CrewPostInputSchema } from "./contracts/crew.js";
 import { crewSweep } from "../test/crew.js";
 import { attemptFile, doneFrom } from "../test/build-checkout.js";
@@ -3407,6 +3408,7 @@ describe("the gemini repair road: native resume since S1 (Phase 3 A8/B8/C4, upda
       path: worktree, repo: "/code/thing", branch: "feat/g", runner: "builder-1",
       taskRef, createdAt: T0.toISOString(), leasedAt: T0.toISOString(), releasedAt: null, verified: true,
     });
+    pinGemini(store, "t-g");
     propose(store, { taskId: "t-g", goal: "add a guard on the payout path", now: T0 });
     approve(store, "t-g", "alex", T0, store.getScope("t-g")!.digest, approverToken);
     // The spawn's custody proof compares the run's lease to the LIVE one, so

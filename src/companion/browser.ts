@@ -158,9 +158,9 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
         };
         if (input.kind !== "text" || sensitive) check();
         const session = input.kind === "text" && !sensitive
-          ? await manager.ordinaryText(sessionId, input.text, check)
+          ? (await manager.ordinaryText(sessionId, input.text, check)) ?? await manager.humanInput(sessionId, { ...input, secure: true }, check)
           : await manager.humanInput(sessionId, input.kind === "text" ? { ...input, secure: true } : input, check);
-        if (!session) throw new PhoneProofRequired(true);
+        if (!session) throw err("refused", "Couldn't send input to the browser.");
         (use as ReturnType<typeof authorizePhoneChange>)?.committed(runtime.clock());
         return { session };
       }

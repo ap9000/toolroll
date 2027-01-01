@@ -206,7 +206,7 @@ test("a token upload stays a program's in the live session, mailbox, planner and
     action: "task handoff", actor: "alex", source: "api",
   }));
   checkBrief(start("second", "codex").run);
-  await json("/api/tasks/" + task + "/handoff", { cookie, origin, "x-csrf-token": csrf }, { toAgent: "gemini" });
+  await json("/api/tasks/" + task + "/handoff", { cookie, origin, "x-csrf-token": csrf }, { toAgent: "antigravity" });
   const later = store.listSteerNotes(ref).at(-1)!;
   expect.soft(later.note).toContain("Keep testing.");
   expect.soft(later.author).toBe("program for alex");

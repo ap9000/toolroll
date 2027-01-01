@@ -1702,7 +1702,7 @@ struct ToolrollCoreTests {
             existingDatabase: true
         )
         #expect(cliSpec?.executable == "/opt/homebrew/bin/toolroll")
-        #expect(cliSpec?.arguments == ["up", "--laptop", "--no-open", "--db", "/Users/alex/.config/nightorders/orders.db", "--port", "4180"])
+        #expect(cliSpec?.arguments == ["up", "--laptop", "--no-open", "--db", "/Users/alex/.config/nightorders/orders.db"])
 
         let npxSpec = LocalDaemonBootstrapper.launchSpec(
             for: .npxFallback(npxPath: "/opt/homebrew/bin/npx"),
@@ -1761,5 +1761,68 @@ struct ToolrollCoreTests {
         #expect(prompt.contains("Check expiry before renew."))
         #expect(prompt.contains("2. `src/ui.swift:1`"))
         #expect(prompt.contains("Use localized string."))
+    }
+
+    @Test("LocalDaemonStartCoordinator serializes concurrent starts and reuses a live slow child")
+    func localDaemonCoordinatorSerializesAndReusesLiveChild() async throws {
+        actor Counter {
+            var runs = 0
+            var reused = 0
+            func begin(existingChild: Process?) -> Int {
+                runs += 1
+                if existingChild != nil { reused += 1 }
+                return runs
+            }
+        }
+        let counter = Counter()
+        let coordinator = LocalDaemonStartCoordinator { _, _, _, _, existingChild, existingLog in
+            let runIndex = await counter.begin(existingChild: existingChild)
+            if runIndex == 1 {
+                try? await Task.sleep(for: .milliseconds(80))
+                let child = Process()
+                child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+                child.arguments = ["30"]
+                try? child.run()
+                return (
+                    LocalDaemonBootstrapResult(
+                        connected: false,
+                        credentials: nil,
+                        process: child,
+                        message: "Local engine is still starting…",
+                        logPath: "/tmp/test-daemon.log"
+                    ),
+                    child,
+                    "/tmp/test-daemon.log"
+                )
+            }
+            return (
+                LocalDaemonBootstrapResult(
+                    connected: true,
+                    credentials: nil,
+                    process: existingChild,
+                    message: "Connected",
+                    logPath: existingLog
+                ),
+                existingChild,
+                existingLog
+            )
+        }
+
+        async let first = coordinator.startAndConnect(timeoutSeconds: 2)
+        async let second = coordinator.startAndConnect(timeoutSeconds: 2)
+        async let third = coordinator.startAndConnect(timeoutSeconds: 2)
+        let (r1, r2, r3) = await (first, second, third)
+        #expect(await counter.runs == 1)
+        #expect(r1.process != nil && r1.process === r2.process && r2.process === r3.process)
+        #expect(r1.process?.isRunning == true)
+
+        let followup = await coordinator.startAndConnect(timeoutSeconds: 2)
+        #expect(await counter.runs == 2)
+        #expect(await counter.reused == 1)
+        #expect(followup.connected == true)
+        #expect(followup.process === r1.process)
+
+        await coordinator.terminateTrackedChild()
+        #expect(r1.process?.isRunning == false)
     }
 }

@@ -298,14 +298,14 @@ describe("detectFirstRunAgents", () => {
     withStore(store => {
       const detection = { ...recommending("gemini"), agents: [], readyAgents: [] } as unknown as Parameters<typeof autoSelectFirstRunDefault>[1];
       expect(autoSelectFirstRunDefault(store, detection, at, () => null)).toEqual({ selected: "gemini", applied: true });
-      expect(rows(store)).toMatchObject({ plan: { provider: "gemini", model: GEMINI_NEON }, build: { provider: "gemini", model: GEMINI_NEON },
-        "build-light": { provider: "gemini", model: GEMINI_NEON }, "build-strong": { provider: "gemini", model: GEMINI_NEON }, review: null, "review-strong": null, repair: null });
+      expect(rows(store)).toMatchObject({ plan: { provider: "gemini", model: GEMINI_NEON }, build: { provider: "antigravity", model: GEMINI_NEON },
+        "build-light": { provider: "antigravity", model: GEMINI_NEON }, "build-strong": { provider: "antigravity", model: GEMINI_NEON }, review: null, "review-strong": null, repair: null });
       expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBe("gemini");
       expect(ledgered(store).length).toBe(5);
       expect(checkScope(store, null)).toEqual({ kind: "ok" });
       // Never overwritten: a later detection of Claude Code changes nothing.
       expect(autoSelectFirstRunDefault(store, recommending("claude"), at, () => null)).toEqual({ selected: "claude", applied: false });
-      expect(rows(store)["build"]).toEqual({ provider: "gemini", model: GEMINI_NEON, effort: null });
+      expect(rows(store)["build"]).toEqual({ provider: "antigravity", model: GEMINI_NEON, effort: null });
     });
     // The console's sign-in check (serve.ts) picks Gemini CLI when it is the only one signed in, Claude Code when it is.
     const { detectedFillPick } = await import("./first-run-detect.js");

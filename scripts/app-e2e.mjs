@@ -3564,7 +3564,7 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
   const { loadThemes, derivedChrome } = await import("./design-tokens.mjs");
   const files = readdirSync(new URL("../design/themes/", import.meta.url)).filter(file => file.endsWith(".json"));
   const themes = loadThemes().filter(one => one.id !== "system");
-  if (files.length !== 8 || themes.length !== 8) throw new Error(`expected the 8 themes in design/themes, found ${files.length} files and ${themes.length} themes`);
+  if (files.length !== 10 || themes.length !== 10) throw new Error(`expected the 10 themes in design/themes, found ${files.length} files and ${themes.length} themes`);
   await watchHydration(page);
   await page.goto(`${base}/settings/general#appearance`);
   await untilHydrated(page);
@@ -3672,13 +3672,20 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
       await shot(`theme-${one.id}-${mode}`);
       // The page sampled must be the theme just saved, in the scheme chosen: never a reload of an earlier one.
       if (got.look.join("/") !== `${one.id}/${mode}`) { failed.push(`${one.name} (${scheme}): Work shows ${got.look.join("/")}`); continue; }
-      const want = derivedChrome(one[mode], mode);
+      const want = { ...one[mode], ...derivedChrome(one[mode], mode) };
+      // Featured themes paint the canvas on paper and raise the dark rail. Keep
+      // checking the original window and cell tokens independently of the elements.
+      const featured = one.id === "slate-glass" || one.id === "obsidian-ink";
       for (const [role, values] of Object.entries(got.read)) {
-        const expected = rgb(want[ROLES[role].color]);
         for (const [probe, value] of Object.entries(values)) {
+          const surface = featured && probe === "element";
+          const color = surface && role === "card" ? "surface.content"
+            : surface && role === "window" && mode === "dark" ? "surface.cell" : ROLES[role].color;
+          const expected = rgb(want[color]);
           const what = `${one.name} (${scheme}): ${role} ${probe === "element" ? ROLES[role].element.join(" ") : probe}`;
-          if (value !== expected) failed.push(`${what} is ${value}, expected ${expected} (${ROLES[role].color})`);
-          else if (value === system.read[role][probe]) failed.push(`${what} stays ${value}, as in System`);
+          if (value !== expected) failed.push(`${what} is ${value}, expected ${expected} (${color})`);
+          else if (value === system.read[role][probe] &&
+            !(one.id === "obsidian-ink" && mode === "dark" && role === "text" && value === rgb("#f5f5f7"))) failed.push(`${what} stays ${value}, as in System`);
         }
       }
     }

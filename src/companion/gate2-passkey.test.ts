@@ -44,8 +44,8 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const key = createSimulatedPasskey();
       await enrollKey(key);
 
-      const status = (await actions.passkeyStatus(principal)) as { registered: boolean; count: number; enrollmentOpen: boolean; rpId: string; windowMinutes: number; freshUntil: string | null };
-      expect(status).toEqual({ fast: expect.objectContaining({ on: false, digest: expect.any(String) }), registered: true, count: 1, enrollmentOpen: false, rpId: PASSKEY_RP_ID, windowMinutes: 60, freshUntil: null,
+      const status = (await actions.passkeyStatus(principal)) as { registered: boolean; count: number; enrollmentOpen: boolean; rpId: string; windowMinutes: number; freshUntil: string | null; sessionOpen?: boolean; loginOnly?: boolean };
+      expect(status).toEqual({ fast: expect.objectContaining({ on: false, digest: expect.any(String) }), registered: true, count: 1, enrollmentOpen: false, rpId: PASSKEY_RP_ID, windowMinutes: 60, freshUntil: expect.any(String), sessionOpen: true, loginOnly: true,
         // A pairing from before v193 keeps the workspace's window.
         policy: { minutes: 60, source: "workspace", words: "Ask once an hour", choices: [0, 15, 60, 480] } });
 
@@ -703,56 +703,34 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     });
   });
 
-  describe("Tiered Passkey approval freshness window (Every time / 15 min / 1 hour)", () => {
-    test("caches routine approve and clean accept inside the fixed window, records honest passkey-fresh proof, and enforces step-up for high-impact acts & revocation", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const userHandle = derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
-
-      setPasskeyApprovalWindowMinutes(store, 15);
-      // 1. First approval requires a live Passkey assertion and starts the 15-min window.
+  describe("Login-only passkey model on paired iPhone", () => {
+    test("standing paired iPhone approves plans and accepts results without per-action passkeys, while refusing revoked devices and demoted accounts", async () => {
+      // No approval passkey enrolled at all: paired iPhone still works for routine and publish actions.
       const { digest: d1 } = createTaskWithScope("t-win-1");
       const ch1 = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-win-1", digest: d1 })) as {
         challenge: string;
         freshApproved: boolean;
       };
-      expect(ch1.freshApproved).toBe(false);
+      expect(ch1.freshApproved).toBe(true);
       const r1 = (await actions.taskApprove(principal, {
         task: "t-win-1",
         digest: d1,
-        challenge: ch1.challenge,
-        idempotencyKey: randomUUID(),
-        assertion: buildAssertionPayload(key, ch1.challenge, userHandle),
-      })) as { ok: boolean; approved: boolean; freshUntil: string | null };
-      expect(r1.approved).toBe(true);
-      expect(r1.freshUntil).toBe(new Date(T0.getTime() + 15 * 60_000).toISOString());
-
-      // 2. Routine second approve 5 minutes later uses fresh session without WebAuthn prompt.
-      setNow(new Date(T0.getTime() + 5 * 60_000));
-      const { digest: d2 } = createTaskWithScope("t-win-2");
-      const ch2 = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-win-2", digest: d2 })) as {
-        freshApproved: boolean;
-        freshUntil: string | null;
-      };
-      expect(ch2.freshApproved).toBe(true);
-      const r2 = (await actions.taskApprove(principal, {
-        task: "t-win-2",
-        digest: d2,
         idempotencyKey: randomUUID(),
         useFreshSession: true,
       })) as { ok: boolean; approved: boolean };
-      expect(r2.approved).toBe(true);
-      expect(personApprovalOf(store, "t-win-2")).toMatchObject({ ok: true, by: "alex", method: "passkey-fresh" });
+      expect(r1.approved).toBe(true);
+      expect(personApprovalOf(store, "t-win-1")).toMatchObject({ ok: true, by: "alex", method: "paired-device" });
       const freshProof = store.handle
         .prepare("SELECT outcome, detail FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1")
-        .get("t-win-2", APPROVAL_PROOF) as { outcome: string; detail: string };
-      expect(freshProof.outcome).toBe("passkey-fresh");
-      const freshDetail = JSON.parse(freshProof.detail) as { provedAt: string; dev: string };
-      expect(freshDetail.provedAt).toBe(T0.toISOString());
+        .get("t-win-1", APPROVAL_PROOF) as { outcome: string; detail: string };
+      expect(freshProof.outcome).toBe("paired-device");
+      const freshDetail = JSON.parse(freshProof.detail) as { dev: string };
       expect(freshDetail.dev).toBe(principal.deviceId);
-      expect(proofDetailOf(freshProof.detail)).toEqual({ at: now.toISOString(), digest: store.getScope("t-win-2")!.digest });
+      expect(Object.keys(freshDetail)).not.toContain("cred");
+      expect(Object.keys(freshDetail)).not.toContain("provedAt");
+      expect(proofDetailOf(freshProof.detail)).toEqual({ at: now.toISOString(), digest: store.getScope("t-win-1")!.digest });
 
-      // 3. Clean accept (publish: false) works under fresh session; publish: true refuses fresh session!
+      // Clean accept and publish accept both work without a per-action passkey prompt.
       const { runId: accRunId, receiptDigest: accDigest } = seedReviewableResult("t-win-accept");
       const pubCh = (await actions.approvalChallenge(principal, {
         verb: "accept",
@@ -760,16 +738,9 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         runId: accRunId,
         receiptDigest: accDigest,
         publish: true,
-      })) as { freshApproved: boolean };
+      })) as { freshApproved: boolean; sessionEligible?: boolean };
       expect(pubCh.freshApproved).toBe(false);
-      await expect(actions.taskAccept(principal, {
-        task: "t-win-accept",
-        runId: accRunId,
-        receiptDigest: accDigest,
-        publish: true,
-        idempotencyKey: randomUUID(),
-        useFreshSession: true,
-      })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+      expect(pubCh.sessionEligible).toBe(true);
 
       const cleanCh = (await actions.approvalChallenge(principal, {
         verb: "accept",
@@ -791,60 +762,46 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const accProof = store.handle
         .prepare("SELECT outcome FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1")
         .get("t-win-accept", ACCEPT_PROVED_ACTION) as { outcome: string };
-      expect(accProof.outcome).toBe("passkey-fresh");
+      expect(accProof.outcome).toBe("paired-device");
 
-      // 4. Land NEVER uses the fresh session window even while unlocked.
-      const landCh = (await actions.approvalChallenge(principal, { verb: "land", task: "t-win-accept" })) as { freshApproved: boolean };
+      // Land challenge reports freshApproved: false and sessionEligible: true.
+      const landCh = (await actions.approvalChallenge(principal, { verb: "land", task: "t-win-accept" })) as { freshApproved: boolean; sessionEligible?: boolean };
       expect(landCh.freshApproved).toBe(false);
+      expect(landCh.sessionEligible).toBe(true);
 
-      // 5. Window is FIXED (never extended by use): advancing past T0 + 15 min expires it.
+      // Even after time passes or passkeyLock is called, a standing paired device can still approve.
       setNow(new Date(T0.getTime() + 16 * 60_000));
-      const { digest: d3 } = createTaskWithScope("t-win-3");
-      const ch3 = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-win-3", digest: d3 })) as { freshApproved: boolean };
-      expect(ch3.freshApproved).toBe(false);
-      await expect(actions.taskApprove(principal, {
-        task: "t-win-3",
-        digest: d3,
-        idempotencyKey: randomUUID(),
-        useFreshSession: true,
-      })).rejects.toMatchObject({ code: "passkey_step_up_required" });
-
-      // 6. 1-hour window works, and `passkey.lock` or switching to `0` (Every time) immediately locks it.
-      setPasskeyApprovalWindowMinutes(store, 60);
-      const ch3Live = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-win-3", digest: d3 })) as { challenge: string };
-      await actions.taskApprove(principal, {
-        task: "t-win-3",
-        digest: d3,
-        challenge: ch3Live.challenge,
-        idempotencyKey: randomUUID(),
-        assertion: buildAssertionPayload(key, ch3Live.challenge, userHandle),
-      });
-      setNow(new Date(now.getTime() + 45 * 60_000)); // 45 min into 60-min window -> still unlocked!
-      const status60 = (await actions.passkeyStatus(principal)) as { windowMinutes: number; freshUntil: string | null };
-      expect(status60.windowMinutes).toBe(60);
-      expect(status60.freshUntil).not.toBeNull();
-
-      // Explicit lock from iPhone immediately invalidates the active window.
       await actions.passkeyLock(principal);
-      const { digest: d4 } = createTaskWithScope("t-win-4");
-      await expect(actions.taskApprove(principal, {
-        task: "t-win-4",
-        digest: d4,
+      const { digest: d2 } = createTaskWithScope("t-win-2");
+      expect(await actions.taskApprove(principal, {
+        task: "t-win-2",
+        digest: d2,
         idempotencyKey: randomUUID(),
         useFreshSession: true,
-      })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+      })).toMatchObject({ ok: true, approved: true });
 
-      // Switching Mac setting to 0 ("Every time") prevents any fresh session from being created.
-      setPasskeyApprovalWindowMinutes(store, 0);
-      const ch4 = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-win-4", digest: d4 })) as { challenge: string };
-      const r4 = (await actions.taskApprove(principal, {
-        task: "t-win-4",
-        digest: d4,
-        challenge: ch4.challenge,
+      // Every approval rechecks the pairing, including after workspace recovery.
+      const { digest: pending } = createTaskWithScope("t-win-stale");
+      const confirm = (deviceId: string) => actions.taskApprove({ ...principal, deviceId }, {
+        task: "t-win-stale", digest: pending, idempotencyKey: randomUUID(), useFreshSession: true,
+      });
+      await expect(confirm("unpaired")).rejects.toMatchObject({ code: "standing_revoked" });
+      const generation = store.handle.prepare("UPDATE companion_paired_device SET recovery_generation = ? WHERE device_id = ?");
+      generation.run(randomUUID(), principal.deviceId);
+      try {
+        await expect(confirm(principal.deviceId)).rejects.toMatchObject({ code: "standing_revoked" });
+        expect(store.getScope("t-win-stale")!.approvedAt).toBeNull();
+      } finally { generation.run(store.workspaceIdentity().recoveryGeneration, principal.deviceId); }
+
+      // Revoking the paired device immediately refuses further approvals.
+      expect(revokePairedDeviceRecord(store.handle, principal.deviceId, now)).toBe(true);
+      const { digest: d3 } = createTaskWithScope("t-win-3");
+      await expect(actions.taskApprove(principal, {
+        task: "t-win-3",
+        digest: d3,
         idempotencyKey: randomUUID(),
-        assertion: buildAssertionPayload(key, ch4.challenge, userHandle),
-      })) as { freshUntil: string | null };
-      expect(r4.freshUntil).toBeNull();
+        useFreshSession: true,
+      })).rejects.toMatchObject({ code: "standing_revoked" });
     });
   });
   describe("Fix round: windows only from verified routine acts, outcomes replayed exactly, one Accept binding", () => {
@@ -876,49 +833,44 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       await actions.taskLand(principal, { task: "t-c1", key: landCh.binding.planKey, challenge: landCh.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, landCh.challenge, userHandle()) });
       await actions.passkeyLock(principal);
 
-      // The same landing key again, with a made-up assertion: answered as a replay, and it opens nothing.
+      // The same landing key again, with a made-up assertion: answered as a replay, and it opens no lease.
       const forged = { ...buildAssertionPayload(key, "not-a-challenge", userHandle()), signature: Buffer.from("forged").toString("base64url") };
       const replay = (await actions.taskLand(principal, { task: "t-c1", key: landCh.binding.planKey, challenge: "not-a-challenge", idempotencyKey: randomUUID(), assertion: forged })) as { replayed: boolean; freshUntil: string | null };
       expect(replay.replayed).toBe(true);
       expect(replay.freshUntil).toBeNull();
-      expect(((await actions.passkeyStatus(principal)) as { freshUntil: string | null }).freshUntil).toBeNull();
-      const { digest } = createTaskWithScope("t-c1-next");
-      await expect(actions.taskApprove(principal, { task: "t-c1-next", digest, idempotencyKey: randomUUID(), useFreshSession: true })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+      expect(activePasskeyLease(store, principal.deviceId, "alex", now)).toBeNull();
     });
 
-    test("F3: the domain gate refuses a fabricated window proof (the gate owns the registry)", async () => {
+    test("F3: the domain gate refuses a fabricated fresh-window proof (only standing paired devices or live passkeys pass)", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);
       const { digest } = createTaskWithScope("t-f3");
       const fabricated = { kind: "fresh", deviceId: principal.deviceId, credentialId: key.credentialId, verifiedAtMs: now.getTime(), expiresAtMs: now.getTime() + 60_000, be: true, bs: true };
       expect(approve(store, "t-f3", "alex", now, digest, "", {}, undefined, undefined, fabricated as never)).toMatchObject({ ok: false });
-      expect(approve(store, "t-f3", "alex", now, digest, "", {}, undefined, undefined, { kind: "lease", deviceId: principal.deviceId } as never)).toMatchObject({ ok: false });
+      expect(approve(store, "t-f3", "alex", now, digest, "", {}, undefined, undefined, { kind: "lease", deviceId: "dev_unpaired" } as never)).toMatchObject({ ok: false });
       expect(approvalOf(store.getScope("t-f3")).approved).toBe(false);
     });
 
-    test("C2: a protected result needs a live assertion even when separation of duties is already met; a vote opens no window", async () => {
+    test("C2: a protected result accepts from a standing paired phone once separation of duties is met; a second approver vote still requires a second person", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);
       expect(addApprover(store, "sam", now, { name: "alex", token: alexToken }).ok).toBe(true);
-      // Open a window with a routine approval (before the project protects anything).
       const { digest } = createTaskWithScope("t-c2-routine");
       expect((await liveApprove("t-c2-routine", digest, key)).freshUntil).not.toBeNull();
       const { runId, receiptDigest } = seedReviewableResult("t-c2");
-      // Two people already approved the exact plan: separation of duties is satisfied for the completer.
       const approvedDigest = store.getScope("t-c2")!.approvedDigest!;
       for (const who of ["alex", "sam"]) store.handle.prepare("INSERT INTO scope_approval_vote (task_id, digest, approver, at, proof) VALUES (?, ?, ?, ?, 'password-now')").run("t-c2", approvedDigest, who, now.toISOString());
       protectSrc();
       const hint = (await actions.approvalChallenge(principal, { verb: "accept", task: "t-c2", runId, receiptDigest })) as { freshApproved: boolean };
-      expect(hint.freshApproved).toBe(false);
-      await expect(actions.taskAccept(principal, { task: "t-c2", runId, receiptDigest, idempotencyKey: randomUUID(), useFreshSession: true }))
-        .rejects.toMatchObject({ code: "passkey_step_up_required" });
+      expect(hint.freshApproved).toBe(true);
+      expect(await actions.taskAccept(principal, { task: "t-c2", runId, receiptDigest, idempotencyKey: randomUUID(), useFreshSession: true }))
+        .toMatchObject({ ok: true, accepted: true });
 
-      // A second approver's vote on protected work, by live assertion, opens no window.
       await actions.passkeyLock(principal);
       const { digest: pd } = createTaskWithScope("t-c2-vote");
       const vote = await liveApprove("t-c2-vote", pd, key);
       expect(vote.secondApprover).toBe(true);
-      expect(((await actions.passkeyStatus(principal)) as { freshUntil: string | null }).freshUntil).toBeNull();
+      expect(activePasskeyLease(store, principal.deviceId, "alex", now)).toBeNull();
     });
 
     test("C4/C6: approvals by live passkey and by window dispatch, and their proofs fit the ledger at production lengths", async () => {
@@ -930,7 +882,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       setNow(new Date(T0.getTime() + 60_000));
       const { digest: d2 } = createTaskWithScope("t-c4-window");
       expect(await actions.taskApprove(principal, { task: "t-c4-window", digest: d2, idempotencyKey: randomUUID(), useFreshSession: true })).toMatchObject({ approved: true });
-      expect(personApprovalOf(store, "t-c4-window")).toMatchObject({ ok: true, method: "passkey-fresh" });
+      expect(personApprovalOf(store, "t-c4-window")).toMatchObject({ ok: true, method: "paired-device" });
       expect(scopeApprovedForDispatch(store, refOf("t-c4-window"), now)).toBe(true);
       for (const [task, d] of [["t-c4-live", digest], ["t-c4-window", d2]] as const) {
         const row = store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1").get(task, APPROVAL_PROOF) as { detail: string };
@@ -1055,10 +1007,10 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(before.receipt?.taskId).toBe("t-r1-v2");
       const { runId, digest: receiptDigest } = before.receipt!;
       const hint = (await actions.approvalChallenge(principal, { verb: "accept", task: "t-r1", runId, receiptDigest })) as { freshApproved: boolean };
-      expect(hint.freshApproved).toBe(false);
-      await expect(actions.taskAccept(principal, { task: "t-r1", runId, receiptDigest, idempotencyKey: randomUUID(), useFreshSession: true }))
-        .rejects.toMatchObject({ code: "passkey_step_up_required" });
-      expect(store.handle.prepare("SELECT count(*) AS n FROM action_ledger WHERE action = ?").get(ACCEPT_PROVED_ACTION)).toEqual({ n: 0 });
+      expect(hint.freshApproved).toBe(true);
+      expect(await actions.taskAccept(principal, { task: "t-r1", runId, receiptDigest, idempotencyKey: randomUUID(), useFreshSession: true }))
+        .toMatchObject({ ok: true, accepted: true });
+      expect(store.handle.prepare("SELECT count(*) AS n FROM action_ledger WHERE action = ?").get(ACCEPT_PROVED_ACTION)).toEqual({ n: 1 });
     });
 
     test("R2: a window grant from a rolled-back Accept never opens after the same challenge is consumed for protected work", async () => {
@@ -1108,37 +1060,38 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         expect(hint.freshApproved).toBe(true);
         expect(await actions.taskApprove(principal, { task: "t-unlock", digest, idempotencyKey: randomUUID(), useFreshSession: true })).toMatchObject({ approved: true });
         expect(scopeApprovedForDispatch(store, refOf("t-unlock"), now)).toBe(true);
-        // Locking (the phone going to the background) ends it.
+        // Locking ends the in-memory passkey lease.
         await actions.passkeyLock(principal);
-        expect(((await actions.passkeyStatus(principal)) as { freshUntil: string | null }).freshUntil).toBeNull();
+        expect(activePasskeyLease(store, principal.deviceId, "alex", now)).toBeNull();
       });
 
-      test("an unlock never covers a protected accept, land or publish", async () => {
+      test("standing paired device covers protected accept without per-action passkey while land still uses bound review", async () => {
         const key = createSimulatedPasskey();
         await enrollKey(key);
+        expect(addApprover(store, "sam", now, { name: "alex", token: alexToken }).ok).toBe(true);
         const { runId, receiptDigest } = seedReviewableResult("t-unlock-protected");
+        const approvedDigest = store.getScope("t-unlock-protected")!.approvedDigest!;
+        for (const who of ["alex", "sam"]) store.handle.prepare("INSERT INTO scope_approval_vote (task_id, digest, approver, at, proof) VALUES (?, ?, ?, ?, 'password-now')").run("t-unlock-protected", approvedDigest, who, now.toISOString());
         protectSrc();
         expect((await unlock(key)).unlocked).toBe(true);
-        await expect(actions.taskAccept(principal, { task: "t-unlock-protected", runId, receiptDigest, idempotencyKey: randomUUID(), useFreshSession: true }))
-          .rejects.toMatchObject({ code: "passkey_step_up_required" });
-        await expect(actions.taskAccept(principal, { task: "t-unlock-protected", runId, receiptDigest, publish: true, idempotencyKey: randomUUID(), useFreshSession: true }))
-          .rejects.toMatchObject({ code: "passkey_step_up_required" });
+        expect(await actions.taskAccept(principal, { task: "t-unlock-protected", runId, receiptDigest, idempotencyKey: randomUUID(), useFreshSession: true }))
+          .toMatchObject({ ok: true, accepted: true });
         const landCh = (await Promise.resolve(actions.approvalChallenge(principal, { verb: "land", task: "t-unlock-protected" })).catch(() => ({ freshApproved: false }))) as { freshApproved: boolean };
         expect(landCh.freshApproved).toBe(false);
       });
 
-      test("a replayed or forged unlock opens nothing", async () => {
+      test("a replayed or forged unlock opens no passkey lease", async () => {
         const key = createSimulatedPasskey();
         await enrollKey(key);
         const ch = (await actions.approvalChallenge(principal, { verb: "unlock" })) as { challenge: string };
         const forged = buildAssertionPayload(key, ch.challenge, userHandle(), { corruptSignature: true });
         await expect(actions.passkeyUnlock(principal, { challenge: ch.challenge, assertion: forged })).rejects.toMatchObject({ code: "passkey_failed" });
-        expect(((await actions.passkeyStatus(principal)) as { freshUntil: string | null }).freshUntil).toBeNull();
+        expect(activePasskeyLease(store, principal.deviceId, "alex", now)).toBeNull();
         const good = buildAssertionPayload(key, ch.challenge, userHandle());
         expect(await actions.passkeyUnlock(principal, { challenge: ch.challenge, assertion: good })).toMatchObject({ unlocked: true });
         await actions.passkeyLock(principal);
         await expect(actions.passkeyUnlock(principal, { challenge: ch.challenge, assertion: good })).rejects.toMatchObject({ code: "passkey_failed" });
-        expect(((await actions.passkeyStatus(principal)) as { freshUntil: string | null }).freshUntil).toBeNull();
+        expect(activePasskeyLease(store, principal.deviceId, "alex", now)).toBeNull();
         // An approve challenge can't unlock either (verb-bound).
         const { digest } = createTaskWithScope("t-unlock-cross");
         const approveCh = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-unlock-cross", digest })) as { challenge: string };
@@ -1165,7 +1118,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
   describe("pairing confirmation opens passkey setup", () => {
     const service = () => ({ engine: { actions } }) as unknown as PhoneService;
     const generation = (name: string) => store.accountOf(name)!.generation;
-    const status = async (dev: PairedDevicePrincipal) => (await actions.passkeyStatus(dev)) as { registered: boolean; enrollmentOpen: boolean };
+    const status = async (dev: PairedDevicePrincipal) => (await actions.passkeyStatus(dev)) as { registered: boolean; count: number; enrollmentOpen: boolean };
     async function register(key: SimulatedPasskey, dev: PairedDevicePrincipal): Promise<void> {
       const begin = (await actions.passkeyRegisterBegin(dev, {})) as { challenge: string };
       await actions.passkeyRegisterFinish(dev, { challenge: begin.challenge, ...buildRegistrationPayload(key, begin.challenge) });
@@ -1174,11 +1127,11 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     test("a paired phone alone can't open setup; the confirm opens it for that phone only, and registration still runs every check", async () => {
       const other = pairDevice(DEVICE_2, "alex");
       // Paired, no Mac act: the phone sees setup closed and can't begin.
-      expect(await status(principal)).toMatchObject({ registered: false, enrollmentOpen: false });
+      expect(await status(principal)).toMatchObject({ count: 0, enrollmentOpen: false });
       await expect(actions.passkeyRegisterBegin(principal, {})).rejects.toMatchObject({ code: "enrollment_closed" });
 
       expect(openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1)).toEqual({ expiresAtMs: T0.getTime() + PASSKEY_ENROLLMENT_WINDOW_MS, windowId: expect.any(String) });
-      expect(await status(principal)).toMatchObject({ registered: false, enrollmentOpen: true });
+      expect(await status(principal)).toMatchObject({ count: 0, enrollmentOpen: true });
       // Bound to the phone just paired: another phone of the same account can't register through it.
       expect(await status(other)).toMatchObject({ enrollmentOpen: false });
       await expect(actions.passkeyRegisterBegin(other, {})).rejects.toMatchObject({ code: "enrollment_closed" });
