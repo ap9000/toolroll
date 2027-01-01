@@ -359,7 +359,10 @@ describe("R1: the sign-in relay's dispatch binding", () => {
     return { id, relay: started, turn, token: started.issue({ thread: id, turn, launch }).token, launch };
   }
   const call = (one: { relay: FlexibleRelayServer; token: string }) => fetch(`${one.relay.url}/v1/messages`, { method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", authorization: `Bearer ${one.token}` }, body: JSON.stringify(BODY) });
-  const records = () => world.store.handle.prepare("SELECT thread, status, reason, http_status, sign_in_person, sign_in_generation, sign_in_refused FROM thread_relay_call ORDER BY id").all().map(r => ({ ...r }));
+  const records = (threadId?: string) => (threadId === undefined
+    ? world.store.handle.prepare("SELECT thread, status, reason, http_status, sign_in_person, sign_in_generation, sign_in_refused FROM thread_relay_call ORDER BY id").all()
+    : world.store.handle.prepare("SELECT thread, status, reason, http_status, sign_in_person, sign_in_generation, sign_in_refused FROM thread_relay_call WHERE thread = ? ORDER BY id").all(threadId)
+  ).map(r => ({ ...r }));
 
   beforeEach(async () => {
     world = threadWorld(); world.store.saveApprover("alex", hashPassword("alex-password-1"), NOW); world.store.saveApprover("bob", hashPassword("bob-password-22"), NOW);
@@ -405,7 +408,7 @@ describe("R1: the sign-in relay's dispatch binding", () => {
         return prep(sql);
       }) as typeof db.prepare;
       try { expect((await call(one)).status, change).toBe(403); } finally { db.prepare = prep as typeof db.prepare; }
-      expect(records().at(-1)).toMatchObject({ status: "refused", reason: change === "refused" ? "sign-in-refused" : "no-sign-in" });
+      expect(records(one.id).at(-1)).toMatchObject({ status: "refused", reason: change === "refused" ? "sign-in-refused" : "no-sign-in" });
       if (change === "rotated") world.store.handle.prepare("UPDATE approver SET generation = generation - 1 WHERE name = 'alex'").run();
     }
 
@@ -425,6 +428,7 @@ describe("R1: the sign-in relay's dispatch binding", () => {
     script = (_q, s) => { s.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type: "authentication_error", message: "no" } })); };
     db.prepare = ((sql: string) => { if (sql.includes("INSERT INTO thread_relay_call")) throw new Error("disk I/O"); return prep(sql); }) as typeof db.prepare;
     try { expect((await call(one)).status).toBe(403); expect(flexibleSignInStatus(world.store, "alex")).toMatchObject({ state: "active" }); } finally { db.prepare = prep as typeof db.prepare; }
+    await one.relay.close();
 
     const START_R = `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 3, output_tokens: 1 } } })}\n\n`;
     const DELTA_R = (t: string) => `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: t } })}\n\n`;
@@ -455,7 +459,7 @@ describe("R1: the sign-in relay's dispatch binding", () => {
       else if (end === "revoked") expect(world.store.revokeAccount("bob", "alex", NOW)).toMatchObject({ ok: true });
       else standInSignIn(world.store, world.state, "bob");
       if (end === "plain-replace") { held.release(); expect(await firstHalf.rest()).toContain("SECOND-HALF"); }
-      else { expect(await firstHalf.rest()).not.toContain("SECOND-HALF"); held.release(); expect(records().at(-1)).toMatchObject({ status: "aborted" }); }
+      else { expect(await firstHalf.rest()).not.toContain("SECOND-HALF"); held.release(); expect(records(cur.id).at(-1)).toMatchObject({ status: "aborted" }); }
     }
     standInSignIn(world.store, world.state, "alex"); const w = await thread("alex"), h2 = twoHalves(false);
     const p2 = call(w).then(r => r.text()).catch(() => ""); await h2.reached;
