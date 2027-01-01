@@ -837,6 +837,17 @@ public actor ToolrollClient {
         let snapshot: Snapshot?
     }
 
+    public func fetchLeadPins() async throws -> [LeadPin] {
+        struct Reply: Decodable {
+            let ok: Bool
+            let result: LeadPins?
+        }
+        let request = try makeRequest(path: "/api/team?pins=1")
+        let reply = try await send(request, as: Reply.self, allowRedirects: false)
+        guard reply.ok, let result = reply.result else { throw ToolrollClientError.refused("Couldn’t load pinned Leads.") }
+        return result.pins
+    }
+
     public func fetchTeam() async throws -> TeamLeadsRead {
         let reply = try await send(try makeRequest(path: "/api/team"), as: TeamReply.self)
         guard reply.ok, let snapshot = reply.snapshot else { return TeamLeadsRead() }

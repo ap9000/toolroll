@@ -1,3 +1,4 @@
+import struct ToolrollShared.LeadPin
 import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.ContinuationText
@@ -13,6 +14,7 @@ public struct InboxSidebarView: View {
     @State private var isSearchOpen: Bool = false
     @State private var collapsedProjects: Set<String> = []
     @FocusState private var searchFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     public init(store: WorkbenchStore, showsInsetCard: Bool = true) {
         self.store = store
@@ -129,6 +131,19 @@ public struct InboxSidebarView: View {
 
             List {
                 Section { navigationRows }
+                if store.pinsUnavailable || !store.pinnedLeads.isEmpty {
+                    Section {
+                        if store.pinsUnavailable {
+                            Button("Retry loading pinned Leads", systemImage: "arrow.clockwise") {
+                                Task { await store.refreshLeadPins() }
+                            }
+                        } else {
+                            ForEach(store.pinnedLeads) { pin in pinnedLeadRow(pin) }
+                        }
+                    } header: {
+                        Text("Pinned Leads").foregroundStyle(DesignTokens.textSecondaryOpaque)
+                    }
+                }
                 if store.isLocalSession && !store.activeProfile.isDemo {
                     Section("On this Mac") {
                         DisclosureGroup("CLI history", isExpanded: $store.isCliThreadsExpanded) {
@@ -280,6 +295,10 @@ public struct InboxSidebarView: View {
                     }
                 }
             }
+            .task(id: store.client.map(ObjectIdentifier.init)) { await store.refreshLeadPins() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await store.refreshLeadPins() } }
+            }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
 
@@ -299,6 +318,37 @@ public struct InboxSidebarView: View {
                 }
             }
             return true
+        }
+    }
+
+    private func pinnedLeadRow(_ pin: LeadPin) -> some View {
+        let current = pin.id == store.leadChat.leadId && store.pastLeadChat == nil
+        let selected = current && store.showLeadConversation && store.isShowingWorkHome && store.workspaceMode == .workbench
+        let paused = pin.status == "paused"
+        let working = current && store.leadIsWorking
+        let place = pin.scope.map { $0.kind == "project" ? ($0.key as NSString).lastPathComponent : $0.key }
+        let title = place.map { "\(pin.name) · \($0)" } ?? pin.name
+        return Button { store.openPinnedLead(pin) } label: {
+            HStack(spacing: DesignTokens.spaceSm) {
+                AgentFace(identity: .init(pin: pin), status: paused ? .waiting : working ? .working : .unknown, size: 26, badge: false)
+                Text(verbatim: title).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                if paused || working {
+                    Text(paused ? "Paused" : "Working").font(DesignTokens.typeCallout).fixedSize()
+                } else if !current || pin.scope != nil || store.selectedProject != nil {
+                    Image(systemName: "arrow.up.right").font(.caption).accessibilityLabel("Opens in browser")
+                }
+            }
+            .foregroundStyle(ToolrollPalette.ink)
+            .frame(minHeight: DesignTokens.targetDesktop)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(selected ? ToolrollPalette.tintSoft : Color.clear)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help([title, pin.domain].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
+        .contextMenu {
+            Button("Manage Leads in browser", systemImage: "arrow.up.right") { store.openInBrowser(path: "/chat?team=1") }
         }
     }
 
@@ -413,6 +463,9 @@ public struct InboxSidebarView: View {
                     store.openLeadCanvas()
                 } label: {
                     Label(pending > 0 ? "\(store.leadChat.leadName) (\(pending) pending)" : store.leadChat.leadName, systemImage: "sparkles")
+                }
+                if store.client != nil {
+                    Button("Manage Leads in browser", systemImage: "arrow.up.right") { store.openInBrowser(path: "/chat?team=1") }
                 }
                 if store.decideController.isEnabled {
                     Button("Swipe to decide (\(store.decideController.remainingCount))", systemImage: "rectangle.stack") {

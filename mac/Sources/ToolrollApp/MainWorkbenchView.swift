@@ -632,6 +632,13 @@ private struct WorkspaceQuotaStrip: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             .frame(height: DesignTokens.quotaHeight)
+            .contextMenu {
+                Button("Refresh subscription usage", systemImage: "arrow.clockwise") {
+                    Task { await store.refreshSubscriptionUsage(silent: false) }
+                }
+                .disabled(store.isRefreshingUsage)
+                Button("Manage agents", systemImage: "gearshape") { store.showSettings(.agents) }
+            }
         }
     }
 

@@ -356,6 +356,46 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 .k-needs-item p { margin: 2px 0 0; font-size: 12.5px; color: var(--tr-text-muted); line-height: 1.45; }
 .k-needs-item .k-acts .k-btn { min-width: 124px; }
 
+/* Mask the reflection alone so text, links and focus rings are never clipped. */
+.k-glass-shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.5rem), 1fr));
+  gap: var(--tr-space-md);
+  margin-block: var(--tr-space-md);
+}
+.k-glass-preview {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  background: var(--tr-surface-cell);
+  border-radius: var(--tr-radius-card);
+  overflow-wrap: anywhere;
+}
+.k-glass-shelf > .k-glass-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tr-space-sm);
+  padding: var(--tr-space-lg);
+}
+.k-glass-preview :is(h3, p) { margin: 0; }
+.k-glass-shelf h3 { font: var(--tr-type-headline); }
+.k-glass-shelf p { font: var(--tr-type-callout); color: var(--tr-text-muted); line-height: 1.5; }
+.k-glass-shelf form { margin-top: auto; }
+@media (not (prefers-reduced-transparency: reduce)) and (not (forced-colors: active)) {
+  :root[data-interface="glass"] .k-glass-preview::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    border-radius: inherit;
+    background: linear-gradient(115deg, var(--tr-selection), transparent 68%);
+    box-shadow: inset 0 1px var(--tr-glass-edge);
+    mask-image: linear-gradient(to bottom, black, transparent var(--tr-space-4xl));
+  }
+}
+
 /* ---------- Floating: popover, drawer, sheet, menu ---------- */
 .k-scrim { position: fixed; inset: 0; z-index: 25; background: transparent; animation: k-fade var(--m-slow) var(--m-ease) both; }
 .k-scrim.dim { background: var(--tr-scrim); }

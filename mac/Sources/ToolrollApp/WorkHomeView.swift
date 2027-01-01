@@ -365,10 +365,6 @@ struct WorkHomeView: View {
                         ForEach(store.settledRows) { row in taskRow(row) }
                     }
                 }
-                ScrollView(.horizontal) {
-                    compactQuotaBar
-                }
-                .scrollBounceBehavior(.basedOnSize)
             }
             .foregroundStyle(ToolrollPalette.ink)
             .padding(.top, 26)
@@ -1024,113 +1020,6 @@ struct WorkHomeView: View {
             ComposerChoices(heading: "Project", groups: projectChoices) { showingProjectPopover = false }
         }
         .frame(maxWidth: 200, alignment: .trailing)
-    }
-
-    @ViewBuilder
-    private var compactQuotaBar: some View {
-        let perProvider = ProviderLimit.tightestPerProvider(store.workRowsResponse.limits ?? [])
-        let spend = store.workRowsResponse.spend?.todayLabel
-        let gemini = store.geminiSubscription
-        let hasAny = !perProvider.isEmpty || gemini != nil || spend != nil
-
-        if hasAny {
-            HStack(spacing: 14) {
-                ForEach(perProvider, id: \.provider) { limit in
-                    compactLimitItem(limit)
-                }
-
-                if let gemini, !perProvider.contains(where: { $0.provider == "gemini" || $0.provider == "antigravity" }) {
-                    Button {
-                        store.showSettings(.agents)
-                    } label: {
-                        HStack(spacing: 5) {
-                            ProviderBrandGlyph(provider: "antigravity", size: 20)
-                            Text("Antigravity")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(ToolrollPalette.muted)
-                            StatusGlyph(tone: gemini.connected ? .finished : .unknown)
-                            Text(gemini.connected ? (gemini.topModel ?? "Connected") : "Settings")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(gemini.connected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                                .lineLimit(1)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help(gemini.connected ? (gemini.topModel ?? "Gemini connected") : "Manage Antigravity in Settings")
-                }
-
-                if let spend {
-                    Text(spend)
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(ToolrollPalette.ink)
-                }
-
-                Spacer(minLength: 4)
-
-                Button {
-                    Task { await store.refreshSubscriptionUsage(silent: false) }
-                } label: {
-                    Group {
-                        if store.isRefreshingUsage {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(ToolrollPalette.muted)
-                        }
-                    }
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(store.isRefreshingUsage)
-                .help(refreshTooltip)
-                .accessibilityLabel("Refresh subscription usage")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(ToolrollPalette.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-        }
-    }
-
-    private func compactLimitItem(_ limit: ProviderLimit) -> some View {
-        let now = Date()
-        let percent = Int(limit.usedPercent.rounded())
-        let reachedNow = limit.isReachedNow(now: now)
-        let state = limit.resetState(now: now)
-        let stale: Bool = { if case .passed = state { return true }; return false }()
-
-        return HStack(spacing: 6) {
-            ProviderBrandGlyph(provider: limit.provider, size: 20)
-            Text(limit.providerLabel)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(ToolrollPalette.muted)
-            Text(stale ? "—" : "\(percent)%")
-                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(reachedNow ? ToolrollPalette.danger : ToolrollPalette.ink)
-            if !stale {
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(ToolrollPalette.inputLine)
-                    Rectangle()
-                        .fill(reachedNow ? ToolrollPalette.danger : ToolrollPalette.ink)
-                        .frame(width: 28 * CGFloat(max(0, min(100, percent))) / 100)
-                }
-                .frame(width: 28, height: 3.5)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .help("\(limit.providerLabel) \(limit.windowLabel): \(stale ? "Checking…" : "\(percent)% used")")
-    }
-
-    private var refreshTooltip: String {
-        if store.isRefreshingUsage { return "Checking Claude, Codex, and Gemini…" }
-        if let at = store.lastUsageRefreshAt {
-            let mins = max(0, Int(Date().timeIntervalSince(at) / 60))
-            return mins == 0 ? "Refresh usage (updated just now)" : "Refresh usage (updated \(mins)m ago)"
-        }
-        return "Refresh Claude, Codex, and Gemini usage"
     }
 
     private func priority(_ item: NeedItem) -> HomePriority {

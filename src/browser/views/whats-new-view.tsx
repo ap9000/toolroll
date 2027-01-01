@@ -1,3 +1,4 @@
+import { GlassPreview } from "../ui/glass-shelf.js";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { compareVersions, versionPattern, type NoteItem, type NoteText, type WhatsNew } from "../../whats-new.js";
 import { KDisclose, KPageHeader } from "../ui/kit/index.js";
@@ -46,10 +47,11 @@ export function WhatsNewView({ view }: { view: WhatsNew }) {
       {!versions.length && <p>No updates to show yet.</p>}
       {versions.map(entry => {
         const { version, date, actions, additions, improvements } = entry;
+        const Preview = !before && version === newest ? GlassPreview : "section";
         const onlyImprovements = !actions.length && !additions.length;
         return <Fragment key={version}>
           {entry === divider && <p className="whats-new-seen">You've seen the updates below</p>}
-          <section>
+          <Preview>
             <header>
               <h2>{version}</h2>
               <time dateTime={date}>
@@ -69,7 +71,7 @@ export function WhatsNewView({ view }: { view: WhatsNew }) {
               : <KDisclose summary={`Improvements · ${improvements.length}`}>
                 <div className="whats-new-items"><Items items={improvements} /></div>
               </KDisclose>)}
-          </section>
+          </Preview>
         </Fragment>;
       })}
       <nav className="whats-new-more" aria-label="More updates">

@@ -1,3 +1,4 @@
+import struct ToolrollShared.LeadPin
 import enum ToolrollShared.SharedDemoFixtures
 import enum ToolrollShared.HomeSample
 import struct ToolrollShared.TaskRecovery
@@ -1031,6 +1032,9 @@ public final class WorkbenchStore {
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                pinnedLeads = []
+                pinsUnavailable = false
+                teamLeads = TeamLeadsRead()
                 taskChat = TaskChatSession()
                 resetSessionInfo()
                 notificationReady = false
@@ -8297,13 +8301,50 @@ public final class WorkbenchStore {
         Task { await refreshLeadChat() }
     }
 
+    private(set) var pinnedLeads: [LeadPin] = []
+    private(set) var pinsUnavailable = false
+    @ObservationIgnored private var pinRead = 0
+
+    func refreshLeadPins() async {
+        guard let client, !activeProfile.isDemo else { return }
+        pinRead &+= 1
+        let read = pinRead
+        do {
+            let pins = try await client.fetchLeadPins()
+            guard self.client === client, read == pinRead, !Task.isCancelled else { return }
+            pinnedLeads = pins
+            pinsUnavailable = false
+        } catch {
+            guard self.client === client, read == pinRead, !Task.isCancelled else { return }
+            pinnedLeads = []
+            pinsUnavailable = true
+        }
+    }
+
+    func openPinnedLead(_ pin: LeadPin) {
+        guard pinnedLeads.contains(pin), client != nil else { return }
+        if !pin.personal {
+            openInBrowser(path: "/chat?" + ToolrollClient.formEncoded([("lead", pin.id)]))
+        } else if let scope = pin.scope, scope.kind == "task" || scope.kind == "project" {
+            openInBrowser(path: "/chat?" + ToolrollClient.formEncoded([(scope.kind, scope.key)]))
+        } else if pin.id == leadChat.leadId && selectedProject == nil {
+            openLeadCanvas()
+        } else if isLocalSession && pin.scope == nil {
+            openInBrowser(path: "/chat?private=1")
+        } else {
+            notice = WorkbenchNotice(kind: .refusal, message: "Open this pinned conversation from its project or task.")
+        }
+    }
+
     public func refreshTeamLeads() async {
         if activeProfile.isDemo {
             teamLeads = TeamLeadsRead(leads: [], canCreateLead: true, projects: ["/Users/alex/Developer/toolroll", "/Users/alex/Developer/payments-api"])
             return
         }
         guard let client else { teamLeads = TeamLeadsRead(); return }
-        teamLeads = (try? await client.fetchTeam()) ?? TeamLeadsRead()
+        let read = try? await client.fetchTeam()
+        guard self.client === client else { return }
+        teamLeads = read ?? TeamLeadsRead()
     }
 
     public var newLeadProjectChoices: [(path: String, name: String)] {

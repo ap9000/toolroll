@@ -1,3 +1,4 @@
+import struct ToolrollShared.LeadPins
 import struct ToolrollShared.AlertTarget
 import struct ToolrollShared.TaskRecovery
 import enum ToolrollShared.SendSetup
@@ -244,6 +245,7 @@ public protocol CompanionDataSource: Sendable {
     func chatNew(thread: ChatThread) async throws -> ChatNewResult
     /// `team.leads.v1`: the leads on this server and the projects a new one may take.
     func teamLeads() async throws -> TeamLeadsRead
+    func leadPins() async throws -> LeadPins
     /// `team.lead.create.v1`: a new lead with a name and projects (their phone ids).
     func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated
     func crewChat(_ request: CrewCall) async throws -> CrewResult
@@ -513,6 +515,7 @@ public extension CompanionDataSource {
     }
     func crewChat(_ request: CrewCall) async throws -> CrewResult { throw URLError(.unsupportedURL) }
     func teamLeads() async throws -> TeamLeadsRead { TeamLeadsRead() }
+    func leadPins() async throws -> LeadPins { throw URLError(.unsupportedURL) }
     func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Add a lead on your Mac.")
     }
@@ -1355,6 +1358,11 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     public func chatNew(thread: ChatThread) async throws -> ChatNewResult {
         try await client.call("chat.new", params: ChatThreadParams(thread: thread))
+    }
+
+    public func leadPins() async throws -> LeadPins {
+        struct Empty: Encodable, Sendable {}
+        return try await client.call("lead.pins.read", params: Empty())
     }
 
     public func teamLeads() async throws -> TeamLeadsRead {

@@ -1,3 +1,4 @@
+import { GlassPreview, GlassShelf } from "../ui/glass-shelf.js";
 import React, { useContext, useEffect, useState } from "react";
 import { claudeEfforts, effortWords } from "../../claude-efforts.js";
 import { WindowsProjectAccess } from "./windows-project-access.js";
@@ -697,21 +698,25 @@ export function ModelsPageView({
           {view.runtimes.length === 0 ? (
             <KNote>No CLI versions found. Check now to look again.</KNote>
           ) : (
-            view.runtimes.map((one) => {
-              const source = ({ "claude-native": "Native", "codex-native": "Standalone", cask: "Homebrew cask", formula: "Homebrew formula",
-                bundled: "App bundle", volta: "Volta", nix: "Nix", unknown: "Unknown installer" } as Record<string, string>)[one.method] ?? one.method;
-              const state = [one.installed ?? "Version unknown", source, one.latest === null ? null :
-                one.behind ? `${one.latest} available` : "Up to date", ...one.modelHints].filter(Boolean).join(" · ");
-              return (
-                <KFormRow key={one.tool} label={one.name} hint={one.problem === null ? state : `${state} · ${one.problem}`} variant="inline">
-                  {manage && one.behind && one.updateCommand !== null ? (
-                    <PostButton action="/settings/models/update" fields={{ tool: one.tool }} label={`Update ${one.name}`} />
-                  ) : manage && (one.behind || one.latest === null) ? (
-                    <span className="k-note">{one.instructions}</span>
-                  ) : null}
-                </KFormRow>
-              );
-            })
+            <GlassShelf>
+              {view.runtimes.map((one) => {
+                const source = ({ "claude-native": "Native", "codex-native": "Standalone", cask: "Homebrew cask", formula: "Homebrew formula",
+                  bundled: "App bundle", volta: "Volta", nix: "Nix", unknown: "Unknown installer" } as Record<string, string>)[one.method] ?? one.method;
+                const state = [one.installed ?? "Version unknown", source, one.latest === null || one.installed === null || one.problem ? null :
+                  one.behind ? `${one.latest} available` : "Up to date", ...one.modelHints].filter(Boolean).join(" · ");
+                return (
+                  <GlassPreview key={one.tool} title={one.name}>
+                    <p>{state}</p>
+                    {one.problem && <p>{one.problem}</p>}
+                    {manage && one.behind && one.updateCommand !== null ? (
+                      <PostButton action="/settings/models/update" fields={{ tool: one.tool }} label={`Update ${one.name}`} />
+                    ) : manage && (one.behind || one.latest === null) ? (
+                      <span className="k-note">{one.instructions}</span>
+                    ) : null}
+                  </GlassPreview>
+                );
+              })}
+            </GlassShelf>
           )}
           {manage ? (
             <>
@@ -733,16 +738,15 @@ export function ModelsPageView({
 
         {view.fresh.length > 0 ? (
           <KSettingsSection id="new" title="New models">
-            {view.fresh.map((m) => (
-              <KFormRow
-                key={m.id}
-                label={m.name}
-                hint={`${m.inputUsd === null && m.outputUsd === null ? "price not listed" : `$${m.inputUsd ?? 0} / $${m.outputUsd ?? 0} per 1M tokens`}${m.releasedAt === null ? "" : ` · released ${m.releasedAt.slice(0, 10)}`}`}
-                variant="inline"
-              >
-                <KChip word="New" />
-              </KFormRow>
-            ))}
+            <GlassShelf>
+              {view.fresh.map((m) => (
+                <GlassPreview key={m.source + "/" + m.id} title={m.name}>
+                  {m.releasedAt && <p>Released {m.releasedAt.slice(0, 10)}</p>}
+                  <p>{m.inputUsd === null && m.outputUsd === null ? "Price not listed" :
+                    `Per 1M tokens · Input ${m.inputUsd === null ? "unknown" : "$" + m.inputUsd} · Output ${m.outputUsd === null ? "unknown" : "$" + m.outputUsd}`}</p>
+                </GlassPreview>
+              ))}
+            </GlassShelf>
           </KSettingsSection>
         ) : null}
 

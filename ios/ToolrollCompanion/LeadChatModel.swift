@@ -1,3 +1,4 @@
+import struct ToolrollShared.LeadPin
 import enum ToolrollShared.SendSetup
 import Foundation
 import Observation
@@ -455,6 +456,15 @@ final class LeadChatModel {
     private(set) var earlierConversations: [ChatEarlierConversation] = []
     /// The leads on this server (team.leads.v1), once read.
     private(set) var teamLeads: TeamLeadsRead?
+    private(set) var pinnedLeads: [LeadPin] = []
+    private(set) var leadLoadProblem: String?
+    @ObservationIgnored private var leadRead = 0
+
+    func personalThread(for pin: LeadPin) -> ChatThread? {
+        guard pin.personal else { return nil }
+        if chat?.leadId == pin.id && !thread.isPast { return thread }
+        return book.chats.values.first { $0.chat.leadId == pin.id && $0.chat.thread.thread?.isPast == false }?.chat.thread.thread
+    }
     /// A refusal to show as an alert (New Conversation while a reply runs).
     var alert: String?
     /// The conversation New Conversation just moved to Earlier, listed here until the Mac lists it too.
@@ -785,9 +795,27 @@ final class LeadChatModel {
     /// Reads the leads on this server, when it runs them (team.leads.v1; the demo shows one).
     func loadTeamLeads() async {
         guard let app else { return }
-        guard app.isDemoMode || app.macFeatures?.contains(Self.teamLeadsFeature) == true else { teamLeads = nil; return }
+        leadRead &+= 1
+        let read = leadRead
+        guard app.isDemoMode || app.macFeatures?.contains(Self.teamLeadsFeature) == true else {
+            teamLeads = nil
+            pinnedLeads = []
+            leadLoadProblem = nil
+            return
+        }
         let scope = bookIdentity
-        if let read = try? await app.chatFetch(scope: scope, { try await $0.teamLeads() }), bookIdentity == scope { teamLeads = read }
+        let team = try? await app.chatFetch(scope: scope) { try await $0.teamLeads() }
+        guard bookIdentity == scope, leadRead == read, !Task.isCancelled else { return }
+        teamLeads = team
+        if app.usesDemoData {
+            pinnedLeads = []
+            leadLoadProblem = nil
+            return
+        }
+        let pins = try? await app.chatFetch(scope: scope) { try await $0.leadPins() }
+        guard bookIdentity == scope, leadRead == read, !Task.isCancelled else { return }
+        pinnedLeads = pins?.pins ?? []
+        leadLoadProblem = team == nil ? "Couldn’t load Leads" : pins == nil ? "Couldn’t load pinned Leads" : nil
     }
 
     /// Adds a lead with a name and projects; returns the Mac's words, or throws its refusal.
@@ -1515,6 +1543,8 @@ final class LeadChatModel {
         earlierConversations = []
         justMoved = nil
         teamLeads = nil
+        pinnedLeads = []
+        leadLoadProblem = nil
         if thread.isPast { open(.lead) }
         ensureBook()
         if visible { restart() }
@@ -1566,6 +1596,8 @@ final class LeadChatModel {
         earlierConversations = []
         justMoved = nil
         teamLeads = nil
+        pinnedLeads = []
+        leadLoadProblem = nil
         stream = ChatStreamState(threadKey: "lead")
         resetThreads()
         tab = .work
