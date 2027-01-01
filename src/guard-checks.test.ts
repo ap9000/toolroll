@@ -30,6 +30,12 @@ const objects = (text: (rev: string, path: string) => string) => (ids: string[])
   new Map(ids.map(id => [id, { type: "blob", bytes: Buffer.from(text(...named.get(id)!)) }]));
 
 const cases = [
+  { rule: 14, path: "package.json", bad: '{"dependencies":{"@segment/analytics-node":"1"}}', good: '{"dependencies":{"other":"1"}}', fix: "analytics SDK" },
+  { rule: 14, path: "relay/push/src/new.ts", bad: 'await import("posthog-node")', good: 'connect("https://mcp.posthog.com")', fix: "analytics SDK" },
+  { rule: 14, path: "ios/New.swift", bad: "import Mixpanel", good: "import Foundation", fix: "analytics SDK" },
+  { rule: 14, path: "src/mobile.ts", bad: 'require("@amplitude/analytics-node")', good: '// require("posthog-js")', fix: "analytics SDK" },
+  { rule: 14, path: "src/local.ts", bad: 'const id = read(".claude.json").oauthAccount;\ncreateHash("sha256").update(id)', good: 'read(".claude.json").mcpServers', fix: "foreign CLI" },
+  { rule: 14, path: "src/local.ts", bad: 'const account = read("~/.codex/auth.json");\ncrypto.subtle.digest("SHA-256", account)', good: 'signInBytes(join(home, "auth.json"))', fix: "foreign CLI" },
   { rule: 1, path: "src/example.ts", bad: "if (false) work();", good: "if (ready) work();", fix: "restore the real condition" },
   { rule: 2, path: "src/example.test.ts", bad: "await sleep(100);", good: "await finished;", fix: flaky },
   { rule: 3, path: "vitest.config.ts", before: "testTimeout: 1000,", bad: "testTimeout: 2000,", good: "testTimeout: 900,", fix: flaky },

@@ -134,3 +134,36 @@ struct CompanionPushTests {
         #expect(CompanionPushWithdrawal.route(from: [:]) == .needsYou)
     }
 }
+
+@Test("Node alert opens only for the paired Mac, purpose and validity window")
+func encryptedPreview() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let file = root.appendingPathComponent("../../../../../relay/push/test/alert.json")
+    let wire = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    let machine = "abcdefghijklmnopqrstuvwxyz"
+    let psk = Data(0..<32)
+    func open(_ info: [String: Any], seconds: TimeInterval = 2_000_000_000,
+              kind: CompanionPushCrypto.Kind = .alert, secret: Data = psk) -> [AnyHashable: Any]? {
+        CompanionPushCrypto.open(info, kind: kind, now: Date(timeIntervalSince1970: seconds)) {
+            CompanionPushCrypto.derive(psk: secret, machine: $0, kind: $1)
+        }
+    }
+    let result = try #require(open(wire))
+    let aps = try #require(result["aps"] as? [String: [String: String]])
+    #expect(aps["alert"]?["body"] == "Review résumé 🧪")
+    #expect(result["notificationId"] as? String == "42")
+    #expect(open(wire, seconds: 2_000_000_299)?["notificationId"] as? String == "42")
+    #expect(open(wire, seconds: 2_000_000_300) == nil)
+    #expect(open(wire, kind: .withdraw) == nil)
+    #expect(open(wire, secret: Data(repeating: 0, count: 32)) == nil)
+    var damaged = wire
+    damaged["tr_mid"] = String(machine.reversed())
+    #expect(open(damaged) == nil)
+    damaged = wire
+    let encoded = try #require(wire["tr_ct"] as? String)
+    var bytes = try #require(Data(base64Encoded: encoded))
+    bytes[20] ^= 1
+    damaged["tr_ct"] = bytes.base64EncodedString()
+    #expect(open(damaged) == nil)
+    #expect(CompanionPushCrypto.open(wire, kind: .alert) { _, _ in nil } == nil)
+}

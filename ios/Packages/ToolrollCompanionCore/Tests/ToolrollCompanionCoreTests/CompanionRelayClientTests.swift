@@ -163,7 +163,7 @@ func answeredPingsKeepAlive() async throws {
 
 @Test("All probes fail: the hosted relay is used with its Bearer token")
 func dialFallsToHostedWhenNoProbeAnswers() async throws {
-    let h = try Harness()
+    let h = try Harness(clock: ManualClock())
     let result = try await h.connectResult()
     #expect(result.path == hostedRelay)
     #expect(Set(h.box.probed) == ["http://192.168.1.20:4199/v1/health", "http://100.101.102.103:4199/v1/health"])
@@ -175,7 +175,7 @@ func dialFallsToHostedWhenNoProbeAnswers() async throws {
 
 @Test("A healthy direct path is dialed once, with no Authorization header")
 func dialPicksHealthyDirect() async throws {
-    let h = try Harness()
+    let h = try Harness(clock: ManualClock())
     h.box.answer("192.168.1.20", machineId: "m-1")
     let result = try await h.connectResult()
     #expect(result.path == directLAN)
@@ -189,7 +189,7 @@ func dialPicksHealthyDirect() async throws {
 
 @Test("An address answering for a different machine is skipped")
 func dialSkipsWrongMachine() async throws {
-    let h = try Harness()
+    let h = try Harness(clock: ManualClock())
     h.box.answer("192.168.1.20", machineId: "m-someone-else")
     h.box.answer("100.101.102.103", machineId: "m-1")
     let result = try await h.connectResult()
@@ -199,7 +199,7 @@ func dialSkipsWrongMachine() async throws {
 
 @Test("A wrong machine on the only direct path falls through to hosted")
 func dialWrongMachineOnlyDirect() async throws {
-    let h = try Harness()
+    let h = try Harness(clock: ManualClock())
     h.box.answer("192.168.1.20", machineId: "m-someone-else")
     let result = try await h.connectResult(paths: [directLAN, hostedRelay])
     #expect(result.path == hostedRelay)
@@ -208,7 +208,7 @@ func dialWrongMachineOnlyDirect() async throws {
 
 @Test("A direct socket failure mid-handshake falls back to hosted exactly once", arguments: [SocketModeArg.dropBeforeReply, .dropOnHello])
 fileprivate func dialFallsBackOnce(_ mode: SocketModeArg) async throws {
-    let h = try Harness()
+    let h = try Harness(clock: ManualClock())
     h.box.answer("192.168.1.20", machineId: "m-1")
     h.box.setMode(.direct, mode.mode)
     let result = try await h.connectResult()
@@ -224,7 +224,7 @@ fileprivate func dialFallsBackOnce(_ mode: SocketModeArg) async throws {
 
 @Test("If hosted also fails after the fallback, there is no third attempt")
 func dialFallbackOnlyOnce() async throws {
-    let h = try Harness()
+    let h = try Harness(clock: ManualClock())
     h.box.answer("192.168.1.20", machineId: "m-1")
     h.box.setMode(.direct, .dropBeforeReply)
     h.box.setMode(.hosted, .dropBeforeReply)
@@ -234,7 +234,7 @@ func dialFallbackOnlyOnce() async throws {
 
 @Test("An encrypted standing_revoked at hello on the direct path stands: no fallback to hosted")
 func dialHelloRefusalDoesNotFallBack() async throws {
-    let h = try Harness()
+    let h = try Harness(clock: ManualClock())
     h.box.answer("192.168.1.20", machineId: "m-1")
     await h.mac.setHelloError(code: "standing_revoked", message: "This account no longer stands")
     await #expect(throws: CompanionConnectionError.refused("account_revoked")) { _ = try await h.connectResult() }
@@ -245,7 +245,7 @@ func dialHelloRefusalDoesNotFallBack() async throws {
 
 @Test("The hosted relay's 403 device_revoked stands (no retry)")
 func dialHostedRefusalStands() async throws {
-    let h = try Harness()
+    let h = try Harness(clock: ManualClock())
     h.box.setMode(.hosted, .relayRefusal(CompanionRelayRefusal(status: 403, code: "device_revoked")))
     await #expect(throws: CompanionConnectionError.refused("device_revoked")) { _ = try await h.connectResult() }
     #expect(h.box.requests.count == 1)
@@ -364,7 +364,7 @@ func slowProbeTimesOut() async throws {
         )
     }
     // Both direct paths' probes hang. The clock stops at their limit, long before either would answer.
-    try await clock.slept.until("both probes are waiting") { clock.deadlines == [limit, limit, .seconds(10), .seconds(10)] }
+    try await clock.slept.until("both probes are waiting") { clock.deadlines == [limit, limit, .milliseconds(200), .seconds(10), .seconds(10)] }
     clock.advance(by: limit)
     #expect(try await dial.outcome.path == hostedRelay)
 }
@@ -704,4 +704,27 @@ private final class StateLog: @unchecked Sendable {
     private var states: [CompanionReconnectState] = []
     var all: [CompanionReconnectState] { lock.withLock { states } }
     func add(_ state: CompanionReconnectState) { lock.withLock { states.append(state) } }
+}
+
+@Test("The relay takes over a stalled direct dial after its head start and probes again on a path change")
+func relayHeadStart() async throws {
+    let clock = ManualClock()
+    let h = try Harness(clock: clock)
+    h.box.answer("192.168.1.20", machineId: "m-1")
+    h.box.setMode(.direct, .stallBeforeReply)
+    let dial = Task { try await h.connectResult() }
+    try await waitUntil("direct socket is waiting and relay delay is armed") {
+        h.box.socket?.traffic.frames == 1 && clock.deadlines.contains(.milliseconds(200))
+    }
+    #expect(h.box.requests.count == 1)
+    clock.advance(by: .milliseconds(200))
+    #expect(try await dial.outcome.path == hostedRelay)
+    #expect(h.box.sockets.first?.isClosed == true)
+    #expect(await h.mac.methods == ["device.hello"])
+    let before = h.box.probed.count
+    await h.client.checkAlive()
+    try await waitUntil("direct return checks the paired addresses") { h.box.probed.count > before }
+    #expect(h.box.requests.count == 2)
+    #expect(await h.client.isConnected)
+    await h.client.disconnect()
 }
