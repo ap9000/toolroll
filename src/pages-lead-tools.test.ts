@@ -66,6 +66,19 @@ test("Lead page tools list, create, read, write and link Pages, recording the Le
     expect(body.page.frontmatter.links).toEqual(["notes"]);
     expect(body.backlinks.map(b => b.slug)).toEqual(["notes"]);
   }
+  // Exercise the public projection. Only page_read supplies an editable digest.
+  const search = { repo: "r1", query: "SEE [[SPEC-A]]" };
+  expect(executeLeadTool(ctx, "page_list", search)).toMatchObject({ ok: true, body: {
+    pages: [{ slug: "notes", digest: "[digest]" }], total: 1,
+  } });
+  expect(executeLeadTool(ctx, "page_list", { ...search, repo: "r2" })).toMatchObject({ ok: true, body: { pages: [] } });
+  expect(executeLeadTool(ctx, "page_list", { ...search, task_id: "t-5" })).toMatchObject({ ok: true, body: { pages: [] } });
+  expect(updatePage(repo, "notes", { expectedDigest: digest(repo, "notes"), body: "Revised brief\n" + "deadbeef".repeat(8) + "\nBy alex", actor: "alex", now, rationale: "Revise brief" }).ok).toBe(true);
+  expect(executeLeadTool(ctx, "page_list", search)).toMatchObject({ ok: true, body: { pages: [] } });
+  for (const query of ["deadbeefdead", "alex"]) {
+    expect(executeLeadTool(ctx, "page_list", { repo: "r1", query })).toMatchObject({ ok: true, body: { pages: [], total: 0 } });
+  }
+  expect(executeLeadTool(ctx, "page_list", { repo: "r1", query: "Revised brief" })).toMatchObject({ ok: true, body: { total: 1 } });
   const list = call("page_list", { repo: "r1" });
   expect(list.ok && (list.body as { pages: unknown[] }).pages).toHaveLength(2);
   expect(call("page_create", { repo: "r1", slug: "progress", genre: "roadmap", rationale: "Track the project" }).ok).toBe(true);

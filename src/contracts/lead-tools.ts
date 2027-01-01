@@ -122,7 +122,7 @@ export const LEAD_TOOL_INPUTS = {
   get_brief: z.strictObject({ repo: repoId.optional() }),
   get_project_activity: z.strictObject({ repo: repoId, offset: offset.optional() }),
   get_project_context: z.strictObject({ repo: repoId, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),
-  canvas_list_screens: z.strictObject({ repo: repoId }),
+  canvas_list_screens: z.strictObject({ query: text("memorySearch").min(2).regex(/\S.*\S/).optional(), repo: repoId }),
   // The reader checks the full screen-ID pattern (canvas-reads.ts); the Lead's schema stays small.
   canvas_read_pins: z.strictObject({ repo: repoId, screen: z.string().min(4).max(250) }),
   get_code_map: z.strictObject({ repo: repoId, version: id.optional(), view: z.enum(CODE_MAP_VIEWS), id: text("projectPath").optional(), query: text("contextQuery").optional(), cursor: z.string().max(40).optional() }),
@@ -360,7 +360,7 @@ export const LEAD_TOOL_INPUTS = {
     acceptance: acceptance.optional(),
     ...handoffIntentCommon,
   }),
-  page_list: z.strictObject({ offset: offset.optional(), repo: repoId.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
+  page_list: z.strictObject({ query: text("memorySearch").min(2).regex(/\S.*\S/).optional(), offset: offset.optional(), repo: repoId.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
   page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
   page_create: z.strictObject({
     repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),

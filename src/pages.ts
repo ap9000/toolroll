@@ -35,7 +35,7 @@ const THREAD_ID = /^[a-f0-9]{32}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const OPTION_KEY = /^[A-Z]$/;
 
-export type PageListFilter = { threadId?: string; taskId?: string };
+export type PageListFilter = { query?: string; visibleText?: (value: string) => string; threadId?: string; taskId?: string };
 type Result<T> = ({ ok: true } & T) | PageFailure;
 
 const fail = (status: number, error: string, message: string): PageFailure => ({ ok: false, status, error, message });
@@ -172,7 +172,7 @@ function pagesDir(project: string, create: boolean): string | null {
 }
 
 type ParsedPage = Result<{ page: PageRecord }>;
-type CachedPage = { stat: BigIntStats; parsed: ParsedPage; summary?: PageSummary };
+type CachedPage = { stat: BigIntStats; parsed: ParsedPage; summary?: PageSummary; lastSearch?: { query: string; matches: boolean } };
 const pageCaches = new Map<string, Map<string, CachedPage>>();
 const MAX_CACHED_PROJECTS = 4;
 
@@ -294,6 +294,7 @@ function summaryOf({ slug, frontmatter: f, path, body, digest }: PageRecord): Pa
 }
 
 export function listPages(project: string, filter: PageListFilter = {}) {
+  const query = filter.query?.trim().toLowerCase();
   const pages: PageSummary[] = [], invalid: { slug: string; message: string }[] = [];
   const scan = { truncated: false };
   // Leave one Page of the 1 MiB phone frame for project metadata, the
@@ -306,6 +307,22 @@ export function listPages(project: string, filter: PageListFilter = {}) {
     const f = parsed.page.frontmatter;
     if (filter.threadId !== undefined && !f.thread_ids.includes(filter.threadId)) continue;
     if (filter.taskId !== undefined && !f.task_ids.includes(filter.taskId)) continue;
+    // Match before building summaries or spending the response budget. Never search app source.
+    if (query) {
+      // Cache only one answer per stat-validated file, never another copy of the document.
+      if (entry.lastSearch?.query !== query) {
+        const matches = slug.includes(query) || f.title.toLowerCase().includes(query)
+          || (f.genre !== "app" && parsed.page.body.toLowerCase().includes(query));
+        entry.lastSearch = { query, matches };
+      }
+      if (!entry.lastSearch.matches) continue;
+      // A raw hit is only a candidate. Never cache a viewer's authorization or redacted result.
+      if (filter.visibleText) {
+        const visible = filter.visibleText;
+        const matches = (text: string) => text.toLowerCase().includes(query) && visible(text).toLowerCase().includes(query);
+        if (!matches(slug) && !matches(f.title) && (f.genre === "app" || !matches(parsed.page.body))) continue;
+      }
+    }
     const summary = entry.summary ??= summaryOf(parsed.page);
     remaining -= Buffer.byteLength(JSON.stringify(summary)) + 1;
     if (remaining < 0) { scan.truncated = true; break; }
