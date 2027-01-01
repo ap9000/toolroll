@@ -825,7 +825,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // waited in the queue (the queue runtime gives each turn its own).
   const chatAttachmentsRoot = chatAttachmentsRootFor(store);
   const personalQueue = createPersonalQueueRuntime({
-    store, evidenceRoot, clock, provider: (project, account) => teamChatProvider(project, () => store.isInstanceOperator(account) && store.accountOf(account)?.projects === null), admittedReposFor, attachmentsRoot: chatAttachmentsRoot,
+    store, evidenceRoot, clock, admittedReposFor,
+    provider: (project, account, personal) => asActor(account, () =>
+      teamChatProvider(project, () => personal && store.isInstanceOperator(account))), attachmentsRoot: chatAttachmentsRoot,
     contextStands: (account, context) => asActor(account, () => {
       const admitted = managedRepos();
       if (context.project !== undefined && !admitted.includes(context.project)) return false;

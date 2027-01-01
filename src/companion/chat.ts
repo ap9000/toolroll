@@ -1,4 +1,3 @@
-import { personalPages } from "../personal-pages.js";
 import { personSetup, readSetup } from "../task-setup.js";
 import { workflowCardData } from "../workflow-card-data.js";
 import { visibleProposal } from "../chat-task-actions.js";
@@ -525,7 +524,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   function sendProblem(who: VerifiedApprover, scope: LeadThreadScope): { problem: string; recovery?: string } | null {
     if (store.isDemo()) return deps.demoLead?.() == null ? { problem: "Chat is unavailable in this demo.", recovery: "demo" } : null;
     const personal = !who.repos.length && scope.kind === "lead" && who.allProjects &&
-      !store.listProjects().length && personalPages(store, who.name) !== null;
+      !store.listProjects().length && store.isInstanceOperator(who.name);
     if (!who.repos.length && !personal) return chatRecovery("empty", "No projects are available.", who.allProjects);
     const repo = scope.kind === "project" ? scope.key : null;
     const config = leadConfigFor(store, repo);
@@ -900,7 +899,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const queued = store.transact(() => {
       admit(principal);
       resolveThread(principal, asked);
-      const conversation = resolveChannelLead(store, { approver: who.name, approverGeneration: who.generation }, who.repos, now, resolved.scope, true);
+      const current = approverOf(principal);
+      if (current.generation !== who.generation || current.ceilingDigest !== who.ceilingDigest)
+        throw new CompanionChatError("standing_revoked", "Project access changed. Reload chat and try again.");
+      const conversation = resolveChannelLead(store, { approver: current.name, approverGeneration: current.generation }, current.repos, now, resolved.scope, true);
       if (!conversation.ok) {
         throw new CompanionChatError(conversation.reason === "busy" ? "busy" : "chat_unavailable",
           conversation.said ?? (conversation.reason === "busy" ? "The lead is finishing a reply on your Mac. Send again in a moment." : "Chat isn't available right now."));
