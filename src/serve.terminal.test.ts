@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { terminalDatabase } from "../test/terminal-database.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -20,7 +20,7 @@ import { T0 } from "../test/serve-kit.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 
 const spawn = loadPtySpawn();
-let databaseFile: string, home: string, repo: string, store: Store, server: Server, base: string, port: number, token: string, host: TerminalHost;
+let fixtureBin: string, databaseFile: string, home: string, repo: string, store: Store, server: Server, base: string, port: number, token: string, host: TerminalHost;
 
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "so-term-http-")));
@@ -32,8 +32,13 @@ beforeEach(async () => {
   const added = addApprover(store, "alex", T0);
   if (!added.ok) throw new Error("bootstrap failed");
   token = added.token;
+  // Keep the stand-in interactive until the terminal is closed. An echo-only
+  // process can exit before the PTY has delivered its first screen.
+  fixtureBin = mkdtempSync(join(tmpdir(), "so-term-bin-"));
+  const codex = join(fixtureBin, "codex");
+  writeFileSync(codex, '#!/bin/sh\nprintf "%s\\n" "$*"\nread -r answer\nprintf "received:%s\\n" "$answer"\n', { mode: 0o700 });
   host = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(home, "live"), closeGraceMs: 300,
-    programs: { claude: { file: "/bin/cat", args: [] }, codex: { file: "/bin/echo", args: ["end"] }, shell: { file: "/bin/sh", args: [] } },
+    programs: { claude: { file: "/bin/cat", args: [] }, codex: { file: codex, args: ["end"] }, shell: { file: "/bin/sh", args: [] } },
     env: () => ({ PATH: process.env["PATH"] ?? "", HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }) });
   server = createDecisionServer({ store, evidenceRoot: home, repos: [repo], terminalHost: host } as Parameters<typeof createDecisionServer>[0]);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -45,6 +50,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
   store.close();
+  rmSync(fixtureBin, { recursive: true, force: true });
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -133,6 +139,15 @@ describe.skipIf(spawn === null || process.platform === "win32")("live terminals 
     expect(args).toBe(process.platform !== "win32"
       ? '-c sandbox_mode="danger-full-access" end'
       : "end");
+    const question = await attach(codex, cookie);
+    try {
+      await until(() => question.controls.some(one => one["t"] === "hello"));
+      question.ws.send(JSON.stringify({ t: "in", d: "continue\r" }));
+      await until(() => question.out().includes("received:continue"));
+    } finally {
+      question.ws.close();
+      await host.close(codex);
+    }
   });
 
   test("every wrong upgrade is refused before it opens", async () => {
