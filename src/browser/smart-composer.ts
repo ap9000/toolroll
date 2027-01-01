@@ -1,25 +1,13 @@
 /**
  * Smart Composer Intake & 60-second Take Back pure browser helpers:
- * - Long-paste auto-chip conversion (>20 lines OR >2,000 characters -> `pasted-snippet.txt`).
+ * - Long-paste auto-chip conversion (>12 lines OR >1,500 characters -> `pasted-snippet.txt`).
  * - 60-second Take Back window calculation for the newest operator message.
  */
 import { formatAttachmentBytes } from "./chat-attachments.js";
 export { TAKE_BACK_WINDOW_MS, takeBackRemainingMs } from "../take-back-window.js";
 
-export const LONG_PASTE_MAX_LINES = 20;
-export const LONG_PASTE_MAX_CHARS = 2_000;
-
-/** Count logical lines in pasted text across CRLF, CR, and LF line endings. */
-export function countPasteLines(text: string): number {
-  if (text === "") return 0;
-  return text.split(/\r\n|\r|\n/).length;
-}
-
-/** True when pasted text exceeds 20 lines OR 2,000 characters and should become an attachment chip. */
-export function shouldConvertPasteToChip(text: string): boolean {
-  if (text === "") return false;
-  return text.length > LONG_PASTE_MAX_CHARS || countPasteLines(text) > LONG_PASTE_MAX_LINES;
-}
+import { countPasteLines } from "./markdown-composer-planner.js";
+export { countPasteLines, LONG_PASTE_MAX_LINES, LONG_PASTE_MAX_CHARS, shouldConvertPasteToChip } from "./markdown-composer-planner.js";
 
 /** Format chip metadata for a pasted snippet ("24 lines · 3 KB"). */
 export function formatPastedSnippetMeta(lines: number, bytes: number): string {

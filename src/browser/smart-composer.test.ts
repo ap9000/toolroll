@@ -81,22 +81,22 @@ const mount = async (initial: BrowserWorkspace) => {
 };
 
 describe("smart-composer pure helpers", () => {
-  test("converts paste exceeding 20 lines OR 2,000 chars, and preserves normal pastes", () => {
-    const twentyLines = Array.from({ length: LONG_PASTE_MAX_LINES }, (_, i) => `line ${i + 1}`).join("\n");
-    const twentyOneLines = Array.from({ length: LONG_PASTE_MAX_LINES + 1 }, (_, i) => `line ${i + 1}`).join("\n");
-    expect(countPasteLines(twentyLines)).toBe(20);
-    expect(countPasteLines(twentyOneLines)).toBe(21);
-    expect(shouldConvertPasteToChip(twentyLines)).toBe(false);
-    expect(shouldConvertPasteToChip(twentyOneLines)).toBe(true);
+  test("converts paste exceeding 12 lines OR 1,500 chars, and preserves normal pastes", () => {
+    const twelveLines = Array.from({ length: LONG_PASTE_MAX_LINES }, (_, i) => `line ${i + 1}`).join("\n");
+    const thirteenLines = Array.from({ length: LONG_PASTE_MAX_LINES + 1 }, (_, i) => `line ${i + 1}`).join("\n");
+    expect(countPasteLines(twelveLines)).toBe(12);
+    expect(countPasteLines(thirteenLines)).toBe(13);
+    expect(shouldConvertPasteToChip(twelveLines)).toBe(false);
+    expect(shouldConvertPasteToChip(thirteenLines)).toBe(true);
 
     expect(shouldConvertPasteToChip("x".repeat(LONG_PASTE_MAX_CHARS))).toBe(false);
     expect(shouldConvertPasteToChip("x".repeat(LONG_PASTE_MAX_CHARS + 1))).toBe(true);
     expect(shouldConvertPasteToChip("")).toBe(false);
 
-    const snippet = makePastedSnippetFile(twentyOneLines);
+    const snippet = makePastedSnippetFile(thirteenLines);
     expect(snippet.file.name).toBe("pasted-snippet.txt");
     expect(snippet.file.type).toBe("text/plain");
-    expect(snippet.lines).toBe(21);
+    expect(snippet.lines).toBe(13);
     expect(formatPastedSnippetMeta(21, 2048)).toBe("21 lines · 2 KB");
   });
 
@@ -145,7 +145,7 @@ describe("LeadChat smart composer UI", () => {
     vi.unstubAllGlobals();
   });
 
-  test("pasting >20 lines auto-uploads pasted-snippet.txt and renders a removable chip with line count and size", async () => {
+  test("pasting >12 lines auto-uploads pasted-snippet.txt and renders a removable chip with line count and size", async () => {
     const longPaste = Array.from({ length: 24 }, (_, i) => `const row_${i + 1} = "payload";`).join("\n");
     const expectedBytes = new TextEncoder().encode(longPaste).byteLength;
 
@@ -189,7 +189,7 @@ describe("LeadChat smart composer UI", () => {
     expect(document.querySelector(`[data-composer-attachment="${"a".repeat(32)}"]`)).toBeNull();
   });
 
-  test("short paste <=20 lines and <=2,000 chars is not intercepted", async () => {
+  test("short paste <=12 lines and <=1,500 chars is not intercepted", async () => {
     await mount(workspace());
     const box = document.querySelector<HTMLTextAreaElement>("#lead-message")!;
     const shortPaste = "line 1\nline 2\nline 3";
