@@ -234,6 +234,9 @@ describe("macOS release signing contract", () => {
   it("runs the signed computer use checks before it builds the image, and never without a Developer ID", () => {
     const read = (file: string) => readFileSync(join(import.meta.dirname, "..", file), "utf8");
     const release = read("mac/scripts/release.mjs"), checks = release.indexOf('["mac/scripts/verify-computer-use.sh", "release"]');
+    expect(release).toContain('"-R", "=" + req, dmg');
+    expect(release).toContain('"-R", "=" + req + \' and identifier "com.toolroll.mac"\', app');
+    expect(read("mac/scripts/verify-update.mjs")).toContain("const requirement = '=anchor apple generic");
     expect(checks).toBeGreaterThan(0);
     expect(release.indexOf('["mac/build-dmg.sh"')).toBeGreaterThan(checks);
     // The checks run package code, so the image comes from a copy unpacked after they finish.
