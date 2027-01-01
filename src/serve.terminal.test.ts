@@ -20,23 +20,23 @@ import { T0 } from "../test/serve-kit.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 
 const spawn = loadPtySpawn();
-let fixtureBin: string, databaseFile: string, home: string, repo: string, store: Store, server: Server, base: string, port: number, token: string, host: TerminalHost;
+let databaseFile: string, home: string, repo: string, store: Store, server: Server, base: string, port: number, token: string, host: TerminalHost;
 
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "so-term-http-")));
   databaseFile = terminalDatabase(home);
   repo = join(home, "project");
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  execFileSync("git", ["-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"]);
+  // Linux gives the terminal a private temporary folder. Keep the interactive
+  // fixture in the throwaway checkout so the same program runs on both hosts.
+  const codex = "./codex-fixture";
+  writeFileSync(join(repo, codex), '#!/bin/sh\nprintf "%s\\n" "$*"\nread -r answer\nprintf "received:%s\\n" "$answer"\n', { mode: 0o700 });
+  execFileSync("git", ["-C", repo, "add", "--chmod=+x", "--", codex]);
+  execFileSync("git", ["-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "base"]);
   store = openStore(":memory:");
   const added = addApprover(store, "alex", T0);
   if (!added.ok) throw new Error("bootstrap failed");
   token = added.token;
-  // Keep the stand-in interactive until the terminal is closed. An echo-only
-  // process can exit before the PTY has delivered its first screen.
-  fixtureBin = mkdtempSync(join(tmpdir(), "so-term-bin-"));
-  const codex = join(fixtureBin, "codex");
-  writeFileSync(codex, '#!/bin/sh\nprintf "%s\\n" "$*"\nread -r answer\nprintf "received:%s\\n" "$answer"\n', { mode: 0o700 });
   host = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(home, "live"), closeGraceMs: 300,
     programs: { claude: { file: "/bin/cat", args: [] }, codex: { file: codex, args: ["end"] }, shell: { file: "/bin/sh", args: [] } },
     env: () => ({ PATH: process.env["PATH"] ?? "", HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }) });
@@ -50,7 +50,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
   store.close();
-  rmSync(fixtureBin, { recursive: true, force: true });
   rmSync(home, { recursive: true, force: true });
 });
 
