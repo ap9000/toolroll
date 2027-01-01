@@ -166,15 +166,14 @@ function TeamRoom({ initial, user, csrf, onSnapshot, canConfigure }: TeamChatPro
     if (pending.text && next.messages.some(message => message.author === user && message.requestId === pending.requestId)) storeDraft(fresh());
   }, [storeDraft, user, onSnapshot]);
   const refresh = useCallback(async () => {
-    const response = !conversation && requestedLead ? await fetch("/api/team", {
-      method: "POST", credentials: "same-origin", cache: "no-store", headers: keyed({ "content-type": "application/json", "x-csrf-token": csrf }),
-      body: JSON.stringify({ operation: "list", args: { leadId: requestedLead } }),
-    }) : await fetch('/api/team' + (conversation ? '?conversation=' + encodeURIComponent(conversation.id) : ''), { credentials: 'same-origin', cache: 'no-store' });
+    const query = conversation ? "?conversation=" + encodeURIComponent(conversation.id) :
+      requestedLead ? "?lead=" + encodeURIComponent(requestedLead) : "";
+    const response = await fetch("/api/team" + query, { credentials: "same-origin", cache: "no-store" });
     const value = await response.json() as TeamResponse;
     if (response.status === 401 || response.status === 403) { refreshLeadPins(); setRevoked(true); setProblem(value.message); return; }
     if (!value.ok || !value.snapshot) throw new Error(value.message || 'Updates are unavailable.');
     accept(value.snapshot); setDisconnected(false);
-  }, [conversation?.id, requestedLead, csrf, accept]);
+  }, [conversation?.id, requestedLead, accept]);
   // The conversation's room says when it changed; the read itself goes through /api/team.
   useLiveRoom(revoked ? null : roomName('team', null, { conversation: conversation?.id }), event => {
     if (event === 'change' || event === 'reload') void refresh().catch(() => setDisconnected(true));

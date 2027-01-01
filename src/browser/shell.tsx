@@ -116,11 +116,13 @@ export function useLeadPins(csrf: string) {
   const version = useRef(0);
   const writing = useRef(false);
   async function request(operation: "pins" | "pin" | "reorder-pins", args: Record<string, unknown>) {
-    const response = await fetch("/api/team", {
-      method: "POST", credentials: "same-origin", cache: "no-store",
-      headers: keyed({ "content-type": "application/json", "x-csrf-token": csrf }),
-      body: JSON.stringify({ operation, args }),
-    });
+    const response = operation === "pins"
+      ? await fetch("/api/team?pins=1", { credentials: "same-origin", cache: "no-store" })
+      : await fetch("/api/team", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: keyed({ "content-type": "application/json", "x-csrf-token": csrf }),
+          body: JSON.stringify({ operation, args }),
+        });
     const reply = await response.json() as TeamResponse;
     if (!reply.ok && operation === "pins" && reply.code === "forbidden") return null;
     if (!reply.ok) throw new Error(reply.code === "conflict" ? "The pinned Leads changed. Check the order and try again." : reply.message);
