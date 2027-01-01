@@ -65,7 +65,7 @@ export async function runRemoteHostCommand(
     }
     if (verb === "status" && id !== "") {
       const ids = id === undefined ? listRemoteHosts(stateDir).map(host => host.hostId) : [id];
-      const hosts: Awaited<ReturnType<typeof probe>>[] = new Array(ids.length);
+      const hosts: Awaited<ReturnType<typeof probe>>[] = [];
       let next = 0;
       async function worker() {
         for (let index = next++; index < ids.length; index = next++) {

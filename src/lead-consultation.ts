@@ -51,8 +51,8 @@ function files(store: Store, create = true) {
     if (!create) {
       return {
         names: [] as string[], projects: () => [] as string[],
-        load(_name: string): Saved { return denied(); },
-        save(_data: Saved) { denied(); },
+        load: denied,
+        save: denied,
       };
     }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
