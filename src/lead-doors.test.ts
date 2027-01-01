@@ -480,7 +480,7 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     expect(choices["reviewer"]).toEqual([{ provider: "claude", model: "sonnet", current: true }, { provider: "codex", model: "gpt-5-codex", current: false }]);
     expect(executeLeadTool(ctx, "propose_agents", { task: "a", role: "reviewer", agent: { provider: "gemini", model: "gemini-2.5-pro" } })).toMatchObject({ ok: false });
     expect(executeLeadTool(ctx, "propose_agents", { task: "a", role: "reviewer", agent: { provider: "claude", model: "sonnet" } })).toMatchObject({ ok: false });
-    expect(choices["builder"]).toEqual([{ provider: "claude", model: "sonnet", current: true }, { provider: "gemini", model: "gemini-2.5-pro", current: false }]);
+    expect(choices["builder"]).toEqual([{ provider: "claude", model: "sonnet", current: true }, { provider: "antigravity", model: "gemini-2.5-pro", current: false }]);
     expect(choices["planner"]).toEqual([{ provider: "claude", model: "sonnet", current: true }, { provider: "codex", model: "gpt-5", current: false }]);
     expect(choices["repair"]).toEqual([{ provider: "claude", model: "sonnet", current: true }]);
     // The planner's strong agent is the planner's — never offered to build.
@@ -508,17 +508,17 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     const borrowed = pending("agents", { task: "a", phase: "build", role: "builder", provider: "codex", model: "gpt-5-codex", sawDigest: first.digest });
     expect(confirmLeadProposal(store, who, borrowed, clock(), { authority: "full", via: "web" })).toMatchObject({ ok: false, reason: "stale" });
     expect(approvalOf(store.getScope("a")!).approved).toBe(true);
-    const proposed = executeLeadTool({ ...ctx, now: clock() }, "propose_agents", { task: "a", role: "builder", agent: { provider: "gemini", model: "gemini-2.5-pro" }, why: "payouts move money" });
-    expect(proposed).toMatchObject({ ok: true, body: { kind: "agents", task: "a", role: "builder", agent: { provider: "gemini", model: "gemini-2.5-pro" }, awaiting: expect.stringContaining("renewing") } });
+    const proposed = executeLeadTool({ ...ctx, now: clock() }, "propose_agents", { task: "a", role: "builder", agent: { provider: "antigravity", model: "gemini-2.5-pro" }, why: "payouts move money" });
+    expect(proposed).toMatchObject({ ok: true, body: { kind: "agents", task: "a", role: "builder", agent: { provider: "antigravity", model: "gemini-2.5-pro" }, awaiting: expect.stringContaining("renewing") } });
     if (!proposed.ok) return;
     const id = (proposed.body as { proposal: number }).proposal;
-    expect(store.getLeadProposal(id)?.payload).toMatchObject({ task: "a", phase: "build", role: "builder", provider: "gemini", model: "gemini-2.5-pro", sawDigest: first.digest, approval: "approved" });
+    expect(store.getLeadProposal(id)?.payload).toMatchObject({ task: "a", phase: "build", role: "builder", provider: "antigravity", model: "gemini-2.5-pro", sawDigest: first.digest, approval: "approved" });
     // Confirmed: the ONE authenticated route edit — recorded as the
     // operator, the approval staled, the sealed route gone.
     const outcome = confirmLeadProposal(store, who, id, clock(), { authority: "full", via: "web" });
-    expect(outcome).toMatchObject({ ok: true, kind: "agents", taskId: "a", said: expect.stringContaining("the builder is now gemini · gemini-2.5-pro — the earlier approval no longer covers this task; approve it again") });
+    expect(outcome).toMatchObject({ ok: true, kind: "agents", taskId: "a", said: expect.stringContaining("the builder is now antigravity · gemini-2.5-pro — the earlier approval no longer covers this task; approve it again") });
     const ref = store.refFor("built-in", "a");
-    expect(ref.routeOverrides).toEqual([expect.objectContaining({ phase: "build", provider: "gemini", model: "gemini-2.5-pro", by: "alex" })]);
+    expect(ref.routeOverrides).toEqual([expect.objectContaining({ phase: "build", provider: "antigravity", model: "gemini-2.5-pro", by: "alex" })]);
     const after = store.getScope("a")!;
     expect(approvalOf(after)).toMatchObject({ approved: false, reason: "changed" });
     expect(store.approvedRouteOf("a")).toBeNull();
