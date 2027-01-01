@@ -56,7 +56,8 @@ import { getDeferredProjectBlock, isDeferredRetryPending, listDeferredProjectBlo
 import { prometheusMetrics } from "../metrics.js";
 import { readMonitoring } from "../monitoring-settings.js";
 import { targetOf } from "../monitoring.js";
-import { cloneGithubRepo, isLargeRepo, listGithubRepos, parseGithubRepo, previewGithubRepo, type ListOutcome } from "../onboard.js";
+import { lstatSync } from "node:fs";
+import { personalGithubOwner, createPrivateGithubRepo, cloneGithubRepo, isLargeRepo, listGithubRepos, parseGithubRepo, previewGithubRepo, type ListOutcome } from "../onboard.js";
 import { admitProject,proveProjectRoot,releaseProject } from "../project-admission.js";
 import { typedPasswordNow } from "../scope.js";
 import {
@@ -960,7 +961,19 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     if (rootRaw === undefined) return projectsScreen(response, who, "pick one of the configured roots", 400, "/", "link");
     const root = await identities.resolveNow(rootRaw);
     if (root === null || root === "no-answer") return projectsScreen(response, who, "that projects root does not resolve right now", 400, "/", "link");
-    const previewed = await (options.ghPreview ?? previewGithubRepo)(shape.owner, shape.name);
+    const creating = body.get("create-private") === "1";
+    if (creating && (!store.isInstanceOperator(who.name) || who.role !== "approver")) return refuse(response, who, 403, "Only an operator can create a repository.");
+    if (creating && /\.git$/i.test(shape.name)) return projectsScreen(response, who, "Give the new repository a name without .git.", 400, "/", "link");
+    if (creating) {
+      try {
+        if (lstatSync(join(root, shape.name), { throwIfNoEntry: false })) return projectsScreen(response, who, "That folder already exists. Choose a different name or folder.", 409, "/", "link");
+      } catch { return projectsScreen(response, who, "Check access to the project folder.", 400, "/", "link"); }
+    }
+    const createOwnerId = creating ? await personalGithubOwner(shape.owner) : null;
+    if (creating && !createOwnerId) return projectsScreen(response, who, "Couldn’t verify the owner. Check GitHub CLI sign-in, the exact username and your connection.", 400, "/", "link");
+    const previewed = createOwnerId ? { ok: true as const, preview: {
+      nameWithOwner: shape.owner + "/" + shape.name, visibility: "private", diskUsageKib: 0, description: "",
+    } } : await (options.ghPreview ?? previewGithubRepo)(shape.owner, shape.name);
     if (!previewed.ok) return projectsScreen(response, who, previewed.message, 400, "/", "link");
     const reparsed = parseGithubRepo(previewed.preview.nameWithOwner);
     if (!reparsed.ok) return projectsScreen(response, who, "GitHub named a repository shape this console refuses", 400, "/", "link");
@@ -976,17 +989,18 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     // The session-held record (finding 14): swept at mint, capped 3.
     const session = who.session;
     session.onboard ??= new Map();
-    const cutoff = Date.now() - 10 * 60_000;
+    const cutoff = clock().getTime() - 10 * 60_000;
     for (const [key, record] of session.onboard) if (record.mintedAt < cutoff) session.onboard.delete(key);
     if (session.onboard.size >= 3) return projectsScreen(response, who, "three previews are already waiting — confirm or let one expire", 400, "/", "link");
     const nonce = randomBytes(16).toString("hex");
     session.onboard.set(nonce, {
+      ...(createOwnerId ? { createOwnerId } : {}),
       nameWithOwner: previewed.preview.nameWithOwner,
       rootIndex,
       target,
       diskUsageKib,
       large: isLargeRepo({ ...previewed.preview, diskUsageKib }),
-      mintedAt: Date.now(),
+      mintedAt: clock().getTime(),
     });
     return projectsScreen(response, who, null, 200, "/", "link");
   }
@@ -1013,10 +1027,10 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     }
     const cookieId = /(?:^|;\s*)standing-orders_session=([0-9a-f]{64})/.exec(request.headers.cookie ?? "")?.[1];
     const live = cookieId === undefined ? null : lookupSession(cookieId, false);
-    if (live === null) return refuse(response, who, 403, "this session ended while the form was open — sign in again");
+    if (cookieId === undefined || live === null) return refuse(response, who, 403, "this session ended while the form was open — sign in again");
     const nonce = body.get("nonce") ?? "";
     const record = live.onboard?.get(nonce);
-    if (record === undefined || record.mintedAt < Date.now() - 10 * 60_000) {
+    if (record === undefined || record.mintedAt < clock().getTime() - 10 * 60_000) {
       live.onboard?.delete(nonce);
       return projectsScreen(response, who, "that preview expired or was already used — preview again", 400, "/", "clone");
     }
@@ -1032,11 +1046,22 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     if (root === null || root === "no-answer") return projectsScreen(response, who, "that projects root does not resolve right now", 400, "/", "clone");
     if (dirname(record.target) !== root) return projectsScreen(response, who, "the configured roots changed — preview again", 400, "/", "clone");
 
+    if (record.createOwnerId) {
+      if (body.get("create-private") !== "1") return refuse(response, who, 403, "Review repository creation again.");
+      const approved = () => lookupSession(cookieId, false) === live && store.isInstanceOperator(who.name) &&
+        store.accountOf(who.name)?.generation === live.generation && live.role === "approver" &&
+        identities.generation() === decidedOn && clock().getTime() - record.mintedAt < 10 * 60_000;
+      const result = await createPrivateGithubRepo(record.nameWithOwner, record.createOwnerId, () => {
+        try { return approved() && !lstatSync(record.target, { throwIfNoEntry: false }); } catch { return false; }
+      });
+      if (result === "refused") return projectsScreen(response, who, "Check the account and destination folder, then review again. Nothing was created.", 409, "/", "link");
+      if (result !== "created" || !approved()) return projectsScreen(response, who, "Check GitHub for " + record.nameWithOwner + ". If it exists, choose it from the repository list to connect it.", 409, "/", "remote");
+    }
     const cloned = await (options.ghClone ?? cloneGithubRepo)(record.nameWithOwner, root, async (cwd: string) => {
       const answer = await execRun("git", ["rev-parse", "--show-toplevel"], { cwd, timeoutMs: 15_000 });
       return { code: answer.code, stdout: answer.stdout };
     });
-    if (!cloned.ok) return projectsScreen(response, who, cloned.message, 400, "/", "clone");
+    if (!cloned.ok) return projectsScreen(response, who, record.createOwnerId ? "Created " + record.nameWithOwner + " on GitHub. Choose it from existing repositories to reconnect. " + cloned.message : cloned.message, 400, "/", record.createOwnerId ? "remote" : "clone");
     // The clone answer is BOUND to the record's exact target (verification
     // finding 2): whatever produced it — the real primitive or a test
     // hook — an answer naming any other path never enrolls or opens.
@@ -1163,7 +1188,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
           }))
       : [];
     const { view, title, sensitive } = projectsViewData({
-      recent, candidates, open, problem, problemAt, onboard: onboardState, peeks, returnTo,
+      recent, candidates, open, problem, problemAt, onboard: onboardState, canCreate: who.role === "approver" && store.isInstanceOperator(who.name), peeks, returnTo,
       browsable: !restricted() && (ceiling.roots.length > 0 || unscopedMode),
       local: localFacts,
       blocked,
@@ -1909,6 +1934,7 @@ function projectsViewData(data: {
   problem: string | null;
   problemAt: ProblemAt;
   browsable: boolean;
+  canCreate: boolean;
   onboard: OnboardCardState | null;
   peeks: Readonly<Record<string, ProjectPeek | null>>;
   returnTo: string;
@@ -1938,7 +1964,7 @@ function projectsViewData(data: {
   const pathProblem = data.problemAt === "path" ? data.problem : null;
   const topProblem = data.problem === null || said !== null || linkProblem !== null || pathProblem !== null || reviewHasProblem
     ? null
-    : data.problemAt === "clone" ? pageSentence(data.problem) : pageRefused(data.problem);
+    : data.problemAt === "clone" || data.problemAt === "remote" ? pageSentence(data.problem) : pageRefused(data.problem);
 
   let review: BrowserProjectCloneReview | null = null;
   if (data.onboard !== null && data.onboard.enabled && data.onboard.record !== null) {
@@ -1950,7 +1976,8 @@ function projectsViewData(data: {
     review = {
       nonce,
       nameWithOwner: record.nameWithOwner,
-      shortTarget: shortPathOf(record.target),
+      createPrivate: !!record.createOwnerId,
+      shortTarget: record.createOwnerId ? record.target : shortPathOf(record.target),
       diskUsageKib: record.diskUsageKib,
       sizeLabel,
       large: record.large,
@@ -1978,6 +2005,7 @@ function projectsViewData(data: {
           ? { enabled: false, why: pageSentence(data.onboard.why) }
           : {
               enabled: true,
+              canCreate: data.canCreate,
               roots: data.onboard.roots.map((one, index) => ({ value: String(index), label: shortPathOf(one) })),
               linkProblem: linkProblem === null ? null : pageRefused(linkProblem),
             },

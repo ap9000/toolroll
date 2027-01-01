@@ -58,23 +58,24 @@ function CheckingRow({ row }: { row: BrowserCheckingProject }) {
 function CloneReview({ review }: { review: BrowserProjectCloneReview }) {
   const [password, setPassword] = useState("");
   return <div className="k-doc">
+    <KFacts rows={[
+      ["Repository", <span className="k-mono">github.com/{review.nameWithOwner}</span>],
+      review.createPrivate ? ["Account", review.nameWithOwner.split("/")[0]] : ["Size", review.sizeLabel],
+      ["Into", <span className="k-mono">{review.shortTarget}</span>],
+    ]} />
     <KSlots
-      status={<h2>Clone {review.nameWithOwner}</h2>}
-      text={<>Review before anything is downloaded. Clones into <span className="k-mono">{review.shortTarget}</span> and adds it as a project. Large-file (LFS) objects aren’t downloaded.</>}
+      status={<h2>{review.createPrivate ? "Create private repository" : "Clone " + review.nameWithOwner}</h2>}
+      text={review.createPrivate ? <>Create an empty private repository on your personal account, then clone and add it without build permissions.</> : <>Review before anything is downloaded. Clones into <span className="k-mono">{review.shortTarget}</span> and adds it as a project. Large-file (LFS) objects aren’t downloaded.</>}
       acts={<PostForm action="/projects/onboard-confirm" className="k-approve" data-approval-kind="step-up">
         <input type="hidden" name="nonce" value={review.nonce} />
+        {review.createPrivate && <input type="hidden" name="create-private" value="1" />}
         {review.large && <div className="k-checks"><label><input type="checkbox" name="big-ok" value="1" required />{review.nameWithOwner} is {review.diskUsageKib === null ? "of unknown size" : review.sizeLabel}. Clone it anyway</label></div>}
         {!review.localOwner && <ReauthProof kind="step-up" field="token"><KField label="Your password">{({ id }) => <KInput id={id} name="token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} />}</KField></ReauthProof>}
-        <div className="k-acts"><KButton type="submit" variant="primary" label="Clone and add" /></div>
+        <div className="k-acts"><KButton type="submit" variant="primary" label={review.createPrivate ? "Create and add" : "Clone and add"} /></div>
       </PostForm>}
       terms={review.terms}
       err={review.problem}
     />
-    <KFacts rows={[
-      ["Repository", <span className="k-mono">github.com/{review.nameWithOwner}</span>],
-      ["Size", review.sizeLabel],
-      ["Into", <span className="k-mono">{review.shortTarget}</span>],
-    ]} />
   </div>;
 }
 
@@ -86,9 +87,10 @@ function AddWays({ add, returnTo }: { add: BrowserProjectsView["add"]; returnTo:
       {!github.enabled ? <KNote>{github.why}</KNote> : <>
         <KActs><KLinkButton sm href="/projects/github" label="Choose a GitHub repository" /></KActs>
         <PostForm action="/projects/onboard-preview" className="k-sec">
-          <KField label="Or paste a GitHub link" hint="You review it before anything is downloaded." error={github.linkProblem}>
+          <KField label="Repository name or link" error={github.linkProblem}>
             {({ id, describedBy, invalid }) => <KInput id={id} name="repo" placeholder="owner/name or https://github.com/owner/name" autoComplete="off" spellCheck={false} aria-describedby={describedBy} aria-invalid={invalid || undefined} />}
           </KField>
+          {github.canCreate && <div className="k-checks"><label><input type="checkbox" name="create-private" value="1" />Create a new private repository under my GitHub username</label></div>}
           {github.roots.length > 1 ? <KField label="Clone into">
             {({ id }) => <KSelect wide id={id} name="root" items={github.roots.map(one => [one.value, one.label])} />}
           </KField> : <input type="hidden" name="root" value="0" />}
@@ -178,7 +180,7 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
       <KGroup label="Unavailable" count={<KCount n={unavailable.length} />} />
       {unavailable.map(row => <CheckingRow key={row.path} row={row} />)}
     </section>}
-    {empty && <KEmpty title="No projects yet." text="A project is a git repository your agents work in. Add one from GitHub or from a folder on this computer."
+    {empty && primary && <KEmpty title="No projects yet." text="A project is a git repository your agents work in. Add one from GitHub or from a folder on this computer."
       action={<KButton sm label="Add project" lead="plus" aria-haspopup="dialog" onClick={open} />} />}
     {adding && <KOverlay kind="drawer" title="Add project" trigger={trigger} onClose={() => setAdding(false)}>
       <AddWays add={view.add} returnTo={view.returnTo} />
