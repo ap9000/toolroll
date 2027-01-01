@@ -130,7 +130,7 @@ function macTools(tag, directory) {
     verify(bytes, version, sha) {
       if (!bytes.equals(readFileSync(dmg))) throw Error("DMG changed");
       const req = `anchor apple generic and certificate leaf[subject.OU] = "${team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`;
-      run("/usr/bin/codesign", ["--verify", "--strict", "-R", req, dmg]);
+      run("/usr/bin/codesign", ["--verify", "--strict", "-R", "=" + req, dmg]);
       run("/usr/bin/xcrun", ["stapler", "validate", dmg]);
       run("/usr/sbin/spctl", ["--assess", "--type", "open", "--context", "context:primary-signature", dmg]);
       mkdirSync(mount);
@@ -138,7 +138,7 @@ function macTools(tag, directory) {
       try {
         const app = join(mount, "Toolroll.app");
         refuseTrial(app);
-        run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", req + ' and identifier "com.toolroll.mac"', app]);
+        run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", "=" + req + ' and identifier "com.toolroll.mac"', app]);
         run("/usr/sbin/spctl", ["--assess", "--type", "execute", app]);
         const plist = JSON.parse(run("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(app, "Contents/Info.plist")]));
         verifyUpdateSettings(plist, version, sha, key);

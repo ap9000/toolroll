@@ -25,7 +25,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [, , app, version] = process.argv;
   try {
     refuseTrial(app);
-    const requirement = 'anchor apple generic and identifier "com.toolroll.mac" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists';
+    const requirement = '=anchor apple generic and identifier "com.toolroll.mac" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists';
     execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", requirement, app], { stdio: "ignore" });
     const plist = execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", app + "/Contents/Info.plist"],
       { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
