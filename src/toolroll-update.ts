@@ -1332,7 +1332,7 @@ export async function startRuntimeRollback(o: { stateDir: string; databaseFile: 
 }
 
 /** Record a rollback without running it (the console's job resumes exactly this journal id, as for an update). */
-export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When; command?: RuntimeRef; expectedAttemptId?: string }, now: Date): RuntimeUpdateJournal | { refused: string; stale?: boolean } {
+export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When; command?: RuntimeRef; expectedAttemptId?: string; expectedVersion?: string; expectedCurrent?: string }, now: Date): RuntimeUpdateJournal | { refused: string; stale?: boolean } {
   if (!existsSync(o.stateDir)) return { refused: "There is no completed update to roll back." };
   const stateLock = sqliteLock(updateStateLock(o.stateDir), 1000);
   if (!stateLock) return { refused: "Another update operation is in progress. Try again." };
@@ -1350,6 +1350,10 @@ export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: stri
     // (its `from`, and its command's). The switch reads the service definition again before it changes anything.
     const leftInPlace = saved !== null && saved.kind === "update" && saved.id !== last.id && ["cancelled", "refused", "restored"].includes(saved.phase) ? saved : null;
     const running = saved?.kind === "update" && saved.phase === "complete" ? saved.to : leftInPlace !== null ? leftInPlace.from : last.to;
+    if ((o.expectedVersion !== undefined && o.expectedVersion !== back.version) ||
+        (o.expectedCurrent !== undefined && o.expectedCurrent !== running.version)) {
+      return { refused: "The available backup changed. Review it again.", stale: true };
+    }
     if (running.version === back.version) return { refused: `Toolroll is already running ${back.version}. Nothing was changed.` };
     const j = newJournal("rollback", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: running, to: back, when: o.when, at: null, actor: o.actor }, now);
     if (saved !== null && ["refused", "cancelled", "restored"].includes(saved.phase) && saved.switchRunHosts && saved.switchRunHosts.length > 0) {

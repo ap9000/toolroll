@@ -891,6 +891,9 @@ pub enum Effect {
     FetchWork,
     /// The agents on this computer (GET /engine/agents), read while there are no tasks: the first run's lines.
     FetchAgents,
+    ServiceUpdate {
+        check: bool,
+    },
     FetchSteps(String),
     /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`).
     FetchOverview(String),
@@ -1153,6 +1156,7 @@ pub enum Msg {
     TaskBuilder(String, Result<toolroll_api::BuilderPicker, ApiError>),
     Work(Result<WorkRows, ApiError>),
     Agents(Result<AgentsRead, ApiError>),
+    ServiceUpdate(Result<toolroll_api::client::ServiceUpdate, ApiError>),
     Steps(String, Result<StepCards, ApiError>),
     Result(String, Result<Option<toolroll_api::TaskResult>, ApiError>),
     /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`), `None` when unavailable / 404.

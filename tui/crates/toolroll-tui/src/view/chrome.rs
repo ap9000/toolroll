@@ -1084,12 +1084,26 @@ pub(crate) fn draw_keys(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(Paragraph::new(line), area);
         return;
     }
-    let quota_badge = quota_headroom_pill(app).and_then(|(label, role)| {
-        let badge = sheet::badge(&label, role);
-        let bw = width(&badge.content) as u16;
-        // Only render the quota pill when the footer still has room for the key bar on the left.
-        (bw + 16 <= area.width).then_some((badge, bw))
+    let update = app.service_update.as_ref().and_then(|s| {
+        use crate::theme::Role;
+        let (word, role) = match s.state.as_str() {
+            "available" => ("Update available", Role::NeedsYou),
+            "failed" | "rolled-back" | "needs-attention" => ("Review update", Role::Failed),
+            "scheduled" | "waiting-for-idle" => ("Update queued", Role::Running),
+            "restarting" => ("Restarting", Role::Running),
+            "downloading" => ("Updating", Role::Running),
+            _ => return None,
+        };
+        Some((word.to_string(), role))
     });
+    let quota_badge = update
+        .or_else(|| quota_headroom_pill(app))
+        .and_then(|(label, role)| {
+            let badge = sheet::badge(&label, role);
+            let bw = width(&badge.content) as u16;
+            // Only render the quota pill when the footer still has room for the key bar on the left.
+            (bw + 16 <= area.width).then_some((badge, bw))
+        });
     let left_budget = match &quota_badge {
         Some((_, bw)) => (area.width as usize).saturating_sub(usize::from(*bw) + 2),
         None => area.width as usize,

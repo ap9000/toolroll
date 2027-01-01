@@ -8,7 +8,7 @@
 import { join } from "node:path";
 import { cachedRelease, isNewer, type Release } from "./releases.js";
 import {
-  countOpenAgents, estimateRestartSeconds, lastCompletedUpdate, readRuntimeUpdate, runtimeUpdateEscalatable, runtimeUpdateTerminal,
+  countOpenAgents, estimateRestartSeconds, lastCompletedUpdate, replacedRuntime, readRuntimeUpdate, runtimeUpdateEscalatable, runtimeUpdateTerminal,
   STEP_WORDS, UPDATE_STEPS, type RuntimeUpdateJournal, type When,
 } from "./toolroll-update.js";
 import { lockHeld } from "./update-primitives.js";
@@ -123,7 +123,7 @@ function updateLines(s: Omit<UpdateStatus, "primary" | "secondary" | "next">, de
       next: "toolroll update --yes",
     };
     case "scheduled": return { primary: `${noun} to ${to} scheduled for ${s.at === null ? "later" : localTime(s.at)}`, secondary: "Work continues normally. Running agents will continue at switch.", next: "toolroll update --now, or toolroll update --cancel" };
-    case "downloading": return { primary: `Downloading and verifying ${to}…`, secondary: `Work continues normally. Expected restart: ~${N}s.`, next: "toolroll update --cancel" };
+    case "downloading": return { primary: s.kind === "rollback" ? `Preparing rollback to ${to}…` : `Downloading and verifying ${to}…`, secondary: `Work continues normally. Expected restart: ~${N}s.`, next: "toolroll update --cancel" };
     case "waiting-for-idle": {
       const shown = s.waitingOn.slice(0, 5).join(", ") + (s.waitingOn.length > 5 ? "…" : "");
       const secondary = s.waitingOn.length > 0
@@ -161,7 +161,7 @@ export function updateStatus(input: UpdateStatusInput): UpdateStatus {
   const newer = release !== null && isNewer(release.version, input.current) ? release : null;
   const live = input.liveAgents ?? (() => countOpenAgents(j?.databaseFile ?? join(input.stateDir, "orders.db")));
   const expectedRestartSeconds = estimateRestartSeconds(input.stateDir);
-  const rollbackTo = last !== null && last.to.version === input.current ? last.from.version : null;
+  const rollbackTo = last !== null && last.to.version === input.current ? replacedRuntime(last).version : null;
   const rollbackAttemptId = rollbackTo !== null && last !== null ? last.id : null;
   const journalState = j === null ? null : stateOf(j, input.now);
   const active = j !== null && !runtimeUpdateTerminal(j.phase);
@@ -217,5 +217,5 @@ export function updateStatusLines(s: UpdateStatus): string[] {
 
 /** What makes an update status change worth notifying or pushing: the parts a person sees (never the clock alone). */
 export function updateChangeKey(status: UpdateStatus): string {
-  return JSON.stringify([status.state, status.id, status.to, status.primary, status.secondary, status.steps.map(one => one.status), status.waitingOn, status.carryingOver, status.cancellable, status.canEscalateNow]);
+  return JSON.stringify([status.state, status.id, status.to, status.rollbackTo, status.rollbackAttemptId, status.primary, status.secondary, status.steps.map(one => one.status), status.waitingOn, status.carryingOver, status.cancellable, status.canEscalateNow]);
 }

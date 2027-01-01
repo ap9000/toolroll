@@ -9,6 +9,9 @@ use crate::text::clean;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pick {
     Action(Action),
+    ServiceUpdate {
+        check: bool,
+    },
     /// An answer to the question on screen: the same as pressing its number.
     Answer(usize),
     Task(String),
@@ -127,6 +130,7 @@ fn context_rank(app: &App, pick: &Pick) -> i64 {
                 _ => 0,
             }
         }
+        Pick::ServiceUpdate { .. } => 0,
         Pick::Task(_) => -20,
         Pick::Project(_) => -40,
         Pick::HandOff(_) => 60,
@@ -175,6 +179,19 @@ pub fn entries(app: &App) -> Vec<Entry> {
             key: keymap.key_words(spec.action),
             pick: Pick::Action(spec.action),
         });
+    }
+    if app.remote_badge.is_none() {
+        for (label, check) in [
+            ("Toolroll update status", false),
+            ("Check for Toolroll updates", true),
+        ] {
+            out.push(Entry {
+                kind: "Setting",
+                label: label.into(),
+                key: String::new(),
+                pick: Pick::ServiceUpdate { check },
+            });
+        }
     }
     if let Some(q) = app.selected_item().and_then(|i| i.question()) {
         for (n, o) in q.options.iter().take(9).enumerate() {

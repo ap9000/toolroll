@@ -132,12 +132,13 @@ export function cancelUpdate(deps: Pick<UpdateActDeps, "stateDir" | "now">, opts
 }
 
 /** Return to the version and database backup the last completed update replaced. */
-export async function rollbackUpdate(deps: UpdateActDeps, opts?: { expectedAttemptId?: string }): Promise<UpdateActResult> {
+export async function rollbackUpdate(deps: UpdateActDeps, opts?: { expectedAttemptId?: string; expectedVersion?: string }): Promise<UpdateActResult> {
   const method = methodRefusal(deps.method);
   if (method !== null) return refused("method", method);
   const prepared = prepareRuntimeRollback({
     stateDir: deps.stateDir, databaseFile: deps.databaseFile, actor: deps.actor, when: "now",
     ...(opts?.expectedAttemptId === undefined ? {} : { expectedAttemptId: opts.expectedAttemptId }),
+    ...(opts?.expectedVersion === undefined ? {} : { expectedVersion: opts.expectedVersion, expectedCurrent: deps.current.version }),
   }, deps.now);
   if ("refused" in prepared) return refused(prepared.stale === true ? "stale" : /already/.test(prepared.refused) ? "busy" : "nothing", prepared.refused);
   return launched(deps, prepared, `Rolling back to ${prepared.to.version}. Running agents carry over when it supports it, or stop safely with their work kept.`);

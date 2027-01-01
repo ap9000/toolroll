@@ -48,6 +48,7 @@ pub struct App {
     pub origin: Option<String>,
     /// Remote central workspace indicator shown in the top bar (None in local mode).
     pub remote_badge: Option<String>,
+    pub service_update: Option<toolroll_api::client::ServiceUpdate>,
     /// Observational live presence, terminal controller, and human owner map (`GET /api/presence`).
     pub presence: toolroll_api::PresenceSnapshot,
     /// Uploaded Local Checkout Candidates keyed by task id (`GET /api/handoff/task/<task>/candidates`).
@@ -271,6 +272,7 @@ impl App {
             panes: crate::panes::Panes::default(),
             origin: None,
             remote_badge: None,
+            service_update: None,
             presence: toolroll_api::PresenceSnapshot::default(),
             candidates: std::collections::HashMap::new(),
             relay_chains: std::collections::HashMap::new(),

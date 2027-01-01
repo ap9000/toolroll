@@ -1006,6 +1006,16 @@ export const CHAT_ACTION_PARITY: Record<
     how: "Refused on the phone by design: instant Direct Chat controls require the owner's local solo console session on this computer.",
     gap: "No phone path by design: stop, rename, switch model, or archive Direct Chats from the local Mac app or console.",
   },
+  get_update_status: {
+    support: "direct",
+    how: "An instance operator can read Toolroll’s saved update status and rollback version.",
+    gap: null,
+  },
+  propose_update: {
+    support: "handoff",
+    how: "Review update opens Settings → Updates. The card makes no changes.",
+    gap: "Incomplete phone action. Confirm the update or rollback in the signed-in console.",
+  },
   get_usage_limits: {
     support: "direct",
     how: "Read during a turn: reports live Claude, Codex, and Gemini subscription windows and monthly spend budgets.",

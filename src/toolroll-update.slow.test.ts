@@ -332,6 +332,21 @@ test("Settings → Updates: three buttons behind the password, --now carries wor
     await post({}, "/settings/updates/seen");
     expect(await get()).not.toContain("What’s new in 0.7.0");
     expect(f.ledger().map(e => [e.action, e.actor])).toEqual([["toolroll updated", "alex"]]);
+    const form = /<form[^>]*id="updates-rollback-form"[^>]*>[\s\S]*?<\/form>/.exec(page)?.[0] ?? "";
+    const action = /action="([^"]+)"/.exec(form)?.[1];
+    expect(action).toBe("/settings/updates/rollback");
+    const reviewed = { version: "0.6.0", attemptId: update.journal!.id, password: alex.token };
+    expect(form).toContain(`value="${reviewed.attemptId}"`);
+    for (const changed of [{ password: "wrong" }, { version: "0.5.0" }, { attemptId: "older" }, { attemptId: "" }, { when: "now" }]) {
+      expect(await post({ ...reviewed, ...changed }, action)).toContain("problem=");
+    }
+    expect(launched).toHaveLength(1);
+    expect(await post(reviewed, action)).toContain("said=Rolling back to 0.6.0");
+    expect(readRuntimeUpdate(f.stateDir)).toMatchObject({ kind: "rollback", restoreFrom: { updateId: reviewed.attemptId } });
+    await stopConsole();
+    const rollback = await resumeRuntimeUpdate(f.stateDir, f.system, launched[1]!.id);
+    expect(rollback.phase, rollback.message).toBe("complete");
+    expect(rollback.journal!.to.version).toBe("0.6.0");
   } finally {
     if (checksEnv !== undefined) process.env["TOOLROLL_NO_UPDATE_CHECK"] = checksEnv;
     if (server.listening) await stopConsole();

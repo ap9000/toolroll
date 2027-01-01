@@ -87,11 +87,27 @@ test("c5: done says how many agents continued; a later available status never sh
   expect(updateStatusSchema.safeParse(done).success).toBe(true);
   expect(done).toMatchObject({ state: "done", primary: "Updated to 0.7.0", secondary: "3 agents continued.", carryingOver: 3, rollbackTo: "0.6.0", notesUrl: "https://github.com/ap9000/toolroll/releases/tag/v0.7.0" });
   expect(runtimeUpdateStatus(f.stateDir, f.system.now()).carryingOver).toBe(3);
+  const launched: string[] = [];
+  const rollback = createUpdateEngineHandlers({
+    store: { databaseFile: () => f.databaseFile, isInstanceOperator: () => true } as never,
+    clock: f.system.now, checkRelease: async () => ({ version: "0.7.0" }),
+    options: { updates: { current: "0.7.0", method: { kind: "npm", updateCommand: "toolroll update --yes" },
+      launch: async job => { launched.push(job.id); } } },
+    authenticate: (_who, password) => password === "pw",
+  })["engine.update.rollback"];
+  const reviewed = { version: "0.6.0", attemptId: done.rollbackAttemptId!, password: "pw" };
+  expect((await call(rollback, { ...reviewed, password: "wrong" })).status).toBe(403);
+  for (const fields of [{ password: "pw" }, { ...reviewed, attemptId: "stale" }, { ...reviewed, version: "0.5.0" }]) {
+    expect((await call(rollback, fields)).status).toBe(409);
+  }
+  expect(launched).toEqual([]);
   // Dismissed: a newer release is available and the count is what runs now (none), never the last update's 3.
   journalAs(f, { seen: true });
   const next = updateStatus({ stateDir: f.stateDir, current: "0.7.0", now: f.system.now(), release: { ...RELEASE, version: "0.8.0" } });
   expect(next).toMatchObject({ state: "available", to: "0.8.0", carryingOver: 0 });
   expect(runtimeUpdateStatus(f.stateDir, f.system.now()).carryingOver).toBe(0);
+  expect((await call(rollback, reviewed)).status).toBe(200);
+  expect(readRuntimeUpdate(f.stateDir)).toMatchObject({ kind: "rollback", id: launched[0], restoreFrom: { updateId: reviewed.attemptId } });
 });
 
 test("c5: toolroll update --status [--json] prints the same payload and lines as the builder", async () => {
