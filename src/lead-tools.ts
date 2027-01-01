@@ -1268,7 +1268,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     } }),
   },
   show_control: {
-    description: "Show a control button. The operator acts there; never request secrets in chat.",
+    description: "Open projects to create a private GitHub repo or connect one. User acts there. Never ask for secrets.",
     handle: (ctx, args) => {
       const target = controlTarget(ctx, args);
       if (!target.ok) return target;

@@ -2,8 +2,8 @@
  * Repo onboarding (four Codex rounds, findings 1–39): clone a GitHub
  * repository into a configured projects root, as a ceremony.
  *
- * The boundaries, in one place: the clone is the ONLY network write and
- * acts as the serve process's ambient GitHub credential; the target is
+ * The boundaries, in one place: an optional private repository creation and the clone each
+ * act as the serve process's ambient GitHub credential; the target is
  * confined to an explicitly configured --project-root; publication is
  * CLAIM-FIRST (an exclusive mkdir of the final directory — a lost race
  * fails before a byte is written); nothing is ever deleted that this
@@ -366,4 +366,32 @@ export async function cloneGithubRepo(
     return { ok: false, reason: "verify-failed", message: `what landed did not verify as a repository at ${target}; ${removed ? "it was removed" : `Toolroll kept ${target} for inspection`}` };
   }
   return { ok: true, target };
+}
+
+// A personal repository only. The mutation pins the immutable viewer ID even if
+// the CLI account changes between the read and the write.
+async function githubData(query: string, ...fields: string[]) {
+  const result = await runGhTree(["api", "--hostname", "github.com", "graphql", "-f", "query=" + query, ...fields], { timeoutMs: 30_000 });
+  if (result.code !== 0 || !result.treeGone || result.timedOut) return null;
+  try {
+    const answer = JSON.parse(result.stdout);
+    return answer.errors ? null : answer.data;
+  } catch { return null; }
+}
+
+export async function personalGithubOwner(owner: string): Promise<string | null> {
+  const viewer = (await githubData("query { viewer { login id } }"))?.viewer;
+  return viewer?.login === owner && typeof viewer.id === "string" && /^[a-zA-Z0-9_=-]{1,128}$/.test(viewer.id) ? viewer.id : null;
+}
+
+export async function createPrivateGithubRepo(fullName: string, ownerId: string, stillApproved: () => boolean) {
+  const shape = parseGithubRepo(fullName);
+  if (!ownerId || !shape.ok || fullName !== shape.owner + "/" + shape.name ||
+      await personalGithubOwner(shape.owner) !== ownerId || !stillApproved()) return "refused";
+  const data = await githubData(
+    "mutation($owner:ID!, $name:String!){createRepository(input:{ownerId:$owner,name:$name,visibility:PRIVATE}){repository{nameWithOwner isPrivate owner{id}}}}",
+    "-f", "owner=" + ownerId, "-f", "name=" + shape.name,
+  );
+  const repo = data?.createRepository?.repository;
+  return repo?.nameWithOwner === fullName && repo.isPrivate === true && repo.owner?.id === ownerId ? "created" : "unknown";
 }

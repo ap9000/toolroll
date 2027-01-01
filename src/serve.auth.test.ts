@@ -895,6 +895,46 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     // the nonce is spent — replaying it refuses
     const replayed = await w.post("/projects/onboard-confirm", cookie, { csrf, nonce, token: approverToken });
     expect(await replayed.text()).toContain("expired or was already used");
+
+    // Creation needs its own explicit confirmation. A changed GitHub identity
+    // or a spent review must never reach the mutation, even with a valid password.
+    const tool = join(root, "gh"), log = join(root, "writes");
+    const viewer = (id: string) => writeFileSync(tool, `#!/bin/sh
+case "$*" in
+  *mutation*)
+    echo "$*" >> "${log}"
+    echo '{"data":{"createRepository":{"repository":{"nameWithOwner":"ap9000/booking","isPrivate":true,"owner":{"id":"U_1"}}}}}' ;;
+  *) echo '{"data":{"viewer":{"login":"ap9000","id":"${id}"}}}' ;;
+esac
+`, { mode: 0o700 });
+    viewer("U_1");
+    vi.stubEnv("PATH", root + ":" + process.env.PATH);
+    try {
+      const previewNew = async () => {
+        const html = await (await w.post("/projects/onboard-preview", cookie, { csrf, repo: "ap9000/booking", root: "0", "create-private": "1" })).text();
+        expect(html).toContain("empty private repository");
+        expect(html).toContain(join(root, "booking"));
+        return /name="nonce" value="([0-9a-f]{32})"/.exec(html)![1]!;
+      };
+      const confirmNew = (key: string, consent = "1") => w.post("/projects/onboard-confirm", cookie,
+        { csrf, nonce: key, token: approverToken, "create-private": consent });
+      await confirmNew(await previewNew(), "");
+      const stale = await previewNew();
+      viewer("U_2");
+      await confirmNew(stale);
+      expect(existsSync(log)).toBe(false);
+      viewer("U_1");
+      const fresh = await previewNew();
+      const connected = await confirmNew(fresh);
+      expect(await connected.text()).toContain("is ready");
+      await confirmNew(fresh);
+      const writes = readFileSync(log, "utf8").trim().split("\n");
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toContain("ownerId:$owner,name:$name,visibility:PRIVATE");
+      expect(writes[0]).toContain("owner=U_1 -f name=booking");
+      expect(store.listProjects().some(one => one.path.endsWith("/booking"))).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
+
   });
 
   test("a large or unknown-size preview demands the checkbox at confirm", async () => {

@@ -75,7 +75,7 @@ export type Session = {
   address?: string | null;
   /** Onboarding preview records (arc: repo onboarding, finding 14) —
    * session-held, swept at mint, at most 3, consumed exactly once. */
-  onboard?: Map<string, { nameWithOwner: string; rootIndex: number; target: string; diskUsageKib: number | null; large: boolean; mintedAt: number }>;
+  onboard?: Map<string, { createOwnerId?: string; nameWithOwner: string; rootIndex: number; target: string; diskUsageKib: number | null; large: boolean; mintedAt: number }>;
   /** When this session last READ the board — the anchor for "since you
    * last looked". Full page loads move it; fragment polls never do. */
   sawBoardAt: number | null;
