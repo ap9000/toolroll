@@ -16,7 +16,19 @@ export const HELP = `Toolroll: local-first workbench for coding agents.
   toolroll task handoff <id> --to <ag>   hand a task's worktree to another coding agent
   toolroll update                        update to the latest release
 Workbench keys: n new task · a accept · r send back · A agents · H handoff · g goto · ? all keys
-More: toolroll <command> --help (read, wait, task, repos, config, models, view, card, handoff) · toolroll internals`;
+More: toolroll <command> --help (read, wait, task, repos, host, config, models, view, card, handoff) · toolroll internals`;
+
+export const HOST_HELP = `toolroll host: manage remote computers over SSH
+
+  toolroll host pair <user@host> --label <name> --host-key <SHA256:fingerprint> [--project <id>]
+  toolroll host list
+  toolroll host status [hostId]
+  toolroll host revoke <hostId>
+
+Verify the fingerprint on the other computer before pairing. Repeat --project
+for each allowed project. Without it, only status checks are allowed.
+Status checks the remote Toolroll service at 127.0.0.1:47123 over SSH.
+Add --json to any command for machine-readable output.`;
 
 export const READ_HELP = `toolroll read <kind>:<id> [--json]
   task:<id>             title, goal, progress and checks
