@@ -15,11 +15,13 @@ func cacheLookupAndLinkStripping() async {
     #expect(parsed.count == 2)
     let citations = ChatSource.sources(in: text + """
 
+    [repeat](HTTPS://EVIL.EXAMPLE:443) [invalid](https://a..example)
     [again](https://evil.example) [other](https://evil.example/report)
     [private](https://127.0.0.1) [credentials](https://name@other.example)
     [app](toolroll://open) [local](https://printer.local) [http](http://other.example)
     `[code](https://example.org)`
     """)
+    #expect(ChatSource.sources(in: "[sample](<HTTPS://Docs.example/a>)").first?.host == "docs.example")
     #expect(citations.map(\.host) == ["evil.example", "evil.example"])
     #expect(citations.map(\.id) == ["https://evil.example", "https://evil.example/report"])
     if case .prose(let attributed) = parsed[0] {

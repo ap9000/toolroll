@@ -316,7 +316,7 @@ public struct ChatSource: Identifiable, Sendable {
     public let host: String
 
     public static func sources(in text: String) -> [Self] {
-        guard text.contains("](https://") else { return [] }
+        guard text.localizedCaseInsensitiveContains("https://") else { return [] }
         var seen = Set<String>()
         var results: [Self] = []
         for case .prose(let prose) in ChatMarkdown.blocks(text) {
@@ -324,12 +324,18 @@ public struct ChatSource: Identifiable, Sendable {
                 interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { continue }
             for run in parsed.runs {
                 guard let url = run.link, run.imageURL == nil,
-                      url.scheme == "https", url.user == nil, url.password == nil,
+                      url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
                       url.port == nil || url.port == 443,
                       let host = url.host(percentEncoded: true)?.lowercased(),
                       host.wholeMatch(of: /[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}/) != nil,
                       !host.hasSuffix(".local"), !host.hasSuffix(".localhost"),
-                      seen.insert(url.absoluteString).inserted else { continue }
+                      host.utf8.count <= 253, host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                          !$0.isEmpty && $0.utf8.count <= 63 && !$0.hasPrefix("-") && !$0.hasSuffix("-")
+                      }), var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { continue }
+                components.scheme = "https"
+                components.host = host
+                components.port = nil
+                guard let canonical = components.url, seen.insert(canonical.absoluteString).inserted else { continue }
                 results.append(Self(url: url, host: host))
             }
         }

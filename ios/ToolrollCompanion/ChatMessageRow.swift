@@ -100,6 +100,7 @@ struct ChatMessageRow: View, Equatable {
            message.cards.isEmpty, message.attachments.isEmpty, message.ask == nil {
             WorkFold(id: "\(cacheScope):\(item.id)", label: fold, time: RelativeTime.date(message.createdAt)) {
                 ReplyText(text: message.text, messageId: "\(cacheScope):\(item.id)", font: .footnote, spacedParagraphs: true)
+                if !streaming && !message.truncated && message.text.contains("://") { ReplySources(text: message.text) }
             }
             .contextMenu { textMenu(message.text) }
             .fullScreenCover(isPresented: $selecting) { SelectTextViewer(text: plainText) }
@@ -143,7 +144,7 @@ struct ChatMessageRow: View, Equatable {
                         VStack(alignment: .leading, spacing: WorkRow.gap) {
                             // An ordinary answer needs no name: the person's bubble and full-width words tell them apart.
                             if message.automatic == true { header(message, counts: false) }
-                            WorkParts(parts: work.parts, messageId: textKey)
+                            WorkParts(parts: work.parts, messageId: textKey, showSources: !streaming && !message.truncated)
                             if hasAnswerContent {
                                 VStack(alignment: .leading, spacing: 10) { answer(message, bodyText: split.body) }.geometryGroup()
                             }
@@ -244,8 +245,8 @@ struct ChatMessageRow: View, Equatable {
         if !bodyText.isEmpty {
             ReplyText(text: bodyText, messageId: textKey, streaming: streaming, spacedParagraphs: message.work != nil)
         }
-        if !streaming && !message.truncated && bodyText.contains("](https://") {
-            ReplySources(text: bodyText).id(bodyText)
+        if !streaming && !message.truncated && bodyText.contains("://") {
+            ReplySources(text: bodyText)
         }
         if message.truncated {
             Text("This reply is too long to show here in full.")
@@ -831,6 +832,7 @@ private struct WorkFold<Detail: View>: View {
 private struct WorkParts: View {
     let parts: [LeadWorkPart]
     var messageId: String?
+    var showSources = false
 
     var body: some View {
         ForEach(parts, id: \.rowID) { part in
@@ -840,6 +842,7 @@ private struct WorkParts: View {
                 Group {
                     if let messageId {
                         ReplyText(text: text, messageId: "\(messageId):\(id)", spacedParagraphs: true)
+                        if showSources && text.contains("://") { ReplySources(text: text) }
                     } else {
                         LiveProse(text: text)
                     }
@@ -1202,11 +1205,22 @@ private struct SelectTextViewer: View {
 
 private struct ReplySources: View {
     let text: String
-    @State private var sources: [ChatSource] = []
+    private final class Entry {
+        let values: [ChatSource]
+        init(_ values: [ChatSource]) { self.values = values }
+    }
+    @MainActor private static let cache: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 512 * 1024
+        return cache
+    }()
+    @State private var loaded: (String, [ChatSource])?
+    private var sources: [ChatSource] { loaded?.0 == text ? loaded?.1 ?? [] : [] }
     @State private var selected: ChatSource?
 
     var body: some View {
-        Group {
+        ZStack(alignment: .leading) {
             if !sources.isEmpty {
                 DisclosureGroup("Sources (\(sources.count))") {
                     ForEach(sources) { source in
@@ -1230,13 +1244,18 @@ private struct ReplySources: View {
                 }
                 .font(.subheadline)
                 .frame(minHeight: 44)
-            } else {
-                Color.clear.frame(height: 0)
             }
         }
-        .task {
+        .task(id: text) {
+            guard text.contains("://") else { return }
+            if let hit = Self.cache.object(forKey: text as NSString) {
+                loaded = (text, hit.values)
+                return
+            }
             let result = await Task.detached(priority: .utility) { [text] in ChatSource.sources(in: text) }.value
-            if !Task.isCancelled { sources = result }
+            guard !Task.isCancelled else { return }
+            Self.cache.setObject(Entry(result), forKey: text as NSString, cost: text.utf8.count)
+            loaded = (text, result)
         }
         .sheet(item: $selected) { source in SourceBrowser(url: source.url) }
     }
