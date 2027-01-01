@@ -122,7 +122,7 @@ export default function History({ detail, unavailable, edit, render: Diff }: {
         return v && <p key={ref}><bdi>{v.author}</bdi> · {new Date(v.committedAt).toLocaleString()}<br/><code>{v.commit}</code></p>;
       })}</details>
     </>}
-    {loading ? <p role="status">Reading history…</p> : problem ? <div role="status">{messages[problem]}{" "}
+    {loading ? <p role="status">Reading history…</p> : problem ? <div role="status">{problem === "moved" && detail.repo !== "personal" ? "The latest commit changed. Reload history." : messages[problem]}{" "}
       {["expired","moved","unreadable","storage"].includes(problem) &&
         <KButton label="Try again" onClick={() => void (from ? load("", from, to) : load("list"))} />}</div> :
       !from && <p>{next || limited ? "No Page versions found so far." : "No earlier version of this Page."}</p>}
