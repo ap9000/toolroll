@@ -808,6 +808,11 @@ describe("published Canvas reads on an unpaired host", () => {
     const { screens } = CANVAS_OUTPUTS.canvas_list_screens.parse(listing.body);
     const screen = screens.find(one => one.pins === 1)!;
     expect(screen).toMatchObject({ id: "web:work", title: "| /[path]", path: "| /[path]" });
+    const search = (query: string) => executeLeadTool(ctx, "canvas_list_screens", { repo: "r1", query });
+    expect(search("WEB:WORK")).toMatchObject({ ok: true, body: { screens: [screen] } });
+    for (const query of ["Increase spacing", "/work", "| /"]) {
+      expect(search(query)).toMatchObject({ ok: true, body: { screens: [] } });
+    }
     const read = () => executeLeadTool(ctx, "canvas_read_pins", { repo: "r1", screen: screen.id });
     expect(read()).toMatchObject({ ok: true, body: { screen: screen.id, pins: [
       { body: "| Increase spacing in [path]", author: null, task: { id: "t-work", title: "| Check [path]" } },
