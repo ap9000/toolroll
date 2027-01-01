@@ -111,6 +111,8 @@ private struct RootView: View {
         return Double(args[i + 1]).map { CGFloat($0) }
     }()
     #endif
+    @State private var pairingLink: String?
+    @State private var linkError: String?
     @Bindable var appState: CompanionAppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -143,7 +145,31 @@ private struct RootView: View {
         .frame(width: Self.pageWidth)
         #endif
         // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
-        .onOpenURL { SystemRouter.shared.open($0) }
+        .onOpenURL { url in
+            guard url.scheme == "https" else { SystemRouter.shared.open(url); return }
+            guard pairingLink == nil, appState.pairing == .idle, appState.approvalsSetup == nil,
+                  appState.connection == .unpaired || appState.lockState == .open else { return }
+            do {
+                _ = try PairingQRPayload.parseLink(url.absoluteString)
+                pairingLink = url.absoluteString
+            } catch {
+                linkError = (error as? PairingPayloadError ?? .invalid("")).userMessage
+            }
+        }
+        .alert("Pair with this Mac?", isPresented: Binding(get: { pairingLink != nil }, set: { if !$0 { pairingLink = nil } }),
+               presenting: pairingLink) { link in
+            Button("Continue") {
+                guard appState.pairing == .idle, appState.approvalsSetup == nil,
+                      appState.connection == .unpaired || appState.lockState == .open else { return }
+                appState.startPairing(payload: link)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Continue only if you opened this code on your Mac. Compare the codes before allowing access.")
+        }
+        .alert("Can’t pair", isPresented: Binding(get: { linkError != nil }, set: { if !$0 { linkError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(linkError ?? "") }
         .animation(interactionSpring, value: appState.pairing)
         .animation(interactionSpring, value: appState.approvalsSetup == nil)
         .sensoryFeedback(.success, trigger: appState.pairedCount)

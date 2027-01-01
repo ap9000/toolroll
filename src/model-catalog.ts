@@ -26,6 +26,8 @@ import { npmLatestSchema } from "./contracts/model-catalog.js";
 import { MODEL_ID } from "./contracts/provider.js";
 import { isDirectChatProvider, isSupersededFallbackPrice, priceOf, readCappedBody } from "./converse.js";
 import type { ProviderId } from "./provider.js";
+import { maintainCli, maintenancePolicy } from "./cli-maintenance.js";
+import { withCliLaunch } from "./cli-launch.js";
 import { activeUpdateWork } from "./update-gate.js";
 
 
@@ -461,7 +463,7 @@ async function checkRuntimes(store: Store, now: Date, seams: CatalogSeams = {}):
   const checkedAt = now.toISOString();
   for (const tool of Object.keys(RUNTIME_TOOLS) as RuntimeTool[]) {
     if (seams.signal?.aborted) return [];
-    const found = await probe(tool, seams);
+    const found = await withCliLaunch(store.databaseFile(), tool, () => probe(tool, seams), seams.signal);
     const installed = found?.installed ?? null, install = found?.install;
     const latest = install ? await latestVersion(install, seams.fetcher ?? fetch) : null;
     if (seams.signal?.aborted) return [];
@@ -559,6 +561,7 @@ export async function checkModels(store: Store, now: Date, given: CatalogSeams =
       link: "/settings/models", source: { installation: true } }, now);
   }
   for (const runtime of runtimes.filter(one => one.behind)) {
+    if ((runtime.tool === "claude" || runtime.tool === "codex") && maintenancePolicy(store, runtime.tool) === "off") continue;
     store.enqueueNotification({ dedupeKey: `runtime-update:${runtime.tool}:${runtime.latest}`, kind: "runtime-update",
       subject: `${runtime.name} ${runtime.latest} is available`, body: `This computer has ${runtime.installed}. ${runtime.updateCommand === null ? runtime.instructions : "Update it in Settings → Models when no work is running."}`,
       link: "/settings/models", source: { installation: true } }, now);
@@ -570,9 +573,27 @@ export async function checkModels(store: Store, now: Date, given: CatalogSeams =
 export async function modelWatchPass(store: Store, now: Date, seams: CatalogSeams = {}): Promise<boolean> {
   const state = watchState(store);
   if (!state.enabled) return false;
-  if (state.checkedAt !== null && now.getTime() - Date.parse(state.checkedAt) < WATCH_EVERY_MS) return false;
-  await checkModels(store, now, seams, true);
-  return true;
+  const due = state.checkedAt === null || now.getTime() - Date.parse(state.checkedAt) >= WATCH_EVERY_MS;
+  if (due) await checkModels(store, now, seams, true);
+  for (const tool of ["claude", "codex"] as const) {
+    if (seams.signal?.aborted || maintenancePolicy(store, tool) !== "auto-when-idle") continue;
+    const found = await withCliLaunch(store.databaseFile(), tool, () => probe(tool, withStop(seams)), seams.signal);
+    const latest = found ? await latestVersion(found.install, withStop(seams).fetcher ?? fetch) : null;
+    const attempt = await maintainCli(store, tool, found && { ...found, latest }, seams);
+    if (!attempt) continue;
+    const at = now.toISOString();
+    store.handle.prepare("UPDATE runtime_check SET installed=?, checked_at=?, problem=?, update_command=NULL WHERE tool=?")
+      .run(attempt.after, at, attempt.reason, tool);
+    if (attempt.result === "ok") {
+      store.handle.prepare("UPDATE runtime_check SET updated_at=?, updated_by=? WHERE tool=?").run(at, attempt.actor, tool);
+    }
+    const reported = tool === "claude" ? localClaudeModels(seams.home ?? homedir()).map(m => m.value) : [];
+    saveObservations(store, readObservations(store).map(row => row.tool !== tool ? row : {
+      ...row, installed: attempt.after, checkedAt: at, problem: attempt.reason,
+      modelHints: runtimeModelHints(tool, attempt.after, latest, reported),
+    }));
+  }
+  return due;
 }
 
 // ---------------------------------------------------------------- ACP / agy catalog

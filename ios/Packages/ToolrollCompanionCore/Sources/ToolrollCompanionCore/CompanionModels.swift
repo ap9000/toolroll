@@ -107,9 +107,33 @@ public struct PairingQRPayload: Codable, Equatable, Sendable {
 
     public var hostedPath: CompanionPath? { paths.first { $0.kind == .hosted } }
 
+    public static let linkPrefix = "https://toolroll.dev/pair#"
+
+    /// Only canonical, unpadded base64url in the fragment. Never fetch or log this URL.
+    public static func parseLink(_ text: String, now: Date = Date()) throws -> PairingQRPayload {
+        guard text.utf8.count <= 8192, text.hasPrefix(linkPrefix) else {
+            throw PairingPayloadError.invalid("wrong pairing link")
+        }
+        let fragment = String(text.dropFirst(linkPrefix.count))
+        guard let data = CompanionRelayAuth.base64UrlDecode(fragment),
+              CompanionRelayAuth.base64UrlEncode(data) == fragment else {
+            throw PairingPayloadError.invalid("bad pairing fragment")
+        }
+        let payload = try decode(data, now: now)
+        guard let expiry = payload.expiresAtMs, expiry > now.timeIntervalSince1970 * 1000 else {
+            throw PairingPayloadError.expired
+        }
+        return payload
+    }
+
     /// Decodes and validates a scanned or pasted pairing code.
     public static func parse(_ text: String, now: Date = Date()) throws -> PairingQRPayload {
-        let data = Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix(linkPrefix) { return try parseLink(value, now: now) }
+        return try decode(Data(value.utf8), now: now)
+    }
+
+    private static func decode(_ data: Data, now: Date) throws -> PairingQRPayload {
         struct Version: Decodable { let v: Int }
         guard let version = try? JSONDecoder().decode(Version.self, from: data) else {
             throw PairingPayloadError.invalid("not a pairing code")

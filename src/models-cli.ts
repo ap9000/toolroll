@@ -1,5 +1,6 @@
 /** `toolroll models …`: what each CLI can run, whether the CLIs are
  * current, and the automatic check. The same saved catalog as Settings → Models. */
+import { maintenancePolicy, setMaintenancePolicy } from "./cli-maintenance.js";
 import { envelopeJson } from "./envelope.js";
 import { checkModels, isNewModel, modelOptions, priceWords, RUNTIME_TOOLS, runtimeStates, seenModels, setWatch, updateRuntime, watchState, type CatalogSeams, type RuntimeState, type RuntimeTool } from "./model-catalog.js";
 import { isProviderId, PROVIDER_IDS } from "./provider.js";
@@ -100,6 +101,20 @@ export async function runModelsCommand(positional: readonly string[], options: M
     if (!Object.hasOwn(RUNTIME_TOOLS, tool)) return fail("usage", `Name one CLI: models update ${toolNames}.`);
     const updated = await updateRuntime(store, tool as RuntimeTool, actor, now, context.seams);
     return updated.ok ? ok({ tool, message: updated.message }, [updated.message]) : fail("refused", updated.message);
+  }
+  if (action === "watch" && (positional[1] === "codex" || positional[1] === "claude")) {
+    const tool = positional[1], mode = positional[2];
+    if (!mode) return ok({ tool, policy: maintenancePolicy(store, tool) }, [tool + " updates: " + maintenancePolicy(store, tool)]);
+    if (!["off", "remind", "auto-when-idle"].includes(mode) || positional.length !== (mode === "auto-when-idle" ? 5 : 3)) {
+      return fail("usage", "Use models watch <tool> off | remind | auto-when-idle <version> <SHA-256>.");
+    }
+    if (!context.proof || context.proof.actor !== actor) return fail("unauthenticated", "Confirm with your operator password.");
+    try {
+      setMaintenancePolicy(store, tool, mode, context.proof, now, positional[3], positional[4]);
+      return ok({ tool, policy: mode }, [mode === "auto-when-idle"
+        ? `${tool} ${positional[3]} will be installed once when staged and idle after 24 hours with automatic checks on.`
+        : `${tool} update reminders are ${mode === "off" ? "off" : "on"}.`]);
+    } catch (error) { return fail("refused", (error as Error).message); }
   }
   const wanted = positional[1];
   if (wanted !== "on" && wanted !== "off") return fail("usage", "Use models watch on or models watch off.");

@@ -1,3 +1,4 @@
+import { withCliLaunch } from "./cli-launch.js";
 import { APPROVE_AGAIN, promisedLimit } from "./launch-access.js";
 import { personEnv } from "./program-folders.js";
 import { logEvent } from "./computer-use/retention.js";
@@ -361,6 +362,8 @@ export async function invokeAgent(
     /** Set false in tests that specifically exercise in-process exec. */
     useRunHost?: boolean },
 ): Promise<InvokeResult> {
+  // The open run row keeps this provider busy after its admission.
+  if (!options.adoptHost) await withCliLaunch(store.databaseFile(), spec.provider, async () => {}, options.signal);
   const clock = options.clock ?? (() => new Date());
   if (options.accumulateUsage && invocation.phase !== "review") {
     throw new Error("accumulated usage is only for review turns");

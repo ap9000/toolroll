@@ -132,23 +132,24 @@ class FakeResponse {
 }
 
 type Answer = { status: number; screen: Screen | null; body: string; location: string | null; json: unknown };
-function handlers(platform: NodeJS.Platform = "darwin") {
+function handlers(platform: NodeJS.Platform = "darwin", nativeLocal?: boolean) {
   let shown: { status: number; s: Screen } | null = null;
   const runtime = {
     store, clock: () => NOW,
     sendScreen: (_response: unknown, status: number, s: Screen) => { shown = { status, s }; },
     chromeFor: () => undefined,
   } as never;
-  const made = createPhoneSettingsHandlers(runtime, { access, platform });
+  const made = createPhoneSettingsHandlers(runtime, { access, platform, ...(nativeLocal === undefined ? {} :
+    { terminalSettings: { runtime: { fromThisComputer: () => nativeLocal } } as never }) });
   const byId = new Map(made.registrations.map(one => [one.id, one.handle as (ctx: HandlerContext) => Promise<void>]));
-  const session = (name: string) => ({ via: "cookie", name, session: { csrf: `csrf-${name}`, generation: store.accountOf(name)!.generation } });
+  const session = (name: string) => ({ via: "cookie", name, authority: "full", session: { csrf: `csrf-${name}`, generation: store.accountOf(name)!.generation } });
   return async (id: string, path: string, options: { as?: string; form?: Record<string, string | string[]> } = {}): Promise<Answer> => {
     shown = null;
     const response = new FakeResponse();
     const posted = new URLSearchParams();
     for (const [key, value] of Object.entries(options.form ?? {})) for (const one of [value].flat()) posted.append(key, one);
     const who = session(options.as ?? "alex");
-    const ctx = { url: new URL(path, "http://toolroll.local"), who, request: {}, response, route: ROUTES.find(one => one.id === id)!, now: NOW, project: null, chosenProject: null, posted } as unknown as HandlerContext;
+    const ctx = { url: new URL(path, "http://toolroll.local"), who, request: { headers: { accept: nativeLocal === undefined ? "text/html" : "application/vnd.toolroll.pair+json" } }, response, route: ROUTES.find(one => one.id === id)!, now: NOW, project: null, chosenProject: null, posted } as unknown as HandlerContext;
     await requestContext.run({ csrf: who.session.csrf, returnTo: path, actor: who.name } as never, () => byId.get(id)!(ctx));
     const screen = shown as { status: number; s: Screen } | null;
     // Apostrophes read as typed (the templates escape every interpolated one).
@@ -283,6 +284,10 @@ describe("pairing", () => {
     // The focused answer: the pairing and nothing else to act on.
     expect(shown.body).not.toContain("/settings/phone/access");
     expect(primaries(shown.body)).toBe(1);
+    const native = (local: boolean, value: string) => handlers("darwin", local)("settings.phone-pair", "/settings/phone/pair", { form: { password: value } });
+    expect((await native(false, password)).status).toBe(403);
+    expect((await native(true, "wrong")).status).toBe(403);
+    expect((await native(true, password)).json).toMatchObject({ setup: true, payload: expect.stringContaining("secret-psk") });
     expect(engine.calls[0]).toEqual(["start", "alex", expect.stringMatching(/^alex:\d+:/), store.accountOf("alex")!.generation]);
   });
 

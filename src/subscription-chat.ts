@@ -10,6 +10,8 @@
  * are still interpreted and executed by lead.ts, where every act remains a
  * proposal that needs a human confirmation card.
  */
+import { guardedDatabase } from "./program-folders.js";
+import { withCliLaunch } from "./cli-launch.js";
 import { resolveLeadEffort, type LeadEffort } from "./lead-effort.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { ownCommand } from "./toolroll-guard.js";
@@ -503,6 +505,7 @@ export async function performSubscriptionLeadRequest(
 ): Promise<{ ok: true; answer: LeadProviderAnswer } | { ok: false; problem: string; quiet?: boolean }> {
   // An eval world (eval-gate.ts): each request takes one of the attempt's dispatch slots; past the limit nothing is
   // sent ("status-": nothing billed).
+  await withCliLaunch(guardedDatabase(), request.provider, async () => {}, request.signal);
   const evalSlot = takeEvalDispatch(`chat:${request.provider}`);
   if (evalSlot.active && !evalSlot.ok) return { ok: false, problem: "status-eval-dispatch-limit" };
   const needsScratch = request.provider === "codex-subscription" || request.provider === "gemini-subscription" || request.provider === "grok-subscription";
@@ -1087,6 +1090,7 @@ function createClaudeStreamSession(
     async step(stepInput: SubscriptionLeadSessionStep): Promise<SubscriptionLeadStepResult> {
       const evalSlot = takeEvalDispatch(`chat:${init.provider}`);
       if (evalSlot.active && !evalSlot.ok) return { ok: false, problem: "status-eval-dispatch-limit", fallbackEligible: false };
+      await withCliLaunch(guardedDatabase(), init.provider, async () => {}, stepInput.request.signal);
       if (stepInput.request.signal?.aborted) return { ok: false, problem: "timeout", quiet: true, fallbackEligible: false };
       if (closed || broken) return { ok: false, problem: "session-crashed", fallbackEligible: true };
 
@@ -1403,7 +1407,8 @@ export function createSubscriptionLeadSession(
     return createClaudeStreamSession(init, deps.spawnChild ?? spawn);
   }
   if (mode.kind === "codex-resume-thread") {
-    return createCodexResumeSession(init, runner, deps.codexHomeSource ?? codexHomeDir);
+    const session = createCodexResumeSession(init, runner, deps.codexHomeSource ?? codexHomeDir);
+    return { ...session, step: input => withCliLaunch(guardedDatabase(), init.provider, () => session.step(input), input.request.signal) };
   }
   if (mode.kind === "agy-conversation") {
     return createAgyConversationSession(init, mode.binary, runner);
