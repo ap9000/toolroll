@@ -212,7 +212,7 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
   if (!verified.ok) return refuse("unauthenticated", "that is not an approver, or the password does not match");
   const who = verified.who, repos = who.repos;
   const personalTerminal = who.allProjects && !restricted && !activeRemote() && store.isInstanceOperator(who.name);
-  if (!repos.length && (!personalTerminal || store.listProjects().length)) return refuse("empty-ceiling", "The lead has no projects to look at. Name some with --repo, or add projects in the console.", LEAD_CLI_EXIT.usage);
+  if (!repos.length && (!personalTerminal || store.listProjects().length)) return refuse("empty-ceiling", "No projects are available. Use --repo to select a connected project.", LEAD_CLI_EXIT.usage);
   const changed = () => refuse("projects", "Open chat without a project filter to manage the full conversation.");
   let now = clock();
   if (restricted) {
