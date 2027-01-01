@@ -63,16 +63,21 @@ describe("Lead web search tools, capabilities, standing checks, contract, and wo
       .prepare("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES (?, ?, ?)")
       .run("lead-web-search", JSON.stringify({ enabled: false, updatedBy: "alex", updatedAt: T0.toISOString() }), T0.toISOString());
 
+    let searches = 0;
     const deps = {
+      completedSearches: new Map(),
       search: {
-        runner: async () => ({
-          code: 0,
-          signal: null,
-          stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Node 22 LTS. https://nodejs.org" }),
-          stderr: "",
-          timedOut: false,
-          notFound: false,
-        }),
+        runner: async () => {
+          searches++;
+          return {
+            code: 0,
+            signal: null,
+            stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Node 22 LTS. https://nodejs.org" }),
+            stderr: "",
+            timedOut: false,
+            notFound: false,
+          };
+        },
         claudeToken: () => "test-access-token",
         locate: (bin: string) => (bin === "claude" ? "/bin/claude" : null),
         lookup: PUBLIC_LOOKUP,
@@ -100,6 +105,17 @@ describe("Lead web search tools, capabilities, standing checks, contract, and wo
 
     const searchRes = await runLeadWebTool(ctx(), "search_web", { question: "Latest Node LTS" }, deps);
     expect(searchRes).toMatchObject({ ok: true, body: { enabled: true, searcher: "claude" } });
+
+    const repeated = await runLeadWebTool(ctx(), "search_web", { question: "Latest Node LTS" }, deps);
+    expect(repeated).toMatchObject({ ok: true, body: { reused: true, sources: expect.any(Array) } });
+    expect(searches).toBe(1);
+    const stopped = await runLeadWebTool(ctx(), "search_web", { question: "Latest Node LTS" }, { ...deps, signal: AbortSignal.abort() });
+    expect(stopped.ok).toBe(false);
+    expect(searches).toBe(1);
+
+    const fresh = await runLeadWebTool(ctx(), "search_web", { question: "Latest Node LTS" }, { ...deps, completedSearches: new Map() });
+    expect(fresh).toEqual(searchRes);
+    expect(searches).toBe(2);
 
     const pageRes = await runLeadWebTool(ctx(), "read_web_page", { url: "https://nodejs.org/en" }, deps);
     expect(pageRes).toMatchObject({ ok: true, body: { enabled: true, finalUrl: "https://nodejs.org/en" } });
