@@ -1,0 +1,70 @@
+{
+  "id": "slate-glass",
+  "name": "Slate Liquid Glass",
+  "buttons": {
+    "shape": "capsule",
+    "style": "glass"
+  },
+  "light": {
+    "tint": "#174e82",
+    "surface.content": "#f8fbff",
+    "terminal.background": "#f8fbff",
+    "terminal.foreground": "#152234",
+    "terminal.cursor": "#174e82",
+    "terminal.selection": "#dce8f6",
+    "terminal.ansi": [
+      "#373d49",
+      "#88252f",
+      "#1e6c3e",
+      "#785b21",
+      "#255288",
+      "#732588",
+      "#1e696c",
+      "#3e5176",
+      "#485060",
+      "#bc1a2a",
+      "#0f7038",
+      "#7e5911",
+      "#185eb4",
+      "#991abc",
+      "#0f696c",
+      "#4a608c"
+    ],
+    "syntax.keyword": "#732588",
+    "syntax.string": "#1e6c3e",
+    "syntax.number": "#88252f",
+    "syntax.comment": "#373d49",
+    "syntax.function": "#255288"
+  },
+  "dark": {
+    "tint": "#a8d6ff",
+    "surface.content": "#0e131b",
+    "terminal.background": "#0e131b",
+    "terminal.foreground": "#edf4ff",
+    "terminal.cursor": "#a8d6ff",
+    "terminal.selection": "#1a2331",
+    "terminal.ansi": [
+      "#a2aab9",
+      "#e2979e",
+      "#87deab",
+      "#dec187",
+      "#87aede",
+      "#d093e1",
+      "#87dbde",
+      "#c0cade",
+      "#a5acbb",
+      "#f29ca5",
+      "#9cf2c0",
+      "#f2d59c",
+      "#9cc3f2",
+      "#df9cf2",
+      "#9ceff2",
+      "#dae0ec"
+    ],
+    "syntax.keyword": "#d093e1",
+    "syntax.string": "#87deab",
+    "syntax.number": "#e2979e",
+    "syntax.comment": "#a2aab9",
+    "syntax.function": "#87aede"
+  }
+}

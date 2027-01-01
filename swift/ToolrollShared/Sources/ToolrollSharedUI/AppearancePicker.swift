@@ -1,6 +1,10 @@
 import SwiftUI
 import ToolrollShared
 
+public extension Theme {
+    var usesInsetCanvas: Bool { self == .slateGlass || self == .obsidianInk }
+}
+
 public extension AppearancePreference {
     static func resolvedTheme(_ raw: String) -> Theme {
         if let exact = Theme(rawValue: raw) { return exact }
@@ -245,6 +249,8 @@ public struct AppearancePicker: View {
                                 }
                                 .accessibilityHidden(true)
                             Text(theme.name)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .font(.subheadline)
                                 .fontWeight(selected ? .semibold : .regular)
                                 .foregroundStyle(selected ? DesignTokens.textPrimary : DesignTokens.textSecondaryOpaque)
@@ -347,7 +353,8 @@ private struct ThemeLivePreview: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.surfaceWindow, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+        .background(palette.usesInsetCanvas && scheme == .dark ? colors.surfaceCell : colors.surfaceWindow,
+                    in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Preview of \(palette.name) theme")
     }

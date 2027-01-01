@@ -156,6 +156,7 @@ public enum DesignTokens {
         #endif
         public static func inset(_ outer: CGFloat, by padding: CGFloat) -> CGFloat { max(small, outer - padding) }
     }
+    public static let quotaHeight: CGFloat = 24
     public static let phoneBlock: CGFloat = 14
     public static let phoneCard: CGFloat = 12
     public static let phoneGap: CGFloat = 12
@@ -216,6 +217,8 @@ public struct ThemeColors: Sendable {
 
 public enum Theme: String, CaseIterable, Sendable {
     case system = "system"
+    case slateGlass = "slate-glass"
+    case obsidianInk = "obsidian-ink"
     case catppuccin = "catppuccin"
     case fernPrint = "fern-print"
     case flexoki = "flexoki"
@@ -227,6 +230,8 @@ public enum Theme: String, CaseIterable, Sendable {
     public var name: String {
         switch self {
         case .system: "System"
+        case .slateGlass: "Slate Liquid Glass"
+        case .obsidianInk: "Obsidian Ink"
         case .catppuccin: "Catppuccin"
         case .fernPrint: "Fern Print"
         case .flexoki: "Flexoki"
@@ -264,6 +269,43 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceCell: DesignTokens.surfaceCell,
             surfaceRaised: DesignTokens.surfaceRaised,
             surfaceField: DesignTokens.surfaceField
+        )
+        case .slateGlass: ThemeColors(
+            tint: ToolrollColor.dynamic(light: 0x174e82, dark: 0xa8d6ff),
+            surfaceContent: ToolrollColor.dynamic(light: 0xf8fbff, dark: 0x0e131b),
+            terminalBackground: ToolrollColor.dynamic(light: 0xf8fbff, dark: 0x0e131b),
+            terminalForeground: ToolrollColor.dynamic(light: 0x152234, dark: 0xedf4ff),
+            terminalCursor: ToolrollColor.dynamic(light: 0x174e82, dark: 0xa8d6ff),
+            terminalSelection: ToolrollColor.dynamic(light: 0xdce8f6, dark: 0x1a2331),
+            terminalAnsi: [ToolrollColor.dynamic(light: 0x373d49, dark: 0xa2aab9), ToolrollColor.dynamic(light: 0x88252f, dark: 0xe2979e), ToolrollColor.dynamic(light: 0x1e6c3e, dark: 0x87deab), ToolrollColor.dynamic(light: 0x785b21, dark: 0xdec187), ToolrollColor.dynamic(light: 0x255288, dark: 0x87aede), ToolrollColor.dynamic(light: 0x732588, dark: 0xd093e1), ToolrollColor.dynamic(light: 0x1e696c, dark: 0x87dbde), ToolrollColor.dynamic(light: 0x3e5176, dark: 0xc0cade), ToolrollColor.dynamic(light: 0x485060, dark: 0xa5acbb), ToolrollColor.dynamic(light: 0xbc1a2a, dark: 0xf29ca5), ToolrollColor.dynamic(light: 0x0f7038, dark: 0x9cf2c0), ToolrollColor.dynamic(light: 0x7e5911, dark: 0xf2d59c), ToolrollColor.dynamic(light: 0x185eb4, dark: 0x9cc3f2), ToolrollColor.dynamic(light: 0x991abc, dark: 0xdf9cf2), ToolrollColor.dynamic(light: 0x0f696c, dark: 0x9ceff2), ToolrollColor.dynamic(light: 0x4a608c, dark: 0xdae0ec)],
+            syntaxKeyword: ToolrollColor.dynamic(light: 0x732588, dark: 0xd093e1),
+            syntaxString: ToolrollColor.dynamic(light: 0x1e6c3e, dark: 0x87deab),
+            syntaxNumber: ToolrollColor.dynamic(light: 0x88252f, dark: 0xe2979e),
+            syntaxComment: ToolrollColor.dynamic(light: 0x373d49, dark: 0xa2aab9),
+            syntaxFunction: ToolrollColor.dynamic(light: 0x255288, dark: 0x87aede),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xeef4fc, dark: 0x0a0d13),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfdfeff, dark: 0x141b26),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xe6eef9, dark: 0x171f2c),
+            surfaceField: ToolrollColor.dynamic(light: 0xe9f1fa, dark: 0x111721),
+            buttons: ButtonTheme(["buttons.style": "glass"])
+        )
+        case .obsidianInk: ThemeColors(
+            tint: ToolrollColor.dynamic(light: 0x18181b, dark: 0xf5f5f7),
+            surfaceContent: ToolrollColor.dynamic(light: 0xfcfcfd, dark: 0x0b0b0d),
+            terminalBackground: ToolrollColor.dynamic(light: 0xfcfcfd, dark: 0x0b0b0d),
+            terminalForeground: ToolrollColor.dynamic(light: 0x18181b, dark: 0xf5f5f7),
+            terminalCursor: ToolrollColor.dynamic(light: 0x18181b, dark: 0xf5f5f7),
+            terminalSelection: ToolrollColor.dynamic(light: 0xdfe1e6, dark: 0x212125),
+            terminalAnsi: [ToolrollColor.dynamic(light: 0x373d49, dark: 0xa2aab9), ToolrollColor.dynamic(light: 0x88252f, dark: 0xe2979e), ToolrollColor.dynamic(light: 0x1e6c3e, dark: 0x87deab), ToolrollColor.dynamic(light: 0x785b21, dark: 0xdec187), ToolrollColor.dynamic(light: 0x255288, dark: 0x87aede), ToolrollColor.dynamic(light: 0x732588, dark: 0xd093e1), ToolrollColor.dynamic(light: 0x1e696c, dark: 0x87dbde), ToolrollColor.dynamic(light: 0x3e5176, dark: 0xc0cade), ToolrollColor.dynamic(light: 0x485060, dark: 0xa5acbb), ToolrollColor.dynamic(light: 0xbc1a2a, dark: 0xf29ca5), ToolrollColor.dynamic(light: 0x0f7038, dark: 0x9cf2c0), ToolrollColor.dynamic(light: 0x7e5911, dark: 0xf2d59c), ToolrollColor.dynamic(light: 0x185eb4, dark: 0x9cc3f2), ToolrollColor.dynamic(light: 0x991abc, dark: 0xdf9cf2), ToolrollColor.dynamic(light: 0x0f696c, dark: 0x9ceff2), ToolrollColor.dynamic(light: 0x4a608c, dark: 0xdae0ec)],
+            syntaxKeyword: ToolrollColor.dynamic(light: 0x732588, dark: 0xd093e1),
+            syntaxString: ToolrollColor.dynamic(light: 0x1e6c3e, dark: 0x87deab),
+            syntaxNumber: ToolrollColor.dynamic(light: 0x88252f, dark: 0xe2979e),
+            syntaxComment: ToolrollColor.dynamic(light: 0x373d49, dark: 0xa2aab9),
+            syntaxFunction: ToolrollColor.dynamic(light: 0x255288, dark: 0x87aede),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xf2f3f5, dark: 0x050506),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfefeff, dark: 0x161619),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xe9eaee, dark: 0x1c1c20),
+            surfaceField: ToolrollColor.dynamic(light: 0xedeef1, dark: 0x111114)
         )
         case .catppuccin: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x1851c4, dark: 0x89b4fa),
