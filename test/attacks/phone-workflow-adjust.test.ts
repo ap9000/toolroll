@@ -5,7 +5,7 @@ import { setImmediate as turned } from "node:timers/promises";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { FLOW_NOW as now, FLOW_REPO as repo } from "../flow-decisions.js";
 import { printed } from "../say-world.js";
-import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../webauthn-test-support.js";
+import { enrollAndUnlock, simulatedPasskey } from "../webauthn-test-support.js";
 import { createCompanionActions, type CompanionActionHandlers } from "../../src/companion/actions.js";
 import { createCompanionChat } from "../../src/companion/chat.js";
 import type { PairedDevicePrincipal } from "../../src/companion/daemon.js";
@@ -24,7 +24,7 @@ import { workflowAdjusts, type AdjustReply } from "../../src/workflow-adjust.js"
 import type { WorkflowEdit, WorkflowList, WorkflowReview } from "../../src/workflow-start.js";
 
 /** What a person asks for in plain words on a paired iPhone, with Claude's side played by the test. Whatever Claude
- * answers, nothing changes without the taps and the passkey every other change takes. */
+ * answers, nothing changes without the reviewed confirmation every other change takes. */
 let store: Store, dir: string, actions: CompanionActionHandlers, phone: PairedDevicePrincipal, project: string, clock = now;
 let adjusts: ReturnType<typeof workflowAdjusts>, answer: unknown, prompts: string[], authority: { name: string; token: string };
 const key = simulatedPasskey();
@@ -101,8 +101,7 @@ async function proposal(id: number, said: string, ...list: unknown[]) {
 async function confirm(workflow: unknown) {
   const review = actions.workflowPreview(phone, { workflow }) as WorkflowReview;
   const signed = { workflow, digest: review.digest, nonce: review.nonce };
-  const { challenge } = await actions.approvalChallenge(phone, { ...signed, verb: "flow", action: "workflow" }) as { challenge: string };
-  await actions.workflowConfirm(phone, { ...signed, challenge, assertion: assertionPayload(key, challenge, handle()), idempotencyKey: crypto.randomUUID() });
+  await actions.workflowConfirm(phone, { ...signed, idempotencyKey: crypto.randomUUID() });
   return review;
 }
 const optionsOf = (id: number) => (JSON.parse(store.getFlow(id)!.definitionJson) as FlowDefinition).options ?? [];
@@ -113,10 +112,10 @@ test("what is asked for changes nothing until its own review is signed", async (
   expect(reply.rows).toEqual([{ label: "New option", text: "Skip major bumps (off to begin with)" }, { label: "What it tells the agent", text: "“Leave major versions out.”" }, { label: "Used in step", text: "Update them" }]);
   expect(reply.taps).toBeUndefined();
   expect(store.getFlow(id)).toEqual(before);
-  // Not as a tap, and not without the passkey.
+  // A signed-in phone must still confirm the exact review.
   await expect((async () => actions.workflowChange(phone, { change: reply.signed, idempotencyKey: crypto.randomUUID() }))()).rejects.toThrow();
   const { digest, nonce } = actions.workflowPreview(phone, { workflow: reply.signed }) as WorkflowReview;
-  await expect((async () => actions.workflowConfirm(phone, { workflow: reply.signed, digest, nonce, idempotencyKey: crypto.randomUUID() }))()).rejects.toThrow();
+  await expect((async () => actions.workflowConfirm(phone, { workflow: reply.signed, digest: (digest[0] === "a" ? "b" : "a") + digest.slice(1), nonce, idempotencyKey: crypto.randomUUID() }))()).rejects.toThrow();
   expect(store.getFlow(id)).toEqual(before);
 
   const review = await confirm(reply.signed);
