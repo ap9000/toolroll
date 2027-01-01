@@ -1,4 +1,4 @@
-import { personalPages } from "./personal-pages.js";
+import { leadSnapshot, personalPages } from "./personal-pages.js";
 import { savedProgram } from "./lead-join.js";
 import { defaultCrewSize } from "./crew/board.js";
 import { chatChoice, readSetup, withoutDefaultChat } from "./task-setup.js";
@@ -643,7 +643,7 @@ export function recapOver(store: Store, repos: readonly string[], now: Date, sin
   // Ages arrive rounded to the hour, so the horizon is inclusive by half an
   // hour: a row newer than `since` is never dropped (finding 8).
   const horizonHours = since === null ? Infinity : Math.max(0, (now.getTime() - Date.parse(since)) / 3_600_000) + 0.5;
-  const snapshot = store.chatSnapshot(repos, now);
+  const snapshot = leadSnapshot(store, repos, now);
   const recent = <T extends { ageHours: number }>(rows: T[]): T[] => rows.filter(one => one.ageHours <= horizonHours);
   const tasks = recent(snapshot.tasks);
   const decisions = recent(snapshot.decisions);
@@ -677,7 +677,7 @@ export function recapOver(store: Store, repos: readonly string[], now: Date, sin
 }
 
 export function decisionsOver(store: Store, repos: readonly string[], now: Date): Record<string, unknown> {
-  const snapshot = store.chatSnapshot(repos, now);
+  const snapshot = leadSnapshot(store, repos, now);
   return {
     decisions: snapshot.decisions.map(one => ({ repoIndex: one.repoIndex, decision: one.id, task: one.taskId, question: one.question, options: one.options, ageHours: one.ageHours })),
     truncated: snapshot.decisionsSaturated,

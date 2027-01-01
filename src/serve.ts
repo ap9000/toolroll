@@ -810,7 +810,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       },
     },
   );
-  const teamChatProvider = (project: string | null = null): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project); return enabled.ok ? { config: enabled.config, key: enabled.key, codexHome: join(providerHome, ".codex") } : null; };
+  const teamChatProvider = (project: string | null = null, personal?: () => boolean): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project, personal); return enabled.ok ? { config: enabled.config, key: enabled.key, codexHome: join(providerHome, ".codex") } : null; };
   const team = createTeamRuntime({ store, repos: codingProjects, evidenceRoot, clock, workspaceRevision,
     ...(options.chatFetcher ? { fetcher: options.chatFetcher } : {}),
     provider: teamChatProvider,
@@ -825,7 +825,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // waited in the queue (the queue runtime gives each turn its own).
   const chatAttachmentsRoot = chatAttachmentsRootFor(store);
   const personalQueue = createPersonalQueueRuntime({
-    store, evidenceRoot, clock, provider: teamChatProvider, admittedReposFor, attachmentsRoot: chatAttachmentsRoot,
+    store, evidenceRoot, clock, provider: (project, account) => teamChatProvider(project, () => store.isInstanceOperator(account) && store.accountOf(account)?.projects === null), admittedReposFor, attachmentsRoot: chatAttachmentsRoot,
     contextStands: (account, context) => asActor(account, () => {
       const admitted = managedRepos();
       if (context.project !== undefined && !admitted.includes(context.project)) return false;

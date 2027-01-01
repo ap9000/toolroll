@@ -971,8 +971,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (requestedTask !== null && !focus) return refusal(response, 404, "conversation");
     const room = requestedTask !== null ? "chat?task=" + encodeURIComponent(requestedTask) : chatProject === null ? "chat" : `chat?project=${encodeURIComponent(chatProject)}`;
     const leadName = leadNameOf(store, who.name);
-    const enabled = runtime.chatEnablement(chatProject);
     const principal = runtime.leadPrincipal(who, "read");
+    const enabled = runtime.chatEnablement(chatProject, () => who.via === "cookie" && requestedTask === null &&
+      principal?.allProjects === true && store.isInstanceOperator(who.name));
     if (principal === null) {
       return sendChecked(response, 200, "leadChat", {
         version: ENGINE_API_VERSION, room, session: null, leadName, canSend: false,

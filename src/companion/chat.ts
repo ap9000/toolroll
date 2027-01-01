@@ -900,7 +900,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const queued = store.transact(() => {
       admit(principal);
       resolveThread(principal, asked);
-      const conversation = resolveChannelLead(store, { approver: who.name, approverGeneration: who.generation }, who.repos, now, resolved.scope);
+      const conversation = resolveChannelLead(store, { approver: who.name, approverGeneration: who.generation }, who.repos, now, resolved.scope, true);
       if (!conversation.ok) {
         throw new CompanionChatError(conversation.reason === "busy" ? "busy" : "chat_unavailable",
           conversation.said ?? (conversation.reason === "busy" ? "The lead is finishing a reply on your Mac. Send again in a moment." : "Chat isn't available right now."));

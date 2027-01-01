@@ -1468,7 +1468,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       ...(input.integrations === undefined ? {} : { integrations: input.integrations }),
       ...(setup && {setup}),
       personalPageAccess: !sharedThread && !byProgram && !input.queueContext?.token && !input.automatic &&
-        (handoff === undefined || handoff.own === true) && (personalQueued || input.person === true || input.personalTerminal === true),
+        (handoff === undefined || handoff.own === true || (input.personalTerminal === true && !handoff.hasJoinedMessage)) && (personalQueued || input.person === true || input.personalTerminal === true),
       operatorMessage: operatorMessages.length === 0 ? null : operatorMessages.join("\n\n"),
       ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }),
       ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }),

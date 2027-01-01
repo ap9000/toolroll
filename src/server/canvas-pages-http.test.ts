@@ -82,6 +82,8 @@ describe("Pages HTTP API", () => {
   test("first personal chat can save research before any repository exists", async () => {
     const w = await openWorld(true); worlds.push(w);
     const cookie = {cookie:w.cookie};
+    const mac = await w.send("/engine/chat",cookie);
+    expect(JSON.parse(mac.body)).toMatchObject({canSend:true});
     const chat = await w.send("/chat",cookie);
     expect(chat.body).toContain('name="request-session" value="0"');
     const sent = await w.send("/chat",{...cookie,"content-type":"application/x-www-form-urlencoded"},"POST",
