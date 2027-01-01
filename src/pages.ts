@@ -591,7 +591,7 @@ export function replaceLockedPage(project: string, before: PageRecord, source: {
   if (input.prepareVersion) {
     const prior = Date.parse(before.frontmatter.updated_at);
     if (prior >= updated.getTime()) updated = new Date(prior + 1);
-    if (!Number.isFinite(updated.getTime())) return fail(409, "history", "The previous version has an invalid date.");
+    if (!Number.isFinite(prior) || !Number.isFinite(updated.getTime())) return fail(409, "history", "The previous version has an invalid date.");
   }
   const header = patchHeader(source.header, { ...changes, updated_at: updated.toISOString(),
     updated_by: input.actor.trim(), rationale: input.rationale.trim() });
