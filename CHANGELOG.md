@@ -5,6 +5,26 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.271 — 2027-01-01
+
+Lead can save research, ask another Lead for advice and follow up on changes to your work.
+
+### New
+- **Private Pages and history.** Save research from Lead without connecting a project. Open Library to revisit a Page
+  or recover an earlier draft.
+- **Second opinions.** Ask Lead for advice from another conversation. Review and send the request in
+  Advice requests on Mac or iPhone, or in browser Chat.
+- **Pinned Leads.** Pin a conversation and return to it from your Mac or iPhone.
+- **Private GitHub repositories.** Create a private repository from Projects on Mac. Review the account and name
+  before confirming.
+
+### Changed
+- Paired iPhones use passkeys at sign-in. You still review and confirm actions that require approval.
+- Ask Lead to follow up when a GitHub pull request or Linear issue changes.
+
+### Fixed
+- Updating an account password keeps private Pages available. Mac terminals keep the selected project on refresh.
+
 ## 0.9.270 — 2027-01-01
 
 Curated mobile themes, Iris Violet attention styling, inline question answers, richer iPhone threads and terminals, and Mac shortcut tooltips.
