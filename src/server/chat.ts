@@ -1621,7 +1621,7 @@ export function createChatHandlers(
   function beginLiveTurn(thread: number, shape: ShapeOptions = {}, automatic = false, turn?: number): (event: LeadProgress) => void {
     const previous = liveTurns.get(thread);
     if (previous?.expiry) clearTimeout(previous.expiry);
-    const live: LiveTurn = { automatic, ...(turn === undefined ? {} : { turn }), steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape), work: createLeadWorkLog(shape) };
+    const live: LiveTurn = { automatic, ...(turn === undefined ? {} : { turn }), steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply({ ...shape, structured: true }), work: createLeadWorkLog({ ...shape, structured: true }) };
     liveTurns.set(thread, live);
     // A page that has this conversation open follows the reply (GET /live, its chat room).
     runtime.liveTurnStarted(thread);
