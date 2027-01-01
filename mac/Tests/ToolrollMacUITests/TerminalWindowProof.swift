@@ -82,6 +82,57 @@ func terminalPresentationTaskDrawer() async throws {
     #expect(store.taskTerminalId(task) == id)
 }
 
+@MainActor
+@Test("Side panel terminal opens a live project shell when a task has no saved build and reuses it on toggle")
+func sidePanelTerminalDefaultsToLiveProjectShell() async throws {
+    let store = WorkbenchStore(demoMode: true)
+    store.isSetupOpen = false
+
+    let noBuildTask = "t-no-build"
+    store.selectedTaskId = noBuildTask
+    store.stepCards = StepCardsResponse(
+        task: StepTaskSummary(id: noBuildTask, title: "Plan only", project: "toolroll", state: "queued")
+    )
+    #expect(store.taskBuildRun(noBuildTask) == nil)
+
+    let revRoot = "t-rev-root"
+    store.stepCards = StepCardsResponse(
+        task: StepTaskSummary(id: "t-rev-2", root: revRoot, title: "Revised build", project: "toolroll", state: "review"),
+        review: TaskReview(run: 42, receipt: "r1", source: "diff")
+    )
+    #expect(store.taskBuildRun(revRoot) == 42)
+
+    store.stepCards = StepCardsResponse(
+        task: StepTaskSummary(id: noBuildTask, title: "Plan only", project: "toolroll", state: "queued")
+    )
+    store.selectedTaskId = nil
+    store.toggleInspector(tab: .terminal)
+    #expect(store.isInspectorVisible && store.inspectorTab == .terminal)
+    await store.ensureDrawerTerminalForCurrentContext()
+    let firstId = try #require(store.drawerSessionId)
+    let firstSession = try #require(store.terminalStore.session(for: firstId))
+    #expect(store.drawerTaskId == nil)
+    #expect(firstSession.isAttached && firstSession.isRendering && !firstSession.isExited)
+
+    store.inspectorTab = .diff
+    #expect(!firstSession.isAttached)
+    store.toggleInspector(tab: .terminal)
+    #expect(store.drawerSessionId == firstId)
+    await store.ensureDrawerTerminalForCurrentContext()
+    #expect(firstSession.isAttached)
+    #expect(store.terminalStore.sessions.count == 1)
+
+    store.terminalStore.markExited(terminalId: firstId, code: 0, signal: nil)
+    store.inspectorTab = .diff
+    store.toggleInspector(tab: .terminal)
+    #expect(store.drawerSessionId == nil)
+    await store.ensureDrawerTerminalForCurrentContext()
+    let secondId = try #require(store.drawerSessionId)
+    #expect(secondId != firstId)
+    let secondSession = try #require(store.terminalStore.session(for: secondId))
+    #expect(secondSession.isAttached && !secondSession.isExited)
+}
+
 @Test("Agent output is bounded literal text, preserving hidden commands and completion order")
 func terminalWatchOutput() async throws {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -317,7 +368,9 @@ func windowBitmap(_ view: NSView, sessions: [LiveTerminalSession]) throws -> NSB
     let context = try #require(NSGraphicsContext(bitmapImageRep: rep))
     let scale = CGFloat(rep.pixelsWide) / view.bounds.width
     let cg = context.cgContext
-    cg.scaleBy(x: scale, y: scale)
+    if abs(cg.ctm.a - scale) > 0.01 {
+        cg.scaleBy(x: scale / max(cg.ctm.a, 0.01), y: scale / max(cg.ctm.d, 0.01))
+    }
     view.cacheDisplay(in: view.bounds, to: rep)
     for session in sessions {
         guard let host = session.hostView, host.isDescendant(of: view) else { continue }
