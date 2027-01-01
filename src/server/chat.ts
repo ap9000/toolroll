@@ -1,4 +1,4 @@
-import { leadSnapshot } from "../personal-pages.js";
+import { leadSnapshot } from "../lead-snapshot.js";
 import { detachedWork, programSender } from "../remote-run.js";
 import { readSetup } from "../task-setup.js";
 import { leadCatalog, effortProblem } from "../lead-effort.js";

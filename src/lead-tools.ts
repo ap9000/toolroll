@@ -1,5 +1,6 @@
-import { leadSnapshot, personalPages } from "./personal-pages.js";
+import { personalPages } from "./personal-pages.js";
 import { savedProgram } from "./lead-join.js";
+import { leadSnapshot } from "./lead-snapshot.js";
 import { defaultCrewSize } from "./crew/board.js";
 import { chatChoice, readSetup, withoutDefaultChat } from "./task-setup.js";
 import { chatSuggestion } from "./contracts/workflow-draft.js";
