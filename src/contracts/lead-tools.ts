@@ -71,6 +71,7 @@ function overBy(limit: number, input: unknown): string {
 
 /** A project as list_repos names it (r1, r2). */
 export const repoId = z.string().regex(/^r[0-9]{1,3}$/);
+const pageWorkspace = z.string().regex(/^(?:r[0-9]{1,3}|personal)$/);
 /** A task's goal or what it leaves out: the length a model is told before it writes, and refused (not cut) beyond. */
 export const scopeText = z.string().max(TEXT_LIMITS.goal, { error: issue => overBy(TEXT_LIMITS.goal, issue.input) })
   .describe(`At most ${TEXT_LIMITS.goal.toLocaleString("en-US")} characters (UTF-16 code units) and ${TEXT_LIMITS.goalBytes.toLocaleString("en-US")} UTF-8 bytes; no control or disguised text. Longer text is refused with its length, not cut: shorten it and call again.`);
@@ -360,20 +361,20 @@ export const LEAD_TOOL_INPUTS = {
     acceptance: acceptance.optional(),
     ...handoffIntentCommon,
   }),
-  page_list: z.strictObject({ query: text("memorySearch").min(2).regex(/\S.*\S/).optional(), offset: offset.optional(), repo: repoId.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
-  page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
+  page_list: z.strictObject({ query: text("memorySearch").min(2).regex(/\S.*\S/).optional(), offset: offset.optional(), repo: pageWorkspace.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
+  page_read: z.strictObject({ repo: pageWorkspace.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
   page_create: z.strictObject({
-    repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
+    repo: pageWorkspace.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
     genre: z.enum(PAGE_GENRES).optional(),
     body: z.string().max(64_000).optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), rationale: z.string().min(1).max(500),
   }),
   page_edit: z.strictObject({
-    repo: repoId.optional(), slug: z.string().min(1).max(80), expected_digest: pageDigest,
+    repo: pageWorkspace.optional(), slug: z.string().min(1).max(80), expected_digest: pageDigest,
     sectionId: pageDigest, sectionDigest: pageDigest, operation: z.enum(["append", "replace", "toggle"]),
     value: z.string().max(64_000), rationale: z.string().min(1).max(500),
   }),
   page_write: z.strictObject({
-    repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
+    repo: pageWorkspace.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
     genre: z.enum(PAGE_GENRES).optional(),
     status: z.enum(["draft", "active", "decided", "archived"]).optional(), body: z.string().max(64_000).optional(),
     expected_digest: pageDigest, chosen_option: z.string().regex(/^[A-Z]$/).nullable().optional(),

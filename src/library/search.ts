@@ -1,5 +1,6 @@
 import type { LibraryQuery, LibraryRow, LibraryView } from "../contracts/library-types.js";
-import { admitted, type Item, type LibraryActor } from "./access.js";
+import { listPages, readPage } from "../pages.js";
+import { personalLibrary, admitted, type Item, type LibraryActor } from "./access.js";
 
 export function libraryRow(item: Item, project: string): LibraryRow {
   return {
@@ -40,16 +41,36 @@ function readList(actor: LibraryActor, query: LibraryQuery, now: Date): LibraryV
       if (!hits.has(id)) hits.set(id,String(row["excerpt"]));
     }
   }
-  const score = (item: Item) => words.reduce((n,word) => n + Number(item.title.toLowerCase().includes(word.toLowerCase())),0);
-  const sorted = eligible.filter(i => !query.q || hits.has(i.id)
-    || ((i.adapter === "page" || i.adapter === "deck") && i.native_id === query.q)).sort((a,b) =>
-    score(b)-score(a) || b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id));
+  const matches = eligible.filter(i => !query.q || hits.has(i.id)
+    || ((i.adapter === "page" || i.adapter === "deck") && i.native_id === query.q));
   const offset = query.offset ?? 0;
-  return { kind:"library", ...(actor.pages?.draftScope && { draftScope: actor.pages.draftScope }), query, count:sorted.length,
-    projects: [...projects.values()].map(p => [p.identity,p.name]),
-    items:sorted.slice(offset,offset+50).map(i => {
-      const row = libraryRow(i, i.repo ? projects.get(i.repo)!.name : "General");
-      row.snippet = hits.get(i.id)?.slice(0,240) || row.snippet;
-      return row;
-    }) };
+  const choices: [string,string][] = [...projects.values()].map(p => [p.identity,p.name]);
+  const rows = matches.map(i => {
+    const row = libraryRow(i, i.repo ? projects.get(i.repo)!.name : "General");
+    row.snippet = hits.get(i.id)?.slice(0,240) || row.snippet;
+    return row;
+  });
+  const personal = personalLibrary(actor);
+  if (personal) {
+    choices.push([personal.id, personal.name]);
+    if ((!query.project || query.project === personal.id) && (!query.kind || query.kind === "page" || query.kind === "deck")) {
+      const own = listPages(personal.path, query.q ? {query: query.q} : {});
+      for (const page of own.pages) {
+        const kind = page.genre === "deck" ? "deck" : "page";
+        if ((query.kind && kind !== query.kind) || (query.state && page.status !== query.state) ||
+            (since !== null && Date.parse(page.updatedAt) < since)) continue;
+        const source = readPage(personal.path, page.slug);
+        if (!source.ok || source.page.digest !== page.digest) continue;
+        const me = source.page.frontmatter.updated_by === actor.name;
+        if (query.maker && query.maker !== (me ? "me" : "agent") && !(me && query.maker === "person")) continue;
+        rows.push({ id: personal.id + ":" + page.slug, personal: {id: personal.id, slug: page.slug},
+          title: page.title, snippet: page.preview, kind, project: personal.name, updatedAt: page.updatedAt,
+          state: page.status, maker: me ? actor.name : "Agent" });
+      }
+    }
+  }
+  const rank = (row: LibraryRow) => words.reduce((n,w) => n + Number(row.title.toLowerCase().includes(w.toLowerCase())),0);
+  rows.sort((a,b) => rank(b)-rank(a) || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+  return { kind:"library", ...(actor.pages?.draftScope && { draftScope: actor.pages.draftScope }), query, count:rows.length,
+    projects: choices, items: rows.slice(offset,offset+50) };
 }

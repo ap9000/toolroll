@@ -10,7 +10,7 @@ import type { PageProject } from "../contracts/canvas-page.js";
 import { knowledgeView } from "../project-knowledge.js";
 import { MEMORY_REFERENCE, memoryReference } from "../memory-snapshot.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
-import { admitted, authorizeItem, type Item, type LibraryActor } from "./access.js";
+import { personalLibrary, admitted, authorizeItem, type Item, type LibraryActor } from "./access.js";
 import { libraryRow } from "./search.js";
 
 // A console without a paired phone still has a Canvas. Its durable public link is the Library ID.
@@ -46,6 +46,8 @@ function pageDetail(actor: LibraryActor, repo: string, project: PageProject, slu
 
 export function pageAlias(actor: LibraryActor, slug: string, project: string | null): URLSearchParams | null {
   if (pageSlugProblem(slug)) return null;
+  const personal = project && personalLibrary(actor);
+  if (personal && project === personal.id && readPage(personal.path, slug).ok) return new URLSearchParams({ page: slug, project });
   let target: URLSearchParams | null = null;
   for (const { path } of pageRepos(actor)) {
     const id = pageProjectId(path);
@@ -66,9 +68,14 @@ export function pageAlias(actor: LibraryActor, slug: string, project: string | n
 
 export function libraryPage(actor: LibraryActor, id: string, slug: string, now: Date): LibraryItemView | null {
   if (pageSlugProblem(slug)) return null;
-  const project = pageRepos(actor).find(p => pageProjectId(p.path) === id);
+  const personal = personalLibrary(actor);
+  const own = personal?.id === id;
+  const project = own ? personal : pageRepos(actor).find(p => pageProjectId(p.path) === id);
   if (!project) return null;
-  const detail = pageDetail(actor, project.path, { id, name: project.name }, slug, now);
+  const view = own && pageView(actor.store, project.path, {id, name: project.name}, slug,
+    {person: actor.name, repos: [], includeUnscoped: false, canEdit: true}, now);
+  const detail = own ? view && view.ok ? {type: "page" as const, ...view, ...actor.pages, repo: "personal"} : null
+    : pageDetail(actor, project.path, { id, name: project.name }, slug, now);
   if (!detail || !actor.standing()) return null;
   const f = detail.page.frontmatter;
   return { kind: "library-item", back: "/library", detail, item: {
