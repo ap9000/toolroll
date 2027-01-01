@@ -42,6 +42,8 @@ function inventory() {
 
 // PHYSICAL. Pairing or restoring trust requires the code on an independent, trusted screen.
 const physical = [
+  "ToolrollCompanionApp.swift 159@YoepVLVHpnVb 168@EJUIb_SZufVt",
+  "settings-phone.ts 475@60CK3Zya60F4",
   "CompanionConnectionPolicy.swift 75@MoAZXBeFSoqV 76@29l-OIlVgk1x 77@_IusAEnpMZu5 78@dSuv96rf6wad 79@qK566k1QtqYJ 146@uzv7Melk7-Zj 172@kdXjNdvvSWp3 177@DgZwyFiF7c0-",
   "CompanionPaths.swift 46@763him_7ulZX 48@nQQju6K4TBaR",
   "CompanionWorkSource.swift 398@qE4dNWHBqmDc",

@@ -44,6 +44,8 @@ const RENAMED: Record<Surface, Record<string, { from: string; fields: Record<str
 // No historical tools are removed without a replacement today. Future removals must record their decision here.
 const REMOVED: Record<Surface, Record<string, string>> = { lead: {}, gateway: {} };
 const DESCRIPTION_CHANGES: Record<string, string> = {
+  commit_to: "Wave 2 adds GitHub PR events and Linear issue state as follow-up conditions",
+  get_brief: "Wave 2 adds the optional morning summary of decisions, checks, Ready tasks and open PRs",
   show_control: "Projects now offers operator-reviewed private GitHub repository creation as well as connection",
   get_skills: "0.9.134: list installed plug-ins and name their Settings controls; source text grants no tools",
   propose_action: "0.9.134: GitHub plug-in installation uses plugin_install; local folders use Settings",

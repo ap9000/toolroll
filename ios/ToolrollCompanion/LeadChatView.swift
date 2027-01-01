@@ -2241,17 +2241,18 @@ private struct LeadActivityView: View {
                 }
                 if app.usesDemoData {
                     Text("Activity is unavailable in the demo.").foregroundStyle(DesignTokens.textSecondaryOpaque)
-                } else if let link, app.phoneURL("/chat") != nil {
+                } else if let chats = app.phoneURL("/chat") {
                     Button {
-                        guard app.phoneURL("/chat") != nil,
+                        guard chats == app.phoneURL("/chat"),
                               link == CompanionHandoff.leadURL(consoleUrl: app.consoleUrl, leadId: pin.id) else { return }
-                        openWorkspace(link)
+                        openWorkspace(link ?? chats)
                     } label: {
-                        Label("Open chat in browser", systemImage: "arrow.up.right")
+                        Label(link == nil ? "Open chat list" : "Open chat in browser", systemImage: "arrow.up.right")
                     }
                     .buttonStyle(ThemeButtonStyle(.primary, floating: true))
                 } else {
-                    Text("Open the conversation on your Mac.").foregroundStyle(DesignTokens.textSecondaryOpaque)
+                    Text("Browser chat needs an HTTPS connection to Toolroll.")
+                        .foregroundStyle(DesignTokens.textSecondaryOpaque)
                 }
                 if !app.usesDemoData {
                     if crew.offline {
