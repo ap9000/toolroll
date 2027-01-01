@@ -95,12 +95,13 @@ export function resolveChannelLead(
   now: Date,
   /** Which of the person's threads: the lead conversation (a chat app's), or a task's own (the iPhone app's task chat). */
   scope: LeadThreadScope = LEAD_THREAD,
+  personalPhone = false,
 ): ResolvedLead {
-  return store.transact(() => resolveLocked(store, binding, repos, now, scope));
+  return store.transact(() => resolveLocked(store, binding, repos, now, scope, personalPhone));
 }
 
 function resolveLocked(store: Store, binding: { approver: string; approverGeneration: number },
-  repos: readonly string[], now: Date, scope: LeadThreadScope): ResolvedLead {
+  repos: readonly string[], now: Date, scope: LeadThreadScope, personalPhone: boolean): ResolvedLead {
   const config = leadConfigFor(store, scope.kind === "project" ? scope.key : null);
   if (config === null) {
     return {
@@ -116,7 +117,8 @@ function resolveLocked(store: Store, binding: { approver: string; approverGenera
       said: "Chat from this phone uses your membership login. Direct API chat stays on the computer so this chat cannot spend your API budget. Nothing was changed.",
     };
   }
-  if (repos.length === 0) {
+  if (repos.length === 0 && !(personalPhone && scope.kind === "lead" && !store.listProjects().length &&
+      store.isInstanceOperator(binding.approver) && store.accountOf(binding.approver)?.projects === null)) {
     return {
       ok: false,
       reason: "no-projects",

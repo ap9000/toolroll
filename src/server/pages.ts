@@ -1697,7 +1697,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
         : ctx.companionAsks ?? (approver ? askInputs(runtime, who.name, project, now) : null);
       return {
         kind: "list", options, access: workAccess(), evidenceRoot, project, projects: runtime.sidebarProjects(),
-        role: who.role, approver, projectScoped, chat: !projectScoped && !unscopedMode && managed.length > 0,
+        role: who.role, approver, projectScoped, chat: !projectScoped && !unscopedMode && (managed.length > 0 || (operator && !store.listProjects().length)),
         rows, ...(rows ? { account: who.name } : {}), operator, localOwner: browser && who.authority === "local-owner", showLimits: !rows && operator && advancedShownNow(),
         crew: browser && !rows ? managed : null, swipe: requestContext.getStore()?.swipeDecide === true,
         welcome: !rows && (asks ? asks.steps : firstRunStepsNow(now, runtime.workReader !== null)) !== null, asks,

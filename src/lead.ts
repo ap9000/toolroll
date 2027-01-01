@@ -267,6 +267,8 @@ export type LeadTurnInput = {
   instantLocal?: { authority: Authority; evidenceRoot?: string; chatProvider?: TeamChatProviderResolver };
   /** This message came from a person's own signed-in browser or Mac session. A queued one proves its sender by its row. */
   person?: boolean;
+  /** Password-verified local CLI, only for personal Page access. */
+  personalTerminal?: boolean;
   /** Stop a live Direct Chat turn (wired by server/chat.ts for manage_direct_chat). */
   directChatStop?: (owner: string, threadId: string) => { ok: true; stopped: boolean; stopping: boolean } | { ok: false; status: number; error: string };
   /** Read a live Direct Chat's clone diff (wired by server/chat.ts for get_direct_chat_diff). */
@@ -1469,7 +1471,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       ...(input.integrations === undefined ? {} : { integrations: input.integrations }),
       ...(setup && {setup}),
       personalPageAccess: !sharedThread && !byProgram && !input.queueContext?.token && !input.automatic &&
-        !handoff && (personalQueued || input.person === true),
+        (handoff === undefined || handoff.own === true || (input.personalTerminal === true && !handoff.hasJoinedMessage)) && (personalQueued || input.person === true || input.personalTerminal === true),
       operatorMessage: operatorMessages.length === 0 ? null : operatorMessages.join("\n\n"),
       ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }),
       ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }),

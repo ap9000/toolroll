@@ -3,6 +3,7 @@ import { updateStatus } from "./update-status.js";
 import { savePersonalVersion } from "./personal-history.js";
 import { personalPages } from "./personal-pages.js";
 import { savedProgram } from "./lead-join.js";
+import { leadSnapshot } from "./lead-snapshot.js";
 import { defaultCrewSize } from "./crew/board.js";
 import { chatChoice, readSetup, withoutDefaultChat } from "./task-setup.js";
 import { chatSuggestion } from "./contracts/workflow-draft.js";
@@ -646,7 +647,7 @@ export function recapOver(store: Store, repos: readonly string[], now: Date, sin
   // Ages arrive rounded to the hour, so the horizon is inclusive by half an
   // hour: a row newer than `since` is never dropped (finding 8).
   const horizonHours = since === null ? Infinity : Math.max(0, (now.getTime() - Date.parse(since)) / 3_600_000) + 0.5;
-  const snapshot = store.chatSnapshot(repos, now);
+  const snapshot = leadSnapshot(store, repos, now);
   const recent = <T extends { ageHours: number }>(rows: T[]): T[] => rows.filter(one => one.ageHours <= horizonHours);
   const tasks = recent(snapshot.tasks);
   const decisions = recent(snapshot.decisions);
@@ -680,7 +681,7 @@ export function recapOver(store: Store, repos: readonly string[], now: Date, sin
 }
 
 export function decisionsOver(store: Store, repos: readonly string[], now: Date): Record<string, unknown> {
-  const snapshot = store.chatSnapshot(repos, now);
+  const snapshot = leadSnapshot(store, repos, now);
   return {
     decisions: snapshot.decisions.map(one => ({ repoIndex: one.repoIndex, decision: one.id, task: one.taskId, question: one.question, options: one.options, ageHours: one.ageHours })),
     truncated: snapshot.decisionsSaturated,
@@ -1055,7 +1056,7 @@ function leadCanvas(ctx: LeadToolContext, id: string, screen?: string, query?: s
   }, screen === undefined ? "canvas_list_screens" : "canvas_read_pins", screen === undefined ? { repo } : { repo, screen });
 }
 
-const PAGE_REPO_REFUSAL: LeadToolResult = { ok: false, message: "repo must be one of the ids from list_repos (or be left out when you have exactly one project)" };
+const PAGE_REPO_REFUSAL: LeadToolResult = { ok: false, message: "Use a project ID from list_repos. In private Lead chat, use personal for text Pages without task or thread attachments." };
 
 /** The project a Page tool works in: the named repo id, or the only project the lead may see. */
 function ownPages(ctx: LeadToolContext, create = false) {
@@ -1146,7 +1147,9 @@ const sectionTooLarge = { ok: false as const, message: "This section is too larg
 /** A Page's A/B/C options and the threads and tasks the reader returns to from it. */
 function pageDetail(ctx: LeadToolContext, project: string, page: Parameters<typeof pageReturns>[2]) {
   const includeUnscoped = ctx.store.accountOf(ctx.who.name)?.projects === null;
-  return { notice: pageNotice, page, options: pageOptions(page.body, page.frontmatter.genre), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
+  const personal = ctx.who.repos.includes(project) ? null : ownPages(ctx);
+  const href = personal?.path === project ? page.slug : null;
+  return { ...(href ? {href} : {}), notice: pageNotice, page, options: pageOptions(page.body, page.frontmatter.genre), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
 }
 
 function agentChoiceProblem(store: Store, repo: string, role: "builder" | "reviewer", problem: string): string {
@@ -3481,7 +3484,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_create: {
-    description: "Create a Page (32 KB). Pre-project research: repo personal, open Library → Personal. Apps: offline HTML with inline scripts/styles, no links, forms, external files or live data. Label mock data. Replace via page_write. Use page_edit on long text. Slides: ## headings, Present. Screens on design/spec/user-journey. For projects attach via thread_id or task_id. Live tracker: roadmap without body. Revise in place. More → Save HTML or PDF. Give rationale. Never paste paths.",
+    description: "Create a Page (32 KB). Research before setup: repo personal. Link returned href. Apps: offline HTML with inline scripts/styles, no links, forms, external files or live data. Label mock data. Replace via page_write. Use page_edit on long text. Slides: ## headings, Present. Screens on design/spec/user-journey. For projects attach via thread_id or task_id. Live tracker: roadmap without body. Revise in place. More → Save HTML or PDF. Give rationale. Never paste paths.",
     handle: (ctx, args) => {
       if (args.repo === "personal" && (args.thread_id || args.task_id || args.genre === "app" || args.genre === "roadmap")) return PAGE_REPO_REFUSAL;
       const project = pageProjectOf(ctx, args.repo, true);
@@ -3491,7 +3494,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           "## Roadmap", "[[roadmap:board=global view=list]]", "## Project decisions", "[[live:memory limit=5]]"].join("\n\n"),
       } : {};
       const made = createPage(project, args.slug, { ...tracker, ...pageFields(args), ...pageWriter(ctx, project, args.rationale) });
-      return made.ok ? { ok: true, body: { ...pageDetail(ctx, project, made.page), said: args.repo === "personal" ? "Saved privately in Library → Personal. No project was connected." : `Created page ${made.page.slug}.` } } : { ok: false, message: made.message };
+      return made.ok ? { ok: true, body: { ...pageDetail(ctx, project, made.page), said: args.repo === "personal" ? "Saved in Library → Personal. Include the returned href as a Markdown link." : `Created page ${made.page.slug}.` } } : { ok: false, message: made.message };
     },
   },
   page_edit: {
@@ -4144,6 +4147,9 @@ function resultView<T>(ctx: LeadToolContext, tool: LeadToolName, raw: T, view: L
   if (tool === "list_direct_chats") field("chats.*.chat", chat);
   if (tool === "get_recent_updates") field("directChatsUpdated.*.chat", chat);
   if (tool === "page_list" || tool === "page_read" || PAGE_SAVES.has(tool)) {
+    // Build a relative Library link only from the same visible slug as page.slug.
+    // The browser resolves its own private workspace. Never send its digest.
+    field("href", slug => leadIdentifier(slug, view) === slug ? "/library?page=" + encodeURIComponent(slug) : "[redacted]");
     for (const path of ["pages.*.slug", "page.slug", "backlinks.*.slug"]) field(path, id => leadIdentifier(id, view));
     for (const path of ["pages.*.taskIds.*", "page.frontmatter.task_ids.*"]) field(path, task);
     const visibleChat = (id: string) => ctx.store.handle.prepare(

@@ -16,7 +16,7 @@ type World = { root: string; repo: string; other: string; store: Store; port: nu
   send: (path: string, headers?: Record<string, string>, method?: string, body?: string) => Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>;
   close: () => Promise<void> };
 
-async function openWorld(): Promise<World> {
+async function openWorld(empty = false): Promise<World> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "pages-http-")));
   const repo = join(root, "payments-api"), other = join(root, "billing-api");
   for (const dir of [repo, other]) {
@@ -32,9 +32,21 @@ async function openWorld(): Promise<World> {
   const op = addApprover(store, "alex", T0);
   if (!op.ok) throw new Error("addApprover failed");
   declareNewInstallSolo(store, "alex", T0);
-  store.upsertProject(repo, "payments-api", T0);
-  store.upsertProject(other, "billing-api", T0);
-  const server: Server = createDecisionServer({ store, evidenceRoot: join(root, "evidence"), repo, admittedRepos: () => [repo, other], configDir,
+  if (!empty) {
+    store.upsertProject(repo, "payments-api", T0);
+    store.upsertProject(other, "billing-api", T0);
+  } else {
+    store.setChatConfig({provider:"claude-subscription",model:"default",dailyTurns:50,weeklyCeilingMicrousd:0,priceInMicrousd:0,priceOutMicrousd:0},"alex",T0);
+  }
+  const steps = [
+    {id:"discover",name:"find_tools",args:{query:"page_create"}},
+    {id:"save",name:"page_create",args:{repo:"personal",slug:"athletes",title:"Athlete bookings",body:"Fees unresolved.",rationale:"Save research"}},
+  ];
+  const server: Server = createDecisionServer({ store, evidenceRoot: join(root, "evidence"), ...(empty ? {} : {repo}), admittedRepos: () => empty ? [] : [repo, other], configDir,
+    subscriptionChatRunner: async () => {
+      const step = steps.shift();
+      return {ok:true,answer:{text:step ? "" : "The research is in Library.",calls:step ? [step] : [],tokensIn:10,tokensOut:5,reportedCostMicrousd:null}};
+    },
     directChatSeams: { stateRoot: join(root, "dc-state") } });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
@@ -66,6 +78,22 @@ async function openWorld(): Promise<World> {
 describe("Pages HTTP API", () => {
   const worlds: World[] = [];
   afterEach(async () => { while (worlds.length > 0) await worlds.pop()!.close(); });
+
+  test("first personal chat can save research before any repository exists", async () => {
+    const w = await openWorld(true); worlds.push(w);
+    const cookie = {cookie:w.cookie};
+    const mac = await w.send("/engine/chat",cookie);
+    expect(JSON.parse(mac.body)).toMatchObject({canSend:true});
+    const chat = await w.send("/chat",cookie);
+    expect(chat.body).toContain('name="request-session" value="0"');
+    const sent = await w.send("/chat",{...cookie,"content-type":"application/x-www-form-urlencoded"},"POST",
+      new URLSearchParams({csrf:w.csrf, message:"Save a research Page about athlete bookings", "request-session":"0"}).toString());
+    expect(sent.status,sent.body.slice(0,120)).toBe(303);
+    const library = await w.send("/engine/library/items?kind=page",cookie);
+    expect(JSON.parse(library.body).items).toContainEqual(expect.objectContaining({project:"Personal",title:"Athlete bookings"}));
+    expect((await w.send("/library?page=athletes",cookie)).status).toBe(200);
+    expect(w.store.listProjects()).toHaveLength(0);
+  });
 
   test("Personal Pages open in Library, save once with the same draft, and reject stale revisions", async () => {
     const w = await openWorld(); worlds.push(w);
