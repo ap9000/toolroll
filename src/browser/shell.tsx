@@ -17,7 +17,7 @@ import { isPhone, openMenu, openOverlay } from "./ui/kit/behavior.js";
 import type { KitIcon } from "../design/kit.js";
 import { PostForm } from "./ui/index.js";
 import { statusStateOf } from "../design/kit.js";
-import { chimeOn, setChime } from "./chime.js";
+import { chimeOn, setChime } from "./chime-setting.js";
 import { showListBadgeFor, useNotificationPreferences } from "./notifications.js";
 import { useLiveConnection } from "./live.js";
 import { ON_SERVER, renderMatches, useBrowserState } from "./render-env.js";

@@ -27,6 +27,7 @@ import { htmlString } from "../html.js";
 import { presented, sealScopeFixture, T0 } from "../../test/serve-kit.js";
 import { acceptWorkspace, useWorkspace, WorkspaceApp } from "./app.js";
 import { follow, forgetPlaces, installNavigation, LEAVE_MS, linkToFollow, mayBeInPlace, pageHeld, refreshInPlace, replaceAddress, setDocumentLoader } from "./navigate.js";
+import * as aheadCache from "./prefetch.js";
 import { installPrefetch, mayPrefetch, prefetch, prefetchedKeys, PREFETCH_MAX_PAGES, PREFETCH_TTL_MS, setPrefetchClock, takePrefetched } from "./prefetch.js";
 import { askDraft, keepAskDraft, PAGE_READ_MS, readPage } from "./workspace-client.js";
 import { WORKSPACE_NUDGE } from "./live-task.js";
@@ -202,12 +203,12 @@ test("a stopped navigator cannot read the page it left through the next host", a
   override = () => Promise.resolve(json(home));
   const navigator = { current: () => home, accept: () => true, show() {} };
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  let stop = installNavigation(navigator);
+  let stop = installNavigation(navigator, aheadCache);
   try {
     await follow("/", "push");
     expect(window.location.pathname).toBe("/");
     stop();
-    stop = installNavigation({ ...navigator });
+    stop = installNavigation({ ...navigator }, aheadCache);
     vi.runOnlyPendingTimers();
     expect(reads.map(read => read.purpose)).toEqual(["navigate"]);
   } finally {

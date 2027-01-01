@@ -4,7 +4,6 @@ import type { ResultSlot } from "./task-view.js";
 import { useBrowserState } from "../render-env.js";
 import { askDraft, keepAskDraft } from "../workspace-client.js";
 import { keyed } from "../mutation-key.js";
-import { useLazyPatch } from "../lazy-diff.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KDock, KEmpty, KFacts, KField,
   KGroup, KIcon, KInfoLine, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KNotFound, KPageHeader,
@@ -14,7 +13,7 @@ import { Command } from "../first-run.js";
 import { ActionCards } from "../chat-cards.js";
 import { CoordinatorProposalCard, FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
 import { threadWhen, whenTitle } from "./when.js";
-import { EvidenceRecordParts } from "./evidence-record.js";
+import { EvidenceRecordParts, useLazyPatch } from "./evidence-record.js";
 import type {
   BrowserActionReviewView, BrowserArchiveTasksView, BrowserChatFallbackView, BrowserCodeMapView,
   BrowserDecisionView, BrowserDemoChatView, BrowserDemoExchange, BrowserDemoResultView,

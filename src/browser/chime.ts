@@ -10,7 +10,8 @@
 import type { BrowserAsk, BrowserProjectState } from "../browser-workspace.js";
 import { hasSavedNotificationPreferences, loadNotificationPreferences } from "./notifications.js";
 
-const SETTING = "toolroll.chime";
+import { chimeOn, storage } from "./chime-setting.js";
+export { setChime } from "./chime-setting.js";
 /** What this browser has heard: opaque keys with when, and how far back that memory reaches. */
 const MEMORY = "toolroll.chime.v2";
 /** An earlier format kept words: it is removed, never read. */
@@ -28,9 +29,6 @@ function asksOf(states: readonly BrowserProjectState[]): BrowserAsk[] {
   return states.flatMap(one => one.asks);
 }
 
-const storage = (): Storage | null => { try { return window.localStorage; } catch { return null; } };
-export function chimeOn(): boolean { try { return storage()?.getItem(SETTING) === "1"; } catch { return false; } }
-export function setChime(on: boolean): void { try { if (on) storage()?.setItem(SETTING, "1"); else storage()?.removeItem(SETTING); } catch { /* this browser keeps no settings */ } }
 type Memory = { since: number; keys: Record<string, number> };
 const OPAQUE = /^[A-Za-z0-9_-]{8,64}$/;
 function memory(): Memory {
