@@ -843,39 +843,8 @@ struct TaskChatView: View {
 
     // MARK: Steps
 
-    @ViewBuilder
     private func steps(_ group: TaskChatSteps) -> some View {
-        let single = group.steps.count == 1 && group.steps.first.map { $0.why == nil && $0.tool != "delegate" } == true
-        Group {
-            if group.working {
-                TimelineView(.periodic(from: .now, by: 1)) { time in stepsLine(group, single: single, now: time.date) }
-            } else {
-                stepsLine(group, single: single, now: .distantPast)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func stepsLine(_ group: TaskChatSteps, single: Bool, now: Date) -> some View {
-        let duration = group.duration(now: now)
-        if single {
-            line(group.words, symbol: group.symbol, duration: duration, failed: group.failed, chevron: nil).frame(minHeight: 28)
-        } else {
-            // Any of its steps' names: earlier steps may join the line and give it a new first one.
-            fold(group.id, others: group.steps.map(\.id), words: group.words, symbol: group.symbol, duration: duration, failed: group.failed) {
-                ForEach(group.steps) { step in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label(step.words, systemImage: step.symbol)
-                            .foregroundStyle(step.ok == false ? ToolrollTheme.danger : ToolrollTheme.ink)
-                        if step.ok == false { quiet("Failed") }
-                        if let why = step.why { quiet(why) }
-                    }
-                    .font(.footnote)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityElement(children: .combine)
-                }
-            }
-        }
+        TaskStepsDisclosureRow(group: group, compactTouch: true, expandedIDs: $open)
     }
 
     private func fold<Detail: View>(_ id: String, others: [String] = [], words: String, symbol: String, duration: String? = nil, failed: Int = 0,

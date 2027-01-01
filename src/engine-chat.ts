@@ -609,7 +609,7 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
           stale: rawAsk.turn === input.staleAsk,
         };
     const text = m.role === "assistant"
-      ? shapeReply(m.text, askedBy.has(m.id) ? { asked: askedBy.get(m.id)! } : {})
+      ? shapeReply(m.text, { structured: true, ...(askedBy.has(m.id) ? { asked: askedBy.get(m.id)! } : {}) })
       : m.text;
     const setup = m.role === "operator" ? personSetup(input.queue?.get(m.id)?.context?.setup) : undefined;
     return {

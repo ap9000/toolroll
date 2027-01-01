@@ -884,7 +884,7 @@ struct WorkspaceMenu: View {
                 Label("Add Project…", systemImage: "folder.badge.plus")
             }
             Button {
-                Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false) }
+                Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false, autoStart: true) }
             } label: {
                 Label(store.activeProfile.isDemo ? "Leave Demo & Connect Locally" : "Reconnect Local Toolroll", systemImage: "arrow.triangle.2.circlepath")
             }

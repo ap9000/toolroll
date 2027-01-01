@@ -20,6 +20,10 @@ describe("one reply shaper, every channel", () => {
   });
 
   test("only the app's own origin earns an app label: a foreign link always shows its real host, whatever the model called it", () => {
+    const research = "## Findings\n**One** **Two** **Three** **Four**\n## [Open project](https://outside.example/a)";
+    const structured = shapeReply(research, { structured: true });
+    expect(structured).toBe("**Findings**\n**One** **Two** **Three** **Four**\n[outside.example](https://outside.example/a)");
+    expect(shapeReply(structured, { structured: true })).toBe(structured);
     const spoof = shapeReply("Open [the task](https://evil.example/chat?task=payout) or https://evil.example/settings/lead", { appOrigin: ORIGIN });
     expect(spoof).toBe("Open [evil.example](https://evil.example/chat?task=payout) or [evil.example](https://evil.example/settings/lead)");
     expect(shapeReply(`See ${ORIGIN}/chat?task=a`)).toBe(`See [so.example.com](${ORIGIN}/chat?task=a)`);

@@ -3,7 +3,7 @@ import { request as httpRequest, type IncomingHttpHeaders, type Server } from "n
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
@@ -16,7 +16,7 @@ type World = { root: string; repo: string; other: string; store: Store; port: nu
   send: (path: string, headers?: Record<string, string>, method?: string, body?: string) => Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>;
   close: () => Promise<void> };
 
-async function openWorld(): Promise<World> {
+async function openWorld(empty = false): Promise<World> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "pages-http-")));
   const repo = join(root, "payments-api"), other = join(root, "billing-api");
   for (const dir of [repo, other]) {
@@ -32,9 +32,21 @@ async function openWorld(): Promise<World> {
   const op = addApprover(store, "alex", T0);
   if (!op.ok) throw new Error("addApprover failed");
   declareNewInstallSolo(store, "alex", T0);
-  store.upsertProject(repo, "payments-api", T0);
-  store.upsertProject(other, "billing-api", T0);
-  const server: Server = createDecisionServer({ store, evidenceRoot: join(root, "evidence"), repo, admittedRepos: () => [repo, other], configDir,
+  if (!empty) {
+    store.upsertProject(repo, "payments-api", T0);
+    store.upsertProject(other, "billing-api", T0);
+  } else {
+    store.setChatConfig({provider:"claude-subscription",model:"default",dailyTurns:50,weeklyCeilingMicrousd:0,priceInMicrousd:0,priceOutMicrousd:0},"alex",T0);
+  }
+  const steps = [
+    {id:"discover",name:"find_tools",args:{query:"page_create"}},
+    {id:"save",name:"page_create",args:{repo:"personal",slug:"athletes",title:"Athlete bookings",body:"Fees unresolved.",rationale:"Save research"}},
+  ];
+  const server: Server = createDecisionServer({ store, evidenceRoot: join(root, "evidence"), ...(empty ? {} : {repo}), admittedRepos: () => empty ? [] : [repo, other], configDir,
+    subscriptionChatRunner: async () => {
+      const step = steps.shift();
+      return {ok:true,answer:{text:step ? "" : "The research is in Library.",calls:step ? [step] : [],tokensIn:10,tokensOut:5,reportedCostMicrousd:null}};
+    },
     directChatSeams: { stateRoot: join(root, "dc-state") } });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
@@ -66,6 +78,82 @@ async function openWorld(): Promise<World> {
 describe("Pages HTTP API", () => {
   const worlds: World[] = [];
   afterEach(async () => { while (worlds.length > 0) await worlds.pop()!.close(); });
+
+  test("first personal chat can save research before any repository exists", async () => {
+    const w = await openWorld(true); worlds.push(w);
+    const cookie = {cookie:w.cookie};
+    const mac = await w.send("/engine/chat",cookie);
+    expect(JSON.parse(mac.body)).toMatchObject({canSend:true});
+    const chat = await w.send("/chat",cookie);
+    expect(chat.body).toContain('name="request-session" value="0"');
+    const sent = await w.send("/chat",{...cookie,"content-type":"application/x-www-form-urlencoded"},"POST",
+      new URLSearchParams({csrf:w.csrf, message:"Save a research Page about athlete bookings", "request-session":"0"}).toString());
+    expect(sent.status,sent.body.slice(0,120)).toBe(303);
+    const library = await w.send("/engine/library/items?kind=page",cookie);
+    expect(JSON.parse(library.body).items).toContainEqual(expect.objectContaining({project:"Personal",title:"Athlete bookings"}));
+    expect((await w.send("/library?page=athletes",cookie)).status).toBe(200);
+    expect(w.store.listProjects()).toHaveLength(0);
+  });
+
+  test("Personal Pages open in Library, save once with the same draft, and reject stale revisions", async () => {
+    const w = await openWorld(); worlds.push(w);
+    const cookie = {cookie:w.cookie};
+    const list = async () => JSON.parse((await w.send("/engine/library/items?kind=page",cookie)).body);
+    const {draftScope, projects} = await list();
+    const project = projects.find(([,name]:string[]) => name === "Personal")?.[0];
+    expect(project).toBeTruthy();
+    const api = "/engine/canvas/pages";
+    const save = (path:string, extra:object) => w.send(api + path,{...cookie,"x-csrf-token":w.csrf,"content-type":"application/json"},
+      "POST",JSON.stringify({project,draftScope,title:"Booking brief",body:"Open questions",rationale:"Research",...extra}));
+    const creation = {slug:"brief",idempotencyKey:"22345678-1234-1234-1234-123456789abc"};
+    vi.useFakeTimers({toFake:["Date"]});
+    try {
+    const made = await save("",creation);
+    expect(made.status,made.body.slice(0,120)).toBe(201);
+    const expectedDigest = JSON.parse(made.body).page.digest;
+    expect((await save("",creation)).status).toBe(201);
+    expect((await save("/brief",{expectedDigest,body:"Revised fees"})).status).toBe(200);
+    expect((await save("/brief",{expectedDigest,body:"Outdated"})).status).toBe(409);
+    expect((await list()).items).toContainEqual(expect.objectContaining({title:"Booking brief",snippet:"Revised fees"}));
+    const native = await w.send(api + "?project=personal", cookie);
+    expect(JSON.parse(native.body)).toMatchObject({ project: {id:project}, pages:[{slug:"brief"}] });
+    expect(native.body).not.toContain("personal-pages-");
+    expect((await w.send(api + "/brief?project=personal", cookie)).status).toBe(404);
+    const current = JSON.parse((await w.send(api + "/brief?project=" + project,cookie)).body).page;
+    const history = async (ref:string, digest = current.digest) => JSON.parse((await w.send(api +
+      "/brief?project=" + project + "&digest=" + digest + "&history=" + ref,cookie)).body);
+    expect(await history("list",expectedDigest)).toEqual({state:"moved"});
+    const versions = await history("list");
+    expect(versions.entries).toHaveLength(1);
+    expect(versions.entries[0].commit).toBe(expectedDigest);
+    expect(await history(versions.entries[0].ref)).toMatchObject({state:"version",title:"Booking brief",body:"Open questions"});
+    expect(await history("v"+"0".repeat(48))).toEqual({state:"expired"});
+    const restored = JSON.parse((await save("/brief",{expectedDigest:current.digest})).body).page;
+    const repeated = JSON.parse((await save("/brief",{expectedDigest:restored.digest,body:"Revised fees"})).body).page;
+    expect(repeated.digest).not.toBe(current.digest);
+    expect((await history("list", repeated.digest)).entries.map((row:{commit:string}) => row.commit))
+      .toEqual([restored.digest,current.digest,expectedDigest]);
+    let digest = repeated.digest;
+    for (let i = 0; i < 31; i++) {
+      const revision = await save("/brief",{expectedDigest:digest,body:"Revised fees " + i});
+      expect(revision.status).toBe(200);
+      digest = JSON.parse(revision.body).page.digest;
+    }
+    const first = await history("list", digest);
+    expect(first.entries).toHaveLength(20);
+    const rest = await history(first.next, digest);
+    expect(rest.state, JSON.stringify(rest).slice(0,100)).toBe("list");
+    expect(first.entries.length + rest.entries.length).toBe(32);
+    expect((await history(first.next, digest)).entries.map((row:{commit:string}) => row.commit))
+      .toEqual(rest.entries.map((row:{commit:string}) => row.commit));
+    } finally { vi.useRealTimers(); }
+    const opened = await w.send("/library?page=brief&project=" + project,cookie);
+    expect(opened.status).toBe(200);
+    expect(opened.body).toContain("Revised fees");
+    expect(opened.body).not.toContain("personal-pages-");
+    expect((await w.send("/canvas/brief?project=" + project,cookie)).status).toBe(302);
+    expect((await w.send(api+"/brief?project="+project,{authorization:"Bearer "+w.token})).status).not.toBe(200);
+  });
 
   test.each(["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"])("large edits and bounded requests at %s", async base => {
     const w = await openWorld(); worlds.push(w);

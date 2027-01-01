@@ -461,7 +461,9 @@ public struct MainWorkbenchView: View {
                 store: store,
                 session: store.drawerSessionId.flatMap { store.terminalStore.session(for: $0) },
                 summary: store.terminalSummary(forId: store.drawerSessionId),
-                projectOverride: store.drawerTaskId == nil ? store.currentTerminalContextProjectName : store.selectedRow?.project,
+                projectOverride: store.drawerTaskId == nil
+                    ? (store.currentTerminalContextProjectPath ?? store.currentTerminalContextProjectName)
+                    : store.selectedRow?.project,
                 threadKey: store.drawerTaskId.map(TerminalSessionStore.taskThreadKey) ?? "drawer",
                 onCloseDrawer: { store.closeBottomTerminal() }
             )

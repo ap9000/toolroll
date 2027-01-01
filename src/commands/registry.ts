@@ -132,7 +132,7 @@ function catalog(runtime: ServerRuntime, ctx: HandlerContext, partition: string)
       const actor = libraryReader(runtime, who, request);
       if (actor) for (const item of libraryList(actor, { q }, now).items.slice(0, 8)) {
         nouns.push({ kind: "page", id: item.id, title: item.title, detail: item.project, aliases: q,
-          href: "/library?item=" + encodeURIComponent(item.id), actions: [] });
+          href: item.personal ? "/library?" + new URLSearchParams({project:item.personal.id,page:item.personal.slug}) : "/library?item=" + encodeURIComponent(item.id), actions: [] });
       }
     }
   }

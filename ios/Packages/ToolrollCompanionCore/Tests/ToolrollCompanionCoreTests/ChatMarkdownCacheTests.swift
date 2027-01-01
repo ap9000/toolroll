@@ -13,6 +13,19 @@ func cacheLookupAndLinkStripping() async {
 
     let parsed = await cache.parseAndCache(messageId: "lead:m1", text: text)
     #expect(parsed.count == 2)
+    let citations = ChatSource.sources(in: text + """
+
+    [repeat](HTTPS://EVIL.EXAMPLE:443) [invalid](https://a..example)
+    [again](https://evil.example) [other](https://evil.example/report)
+    [private](https://127.0.0.1) [credentials](https://name@other.example)
+    [app](toolroll://open) [local](https://printer.local) [http](http://other.example)
+    `[code](https://example.org)`
+    """)
+    #expect(ChatSource.sources(in: "[one](https://docs.example/a#1) [two](https://docs.example/a#2)").count == 1)
+    #expect(ChatSource.sources(in: (1...40).map { "[page](https://docs.example/\($0))" }.joined(separator: " ")).count == 32)
+    #expect(ChatSource.sources(in: "[sample](<HTTPS://Docs.example/a>)").first?.host == "docs.example")
+    #expect(citations.map(\.host) == ["evil.example", "evil.example"])
+    #expect(citations.map(\.id) == ["https://evil.example", "https://evil.example/report"])
     if case .prose(let attributed) = parsed[0] {
         #expect(attributed.runs.allSatisfy { $0.link == nil && $0.imageURL == nil })
         #expect(String(attributed.characters).contains("unsafe"))

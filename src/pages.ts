@@ -35,7 +35,7 @@ const THREAD_ID = /^[a-f0-9]{32}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const OPTION_KEY = /^[A-Z]$/;
 
-export type PageListFilter = { threadId?: string; taskId?: string };
+export type PageListFilter = { query?: string; visibleText?: (value: string) => string; threadId?: string; taskId?: string };
 type Result<T> = ({ ok: true } & T) | PageFailure;
 
 const fail = (status: number, error: string, message: string): PageFailure => ({ ok: false, status, error, message });
@@ -172,7 +172,7 @@ function pagesDir(project: string, create: boolean): string | null {
 }
 
 type ParsedPage = Result<{ page: PageRecord }>;
-type CachedPage = { stat: BigIntStats; parsed: ParsedPage; summary?: PageSummary };
+type CachedPage = { stat: BigIntStats; parsed: ParsedPage; summary?: PageSummary; lastSearch?: { query: string; matches: boolean } };
 const pageCaches = new Map<string, Map<string, CachedPage>>();
 const MAX_CACHED_PROJECTS = 4;
 
@@ -294,6 +294,7 @@ function summaryOf({ slug, frontmatter: f, path, body, digest }: PageRecord): Pa
 }
 
 export function listPages(project: string, filter: PageListFilter = {}) {
+  const query = filter.query?.trim().toLowerCase();
   const pages: PageSummary[] = [], invalid: { slug: string; message: string }[] = [];
   const scan = { truncated: false };
   // Leave one Page of the 1 MiB phone frame for project metadata, the
@@ -306,6 +307,22 @@ export function listPages(project: string, filter: PageListFilter = {}) {
     const f = parsed.page.frontmatter;
     if (filter.threadId !== undefined && !f.thread_ids.includes(filter.threadId)) continue;
     if (filter.taskId !== undefined && !f.task_ids.includes(filter.taskId)) continue;
+    // Match before building summaries or spending the response budget. Never search app source.
+    if (query) {
+      // Cache only one answer per stat-validated file, never another copy of the document.
+      if (entry.lastSearch?.query !== query) {
+        const matches = slug.includes(query) || f.title.toLowerCase().includes(query)
+          || (f.genre !== "app" && parsed.page.body.toLowerCase().includes(query));
+        entry.lastSearch = { query, matches };
+      }
+      if (!entry.lastSearch.matches) continue;
+      // A raw hit is only a candidate. Never cache a viewer's authorization or redacted result.
+      if (filter.visibleText) {
+        const visible = filter.visibleText;
+        const matches = (text: string) => text.toLowerCase().includes(query) && visible(text).toLowerCase().includes(query);
+        if (!matches(slug) && !matches(f.title) && (f.genre === "app" || !matches(parsed.page.body))) continue;
+      }
+    }
     const summary = entry.summary ??= summaryOf(parsed.page);
     remaining -= Buffer.byteLength(JSON.stringify(summary)) + 1;
     if (remaining < 0) { scan.truncated = true; break; }
@@ -340,6 +357,22 @@ export function readPageApp(repo: string, slug: string, digest: string): PageApp
   return { digest, htmlBase64: Buffer.from(pageSource(read.page)).toString("base64"), csp: PAGE_APP_CSP };
 }
 
+/** One bounded, stat-validated pass for the account's own Library. Do not
+ * send Page bodies or model-generated option lists to the directory. */
+export function personalDirectory(project: string, words: string[]) {
+  const terms = words.map(word => word.toLowerCase());
+  return allPages(project).flatMap(({slug, frontmatter:f, body}) => {
+    if (f.genre === "app") return [];
+    if (terms.length) {
+      const text = (slug + "\n" + f.title + "\n" + body).toLowerCase();
+      const tokens = text.match(/[\p{L}\p{N}]+/gu) ?? [];
+      if (!terms.every(term => tokens.some(token => token.startsWith(term)))) return [];
+    }
+    return [{slug, title:f.title, status:f.status, updatedAt:f.updated_at, genre:f.genre,
+      actor:f.updated_by, preview:plainPreview(body, 200)}];
+  });
+}
+
 function allPages(project: string): PageRecord[] {
   const out: PageRecord[] = [];
   for (const { entry } of scanPages(project)) if (entry?.parsed.ok) out.push(entry.parsed.page);
@@ -359,6 +392,7 @@ export function pageOptions(body: string, genre?: string): PageOption[] {
 export type PageWrite = {
   textOnly?: boolean;
   allowed?: () => boolean;
+  prepareVersion?: (before: PageRecord, after: PageRecord) => (published: boolean) => void;
   prepare?: (before: PageRecord, after: PageRecord) => () => void;
   section?: { change: SectionChange; header: string };
   published?: (before: PageRecord | null, after: PageRecord) => void;
@@ -437,11 +471,21 @@ function writeAtomic(dir: string, slug: string, text: string, input: PageWrite, 
         const unchanged = () => { const now = pageFile(dir, slug)?.parsed; return now?.ok === true && now.page.digest === previous.digest; };
         // Checked before Undo is recorded too: a refused save must not use it up.
         if (!unchanged()) return stale();
-        const commit = input.prepare?.(previous, parsed.page);
-        if (input.allowed && !input.allowed()) return denied();
-        if (!unchanged()) return stale();
-        renameSync(tmp, path);
-        commit?.();
+        let finish: ((published: boolean) => void) | undefined;
+        try { finish = input.prepareVersion?.(previous, parsed.page); }
+        catch { return fail(409, "history", "Couldn’t save the previous version. Your changes haven’t been saved."); }
+        let published = false;
+        try {
+          const commit = input.prepare?.(previous, parsed.page);
+          if (input.allowed && !input.allowed()) return denied();
+          if (!unchanged()) return stale();
+          renameSync(tmp, path);
+          published = true;
+          commit?.();
+        } finally {
+          // Cleanup must never turn an already published save into a failed one.
+          try { finish?.(published); } catch { /* The next save retries pruning. */ }
+        }
       }
       return parsed;
     };
@@ -565,7 +609,15 @@ export function replaceLockedPage(project: string, before: PageRecord, source: {
   changes: Record<string, unknown> = {}): ParsedPage {
   const dir = pagesDir(project, false);
   if (!dir) return fail(404, "not-found", "No such page in this project.");
-  const header = patchHeader(source.header, { ...changes, updated_at: input.now.toISOString(),
+  // Restoring identical text under a frozen or backwards clock must still
+  // produce a new revision, since the digest identifies its predecessor.
+  let updated = input.now;
+  if (input.prepareVersion) {
+    const prior = Date.parse(before.frontmatter.updated_at);
+    if (prior >= updated.getTime()) updated = new Date(prior + 1);
+    if (!Number.isFinite(prior) || !Number.isFinite(updated.getTime())) return fail(409, "history", "The previous version has an invalid date.");
+  }
+  const header = patchHeader(source.header, { ...changes, updated_at: updated.toISOString(),
     updated_by: input.actor.trim(), rationale: input.rationale.trim() });
   const result = writeAtomic(dir, before.slug, header + source.body, input, before);
   if (result.ok) input.published?.(before, result.page);

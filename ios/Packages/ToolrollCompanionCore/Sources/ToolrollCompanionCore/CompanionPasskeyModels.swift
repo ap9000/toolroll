@@ -11,6 +11,8 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
     /// The Mac's prompt window in minutes (0: every approval asks).
     public let windowMinutes: Int?
     public private(set) var sessionOpen: Bool?
+    /// True when the Mac uses passkeys for login/unlock only (no per-action passkey prompts).
+    public private(set) var loginOnly: Bool?
     /// When this iPhone's unlocked window ends (nil: locked).
     public let freshUntil: String?
     /// The account's active passkeys, when the Mac sends them (optional on the wire).
@@ -22,6 +24,7 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
 
     public init(
         registered: Bool, count: Int, enrollmentOpen: Bool, rpId: String, windowMinutes: Int? = nil,
+        sessionOpen: Bool? = nil, loginOnly: Bool? = nil,
         freshUntil: String? = nil, passkeys: [PasskeySummary]? = nil, policy: PhoneApprovalPolicy? = nil, fast: FastApprovals? = nil, commands: CommandSettings? = nil
     ) {
         self.policy = policy
@@ -32,6 +35,8 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
         self.enrollmentOpen = enrollmentOpen
         self.rpId = rpId
         self.windowMinutes = windowMinutes
+        self.sessionOpen = sessionOpen
+        self.loginOnly = loginOnly
         self.freshUntil = freshUntil
         self.passkeys = passkeys
     }
@@ -39,6 +44,7 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sessionOpen = try c.decodeIfPresent(Bool.self, forKey: .sessionOpen)
+        loginOnly = try c.decodeIfPresent(Bool.self, forKey: .loginOnly)
         registered = try c.decode(Bool.self, forKey: .registered)
         count = try c.decode(Int.self, forKey: .count)
         enrollmentOpen = try c.decode(Bool.self, forKey: .enrollmentOpen)
@@ -55,7 +61,8 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
     public func with(freshUntil: String?) -> PasskeyStatus {
         PasskeyStatus(
             registered: registered, count: count, enrollmentOpen: enrollmentOpen, rpId: rpId,
-            windowMinutes: windowMinutes, freshUntil: freshUntil, passkeys: passkeys, policy: policy, fast: fast, commands: commands
+            windowMinutes: windowMinutes, sessionOpen: sessionOpen, loginOnly: loginOnly,
+            freshUntil: freshUntil, passkeys: passkeys, policy: policy, fast: fast, commands: commands
         )
     }
 }

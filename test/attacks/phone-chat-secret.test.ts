@@ -8,7 +8,7 @@ import { parkSecret } from "../../src/agent-thread/secret-request.js";
 import { createCompanionActions } from "../../src/companion/actions.js";
 import { CompanionDaemonEngine } from "../../src/companion/daemon.js";
 import { createCompanionDirectChat } from "../../src/companion/direct-chat.js";
-import { phoneSecretDigest, clearPasskeyLeases, setPasskeyApprovalWindowMinutes } from "../../src/companion/passkey-gate.js";
+import { phoneSecretDigest, setPasskeyApprovalWindowMinutes } from "../../src/companion/passkey-gate.js";
 import type { CompanionReadRuntime } from "../../src/companion/reads.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "../../src/companion/store.js";
 import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
@@ -109,12 +109,10 @@ test("only the paired owner with a live passkey answers once and a lost reply ne
       replies.push(response);
       return response;
     };
-    expect(await answer()).toMatchObject({ ok: false, code: "update_required" });
     setPasskeyApprovalWindowMinutes(store, 15);
     const actions = createCompanionActions({ runtime: runtime as CompanionReadRuntime, workspaceLabel: () => "Shop" });
     const { sign, unlock } = secretSigner(actions, principal);
     await unlock();
-    expect(await answer()).toMatchObject({ ok: false, code: "update_required" });
     const confirmed = async (args = params) => answer({ ...args, secretProof: await sign(method, args) });
     await expect(directChat.call({ ...principal, accountName: "another" }, method, params)).rejects.toMatchObject({ code: "standing_revoked" });
     visible = false;
@@ -281,12 +279,11 @@ afterEach(async () => {
 });
 
 test("a phone chooses in 1Password for its own open card, sees names and never a value, and nothing keeps them", async () => {
-  const { send, call, confirmed, last, settle, holds, launches, openSession: unlock, store, threadId, nextMinute } = world, value = letters(32), op = onePassword(value);
+  const { send, confirmed, last, settle, holds, launches, openSession: unlock, store, threadId, nextMinute } = world, value = letters(32), op = onePassword(value);
   await unlock();
   settle();
   await send("/secret PAYMENTS_KEY");
   const turn = await last(), card = { threadId, turn: turn.turnId, secretCard: turn.secretCard!["id"] }, ref = item + "/credential";
-  expect(await call("secret.choices", card)).toMatchObject({ code: "passkey_step_up_required" });
   // Looking through the list never uses up the answer.
   for (let look = 0; look < 12; look++) expect(await confirmed("secret.choices", card)).toMatchObject({ ok: true });
   let looks = 12;
@@ -299,9 +296,6 @@ test("a phone chooses in 1Password for its own open card, sees names and never a
   expect(turn.secretCard).toMatchObject({ onePassword: "Approve in 1Password on this computer" });
   const list = (more = {}, connected?: null) => confirmed("secret.choices", { ...card, ...more }, connected);
 
-  clearPasskeyLeases(store);
-  expect(await call("secret.choices", card)).toMatchObject({ code: "passkey_step_up_required" });
-  await unlock();
   expect(await list({}, null)).toMatchObject({ code: "not_found" });
   for (const more of [{ secretValue: value }, { destination: "run" }, { secretName: "OTHER" }]) expect(await list(more), JSON.stringify(more)).toMatchObject({ code: "invalid_params" });
   for (const more of [{ secretCard: "0".repeat(32) }, { turn: "0".repeat(32) }]) expect(await list(more)).toMatchObject({ ok: false });
@@ -314,15 +308,16 @@ test("a phone chooses in 1Password for its own open card, sees names and never a
   op.mode("ready");
   nextMinute();
 
-  // The window can end while 1Password asks. Neither the names nor the value get out then.
+  // The device can be revoked while 1Password asks. Neither the names nor the value get out then.
   await unlock();
   for (const wait of [() => list(), () => confirmed("secret", { ...card, destination: "run", secretRef: ref })]) {
     op.mode("slow");
     const waiting = wait();
     await op.approve();
-    clearPasskeyLeases(store);
+    store.handle.prepare("UPDATE companion_paired_device SET revoked_at=?, revoked_reason='removed'").run(new Date().toISOString());
     op.mode("ready");
     expect(JSON.stringify(await waiting)).not.toContain(title);
+    store.handle.prepare("UPDATE companion_paired_device SET revoked_at=NULL, revoked_reason=NULL").run();
     await unlock();
   }
   expect([launches.length, (await last()).secretCard]).toMatchObject([1, { result: null }]);
@@ -333,22 +328,19 @@ test("a phone chooses in 1Password for its own open card, sees names and never a
 }, 30_000);
 
 test("a 1Password list too long for the phone is refused in words", async () => {
-  const { send, call, confirmed, last, settle, openSession: unlock, threadId } = world, op = onePassword(letters(32));
+  const { send, confirmed, last, settle, openSession: unlock, threadId } = world, op = onePassword(letters(32));
   await unlock();
   settle();
   await send("/secret PAYMENTS_KEY");
   op.stocks(Array.from({ length: 6000 }, (_, at) => ({ id: idOf("item" + String(at).padStart(5, "0").replace(/\d/g, d => "abcdefghij"[Number(d)]!)), title: "Item " + at })));
   const turn = await last();
   const card = { threadId, turn: turn.turnId, secretCard: turn.secretCard!["id"] };
-  expect(await call("secret.choices", card)).toMatchObject({ code: "passkey_step_up_required" });
   expect(await confirmed("secret.choices", card)).toEqual({ ok: false, error: expect.stringMatching(/too many items/) });
 }, 30_000);
 
 test("a key pasted on the phone is asked about before anything of it is written, and only that yes sends it", async () => {
   const { send, confirmed, settle, holds, receipts, launches, openSession: unlock, threadId } = world, key = stripe();
   settle();
-  // Locked, hidden or an app that can't show the choice: refused as before, and nothing is kept.
-  expect(await send("Use " + key)).toMatchObject({ code: "passkey_step_up_required" });
   await unlock();
   expect(await send("Use " + key, { askSecrets: undefined })).toMatchObject({ code: "secret_in_message" });
   expect(await send("Use " + key, {}, null)).toMatchObject({ code: "secret_in_message" });
@@ -363,7 +355,6 @@ test("a key pasted on the phone is asked about before anything of it is written,
 
   const text = "Use " + key + " to list customers", idempotencyKey = uuid();
   const { sendAnyway } = (await send(text, { idempotencyKey })).pastedSecret!;
-  expect(await send(text, { idempotencyKey, sendAnyway })).toMatchObject({ code: "passkey_step_up_required" });
   const confirmSend = (message: string, more: Record<string, unknown>) =>
     confirmed("send", { threadId, message, idempotencyKey: uuid(), askSecrets: true, sendAnyway, ...more });
   // The yes is for this text, this chat and this one message.
@@ -387,7 +378,7 @@ test("/secret says when the chat waits for a choice of agent", async () => {
 }, 30_000);
 
 test("a phone opens its own card with /secret, and what follows the name is dropped with nothing left of it", async () => {
-  const { send, call, confirmed, last, settle, holds, launches, openSession: unlock, store, threadId, nextMinute } = world, value = letters(32);
+  const { send, confirmed, last, settle, holds, launches, openSession: unlock, threadId, nextMinute } = world, value = letters(32);
   await unlock();
   // Still working: said in words the phone can show.
   expect(await send("/secret PAYMENTS_KEY " + value)).toEqual({ code: "refused", message: "Wait for the reply to finish, then try again." });
@@ -411,7 +402,6 @@ test("a phone opens its own card with /secret, and what follows the name is drop
   const digest = createHash("sha256").update(JSON.stringify(["chat.direct.send", threadId, "/secret PAYMENTS_KEY " + value, undefined, null])).digest("hex");
   expect([holds(value), holds(digest), launches.length]).toEqual([[], [], 1]);
   const card = { threadId, turn: turn.turnId, secretCard: turn.secretCard!["id"] };
-  expect(await call("secret", { ...card, destination: "run", secretValue: value })).toMatchObject({ code: "passkey_step_up_required" });
   expect(await confirmed("secret", { ...card, destination: "run", secretValue: value })).toMatchObject({ ok: true });
   expect([launches.at(-1)!.env["TOOLROLL_TURN_VALUE"], launches.at(-1)!.written.includes(value), holds(value)]).toEqual([value, false, []]);
   settle();
@@ -423,11 +413,7 @@ test("a phone opens its own card with /secret, and what follows the name is drop
   expect(asking.secretCard).toMatchObject({ name: "", askName: true });
   for (const form of [{ destination: "run", secretValue: value }, { secretName: value }, { secretName: stripe() }, { secretName: "OTHER_KEY", secretValue: value }, { secretName: "OTHER_KEY", secretCard: "0".repeat(32) }])
     expect(await confirmed("secret", { ...ask, ...form }), JSON.stringify(Object.keys(form))).toMatchObject({ ok: false });
-  clearPasskeyLeases(store);
   nextMinute();
-  expect(await call("secret", { ...ask, secretName: "OTHER_KEY" })).toMatchObject({ code: "passkey_step_up_required" });
-  await unlock();
-  expect(await call("secret", { ...ask, secretName: "OTHER_KEY" })).toMatchObject({ code: "passkey_step_up_required" });
   expect(await confirmed("secret", { ...ask, secretName: "OTHER_KEY" })).toMatchObject({ ok: true, turnId: asking.turnId });
   expect((await last()).secretCard).toMatchObject({ id: ask.secretCard, name: "OTHER_KEY", result: null });
   expect([holds(value), launches.length]).toEqual([[], 2]);

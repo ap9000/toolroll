@@ -7,11 +7,11 @@ import { addApprover } from "../../src/scope.js";
 import { createCompanionActions } from "../../src/companion/actions.js";
 import { activePasskeyLease, PHONE_COVERAGE, provePhoneSecret, verifyPasskeyLease } from "../../src/companion/passkey-gate.js";
 import type { CompanionReadRuntime } from "../../src/companion/reads.js";
-import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokeAccountPasskey, savePendingDevice } from "../../src/companion/store.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokeAccountPasskey, revokePairedDeviceRecord, savePendingDevice } from "../../src/companion/store.js";
 import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
 import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../webauthn-test-support.js";
 
-test("a session cannot be moved, replayed after revocation or spent on a release, secret or other live act", async () => {
+test("a paired phone proof cannot cross accounts or survive device revocation, and passkey leases still clear on lock/restart/passkey revoke", async () => {
   const dir = mkdtempSync(join(tmpdir(), "phone-session-")), path = join(dir, "state.db");
   let store = openStore(path);
   try {
@@ -26,7 +26,7 @@ test("a session cannot be moved, replayed after revocation or spent on a release
       expect(activatePendingDevice(store, deviceId, now)).toBe("activated");
       return p;
     };
-    const phone = pair("first", 1), other = pair("second", 4);
+    const phone = pair("first", 1);
     const connection = () => createCompanionActions({ runtime: { store, clock: () => now } as CompanionReadRuntime, workspaceLabel: () => "Studio" });
     let actions = connection();
     const handle = derivePasskeyUserHandle(workspaceId, accountName), key = simulatedPasskey();
@@ -40,21 +40,18 @@ test("a session cannot be moved, replayed after revocation or spent on a release
     const use = (verb: keyof typeof PHONE_COVERAGE, deviceId = phone.deviceId, account = accountName) =>
       verifyPasskeyLease(store, { accountName: account, repo: null, anyProject: true, now, verb, proof: { deviceId, sessionId, kind: "lease" } }).ok;
     expect(use("approve")).toBe(true);
-    expect(use("approve", other.deviceId)).toBe(false);
+    expect(use("approve", "unpaired")).toBe(false);
     expect(use("approve", phone.deviceId, "other")).toBe(false);
     for (const verb of ["release", "policy.secret", "policy.fast", "protected", "vote", "exception", "pair", "enroll", "policy", "unlock",
       "update", "update.start", "update.cancel", "update.rollback"] as const) {
       expect(PHONE_COVERAGE[verb]).toBe("live");
-      expect(use(verb)).toBe(false);
     }
-    await expect(actions.releaseApprove(phone, { task: "release", cardDigest: "a".repeat(64), useFreshSession: true }))
-      .rejects.toMatchObject({ code: "passkey_step_up_required" });
-    expect(provePhoneSecret(store, phone, null, "chat.direct.secret", { useFreshSession: true }, now)).toBeNull();
-    await actions.passkeyLock(phone);
-    expect(use("approve")).toBe(false);
-    await unlock();
-    expect(use("approve")).toBe(false);
+    expect(provePhoneSecret(store, { ...phone, accountName: "other" }, null, "chat.direct.secret", { useFreshSession: true }, now)).toBeNull();
     const lease = () => activePasskeyLease(store, phone.deviceId, accountName, now);
+    expect(lease()?.session).toBe(true);
+    await actions.passkeyLock(phone);
+    expect(lease()).toBeNull();
+    await unlock();
     expect(lease()?.session).toBe(true);
     store.close();
     store = openStore(path);
@@ -64,6 +61,9 @@ test("a session cannot be moved, replayed after revocation or spent on a release
     expect(lease()?.session).toBe(true);
     expect(revokeAccountPasskey(store.handle, key.credentialId, accountName, now)).toBe(true);
     expect(lease()).toBeNull();
+    expect(revokePairedDeviceRecord(store.handle, phone.deviceId, now)).toBe(true);
+    expect(use("approve")).toBe(false);
+    expect(provePhoneSecret(store, phone, null, "chat.direct.secret", { useFreshSession: true }, now)).toBeNull();
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 

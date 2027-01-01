@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { libraryQuery } from "../contracts/library.js";
 import { LIBRARY_LABEL, type LibraryQuery, type LibraryView } from "../contracts/library-types.js";
-import { admitted, libraryActor } from "../library/access.js";
+import { admitted, libraryActor, personalLibrary } from "../library/access.js";
 import { canvasAlias, libraryBlob, libraryDetail, libraryImage, libraryPage, pageAlias } from "../library/items.js";
 import { libraryList } from "../library/search.js";
 import { pageDraftScope } from "../pages.js";
@@ -105,7 +105,7 @@ export function libraryHandlers(runtime: ServerRuntime, indexState: () => Librar
     if (route.id !== "library.page") return json(200, listing());
     const slug = params.get("page");
     const view = item !== null ? libraryDetail(actor, item, runtime.evidenceRoot, now)
-      : slug !== null ? libraryPage(actor, query.project ?? "", slug, now) : listing();
+      : slug !== null ? libraryPage(actor, query.project ?? personalLibrary(actor)?.id ?? "", slug, now) : listing();
     if (!view) return runtime.sendScreen(response, 404, viewScreen(LIBRARY_LABEL, { kind: "not-found", path: "/library", title: "Item unavailable." },
       { chrome: runtime.chromeFor(null, "none") }));
     if (view.kind === "library-item") {

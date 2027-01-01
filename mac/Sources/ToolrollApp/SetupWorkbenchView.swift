@@ -499,7 +499,7 @@ struct AgentsSection: View {
     @State private var showTasks = false
 
     var body: some View {
-        let agents = store.agentsRead.agents
+        let agents = store.agentsRead.agents.filter { $0.id != "gemini" }
         let available = agents.filter { $0.state == "not-installed" && !$0.ready }
         if store.modelsRead.canChange {
             LeadSettingsSection(store: store).id(store.client.map(ObjectIdentifier.init)).id(store.activeProfile.isDemo)

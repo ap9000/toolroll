@@ -528,9 +528,13 @@ describe("the watch (F7)", () => {
   });
 
   test("the phone sees changes to its model and project availability without sending", async () => {
-    const repos = [REPO];
+    const repos: string[] = [];
     const { chat } = harness({ repos });
     const phone = pairPhone("dev-a");
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ canSend: true });
+    // Once enrolled, losing access to this project must disable sending.
+    store.upsertProject(REPO, "chat", T0);
+    repos.push(REPO);
     const project = canvasProjectId(REPO, canvasIdKey(store));
     const records: unknown[] = [];
     const watches = [LEAD, { kind: "project", project }].map(thread =>

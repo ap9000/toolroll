@@ -1,3 +1,5 @@
+import { savePersonalVersion, personalHistoryReader } from "../personal-history.js";
+import { personalPages } from "../personal-pages.js";
 import { replyPageIds, replyPages, undoReplyPage } from "../lead-pages.js";
 /**
  * Canvas Phase 1, slice 1: the Pages HTTP API. Pages live in a project's docs/pages/<slug>.md; the project is `repo` (a
@@ -59,6 +61,7 @@ export function pageRights(account: ReturnType<ServerRuntime["store"]["accountOf
 export function canvasPagesHandlers(runtime: ServerRuntime) {
   const { store } = runtime;
   const history = historyReader();
+  const personalHistory = personalHistoryReader();
 
   function reader(ctx: HandlerContext, afterWait = false, selected?: Reader["projects"][number]): Reader | null {
     const { who } = ctx;
@@ -164,7 +167,17 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     }
     const missing = () => json(404, { ok: false, error: "not-found", message: "No such project." });
     if (live && ctx.who.via !== "cookie") return missing();
-    const found = locate(who, fields, filter);
+    const ownWorkspace = (create = false) => ctx.who.via === "cookie" && who.canEdit && runtime.leadPrincipal(ctx.who)?.allProjects
+      ? personalPages(store, who.person, create) : null;
+    const personal = fields.project && !filter.threadId && !filter.taskId && fields.repo === undefined ? ownWorkspace() : null;
+    // Only the signed-in owner's directory accepts this alias. Detail, history
+    // and mutation requests still bind to the account-specific project ID.
+    const ownList = !write && fields.project === "personal" && ctx.route.id === "engine.canvas.pages.list" && ctx.url.searchParams.size === 1;
+    const own = personal && (personal.id === fields.project || ownList) ? personal : null;
+    if (fields.project === "personal" && !own) return missing();
+    if (own && (app || (browsing && !historyRequest(fields)) || live || !["list","read","create","update"].includes(actionOf(ctx.route.id) ?? "") ||
+        (write && (!body.draftScope || body.threadIds || body.taskIds || body.chosenOption !== undefined || body.genre || body.undo)))) return missing();
+    const found = own ? {repo: own.path, project: {id:own.id, name:own.name}} : locate(who, fields, filter);
     if (!found) return missing();
     const project = found.repo;
     const access = (reader: Reader): PageRights => store.isDemo() ? { canEdit: false } : reader.canEdit
@@ -174,9 +187,11 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     if (write && body.draftScope !== undefined && body.draftScope !== rights.draftScope) {
       return json(403, { ok: false, error: "session", message: "Reopen this page to check your access." });
     }
-    const detail = (page: PageRecord) => ({ ...found, ...rights, options: pageOptions(page.body, page.frontmatter.genre),
+    const exposed = own ? { ...found, repo: "personal" } : found;
+    const detail = (page: PageRecord) => ({ ...exposed, ...rights, options: pageOptions(page.body, page.frontmatter.genre),
       returns: pageReturns(store, project, page, who.person, who.includeUnscoped) });
     function writableProjects() {
+      if (own) return reader(ctx, true)?.canEdit && ownWorkspace()?.path === project ? [project] : [];
       const again = reader(ctx, true, { path: project, name: found!.project.name });
       return again?.canEdit && !store.isDemo() && pageProjectId(project) === found!.project.id ? again.repos : [];
     }
@@ -207,6 +222,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         ...(taskIds !== undefined ? { taskIds: strings(taskIds)! } : {}),
         ...(chosen !== undefined ? { chosenOption: chosen as string | null } : {}),
         ...(typeof body["expectedDigest"] === "string" ? { expectedDigest: body["expectedDigest"] } : {}),
+        ...(own ? { prepareVersion: savePersonalVersion(project) } : {}),
         textOnly: true, decision: { store, repo: project, project: found.project.id },
         allowed: () => writableProjects().includes(project),
         actor: who.person, rationale: typeof body["rationale"] === "string" ? body["rationale"] : "", now: ctx.now,
@@ -220,6 +236,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     // Retry only a scoped editor save. Keep digests in the existing mutation ledger, never
     // page text or permissions. A later edit cannot be acknowledged as this one.
     const save = (slug: unknown, input: PageWrite, creating: boolean) => {
+      if (own && (!writableProjects().length || ownWorkspace(creating)?.path !== project)) return {ok:false as const,status:403,error:"session",message:"Reopen this page."};
       const write = () => creating ? createPage(project, slug, input) : updatePage(project, slug, input);
       const key = body.idempotencyKey;
       if (key === undefined) return write();
@@ -246,7 +263,11 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
 
     const action = actionOf(ctx.route.id);
     if (action === "list" || action === "create") {
-      if (!write) return json(200, { ok: true, ...found, ...rights, ...listPages(project, filter) });
+      if (!write) {
+        const listing = listPages(project, filter);
+        if (own && (!reader(ctx, true)?.canEdit || ownWorkspace()?.id !== own.id)) return missing();
+        return json(200, { ok: true, ...exposed, ...rights, ...listing });
+      }
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });
       const made = save(body["slug"], got.input, true);
@@ -272,6 +293,14 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     if (slugProblem) return json(400, { ok: false, error: "bad-slug", message: slugProblem });
     if (action === "read" || action === "update") {
       if (!write) {
+        if (own) {
+          if (browsing && historyRequest(fields) && ctx.who.via === "cookie") {
+            const readerId = runtime.sessions.hashOf(ctx.who.session);
+            return readerId ? json(200, personalHistory(project, slug, fields, readerId)) : missing();
+          }
+          const view = pageView(store, project, found.project, slug, { ...who, repos: [], includeUnscoped: false }, ctx.now);
+          return view.ok ? json(200, {...view, ...rights, repo:"personal"}) : json(view.status, view);
+        }
         const recheck = () => {
           const current = reader(ctx, true, live ? { path: project, name: found.project.name } : undefined);
           if (!current || !current.repos.includes(project) || (!live && locate(current, fields, filter)?.project.id !== found.project.id)) {

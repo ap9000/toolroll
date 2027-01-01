@@ -198,6 +198,10 @@ export function answeredWords(tool: string, body: unknown, subject?: string): Le
   const base = callWords(tool), words = wordsFor(tool);
   if (typeof body !== "object" || body === null || Array.isArray(body)) return base;
   const record = body as Body;
+  if (tool === "search_web" && record["reused"] === true) {
+    const query = plainSubject(record["question"]);
+    return { doing: "Checking earlier research", did: "Used earlier research", ...(query && { subject: query }) };
+  }
   const named = words.one === undefined ? null : plainSubject(words.subject?.(record)) ?? plainSubject(subject);
   const n = words.one === undefined ? undefined : words.count?.(record);
   const found = plainSubject(words.found?.(record));

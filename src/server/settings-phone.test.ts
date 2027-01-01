@@ -287,7 +287,7 @@ describe("pairing", () => {
     const native = (local: boolean, value: string) => handlers("darwin", local)("settings.phone-pair", "/settings/phone/pair", { form: { password: value } });
     expect((await native(false, password)).status).toBe(403);
     expect((await native(true, "wrong")).status).toBe(403);
-    expect((await native(true, password)).json).toMatchObject({ setup: true, payload: expect.stringContaining("secret-psk") });
+    expect((await native(true, password)).json).toMatchObject({ setup: false, payload: expect.stringContaining("secret-psk") });
     expect(engine.calls[0]).toEqual(["start", "alex", expect.stringMatching(/^alex:\d+:/), store.accountOf("alex")!.generation]);
   });
 
@@ -380,36 +380,20 @@ describe("pairing", () => {
     expect(failed.body).not.toContain("Pairing didn't finish");
   });
 
-  test("confirming opens passkey setup for the phone just paired, says so under the button, then shows the last step once and waits for it", async () => {
+  test("confirming completes pairing without forcing passkey setup on the iPhone", async () => {
     const call = handlers();
     await call("settings.phone-pair", "/settings/phone/pair", { form: { password } });
     const view: PairingView = { pairSessionId: "pair_aaaaaaaaaaaaaaaa", status: "awaiting_confirm", expiresAtMs: NOW.getTime() + 60_000, confirmCode: "ABC-123", deviceName: null, deviceId: null, error: null };
     engine.views.set(view.pairSessionId, view);
     const asking = await call("settings.phone", "/settings/phone");
-    expect(asking.body).toContain("Confirming also lets this iPhone set up its passkey for approvals in the next 5 minutes.");
-    const ok = await call("settings.phone-confirm", "/settings/phone/confirm", { form: { pairing: view.pairSessionId, setup: "1" } });
+    expect(asking.body).not.toContain("Confirming also lets this iPhone set up its passkey for approvals");
+    const ok = await call("settings.phone-confirm", "/settings/phone/confirm", { form: { pairing: view.pairSessionId } });
     expect([ok.status, ok.location]).toEqual([303, "/settings/phone#phone-pair"]);
-    expect(engine.calls).toContainEqual(["passkey-setup-on-pair", "alex", store.accountOf("alex")!.generation, "dev-1"]);
-    // Finishing on the iPhone: the pairing script runs; the last step is drawn once, in Passkey approvals.
-    engine.phones = [{ deviceId: "dev-1", accountName: "alex", name: "iPhone", state: "finishing", pairedAt: NOW.toISOString(), lastSeenAt: null, retiredReason: null } as PhoneRow];
-    engine.views.set(view.pairSessionId, { ...view, status: "finishing", deviceId: "dev-1" });
-    const finishing = await call("settings.phone", "/settings/phone");
-    expect(finishing.body.match(/id="phone-passkey-wait"/g)).toHaveLength(1);
-    expect(finishing.screen?.functional?.script).toBe(PHONE_PAIRING_SCRIPT);
-    // Paired: the outcome carries the last step (said once), and the page keeps its script to reload when it's done.
-    engine.phones = [{ ...engine.phones[0]!, state: "active" } as PhoneRow];
+    engine.phones = [{ deviceId: "dev-1", accountName: "alex", name: "iPhone", state: "active", pairedAt: NOW.toISOString(), lastSeenAt: null, retiredReason: null } as PhoneRow];
     engine.views.set(view.pairSessionId, { ...view, status: "paired", deviceId: "dev-1" });
     const paired = await call("settings.phone", "/settings/phone");
-    expect(paired.body).toContain('<p class="k-notice info">Your iPhone is paired.</p><div id="phone-passkey-wait"><p class="k-notice info">Last step: on your iPhone, confirm with Face ID or your passcode to turn on approvals.</p></div>');
-    expect(paired.body.match(/Last step:/g)).toHaveLength(1);
-    expect(paired.screen?.functional).toEqual({ script: PHONE_PAIRING_SCRIPT, fetches: true });
-    // The passkey arrives: no last step, no script, and Set up stays for another passkey later.
-    engine.enrollmentOpen = false;
-    engine.passkeys = [{ account: "alex", row: { credentialId: "cred-alex", label: "iPhone", createdAt: NOW.toISOString(), lastUsedAt: null, revokedAt: null } }];
-    const done = await call("settings.phone", "/settings/phone");
-    expect(done.body).not.toContain("phone-passkey-wait");
-    expect(done.screen?.functional).toBeUndefined();
-    expect(done.body).toContain('action="/settings/phone/passkey/enable"');
+    expect(paired.body).toContain("Your iPhone is paired.");
+    expect(paired.body).not.toContain("phone-passkey-wait");
   });
 
   test("with a passkey already active the confirm says nothing about setup; a pairing that didn't finish closes the setup it opened", async () => {
@@ -429,24 +413,17 @@ describe("pairing", () => {
     expect(failed.body).toContain("Pairing didn't finish. Pair again.");
   });
 
-  test("confirm opens passkey setup only when the form it came from said so (a passkey revoked meanwhile widens nothing)", async () => {
+  test("confirm opens passkey setup only when the form explicitly asks for it", async () => {
     engine.passkeys = [{ account: "alex", row: { credentialId: "cred-alex", label: "iPhone", createdAt: NOW.toISOString(), lastUsedAt: null, revokedAt: null } }];
     const call = handlers();
     const view: PairingView = { pairSessionId: "pair_aaaaaaaaaaaaaaaa", status: "awaiting_confirm", expiresAtMs: NOW.getTime() + 60_000, confirmCode: "ABC-123", deviceName: null, deviceId: null, error: null };
-    // Drawn with a passkey active: no line under the button, and the form carries no setup choice.
     const drawn = await call("settings.phone-pair", "/settings/phone/pair", { form: { password } });
     expect(drawn.body).not.toContain("Confirming also lets this iPhone");
     expect(drawn.body).not.toContain('name="setup"');
     engine.views.set(view.pairSessionId, view);
-    // The last passkey is revoked in another tab; the original form is submitted as drawn.
     engine.passkeys = [];
     await call("settings.phone-confirm", "/settings/phone/confirm", { form: { pairing: view.pairSessionId } });
     expect(engine.calls.filter(one => one[0] === "passkey-setup-on-pair")).toEqual([]);
-    // A form drawn with the line carries the choice, and only then does confirm open setup.
-    const shown = await call("settings.phone", "/settings/phone");
-    expect(shown.body).toMatch(/<input type="hidden" name="setup" value="1"\s*\/?>/);
-    await call("settings.phone-confirm", "/settings/phone/confirm", { form: { pairing: view.pairSessionId, setup: "1" } });
-    expect(engine.calls.filter(one => one[0] === "passkey-setup-on-pair")).toHaveLength(1);
   });
 
   test("cancel lands on the pairing; another session's or an unknown pairing is refused", async () => {
@@ -557,30 +534,23 @@ describe("passkey approvals", () => {
   const ledger = () => store.raw().prepare("SELECT actor, action, outcome, source, detail FROM action_ledger WHERE action = 'passkey prompt changed' AND id > ? ORDER BY id").all(since);
   beforeEach(() => { since = Number(store.raw().prepare("SELECT COALESCE(MAX(id), 0) AS id FROM action_ledger").get()!["id"]); });
 
-  test("the operator sees the passkey prompt as a choice, in plain words, and what always asks", async () => {
+  test("Settings → Phone hides per-action passkey approval prompts (login-only model)", async () => {
     engine.phones = [phone];
     engine.passkeys = [passkey("alex")];
     const page = await handlers()("settings.phone", "/settings/phone");
-    expect(page.body).toContain("Passkey prompt");
-    expect(page.body).toContain('action="/settings/phone/passkey/window"');
-    expect(page.body).toMatch(/<option value="0"[^>]*>Every approval<\/option>/);
-    expect(page.body).toMatch(/<option value="15" selected(?:="")?>Once per 15 minutes<\/option>/);
-    expect(page.body).toMatch(/<option value="60"[^>]*>Once per hour<\/option>/);
-    expect(page.body).toContain("Releases, secrets, protected work and exceptions always ask.");
-    // Status colour only: no caution colour on the section (the design palette test guards the colours), and the one ink act
-    // stays Get pairing code.
+    expect(page.body).not.toContain("Passkey approvals");
+    expect(page.body).not.toContain("Passkey prompt");
+    expect(page.body).not.toContain('action="/settings/phone/passkey/window"');
     expect(page.body).not.toMatch(/warn/i);
     expect(primaries(page.body)).toBe(1);
   });
 
-  test("an approver who isn't an instance operator sees the prompt but can't change it", async () => {
+  test("a non-operator approver also sees no per-action passkey prompt section", async () => {
     engine.phones = [{ ...phone, accountName: "kim" }];
     engine.passkeys = [passkey("kim")];
     engine.window = 60;
     const page = await handlers()("settings.phone", "/settings/phone", { as: "kim" });
-    expect(page.body).toContain("Passkey prompt");
-    expect(page.body).toContain("Once per hour");
-    expect(page.body).toContain("Whoever runs this Toolroll sets this.");
+    expect(page.body).not.toContain("Passkey prompt");
     expect(page.body).not.toContain('action="/settings/phone/passkey/window"');
   });
 

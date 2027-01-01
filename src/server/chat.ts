@@ -1,3 +1,4 @@
+import { leadSnapshot } from "../lead-snapshot.js";
 import { detachedWork, programSender } from "../remote-run.js";
 import { readSetup } from "../task-setup.js";
 import { leadCatalog, effortProblem } from "../lead-effort.js";
@@ -131,7 +132,7 @@ export function createChatHandlers(
     const { url, response, now } = ctx;
     const who = browserCaller(ctx.who);
     const chatProject = url.searchParams.get("task") ? null : chatProjectOf(url.searchParams.getAll("project").filter(one => one !== ""));
-    const enabled = chatEnablement(chatProject);
+    const enabled = chatEnablement(chatProject, () => who.via === "cookie" && leadPrincipal(who)?.allProjects === true && store.isInstanceOperator(who.name));
     const found = enabled.ok ? store.activeLeadSession(who.name, enabled.credentialKey) : null;
     const principal = leadPrincipal(who);
     // Quiet page visits: a membership conversation not started yet is still a page to keep current (its task's
@@ -311,7 +312,7 @@ export function createChatHandlers(
       });
     }
     const repos = managedRepos();
-    const enabled = chatEnablement(chatProject);
+    const enabled = chatEnablement(chatProject, () => who.via === "cookie" && leadPrincipal(who)?.allProjects === true && store.isInstanceOperator(who.name));
     const pending = store.liveChatTurnFor(who.name);
     // The mate (mate arc §5): while a mate session is live, /chat IS the
     // thread — the same rows the CLI reads. Without one, fleet chat as
@@ -762,7 +763,7 @@ export function createChatHandlers(
     const body = readForm(posted, CONSOLE_FORMS.leadMint);
     if (who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
     const back = safeChatReturn(body.get("return"));
-    const enabled = chatEnablement();
+    const enabled = chatEnablement(null, () => leadPrincipal(who)?.allProjects === true && store.isInstanceOperator(who.name));
     if (!enabled.ok) return redirect(response, chatReturnWithSaid(back, enabled.why));
     // The one password ceremony of a conversation (§1): it restates the
     // terms — this spend ceiling, over these projects — and mints the
@@ -1186,7 +1187,7 @@ export function createChatHandlers(
       return said(400, "Choose Build, Plan only or Just answer, then send again. Your draft is saved.");
     }
     const modeContext = modeValue === null ? "" : ` ${TASK_COMPOSER_MODES[modeValue as TaskComposerMode]}`;
-    const enabled = chatEnablement(chatProject);
+    const enabled = chatEnablement(chatProject, () => who.via === "cookie" && leadPrincipal(who)?.allProjects === true && store.isInstanceOperator(who.name));
     if (!enabled.ok) return said(409, enabled.why);
     // A live mate session: the message is a mate turn — no password, the
     // session's ceremony already covered it (§1); the engine refuses on
@@ -1385,7 +1386,7 @@ export function createChatHandlers(
     }
     store.sweepStaleChatTurns(now);
     const turnRepos = managedRepos();
-    const snapshot = withDispatchDiagnoses(store, store.chatSnapshot(turnRepos, now), now);
+    const snapshot = withDispatchDiagnoses(store, leadSnapshot(store, turnRepos, now), now);
     const { document } = buildDataDocument(snapshot);
     // The WHOLE outbound body is scanned — a token in a task title
     // refuses the turn exactly like one typed in the box (v2 ruling 4).
@@ -1621,7 +1622,7 @@ export function createChatHandlers(
   function beginLiveTurn(thread: number, shape: ShapeOptions = {}, automatic = false, turn?: number): (event: LeadProgress) => void {
     const previous = liveTurns.get(thread);
     if (previous?.expiry) clearTimeout(previous.expiry);
-    const live: LiveTurn = { automatic, ...(turn === undefined ? {} : { turn }), steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape), work: createLeadWorkLog(shape) };
+    const live: LiveTurn = { automatic, ...(turn === undefined ? {} : { turn }), steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply({ ...shape, structured: true }), work: createLeadWorkLog({ ...shape, structured: true }) };
     liveTurns.set(thread, live);
     // A page that has this conversation open follows the reply (GET /live, its chat room).
     runtime.liveTurnStarted(thread);

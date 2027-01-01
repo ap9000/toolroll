@@ -566,6 +566,13 @@ export type ChatProviderId = DirectChatProviderId | SubscriptionChatProviderId;
 export type TaskVersion = Task & { repo: string | null; refId: number };
 export type TaskFamily = { root: TaskVersion; current: TaskVersion; versions: TaskVersion[]; otherActive: TaskVersion[]; problem: string | null; };
 
+// Decode stored defaults at the boundary used by both dispatch and the picker.
+// Never rewrite a task's exact pin, approved route, CLI flag or historic run.
+function configuredStepProvider(row: Record<string, unknown>): string {
+  return row["provider"] === "gemini" && (row["phase"] === "build" || row["phase"] === "repair")
+    ? "antigravity" : String(row["provider"]);
+}
+
 export type ChatSnapshot = {
   repos: string[];
   tasks: {
@@ -4338,6 +4345,7 @@ export class Store {
 
   saveApprover(name: string, credentialHash: string, now: Date, mutation: Mutation = {}): void {
     this.once(mutation, "saveApprover", () => {
+      // Keep added_at as the account birth time for private storage.
       // Replacing a credential is a rotation: the generation moves, and
       // everything that derived authority from the old one — a paired chat,
       // an outstanding pairing code — is stranded by the comparison, then
@@ -4348,7 +4356,6 @@ export class Store {
           .prepare(
             `INSERT INTO approver (name, credential_hash, added_at, generation) VALUES (?, ?, ?, 1)
              ON CONFLICT (name) DO UPDATE SET credential_hash = excluded.credential_hash,
-                                              added_at = excluded.added_at,
                                               generation = approver.generation + 1`,
           )
           .run(name, credentialHash, now.toISOString());
@@ -8350,12 +8357,12 @@ export class Store {
 
   /** One phase's configured agent at one scope, or null. */
   phaseConfig(scope: string, phase: string): { provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string } | null {
-    return decodeRow(resultRowsOf(this)?.phases.get(scope)?.filter(row => row["phase"] === phase), () => this.getOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", scope, phase), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
+    return decodeRow(resultRowsOf(this)?.phases.get(scope)?.filter(row => row["phase"] === phase), () => this.getOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", scope, phase), (row) => ({ provider: configuredStepProvider(row), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
   listPhaseConfig(scope: string): { phase: string; provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string }[] {
     return this.mapAll("SELECT * FROM phase_config WHERE scope = ? ORDER BY phase", row => ({
-                                                                                              phase: String(row["phase"]), provider: String(row["provider"]),
+                                                                                              phase: String(row["phase"]), provider: configuredStepProvider(row),
                                                                                               model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]),
                                                                                               updatedBy: String(row["updated_by"]),
                                                                                             }), scope);
@@ -8389,14 +8396,14 @@ export class Store {
    * Read by the routing policy only — a phase_config row stays the routine
    * tier, so every pre-v47 resolution is untouched. */
   phaseTierConfig(scope: string, phase: string, tier: "light" | "strong"): { provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string } | null {
-    return decodeRow(resultRowsOf(this)?.tiers.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier), () => this.getOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
+    return decodeRow(resultRowsOf(this)?.tiers.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier), () => this.getOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier), (row) => ({ provider: configuredStepProvider(row), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
   listPhaseTierConfig(scope: string): { phase: string; tier: "light" | "strong"; provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string }[] {
     return this.mapAll("SELECT * FROM phase_tier_config WHERE scope = ? ORDER BY phase, tier", row => ({
                                                                                                          phase: String(row["phase"]),
                                                                                                          tier: row["tier"] === "light" ? ("light" as const) : ("strong" as const),
-                                                                                                         provider: String(row["provider"]), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null,
+                                                                                                         provider: configuredStepProvider(row), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null,
                                                                                                          updatedAt: String(row["updated_at"]),
                                                                                                          updatedBy: String(row["updated_by"]),
                                                                                                        }), scope);

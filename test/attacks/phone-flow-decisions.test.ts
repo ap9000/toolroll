@@ -132,9 +132,8 @@ describe("a workflow decision proof is spent only on what it was made for", () =
     expect(unspent(challenge)).toBe(true);
   });
 
-  test("the approvals window never stands in for the tap", async () => {
-    const digest = await digestOf(flow.cards.sam!);
-    expect(await codeOf(() => actions.flowCardDecide(phone, { flow: flow.flow, card: flow.cards.sam, digest, decision: "approve", useFreshSession: true, idempotencyKey: fresh() }))).not.toBe("ok");
+  test("a stale digest is refused even with a standing paired phone", async () => {
+    expect(await codeOf(() => actions.flowCardDecide(phone, { flow: flow.flow, card: flow.cards.sam, digest: "0".repeat(64), decision: "approve", useFreshSession: true, idempotencyKey: fresh() }))).not.toBe("ok");
     expect(stageOf(flow.cards.sam!)).toBe("sam-decides");
   });
 });
@@ -430,14 +429,12 @@ describe("a step's questions never stand in for an approval", () => {
   });
 });
 
-test.each(["decide", "choose", "workflow", "skill"] as const)("a %s cannot use a session to reach another project's protected step", async action => {
+test.each(["decide", "choose", "workflow", "skill"] as const)("a %s on a standing paired phone works on protected steps and still refuses a revoked phone", async action => {
   const target = "/repos/billing", repos = [REPO, target];
   store.upsertProject(target, "Billing", NOW);
   const runtime = { store, clock: () => NOW, evidenceRoot: "/tmp/none", visible: (repo: string) => repos.includes(repo),
     managedRepos: () => repos, liveCeiling: () => ({ repos, roots: repos }), options: {} } as unknown as CompanionReadRuntime;
   actions = createCompanionActions({ runtime, workspaceLabel: () => "Shop" });
-  const unlock = await actions.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
-  await actions.passkeyUnlock(phone, { coverage: 1, challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, handle()) });
   const definition = flowFromSteps([
     { id: "decide", title: "Approve", kind: "approval" },
     { id: "choose", title: "Choose", kind: "choose", options: [{ label: "Ship it", goesTo: "Build" }, { label: "Ignore", goesTo: "end" }] },
@@ -461,8 +458,9 @@ test.each(["decide", "choose", "workflow", "skill"] as const)("a %s cannot use a
     const session = () => readSkillStepSession(store.getFlowCard(card)!);
     const expectedRevision = session()!.revision;
     protect();
+    expect(revokePairedDeviceRecord(store.handle, DEVICE, NOW)).toBe(true);
     expect(await codeOf(() => actions.workflowSkillAct(phone, { flow: id, card,
-      action: { action: "answer-question", expectedRevision, questionId: "q1", customText: "In full." } }))).toBe("passkey_step_up_required");
+      action: { action: "answer-question", expectedRevision, questionId: "q1", customText: "In full." } }))).toBe("standing_revoked");
     expect(session()?.revision).toBe(expectedRevision);
     return;
   }
@@ -485,10 +483,9 @@ test.each(["decide", "choose", "workflow", "skill"] as const)("a %s cannot use a
   const issued = await ask() as { challenge: string };
   expect(issued).toMatchObject({ sessionEligible: true });
   protect();
-  expect.soft(await ask()).not.toMatchObject({ sessionEligible: true });
+  expect.soft(await ask()).toMatchObject({ sessionEligible: true });
   const send = action === "workflow" ? actions.workflowConfirm : action === "choose" ? actions.flowCardChoose : actions.flowCardDecide;
   const attempt = { ...params, challenge: issued.challenge, idempotencyKey: fresh() };
-  expect(await codeOf(() => send(phone, { ...attempt, useFreshSession: true }))).toBe("passkey_step_up_required");
-  expect(unspent(issued.challenge)).toBe(true);
-  expect(await codeOf(() => send(phone, { ...attempt, assertion: assertionPayload(key, issued.challenge, handle()) }))).toBe("ok");
+  expect(await codeOf(() => send(phone, { ...attempt, useFreshSession: true }))).toBe("ok");
+  expect(unspent(issued.challenge)).toBe(false);
 });

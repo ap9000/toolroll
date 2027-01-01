@@ -109,8 +109,11 @@ public struct InspectorView: View {
                             store: store,
                             session: store.drawerSessionId.flatMap { store.terminalStore.session(for: $0) },
                             summary: store.terminalSummary(forId: store.drawerSessionId),
-                            projectOverride: store.drawerTaskId == nil ? store.terminalProject : store.selectedRow?.project,
-                            threadKey: store.drawerTaskId.map(TerminalSessionStore.taskThreadKey) ?? "drawer"
+                            projectOverride: store.drawerTaskId == nil
+                                ? (store.currentTerminalContextProjectPath ?? store.currentTerminalContextProjectName)
+                                : store.selectedRow?.project,
+                            threadKey: store.drawerTaskId.map(TerminalSessionStore.taskThreadKey) ?? "drawer",
+                            embeddedInInspector: true
                         )
                         .id(store.drawerTaskId)
                     case .diff:
@@ -297,6 +300,7 @@ struct LiveTerminalPaneView: View {
     var threadKey: String? = nil
     var onCloseSplit: (() -> Void)? = nil
     var onCloseDrawer: (() -> Void)? = nil
+    var embeddedInInspector: Bool = false
     var paneId: UUID? = nil
     var isFocused = true
     var onActivate: (() -> Void)? = nil
@@ -306,6 +310,23 @@ struct LiveTerminalPaneView: View {
     @State private var chosenProject: String?
     @State private var starting = false
     @State private var autoStartAttemptedKey: String? = nil
+    @State private var reattachCompletedId: String? = nil
+
+    private var isStoreStarting: Bool {
+        if !inMainPane && store.isPreparingDrawerTerminal { return true }
+        return store.isStartingTerminal(threadKey: threadKey, inSplitPane: isSplitSecondary)
+    }
+
+    private var isStartingShell: Bool {
+        starting || isStoreStarting
+    }
+
+    private var isReattaching: Bool {
+        guard let id, !disconnected else { return false }
+        return store.isReattachingTerminal(id)
+            || session?.connectionState == .connecting
+            || (session?.isAttached != true && reattachCompletedId != id)
+    }
 
     private var autoStartKey: String {
         "\(id ?? "none")|\(task ?? "")|\(project ?? "")|\(threadKey ?? "")|\(ended)"
@@ -383,9 +404,16 @@ struct LiveTerminalPaneView: View {
             return session?.isRendering == true ? name : exitStatusText
         }
         if disconnected { return "Disconnected" }
-        if id == nil { return "New terminal" }
+        if id == nil {
+            let paths = store.terminalProjects(matching: project)
+            if isStartingShell || (store.pendingTerminalStart == nil && autoStartAttemptedKey != autoStartKey && canAutoStartShell(paths: paths)) {
+                return name
+            }
+            return "New terminal"
+        }
+        if isReattaching { return name }
         switch session?.connectionState {
-        case .connecting: return "Connecting…"
+        case .connecting: return name
         case .connected:
             if session?.isControlling != true { return "Observing" }
             return name
@@ -451,19 +479,34 @@ struct LiveTerminalPaneView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else if let id, disconnected || session?.isAttached != true {
-                VStack(spacing: 10) {
-                    if case .disconnected(let reason) = session?.connectionState, !reason.isEmpty {
-                        Text(reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                if !disconnected && isReattaching {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Connecting…")
+                            .font(.callout)
+                            .foregroundStyle(ToolrollPalette.muted)
                     }
-                    Button("Reattach") {
-                        activate()
-                        Task { await store.reattachTerminal(id: id, makeActive: !isSplitSecondary && paneId == nil) }
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 10) {
+                        if case .disconnected(let reason) = session?.connectionState, !reason.isEmpty {
+                            Text(reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        Button("Reattach") {
+                            activate()
+                            reattachCompletedId = nil
+                            Task {
+                                await store.reattachTerminal(id: id, makeActive: !isSplitSecondary && paneId == nil)
+                                if session?.isAttached != true { reattachCompletedId = id }
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -472,12 +515,17 @@ struct LiveTerminalPaneView: View {
             if !inMainPane, task != nil { program = store.drawerProgram }
         }
         .task(id: id) {
-            guard let id, !disconnected, session?.isAttached != true else { return }
+            guard let id, !disconnected, session?.isAttached != true else {
+                reattachCompletedId = nil
+                return
+            }
+            reattachCompletedId = nil
             await store.reattachTerminal(id: id, makeActive: !isSplitSecondary && paneId == nil)
+            if !store.isReattachingTerminal(id) && session?.isAttached != true { reattachCompletedId = id }
         }
         .task(id: autoStartKey) {
             let paths = store.terminalProjects(matching: project)
-            guard !starting, store.pendingTerminalStart == nil,
+            guard !isStartingShell, store.pendingTerminalStart == nil,
                   autoStartAttemptedKey != autoStartKey,
                   canAutoStartShell(paths: paths) else { return }
             let resolved = resolvedAutoStartProject(paths: paths)
@@ -570,9 +618,9 @@ struct LiveTerminalPaneView: View {
             } else {
                 title
             }
-            if id != nil, !ended || session?.isRendering == true {
+            if id != nil || isStartingShell, !ended || session?.isRendering == true {
                 TerminalTitleDetail(session: session, project: project, ended: ended)
-                    .id(id)
+                    .id(id ?? project ?? "starting")
             }
             Spacer(minLength: 0)
             if let session, session.connectionState == .connected, !session.isControlling, !session.takeoverArmed, !ended {
@@ -619,7 +667,7 @@ struct LiveTerminalPaneView: View {
                 Button("Close terminal drawer", systemImage: "xmark", action: onCloseDrawer)
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
-            } else if !inMainPane {
+            } else if !inMainPane && !embeddedInInspector {
                 Button("Close drawer", systemImage: "xmark") { store.isInspectorVisible = false }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
@@ -660,6 +708,9 @@ struct LiveTerminalPaneView: View {
                 TerminalPaneMenu(store: store, id: id, pane: paneId)
             }
             if store.supportsProjectTerminals {
+                if !inMainPane && task != nil {
+                    Button("Open in project folder") { store.openProjectTerminalInDrawer(project: project) }
+                }
                 Menu("New terminal pane") {
                     Button("Right") { split(.horizontal) }
                     Button("Below") { split(.vertical) }
@@ -750,7 +801,7 @@ struct LiveTerminalPaneView: View {
     @ViewBuilder private var launchControls: some View {
         let paths = store.terminalProjects(matching: project)
         let selected = resolvedAutoStartProject(paths: paths)
-        if starting || (store.pendingTerminalStart == nil && autoStartAttemptedKey != autoStartKey && canAutoStartShell(paths: paths)) {
+        if isStartingShell || (store.pendingTerminalStart == nil && autoStartAttemptedKey != autoStartKey && canAutoStartShell(paths: paths)) {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Opening shell…")
@@ -759,15 +810,36 @@ struct LiveTerminalPaneView: View {
             }
         } else if task == nil && !store.supportsProjectTerminals {
             Text("Open a task to use a remote terminal.")
+                .foregroundStyle(.secondary)
         } else if task == nil && paths.isEmpty {
-            Text(store.terminalsResponse?.problem ?? "No registered project found.")
-            Button("Add project…") { store.isAddProjectSheetOpen = true }
+            VStack(spacing: 10) {
+                Text(store.terminalsResponse?.problem ?? "No registered project found.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Add project…") { store.isAddProjectSheetOpen = true }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .fixedSize()
+            }
         } else if let task, store.isLocalSession, store.taskBuildRun(task) == nil {
-            Text("No saved build for this task.").foregroundStyle(.secondary)
-            Button("Open project terminal") { store.openNewTerminal(project: project) }
+            VStack(spacing: 10) {
+                Text("No saved build yet.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Button("Open project shell") {
+                    if !inMainPane {
+                        store.openProjectTerminalInDrawer(project: project)
+                    } else {
+                        store.openNewTerminal(project: project)
+                    }
+                }
+                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .fixedSize()
+            }
         } else if !store.terminalStore.canStartNewTerminal {
             Text(store.terminalStore.liveTerminalCount >= store.terminalStore.maxLiveTerminals
                  ? "End a running terminal to start another." : "Remove an ended terminal to start another.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         } else {
             VStack(spacing: 10) {
                 if task == nil && paths.count > 1 {

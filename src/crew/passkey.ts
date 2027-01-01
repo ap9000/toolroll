@@ -28,14 +28,3 @@ export function crewSwitchNeedsLive(store: Store, repo: string, job: { card: num
     : store.handle.prepare("SELECT id FROM crew_board WHERE lead_thread_id=? AND job=?").get(job.thread, job.job);
   return protectedProject(store, repo) || !!row && crewNeedsLive(store, Number(row["id"]));
 }
-
-/** The same answer before the switch: it is made, asked about and undone again, so nothing works out the crew twice. */
-export function crewSwitchWouldNeedLive(store: Store, repo: string, card: number, change: () => void): boolean {
-  const undo = new Error("undone");
-  let live = false;
-  store.transact(() => {
-    try { store.savepoint(() => { change(); live = crewSwitchNeedsLive(store, repo, { card }); throw undo; }); }
-    catch (error) { if (error !== undo) throw error; }
-  });
-  return live;
-}

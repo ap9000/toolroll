@@ -85,7 +85,7 @@ describe("task.resume: lifting a stop from the iPhone app", () => {
     const run = stopped();
     endedCheckout(store, run, root);
     const asked = await challenge(run);
-    expect(asked.freshApproved).toBe(false);
+    expect(asked.freshApproved).toBe(true);
     expect(asked.wording).toBe(`Resume task t-1 from attempt #${run}`);
     const idempotencyKey = crypto.randomUUID();
     const done = await resume(run, asked.challenge, idempotencyKey);
@@ -101,17 +101,12 @@ describe("task.resume: lifting a stop from the iPhone app", () => {
     expect(ledger(RESUME_PROVED_ACTION)).toHaveLength(1);
   });
 
-  test("inside this phone's approvals window a resume needs no new passkey; without the window useFreshSession is refused", async () => {
+  test("a standing paired phone can resume without a per-action passkey", async () => {
     const run = stopped();
-    await expect(Promise.resolve(actions.taskResume(principal, { task: "t-1", runId: run, useFreshSession: true, challenge: "", idempotencyKey: crypto.randomUUID() })))
-      .rejects.toMatchObject({ code: "passkey_step_up_required" });
-    expect(store.stopOf(run)?.resumedAt ?? null).toBeNull();
-    const unlock = await actions.approvalChallenge(principal, { verb: "unlock" }) as { challenge: string };
-    await actions.passkeyUnlock(principal, { challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, userHandle()) });
     expect(await actions.taskResume(principal, { task: "t-1", runId: run, useFreshSession: true, challenge: "", idempotencyKey: crypto.randomUUID() }))
       .toMatchObject({ ok: true, resumed: true });
     expect(store.stopOf(run)).toMatchObject({ resumedVia: "phone" });
-    expect(ledger(RESUME_PROVED_ACTION)).toMatchObject([{ outcome: "passkey-fresh" }]);
+    expect(ledger(RESUME_PROVED_ACTION)).toMatchObject([{ outcome: "paired-device" }]);
   });
 
   test("an assertion for another verb (an approval) can't resume", async () => {

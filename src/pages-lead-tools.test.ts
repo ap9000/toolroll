@@ -66,6 +66,19 @@ test("Lead page tools list, create, read, write and link Pages, recording the Le
     expect(body.page.frontmatter.links).toEqual(["notes"]);
     expect(body.backlinks.map(b => b.slug)).toEqual(["notes"]);
   }
+  // Exercise the public projection. Only page_read supplies an editable digest.
+  const search = { repo: "r1", query: "SEE [[SPEC-A]]" };
+  expect(executeLeadTool(ctx, "page_list", search)).toMatchObject({ ok: true, body: {
+    pages: [{ slug: "notes", digest: "[digest]" }], total: 1,
+  } });
+  expect(executeLeadTool(ctx, "page_list", { ...search, repo: "r2" })).toMatchObject({ ok: true, body: { pages: [] } });
+  expect(executeLeadTool(ctx, "page_list", { ...search, task_id: "t-5" })).toMatchObject({ ok: true, body: { pages: [] } });
+  expect(updatePage(repo, "notes", { expectedDigest: digest(repo, "notes"), body: "Revised brief\n" + "deadbeef".repeat(8) + "\nBy alex", actor: "alex", now, rationale: "Revise brief" }).ok).toBe(true);
+  expect(executeLeadTool(ctx, "page_list", search)).toMatchObject({ ok: true, body: { pages: [] } });
+  for (const query of ["deadbeefdead", "alex"]) {
+    expect(executeLeadTool(ctx, "page_list", { repo: "r1", query })).toMatchObject({ ok: true, body: { pages: [], total: 0 } });
+  }
+  expect(executeLeadTool(ctx, "page_list", { repo: "r1", query: "Revised brief" })).toMatchObject({ ok: true, body: { total: 1 } });
   const list = call("page_list", { repo: "r1" });
   expect(list.ok && (list.body as { pages: unknown[] }).pages).toHaveLength(2);
   expect(call("page_create", { repo: "r1", slug: "progress", genre: "roadmap", rationale: "Track the project" }).ok).toBe(true);
@@ -425,4 +438,54 @@ test("a Lead can only change the section it saw, preserving raw metadata and con
   expect(call("page_read").ok).toBe(false);
   expect(edit(last).ok).toBe(false);
   store.close();
+});
+
+test("a personal research Page survives a new Lead chat without enrolling a project and stays out of scoped and shared channels", async () => {
+  const store = openStore(join(temp("personal"), "state.db"));
+  const now = new Date("2026-12-21T11:00:00Z");
+  const { libraryActor } = await import("./library/access.js");
+  const { libraryList } = await import("./library/search.js");
+  const { libraryPage } = await import("./library/items.js");
+  const { pageDraftScope } = await import("./pages.js");
+  function start(name: string) {
+    const approverGeneration = store.accountOf(name)!.generation;
+    const verified = verifyApproverStanding(store, name, approverGeneration, [], "personal");
+    if (!verified.ok) throw Error(verified.reason);
+    const { who } = verified, credentialKey = "k".repeat(64);
+    const session = store.mintLeadSession({ approver: name, approverGeneration, credentialKey, ceilingMicrousd: 10000, ceilingDigest: who.ceilingDigest, termsDigest: "t".repeat(64) }, now);
+    const thread = store.openLeadThread(name, who, now).thread.id;
+    const turn = store.openLeadTurn({ principal:who, approver: name, session, thread, credentialKey, reservedMicrousd: 10, dailyTurns: 50, weeklyCeilingMicrousd: 10000, deadlineMs: 1000 }, now);
+    if (!turn.ok) throw Error(turn.reason); if (!store.startLeadTurn(turn.id, now).ok) throw Error("start");
+    const context: LeadToolContext = {store, who, now, thread, turn:turn.id, step:1, channel:"chat", personalPageAccess:true, operatorMessage:"Research bookings", readDecisions:new Map(),draft:()=>null};
+    const library = {...libraryActor(store,name,approverGeneration,()=>true,who.history)!,pages:{canEdit:true,draftScope:pageDraftScope(store,name)}};
+    return { context, library };
+  }
+  try {
+    for (const name of ["alex","other"]) store.handle.prepare("INSERT INTO approver (name, credential_hash, added_at, role) VALUES (?, 'hash', ?, 'approver')").run(name, now.toISOString());
+    const {context, library} = start("alex");
+    const target = {repo:"personal",slug:"bookings"};
+    const create = {...target, title:"Bookings",body:"## Market\nAthlete appearances. Fees unresolved.", rationale:"Save the brief"};
+    expect(executeLeadTool({...context,personalPageAccess:false},"page_create",create).ok).toBe(false);
+    expect(executeLeadTool({...context,channel:"slack"},"page_create",create).ok).toBe(false);
+    expect(executeLeadTool(context,"page_create",{...create,task_id:"t-4"}).ok).toBe(false);
+    const made = executeLeadTool(context,"page_create",create);
+    expect(made,JSON.stringify(made)).toMatchObject({ok:true});
+    expect(store.listProjects()).toHaveLength(0);
+    const listed = libraryList(library,{q:"fees athlete",state:"active"},now);
+    expect(listed.items).toHaveLength(1);
+    const id = listed.items[0]!.personal!.id;
+    expect(made).toMatchObject({body:{href:"/library?page=bookings"}});
+    expect(libraryPage(library,id,"bookings",now)?.detail).toMatchObject({type:"page",repo:"personal",page:{body:create.body}});
+    store.failLiveLeadTurnsFor("alex","stopped",now);
+    expect(executeLeadTool(context,"page_read",target).ok).toBe(false);
+    store.closeLeadThreadsFor("alex",now);
+    store.saveApprover("alex", "rotated", new Date(now.getTime() + 1000));
+    const next = start("alex").context;
+    expect(executeLeadTool(next,"page_read",target)).toMatchObject({ok:true,body:{page:{body:create.body}}});
+    const other = start("other");
+    expect(executeLeadTool(other.context,"page_read",target).ok).toBe(false);
+    expect(libraryPage(other.library,id,"bookings",now)).toBeNull();
+    expect(libraryList(other.library,{},now).items).toHaveLength(0);
+    expect(libraryList({...library,ceiling:"fixed"},{},now).items).toHaveLength(0);
+  } finally { store.close(); }
 });

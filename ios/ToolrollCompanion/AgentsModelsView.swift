@@ -230,7 +230,7 @@ struct AgentsModelsView: View {
     }
 
     private func inventory(_ data: AgentSettings) -> some View {
-        let installed = data.agents.filter { $0.state != "not-installed" }
+        let installed = data.agents.filter { $0.state != "not-installed" && $0.id != "gemini" }
         return Section("Agents on \(appState.workspaceLabel)") {
             if installed.isEmpty {
                 Text(data.checkedAt == nil ? "Agents haven’t been checked yet." : "No installed agents found.")

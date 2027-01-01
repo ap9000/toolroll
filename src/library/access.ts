@@ -1,5 +1,6 @@
 import { MEMORY_REFERENCE, memoryReference } from "../memory-snapshot.js";
-import { admitsHistory } from "../principal.js";
+import { personalPages } from "../personal-pages.js";
+import { ALL_PROJECTS_HISTORY, admitsHistory } from "../principal.js";
 import type { PageRights } from "../contracts/canvas-page.js";
 import type { LibraryKind } from "../contracts/library-types.js";
 import { acceptedIdentities, learningIdentity, learningSha } from "../project-learning.js";
@@ -143,4 +144,9 @@ export function admitted(actor: LibraryActor, id?: string, verb: Verb = "read") 
 export function authorizeItem(actor: LibraryActor, id: string, verb: Verb, destination?: LibraryActor): boolean {
   return admitted(actor,id,verb).items.length === 1 && (!destination ||
     (destination.store === actor.store && admitted(destination,id).items.length === 1));
+}
+
+export function personalLibrary(actor: LibraryActor) {
+  return actor.pages?.draftScope && actor.ceiling === ALL_PROJECTS_HISTORY && actor.standing()
+    ? personalPages(actor.store, actor.name) : null;
 }

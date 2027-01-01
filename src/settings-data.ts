@@ -659,7 +659,7 @@ export function peekWords(peek: ProjectPeek | null): string | null {
   return words.length === 0 ? (peek.waiting > 0 ? "" : "Nothing waiting") : words.join(" · ");
 }
 
-export type ProblemAt = "link" | "clone" | "open" | "path" | "said" | null;
+export type ProblemAt = "remote" | "link" | "clone" | "open" | "path" | "said" | null;
 
 export type AddLocalFacts = {
   outside: boolean;

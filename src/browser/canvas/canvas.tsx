@@ -419,6 +419,7 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
   const owner = canEdit && detail?.draftScope;
   const [writing,write] = useState<"new" | "edit" | null>(null);
   const [history, showHistory] = useState<boolean | { index: number; trigger: HTMLElement; detail: Detail }>(false);
+  const personal = detail?.repo === "personal";
   const citation = typeof history === "object" ? history : null;
   const entry = useRef<ReturnType<typeof pushPane>>(null);
   const backToPage = () => {
@@ -506,7 +507,7 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
     <header className="cv-top" {...bar}>
       {open ? <KButton variant="ghost" label={phone ? "Done" : "Close"} iconOnly="x" onClick={close} />
         : <KLinkButton variant="ghost" lead="back" label="Back to Library" href={back} />}
-      {error ? <strong>{card.title}</strong> :
+      {error ? <strong>{card.title}</strong> : personal && detail?.base?.state !== "edit" ? null :
         <KSeg label="View" current={changes ? "Changes" : "Preview"} items={["Preview","Changes"].map(key => ({key,label:key}))}
           onChange={key => setChanges(key === "Changes")} />}
       {open && !phone && <KButton variant="ghost" label={focus ? "Exit focus" : "Focus"} onClick={() => setFocus(!focus)} />}
@@ -532,12 +533,12 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
                 <Present key={detail.page.digest} detail={detail} done={() => present(false)} />
               </Suspense>}
             </>}
-            <div ref={preview} hidden={changes}>{detail.page.body.includes("[[") ?
+            <div ref={preview} hidden={changes}>{!personal && detail.page.body.includes("[[") ?
               <Suspense fallback={<p role="status">Opening…</p>}>
                 <CitedPreview key={detail.project.id + card.slug + detail.page.digest + option}
                   active={!changes && !browsing} unavailable={unavailable} detail={detail} option={option} open={(index, trigger) => showHistory({ index, trigger, detail })} />
               </Suspense> : <Preview text={text} project={detail.project.id} />}</div>
-            {!changes && ["user-journey","design","spec"].includes(card.genre) &&
+            {!personal && !changes && ["user-journey","design","spec"].includes(card.genre) &&
               <Suspense fallback={null}><Screens detail={detail} key={detail.page.digest} /></Suspense>}
             {changes && (detail.base?.state === "edit"
               ? <Changes current={savedText(detail.page)} option="" base={detail.base} />
@@ -547,7 +548,7 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
           </div>}
       </div>
       <div className="cv-controls">{controls}
-        {canEdit && (target || returns.length || option) && <KButton className="cv-apply" variant="primary" label={label}
+        {!personal && canEdit && (target || returns.length || option) && <KButton className="cv-apply" variant="primary" label={label}
           disabled={busy || !detail || (changes && !detail.base) || (!!option && option === card.chosenOption)}
           onClick={e => !kind && returns.length > 1 ? setMenu({trigger:e.currentTarget,more:false}) : void apply(kind ? undefined : returns[0])} />}
         {unlock && option && <KLinkButton className="cv-apply" {...unlock} />}
@@ -569,7 +570,7 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
       {menu.more ? <>
         <button type="button" disabled={busy} onClick={() => { setMenu(null); showHistory(true); }}>History</button>
         {owner && <button type="button" disabled={busy} onClick={() => { setMenu(null); write("new"); }}>New page</button>}
-        <button type="button" className="cv-copy" onClick={() => void copy()}>Copy link<small>Only people who can sign in</small></button>
+        <button type="button" className="cv-copy" onClick={() => void copy()}>Copy link<small>{personal ? "Only you can open this page" : "Only people who can sign in"}</small></button>
         <button type="button" onClick={() => void saveCopy(false)}>Save HTML</button>
         <button type="button" onClick={() => void saveCopy(true)}>Print or save PDF</button>
         <button type="button" onClick={() => void image(false)}>Save image</button>

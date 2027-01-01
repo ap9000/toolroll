@@ -6,7 +6,7 @@ import { belongsToRelease } from "../release-authority.js";
 import { createHash } from "node:crypto";
 import type { Store } from "../store.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { phoneStanding, activePasskeyLease, sessionRequested, verifyBoundPhoneAction, deviceApprovalWindowMinutes, PHONE_COVERAGE, renewPasskeyLease, checkPasskeyAction, verifyPasskeyAction, verifyPasskeyLease } from "./passkey-gate.js";
+import { phoneStanding, sessionRequested, verifyBoundPhoneAction, checkPasskeyAction, verifyPasskeyAction, verifyPasskeyLease, type PHONE_COVERAGE } from "./passkey-gate.js";
 import { canonicalJson, passkeyProofDetail, type VerbChallengeBinding, type WebAuthnAssertionPayload } from "./webauthn.js";
 
 type Params = Record<string, unknown>;
@@ -152,12 +152,6 @@ export function taskNeedsLive(store: Store, task: string, repo = store.lookupRef
 
 type TaskBinding = Extract<VerbChallengeBinding, { verb: "flow"; taskId: string }>;
 
-export function taskChangeNeedsLive(store: Store, binding: TaskBinding, account: string) {
-  const live = binding.action === "task.archive" || binding.action === "finding.close"
-    ? familyNeedsLive(store, binding.taskId, account) : taskNeedsLive(store, binding.taskId);
-  return live || ("exception" in binding && binding.exception);
-}
-
 export function familyNeedsLive(store: Store, task: string, account: string, linked?: readonly (string | null)[]) {
   const family = store.taskFamilyOf(task, null, true);
   if (!family || family.problem) return true;
@@ -200,7 +194,7 @@ export function authorizePhoneCard(store: Store, p: PairedDevicePrincipal, param
   return authorizePhoneChange(store, p, "chat.card.confirm", params, repo, now, live || sensitive, verb);
 }
 
-export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, method: string, params: Params, repo: string | null, now: Date, sensitive: boolean | TaskBinding = false, card?: Act, preview = false) {
+export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, method: string, params: Params, repo: string | null, now: Date, sensitive: boolean | TaskBinding = false, card?: Act, preview = false): { live: boolean; valid: (at: Date) => boolean; committed: (at: Date) => void } | undefined {
   const route = phoneAct(method, params);
   const verb = route === "lead" && card ? card : route;
   if (verb === "none" && !sensitive) return;
@@ -208,51 +202,40 @@ export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, met
   const scope = { accountName, repo, ...(repo === null && { anyProject: true as const }), now };
   const once = (params as { [signed]?: Signed })[signed];
   const binding = typeof sensitive === "boolean" ? undefined : sensitive;
-  const live = (typeof sensitive === "boolean" ? sensitive : taskChangeNeedsLive(store, sensitive, accountName)) ||
-    verb === "none" || PHONE_COVERAGE[verb] === "live" || !deviceApprovalWindowMinutes(store, deviceId);
-  // Existing task prompts bind the displayed task, target and edits. A signed RPC instead binds the entire request.
-  // Never fall back to the window when an assertion or an exact challenge fails.
-  const bound = binding && params.challenge !== undefined;
-  if (binding && !bound) {
-    if (params.assertion !== undefined || params.useFreshSession !== undefined)
-      throw new EngineError("passkey_failed", "Review the task again to confirm this change.");
-    // Only the original archive route predates exact task challenges.
-    if (!once && binding.action !== "task.archive") throw new PhoneProofRequired(true);
-  }
-  const useWindow = !once && (!bound || sessionRequested(params));
-  const sessionId = useWindow && !live ? activePasskeyLease(store, deviceId, accountName, now)?.id : undefined;
+  const bound = binding && typeof params.challenge === "string" && params.challenge.length > 0;
   const verify = () => {
-    if (bound) {
-      const challenge = params.challenge;
-      if (useWindow && live) throw new BoundProofRequired();
-      if (once || typeof challenge !== "string" || verb !== `flow.${binding.action}`)
-        throw new EngineError("passkey_failed", "Confirm this change with your passkey.");
-      const result = verifyBoundPhoneAction(store, { ...scope, verb: "flow", expectedBinding: binding, ...(preview && { preview: true }),
-        proof: useWindow ? { kind: "lease", deviceId, sessionId: sessionId ?? "", challenge }
-          : { deviceId, challenge, assertion: params.assertion as WebAuthnAssertionPayload } });
-      if (useWindow && !sessionId && !result.ok && result.code === "step_up_required") throw new BoundProofRequired();
-      return result;
+    if (bound && params.assertion !== undefined && !sessionRequested(params)) {
+      return verifyBoundPhoneAction(store, { ...scope, verb: "flow", expectedBinding: binding, ...(preview && { preview: true }),
+        proof: { deviceId, challenge: params.challenge as string, assertion: params.assertion as WebAuthnAssertionPayload } });
     }
-    if (once) return (preview ? checkPasskeyAction : verifyPasskeyAction)(store, { ...scope, verb: "policy",
-      expectedBinding: { verb: "policy", action: "phone", digest: once.digest }, proof: { deviceId, challenge: once.challenge, assertion: once.assertion } });
-    return verb !== "none" && sessionId && verifyPasskeyLease(store, { ...scope, verb, proof: { kind: "lease", deviceId, sessionId } });
+    if (once) {
+      return (preview ? checkPasskeyAction : verifyPasskeyAction)(store, { ...scope, verb: "policy",
+        expectedBinding: { verb: "policy", action: "phone", digest: once.digest }, proof: { deviceId, challenge: once.challenge, assertion: once.assertion } });
+    }
+    if (bound) {
+      return verifyBoundPhoneAction(store, { ...scope, verb: "flow", expectedBinding: binding, ...(preview && { preview: true }),
+        proof: { kind: "lease", deviceId, challenge: params.challenge as string } });
+    }
+    return verifyPasskeyLease(store, { ...scope, ...(verb !== "none" ? { verb } : {}), proof: { kind: "lease", deviceId } });
   };
   const result = verify();
   if (!result || !result.ok) {
-    if (bound) throw new EngineError("passkey_failed", "This confirmation changed or expired. Review the task again.");
-    throw new PhoneProofRequired(live || !!once, verb !== "none" && PHONE_COVERAGE[verb] === "routine");
+    if (result && (result.code === "device_revoked" || result.code === "not_an_approver")) {
+      throw new EngineError("standing_revoked", result.message);
+    }
+    throw new EngineError("passkey_failed", result?.message ?? "This confirmation changed or expired. Review it again.");
   }
   if (preview) return;
   store.recordAction({ at: now.toISOString(), actor: accountName, repo, taskId: binding?.taskId ?? null,
     runId: binding && "runId" in binding ? binding.runId : null, source: "request",
-    action: bound ? binding.action : method + " proved", outcome: useWindow ? "passkey-fresh" : "passkey",
+    action: bound ? binding.action : method + " proved", outcome: once ? "passkey" : "paired-device",
     detail: passkeyProofDetail({ ...result, at: now, generation: result.accountGeneration, pairedDeviceId: deviceId, verb: bound ? "flow" : "policy",
       digest: once?.digest ?? binding?.sawDigest ?? createHash("sha256").update(canonicalJson(params)).digest("hex") }) });
   const stands = phoneStanding(store, result, repo);
   return {
-    live: !useWindow,
-    valid: (at: Date) => stands() && (!sessionId || activePasskeyLease(store, deviceId, accountName, at)?.id === sessionId),
-    committed: (at: Date) => { if (sessionId) renewPasskeyLease(store, { deviceId, accountName, id: sessionId, now: at }); },
+    live: false,
+    valid: () => stands(),
+    committed: () => {},
   };
 }
 

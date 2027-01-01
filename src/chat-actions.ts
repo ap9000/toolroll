@@ -3013,7 +3013,7 @@ function releaseStartActionSpec(): ActionSpec {
           `Project: ${project}`,
           `Target: ${validated.branch !== null ? `branch ${validated.branch}` : validated.version !== null ? `version ${validated.version}` : "main's current version"}`,
           full ? "Check: Full release check on this computer." : "Check: Deploy check on this computer.",
-          "Runs release checks and files the release task. Approving the release still requires your live passkey tap.",
+          "Runs checks and files the release task. Review the release before approving. A paired iPhone skips the live passkey tap.",
         ],
       };
     },

@@ -714,7 +714,7 @@ export function projectChatDelta(
   const chatProject = scope.kind === "project" ? scope.key : null;
   const focusTask = scope.kind === "task" ? runtime.taskChatFocus(scope.key, now, who, { mintNonce: false }) : null;
   if (scope.kind === "task" && focusTask === null) return null;
-  const enabled = runtime.chatEnablement(chatProject);
+  const enabled = runtime.chatEnablement(chatProject, () => who.via === "cookie" && scope.kind === "lead" && principal.allProjects && runtime.store.isInstanceOperator(who.name));
   const found = enabled.ok ? runtime.store.activeLeadSession(who.name, enabled.credentialKey) : null;
   const session = found !== null && principal.acceptsCeiling(found.ceilingDigest) && found.approverGeneration === principal.generation ? found : null;
   const rows = runtime.leadConversationRows(who, principal, focusTask, now, chatProject, null, includeTimeline);

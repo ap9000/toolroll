@@ -36,16 +36,21 @@ async function unlock(store: Store, context: ReturnType<typeof owner>) {
   return { actions, phone };
 }
 
-test("an unlocked phone cannot approve the access change that enables Fast", async () => {
+test("a revoked or non-standing phone cannot enable Fast, and a stale digest is refused", async () => {
   const store = openStore(":memory:");
   try {
     expect(addApprover(store, "alex", now).ok).toBe(true);
     const context = owner(store);
     const { actions, phone } = await unlock(store, context);
     const { digest } = fastApprovalView(store, context)!;
+    await expect(actions.passkeyPolicy(phone, { action: "fast", on: true, digest: "0".repeat(64), useFreshSession: true }))
+      .rejects.toMatchObject({ code: "changed" });
+    expect(releaseAutoApproves(store, repo)).toBe(false);
+    const { revokePairedDeviceRecord } = await import("../../src/companion/store.js");
+    expect(revokePairedDeviceRecord(store.handle, phone.deviceId, now)).toBe(true);
     await expect(actions.passkeyPolicy(phone, { action: "fast", on: true, digest, useFreshSession: true }))
-      .rejects.toMatchObject({ code: "passkey_step_up_required" });
-    expect(verifyPasskeyLease(store, { accountName: "alex", repo, now, verb: "policy", proof: { kind: "lease", deviceId: phone.deviceId } })).toMatchObject({ ok: false, code: "step_up_required" });
+      .rejects.toMatchObject({ code: "standing_revoked" });
+    expect(verifyPasskeyLease(store, { accountName: "alex", repo, now, verb: "policy", proof: { kind: "lease", deviceId: phone.deviceId } })).toMatchObject({ ok: false, code: "device_revoked" });
     expect(releaseAutoApproves(store, repo)).toBe(false);
   } finally { store.close(); }
 });

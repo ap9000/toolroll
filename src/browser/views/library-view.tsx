@@ -54,7 +54,7 @@ export function LibraryView({ view }: { view: Directory }) {
     {items.length === 0 ? !view.indexState && <KEmpty title={firstPage ? "Create your first page in Canvas." : filtered || query.q || offset ? "No matching items" : "Nothing saved yet"} /> :
       <div className="library-list">{items.map(item => {
         const date = threadWhen(item.updatedAt);
-        return <KRow key={item.id} href={libraryHref(query,item.id)} title={item.title}
+        return <KRow key={item.id} href={item.personal ? "/library?" + new URLSearchParams({project:item.personal.id,page:item.personal.slug}) : libraryHref(query,item.id)} title={item.title}
           chip={LIBRARY_KINDS[item.kind]} desc={[item.title === item.project ? "" : item.project, item.maker,
             item.state === "unavailable" ? "Unavailable" : item.state === "archived" ? "Archived" : "", item.snippet].filter(Boolean).join(" · ")}
           meta={date && <time dateTime={item.updatedAt} title={whenTitle(item.updatedAt)}>{date}</time>} />;

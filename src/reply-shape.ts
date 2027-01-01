@@ -4,8 +4,8 @@
  * says. Shaping is channel-neutral and idempotent — it yields a small canonical form (`**anchor**`, `[label](url)`,
  * `code`) — and each channel renders that form in its own format.
  *
- * - Markdown headers become plain lines.
- * - Bold stays on at most three short anchors; the rest is plain.
+ * - Short headings become bold in Lead Chat and plain lines in compact channels.
+ * - Compact channels keep at most three short bold anchors.
  * - Bare URLs become labelled links, named from their target: "the task", "the result", "Settings → Lead", else the host.
  * - Internal ids (run #12, digests, r1-style project ids) are removed unless the owner asked for them. When a reply names
  *   several of one kind (two runs, two projects), they stay: two items must never read the same.
@@ -16,6 +16,7 @@ import { html, joinHtml, type Html } from "./html.js";
 
 export type ReplyChannel = "console" | "terminal" | "telegram" | "slack" | "discord" | "teams";
 export type ShapeOptions = {
+  structured?: boolean;
   /** The owner's message this reply answers: when it asks for ids, the ids stay. */
   asked?: string;
   /** This app's own origin (or origins: the console's address and its public one). Only a link there is named as the
@@ -129,7 +130,7 @@ type ShapeState = { boldLeft: number; keepIds: Set<IdKind> | "all" };
 function limitBold(text: string, state: ShapeState): string {
   const anchor = (inner: string): string => {
     const words = inner.trim();
-    if (words !== "" && words.length <= BOLD_ANCHOR_CHARS && state.boldLeft > 0) {
+    if (words !== "" && (state.boldLeft === Infinity || words.length <= BOLD_ANCHOR_CHARS) && state.boldLeft > 0) {
       state.boldLeft--;
       return `**${words}**`;
     }
@@ -172,18 +173,20 @@ function holdAside(text: string, options: ShapeOptions): { body: string; held: s
 }
 
 function stateFor(text: string, options: ShapeOptions): ShapeState {
-  return { boldLeft: BOLD_ANCHORS, keepIds: askedForIds(options.asked) ? "all" : severalIds(holdAside(text, options).body) };
+  return { boldLeft: options.structured ? Infinity : BOLD_ANCHORS, keepIds: askedForIds(options.asked) ? "all" : severalIds(holdAside(text, options).body) };
 }
 
 function shapeWith(text: string, options: ShapeOptions, state: ShapeState): string {
   const aside = holdAside(text, options);
   const held = aside.held;
   let body = aside.body;
-  // Headers become plain lines: ATX ("## Next steps") and setext underlines.
+  // Reuse the native clients' bold spans. Keep links and code as separate pieces.
+  const heading = (_line: string, title: string) =>
+    options.structured && title.trim() !== "" && !/[*\u0000]/.test(title) ? `**${title}**` : title;
   body = body
-    .replace(/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, "$1")
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, heading)
     .replace(/^[ \t]{0,3}#{1,6}[ \t]*$/gm, "")
-    .replace(/^([^\n]*\S[^\n]*)\n[ \t]{0,3}=+[ \t]*$/gm, "$1")
+    .replace(/^([^\n]*\S[^\n]*)\n[ \t]{0,3}=+[ \t]*$/gm, heading)
     // A "* " bullet reads the same as "- ", and never as emphasis.
     .replace(/^([ \t]*)\*[ \t]+/gm, "$1- ");
   body = limitBold(body, state);
@@ -210,7 +213,7 @@ export function shapeReply(text: string, options: ShapeOptions = {}): string {
  * until it ends, so a prefix never keeps them on that ground. Presentation, not redaction.
  */
 export function shapeReplyPrefix(text: string, options: ShapeOptions = {}): string {
-  return shapeWith(text, options, { boldLeft: BOLD_ANCHORS, keepIds: askedForIds(options.asked) ? "all" : new Set() });
+  return shapeWith(text, options, { boldLeft: options.structured ? Infinity : BOLD_ANCHORS, keepIds: askedForIds(options.asked) ? "all" : new Set() });
 }
 
 /** Where a long reply may be cut: never inside code, a link, a URL or a bold anchor; best at a paragraph, then a line,

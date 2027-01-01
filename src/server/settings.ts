@@ -175,7 +175,7 @@ import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass
 import { checkModels,earlierModels,GEMINI_AGY_MODELS,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
-import { customStepAgents, stepModels, stepRows } from "./step-models.js";
+import { customStepAgents, migrateLegacyGeminiPair, stepModels, stepRows } from "./step-models.js";
 import { dismissReviewSuggestion, reviewSuggestion } from "./review-suggestion.js";
 import { isEffortLevel } from "../contracts/provider.js";
 import { ALL_SLOTS,STARTER_ROUTES,applyModelChoices,browserWords,checkScope,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,newerModels,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
@@ -2981,7 +2981,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       : (id === "antigravity" || Object.hasOwn(RUNTIME_TOOLS, id)) && runtimes.length > 0 &&
         !(installed as ReadonlySet<string>).has(id === "antigravity" ? "agy" : id);
     const makerLabel = (id: ProviderId): string => id === "gemini" ? "Gemini CLI" : ASSISTANTS[id]?.name ?? id;
-    const makers: { label: string; provider: ProviderId; on: boolean }[] = PROVIDER_IDS.map(provider => {
+    const makers: { label: string; provider: ProviderId; on: boolean }[] = PROVIDER_IDS.filter(provider => provider !== "gemini").map(provider => {
       const base = makerLabel(provider);
       return {
         provider,
@@ -3002,8 +3002,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       return read;
     };
     const roles: RoleView[] = SLOTS.map(slot => {
-      const own = rowAt(store, scope, slot);
-      const inherited = repo === null ? null : rowAt(store, INSTALLATION_SCOPE, slot);
+      const own = migrateLegacyGeminiPair(rowAt(store, scope, slot), slot.phase);
+      const inherited = repo === null ? null : migrateLegacyGeminiPair(rowAt(store, INSTALLATION_SCOPE, slot), slot.phase);
       const unset = repo !== null ? (inherited === null ? "Same as the installation (not set)" : `Same as the installation (${inherited.model ?? inherited.provider})`)
         : slot.phase === "repair" ? "Same as the builder" : slot.phase === "review" ? "Same as the planner"
         : slot.tier === "light" ? "Not set: small tasks use the routine builder" : slot.tier === "strong" ? "Not set: uses the routine one" : "Not set";
@@ -4453,7 +4453,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return [
       { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || (states?.claude !== "unverified" && detectedReady("claude")) },
       { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || (states?.codex !== "unverified" && detectedReady("codex")) },
-      { provider: "gemini-subscription", agent: "gemini", label: "Gemini", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
+      { provider: "gemini-subscription", agent: "antigravity", label: "Gemini", billing: "subscription", ready: detectedReady("antigravity") },
       { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
       { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },
       { provider: "anthropic-api", agent: "anthropic", label: "Anthropic API", billing: "metered", ready: chatKeyFor("anthropic-api") !== null },
@@ -4656,7 +4656,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { who, response, url } = ctx;
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     const { scope } = modelScope(url.searchParams);
-    const models = stepModels(store, scope, runtime.localAgents?.agents ?? null);
+    const models = stepModels(store, scope);
     response.setHeader("cache-control", "no-store");
     return respond(response, 200, "application/json", JSON.stringify({ scope, models, custom: customStepAgents() }));
   }

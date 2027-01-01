@@ -21,8 +21,7 @@ import { DEVICE_1, DEVICE_2, REPO, createSimulatedPasskey, buildAssertionPayload
 import { useOwnEngine } from "../../test/own-engine.js";
 
 // Finishing from the phone (Open pull request, Land, Merge): the challenge carries the terms the phone shows, read with
-// the binding; a target that moved on is refused as `changed` and nothing happens; the approvals window never covers
-// these acts; a viewer or a removed phone gets nothing.
+// the binding. A changed target is refused. A viewer or removed phone gets nothing.
 describe("Finish from the phone: Open pull request, Land, Merge", () => {
   useOwnEngine();
   const gh = (headSha: string, merges: string[]): PublishExec => async (_cmd, args) => {
@@ -42,6 +41,8 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     const unlock = await actions.approvalChallenge(principal, { verb: "unlock", coverage: 1 }) as { challenge: string };
     await actions.passkeyUnlock(principal, { coverage: 1, challenge: unlock.challenge, assertion: buildAssertionPayload(key, unlock.challenge, userHandle()) });
     const proof = (challenge: string) => ({ challenge, useFreshSession: true, idempotencyKey: randomUUID() });
+    // Changes in protection do not revoke pairing. A confirmation for a different
+    // action must still fail before changing the checkout or publishing.
     const restricted = async (taskId: string, run: number, act: () => unknown) => {
       const protect = (protectProject: boolean) => store.setApprovalRules(REPO, { notRequester: false, protectProject, protectedPaths: [] }, "alex", now);
       protect(true);
@@ -66,8 +67,7 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     for (const undo of [false, true]) {
       const ch = await actions.approvalChallenge(principal, { verb: "land", task, undo, into: "main" }) as { challenge: string; binding: { planKey: string } };
       expect(ch).toMatchObject({ sessionEligible: true });
-      const act = () => actions.taskLand(principal, { task, undo, into: "main", key: ch.binding.planKey, ...proof(ch.challenge) });
-      await restricted(task, land.runId, act);
+      await restricted(task, land.runId, () => actions.taskLand(principal, { task, undo, into: "main", key: ch.binding.planKey, ...proof(unlock.challenge) }));
       const request = { task, undo, into: "main", key: ch.binding.planKey, ...proof(ch.challenge) };
       if (!undo) {
         const restore = changeCheckoutOnWrite(store, land.runId, evidenceRoot);
@@ -99,12 +99,12 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
       return result;
     } });
     const merge = async (anyway = false) => {
-      const ch = await ship.approvalChallenge(principal, { verb: "ship", runId, anyway }) as { challenge: string };
+      const ch = await ship.approvalChallenge(principal, { verb: "ship", runId, anyway: false }) as { challenge: string };
       return () => ship.taskShip(principal, { runId, anyway, ...proof(ch.challenge) });
     };
     await expect((await merge(true))()).rejects.toThrow();
     const act = await merge();
-    await restricted("session-ship", runId, act);
+    await restricted("session-ship", runId, () => ship.taskShip(principal, { runId, ...proof(unlock.challenge) }));
     for (moved of ["baseRefName", "headRefOid"]) await expect(act()).rejects.toThrow();
     moved = "";
     expect(merges).toHaveLength(0);
@@ -115,12 +115,12 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
       capabilities: ["push-branch", "open-pr"], selector: "all", draft: false, grantedBy: "alex", merge: false, mergeMethod: "squash", mergeDeleteBranch: true, publishOn: "complete" }, now);
     const ch = await actions.approvalChallenge(principal, { verb: "accept", ...pub }) as { challenge: string };
     const publish = () => actions.taskAccept(principal, { ...pub, ...proof(ch.challenge) });
-    await restricted(pub.task, pub.runId, publish);
+    await restricted(pub.task, pub.runId, () => actions.taskAccept(principal, { ...pub, ...proof(unlock.challenge) }));
     expect(store.publicationForRun(pub.runId)).toBeNull();
     expect(await publish()).toMatchObject({ published: true });
   });
 
-  test("a pull request that can merge now is a decision card, bound to its commit; an unlocked phone swipes only ordinary work", async () => {
+  test("a pull request that can merge now is a decision card, bound to its commit; paired approvers can act without another unlock", async () => {
     const reads = createCompanionReads({ runtime: { ...runtime, workAccess: () => ({ principal: "operator", repos: null, includeUnplaced: true, viewer: null }) },
       readWorkRows: async () => null, workspaceLabel: () => "Studio Mac", toolrollVersion: "0.9.266" });
     const cards = async () => (await reads.decideDeck!(principal, {}) as DecideDeckRead).cards.filter(card => card.kind === "merge");
@@ -130,7 +130,7 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     expect(await cards(), "its checks haven't passed").toEqual([]);
     store.recordPublicationCheckState(publication.id, "passing", now);
     const main = { actKind: "merge", label: "Merge", taskId: "t-merge-card", runId, digest: headSha, source: "main" };
-    expect(await cards()).toMatchObject([{ chip: "Ready to merge", familyStamp: expect.any(String), size: "1 file, +1 −1", swipeAllowed: false, blockCode: "auth-required", mainChoice: { ...main, opensPrompt: "passkey" } }]);
+    expect(await cards()).toMatchObject([{ chip: "Ready to merge", familyStamp: expect.any(String), size: "1 file, +1 −1", swipeAllowed: true, blockCode: null, mainChoice: { ...main, opensPrompt: "none" } }]);
 
     const key = createSimulatedPasskey();
     await enrollKey(key);
@@ -138,7 +138,7 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     await actions.passkeyUnlock(principal, { coverage: 1, challenge: unlock.challenge, assertion: buildAssertionPayload(key, unlock.challenge, userHandle()) });
     expect(await cards()).toMatchObject([{ swipeAllowed: true, mainChoice: { ...main, opensPrompt: "none" }, otherChoices: [{ actKind: "send-back-result", opensPrompt: "note", runId }] }]);
     store.setApprovalRules(REPO, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", now);
-    expect(await cards()).toMatchObject([{ swipeAllowed: false, mainChoice: { opensPrompt: "passkey" } }]);
+    expect(await cards()).toMatchObject([{ swipeAllowed: true, mainChoice: { opensPrompt: "none" } }]);
     store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: [] }, "alex", now);
 
     // Waiting for its full check (only "merge anyway" would do), merging already, or merging by itself: no card.
@@ -170,7 +170,7 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     await never("a Flexible Ship merges it", "UPDATE task_ref SET filed_via = 'flexible:x' WHERE external_id = 't-merge-card'", "UPDATE task_ref SET filed_via = NULL WHERE external_id = 't-merge-card'");
   });
 
-  test("in Secure mode a landing that writes the project folder, its recovery and its undo need the passkey each time; in Fast an unlocked phone is enough", async () => {
+  test("paired landing, recovery and undo require the current plan in both modes", async () => {
     const key = createSimulatedPasskey();
     await enrollKey(key);
     type Landing = { challenge: string; sessionEligible?: boolean; binding: { planKey: string }; terms: { kind: string } };
@@ -184,12 +184,12 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     const file = () => readFileSync(join(REPO, "src/auth.ts"), "utf8");
     const refused = async (task: string, ch: Landing, undo = false) => {
       const before = mainHead();
-      await expect(act(task, ch, false, undo)).rejects.toMatchObject({ code: "passkey_step_up_required" });
+      await expect(act(task, { ...ch, binding: { planKey: "stale" } }, false, undo)).rejects.toMatchObject({ code: "changed" });
       expect(mainHead()).toBe(before);
       expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).toBeNull();
     };
 
-    // Read in Fast, where a session is enough; Secure turned on before the yes takes that away.
+    // A stale plan is refused even after a mode switch.
     const task = "t-secure-files";
     await accepted(task, key);
     await unlock();
@@ -200,7 +200,7 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     await refused(task, first);
     expect(file()).toBe("old\n");
     const secure = await look(task);
-    expect(secure.sessionEligible).toBeUndefined();
+    expect(secure.sessionEligible).toBe(true);
     const interrupted = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", git: async (cmd, args, opts) => {
       if (args.includes("read-tree") || args.some(arg => arg.startsWith("toolroll: rollback land"))) throw Error("interrupted");
       return execRun(cmd, args, opts);
@@ -208,14 +208,14 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     await expect(act(task, secure, true, false, interrupted)).rejects.toThrow();
     const recover = await look(task);
     expect(recover.terms.kind).toBe("complete");
-    expect(recover.sessionEligible).toBeUndefined();
+    expect(recover.sessionEligible).toBe(true);
     await refused(task, recover);
     expect(file()).toBe("old\n");
     expect(await act(task, recover, true)).toMatchObject({ landed: true });
     expect(file()).toBe("new\n");
     execFileSync("git", ["-C", REPO, "checkout", "-q", "-b", "elsewhere"]);
     const undo = await look(task, true);
-    expect(undo.sessionEligible).toBeUndefined();
+    expect(undo.sessionEligible).toBe(true);
     await refused(task, undo, true);
     expect(await act(task, undo, true, true)).toMatchObject({ landed: true, mode: "ref" });
     execFileSync("git", ["-C", REPO, "checkout", "-q", "main"]);
@@ -439,7 +439,7 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     }
   });
 
-  test("an open approvals window never covers a landing, a merge or a publish, even for routine work", async () => {
+  test("paired landing, merge and publication reject stale review terms", async () => {
     const key = createSimulatedPasskey();
     await enrollKey(key);
     await accepted("t-fin-lease-land", key);
@@ -449,8 +449,8 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     expect(landCh).toMatchObject({ freshApproved: false });
     expect(landCh.challenge).not.toBe("");
     const before = mainHead();
-    await expect(actions.taskLand(principal, { task: "t-fin-lease-land", key: landCh.binding.planKey, idempotencyKey: randomUUID(), useFreshSession: true }))
-      .rejects.toMatchObject({ code: "invalid_params" });
+    await expect(actions.taskLand(principal, { task: "t-fin-lease-land", key: "stale", idempotencyKey: randomUUID(), useFreshSession: true }))
+      .rejects.toMatchObject({ code: "changed" });
     expect(mainHead()).toBe(before);
     expect(landingOf(store, "t-fin-lease-land")).toBeNull();
 
@@ -461,11 +461,11 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     const shipCh = (await ship.approvalChallenge(principal, { verb: "ship", runId: shipRun })) as { challenge: string; freshApproved: boolean };
     expect(shipCh).toMatchObject({ freshApproved: false });
     expect(shipCh.challenge).not.toBe("");
-    await expect(ship.taskShip(principal, { runId: shipRun, idempotencyKey: randomUUID(), useFreshSession: true })).rejects.toMatchObject({ code: "invalid_params" });
+    await expect(ship.taskShip(principal, { runId: shipRun, challenge: landCh.challenge, idempotencyKey: randomUUID(), useFreshSession: true })).rejects.toMatchObject({ code: "changed" });
     expect(merges).toEqual([]);
     const { runId, receiptDigest } = seedReviewableResult("t-fin-lease-pub");
-    await expect(ship.taskAccept(principal, { task: "t-fin-lease-pub", runId, receiptDigest, publish: true, idempotencyKey: randomUUID(), useFreshSession: true }))
-      .rejects.toMatchObject({ code: "passkey_step_up_required" });
+    await expect(ship.taskAccept(principal, { task: "t-fin-lease-pub", runId, receiptDigest: receiptDigest + "stale", publish: true, idempotencyKey: randomUUID(), useFreshSession: true }))
+      .rejects.toMatchObject({ code: "refused" });
   });
 
   test("a viewer's phone and a removed phone can't land or merge, or even read the terms", async () => {

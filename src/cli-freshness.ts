@@ -119,7 +119,7 @@ export function classifyCliInstall(tool: CliTool, launcher: string, version: str
       return result("npm", "Run " + command.join(" ") + ".", command, `https://registry.npmjs.org/${pkg}/latest`, pkg);
     }
   }
-  if (tool === "claude" && stableVersion(version) && launcher === join(home, ".local/bin/claude") &&
+  if (tool === "claude" && stableVersion(version) && basename(launcher) === tool && dirname(launcher) === join(home, ".local/bin") &&
       real === join(home, ".local/share/claude/versions", version)) {
     return result("claude-native", "Run claude update in a terminal.", ["claude", "update"], claudeFeed(home));
   }

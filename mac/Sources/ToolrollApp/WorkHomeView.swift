@@ -297,16 +297,15 @@ struct WorkHomeView: View {
                     projectSelectorMenu
                     HomeCrewTitleSlot { store.openLeadCanvas() }
                     Button {
-                        if store.resolvedProjectPath(for: activeProject) != nil { showingPages = true }
+                        if store.isLocalSession || store.resolvedProjectPath(for: activeProject) != nil { showingPages = true }
                         else { store.openCanvas(for: activeProject) }
                     } label: {
                         Image(systemName: "doc.on.doc").frame(width: DesignTokens.targetDesktop, height: DesignTokens.targetDesktop)
                     }
                     .accessibilityLabel("Pages").help("Pages")
                     .sheet(isPresented: $showingPages) {
-                        if let repo = store.resolvedProjectPath(for: activeProject) {
-                            CanvasPageLibrary(store: store, repo: repo).id(repo)
-                        }
+                        let repo = store.resolvedProjectPath(for: activeProject)
+                        CanvasPageLibrary(store: store, repo: repo).id(repo)
                     }
                     Menu {
                         if needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
@@ -929,6 +928,7 @@ struct WorkHomeView: View {
             .toolrollHoverSurface(cornerRadius: DesignTokens.Radius.small)
         }
         .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
         .help(submitLabel)
         .accessibilityLabel("Send to")
         .accessibilityValue(submitLabel)
