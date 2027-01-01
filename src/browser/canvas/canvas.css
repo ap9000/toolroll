@@ -251,6 +251,12 @@
 .cv-pane .cv-slide .cv-document h2 { font: var(--tr-type-large-title); font-size: clamp(1.6rem, 4vw, 3rem); }
 .cv-deck footer { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 12px; font-variant-numeric: tabular-nums; }
 .cv-deck .k-btn, .cv-paper .cv-present { min-height: 44px; }
+
+.cv-compare { margin-top: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.cv-compare > div { min-width: 0; }
+.cv-screens .cv-compare select { width: 100%; min-height: 44px; color: var(--tr-text-primary); background: var(--tr-surface-field); border-radius: var(--tr-radius-md); }
+.cv-compare img { display: block; margin-top: 8px; height: auto; max-height: 65vh; object-position: top; }
+
 .cv-screens summary { cursor: pointer; padding-block: 12px; min-height: 44px; color: var(--tr-tint-action); }
 .cv-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 16px; }
 .cv-images a { min-height: 44px; overflow-wrap: anywhere; }
