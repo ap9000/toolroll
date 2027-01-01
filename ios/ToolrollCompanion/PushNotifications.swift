@@ -1,3 +1,4 @@
+import ActivityKit
 import Foundation
 import ToolrollCompanionCore
 import UIKit
@@ -30,7 +31,12 @@ final class CompanionPushCoordinator {
 
     private weak var appState: CompanionAppState?
     private var alertTokenHex: String?
-    private var liveActivityTokens: [String: (scope: String, hex: String)] = [:]
+    private struct ActivityRegistration {
+        let machineId: String
+        let scope: String
+        let hex: String
+    }
+    private var liveActivityTokens: [String: ActivityRegistration] = [:]
     private lazy var environment = Task.detached(priority: .utility) {
         CompanionPushCoordinator.detectSandboxEnvironment()
     }
@@ -91,8 +97,14 @@ final class CompanionPushCoordinator {
     func registerLiveActivityToken(_ activityToken: Data, activityId: String) {
         let hex = CompanionPushHex.hexString(from: activityToken)
         guard !hex.isEmpty, !activityId.isEmpty, let appState, !appState.usesDemoData,
-              !appState.isTerminal, appState.macs.count == 1, let scope = appState.chatScope else { return }
-        liveActivityTokens[activityId] = (scope, hex)
+              !appState.isTerminal,
+              let activity = Activity<ToolrollWorkAttributes>.activities.first(where: { $0.id == activityId }),
+              activity.attributes.combined != true else { return }
+        // Pin on the first token. ActivityKit can rotate it while a different Mac is selected.
+        let owner = liveActivityTokens[activityId]?.scope
+        let slot = activity.content.state.topMac
+        guard let mac = appState.macs.first(where: { mac in owner.map { $0 == mac.scope } ?? (mac.id == slot) }) else { return }
+        liveActivityTokens[activityId] = ActivityRegistration(machineId: mac.record.machineId, scope: mac.scope, hex: hex)
         register(kind: .liveactivity, hex: hex, activityId: activityId)
     }
 
@@ -103,17 +115,43 @@ final class CompanionPushCoordinator {
             let sandbox = await self.environment.value
             let request = PushRegisterRequest(kind: kind, tokenHex: hex, activityId: activityId, sandbox: sandbox)
             guard let appState, appState.isCurrent(ticket), self.isCurrent(request) else { return }
-            await appState.sendPushRegistration(request)
+            if kind == .alert {
+                self.prepareKeys(for: appState)
+                await appState.sendPushRegistration(request)
+            } else {
+                await self.sendActivity(request, state: appState)
+            }
         }
+    }
+
+    private func prepareKeys(for state: CompanionAppState) {
+        guard !state.usesDemoData, !state.isTerminal,
+              let mac = state.macs.first(where: { $0.scope == state.chatScope }),
+              let account = mac.keyAccounts.first, case let .success(psk) = CompanionKeychain.read(account: account) else { return }
+        CompanionPushCrypto.save(psk: psk, machine: mac.record.machineId, device: mac.record.deviceId)
+    }
+
+    // The generic registration path only accepts single-Mac activities. For an owned
+    // activity use the same RPC on the session pinned to its exact pairing.
+    private func sendActivity(_ request: PushRegisterRequest, state: CompanionAppState) async {
+        guard !state.usesDemoData, !state.isTerminal, state.connection == .connected,
+              state.macFeatures?.contains(PushFeature.registerFlag) == true,
+              let id = request.activityId, let owner = liveActivityTokens[id], isCurrent(request),
+              let session = state.currentSession(state.sessionTicket()), !session.retired,
+              session.scope == owner.scope, !Task.isCancelled else { return }
+        _ = try? await session.source.registerPushToken(request)
     }
 
     func isCurrent(_ request: PushRegisterRequest) -> Bool {
         guard let id = request.activityId else { return request.tokenHex == alertTokenHex }
         guard let registration = liveActivityTokens[id] else { return false }
-        return registration.scope == appState?.chatScope && registration.hex == request.tokenHex
+        return registration.machineId == appState?.pairedRecord?.machineId &&
+            registration.scope == appState?.chatScope && registration.hex == request.tokenHex
     }
 
     func forgetActivities(scope: String) {
+        let ids = scope.split(separator: "\0")
+        if ids.count == 2 { CompanionPushCrypto.forget(machine: String(ids[0]), device: String(ids[1])) }
         liveActivityTokens = liveActivityTokens.filter { $0.value.scope != scope }
     }
 
@@ -131,12 +169,16 @@ final class CompanionPushCoordinator {
     func pendingRegistrations() async -> [PushRegisterRequest] {
         guard alertTokenHex != nil || !liveActivityTokens.isEmpty else { return [] }
         let sandbox = await environment.value
+        guard let appState else { return [] }
+        let ticket = appState.sessionTicket()
         var requests: [PushRegisterRequest] = []
         if let alertTokenHex {
+            prepareKeys(for: appState)
             requests.append(PushRegisterRequest(kind: .alert, tokenHex: alertTokenHex, sandbox: sandbox))
         }
-        for (id, token) in liveActivityTokens where token.scope == appState?.chatScope {
-            requests.append(PushRegisterRequest(kind: .liveactivity, tokenHex: token.hex, activityId: id, sandbox: sandbox))
+        for (id, token) in liveActivityTokens where token.scope == appState.chatScope {
+            guard appState.isCurrent(ticket), !Task.isCancelled else { return [] }
+            await sendActivity(PushRegisterRequest(kind: .liveactivity, tokenHex: token.hex, activityId: id, sandbox: sandbox), state: appState)
         }
         return requests
     }
@@ -147,18 +189,22 @@ final class CompanionPushCoordinator {
     }
 
     /// Removes any delivered Lock Screen notification matching `withdrawId` (by identifier or `notificationId` payload).
-    nonisolated static func withdrawDeliveredNotification(withdrawId: String, badge: Int?) async {
+    nonisolated static func withdrawDeliveredNotification(withdrawId: String, badge: Int?, machine: String? = nil) async {
         if let badge { await shared.badgeChangedByPush(badge) }
         let center = UNUserNotificationCenter.current()
-        var idsToRemove = Set(CompanionPushWithdrawal.candidateIdentifiers(for: withdrawId))
+        var idsToRemove = Set<String>()
+        let candidates = CompanionPushWithdrawal.candidateIdentifiers(for: withdrawId)
         let delivered = await center.deliveredNotifications()
         for notification in delivered {
             let reqId = notification.request.identifier
-            if idsToRemove.contains(reqId) {
+            let info = notification.request.content.userInfo
+            guard info["tr_mid"] as? String == machine else { continue }
+            if machine == nil && candidates.contains(reqId) {
                 idsToRemove.insert(reqId)
                 continue
             }
-            if let payloadId = CompanionPushWithdrawal.notificationId(from: notification.request.content.userInfo),
+            let payload = machine == nil ? info : CompanionPushCrypto.decrypt(info, kind: .alert, deliveredAt: notification.date) ?? [:]
+            if let payloadId = CompanionPushWithdrawal.notificationId(from: payload),
                payloadId == withdrawId {
                 idsToRemove.insert(reqId)
             }
@@ -225,10 +271,12 @@ final class ToolrollAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
-        guard let withdrawId = CompanionPushWithdrawal.withdrawId(from: userInfo) else { return completionHandler(.noData) }
-        let badge = CompanionPushWithdrawal.badge(from: userInfo)
+        let machine = userInfo["tr_mid"] as? String
+        let payload = userInfo["tr_v"] == nil ? userInfo : CompanionPushCrypto.decrypt(userInfo, kind: .withdraw) ?? [:]
+        guard let withdrawId = CompanionPushWithdrawal.withdrawId(from: payload) else { return completionHandler(.noData) }
+        let badge = machine == nil ? CompanionPushWithdrawal.badge(from: payload) : nil
         Task { @MainActor in
-            await CompanionPushCoordinator.withdrawDeliveredNotification(withdrawId: withdrawId, badge: badge)
+            await CompanionPushCoordinator.withdrawDeliveredNotification(withdrawId: withdrawId, badge: badge, machine: machine)
             completionHandler(.newData)
         }
     }
@@ -259,7 +307,9 @@ final class ToolrollAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let route = CompanionPushWithdrawal.route(from: response.notification.request.content.userInfo)
+        let info = response.notification.request.content.userInfo
+        let payload = info["tr_v"] == nil ? info : CompanionPushCrypto.decrypt(info, kind: .alert, deliveredAt: response.notification.date) ?? [:]
+        let route = CompanionPushWithdrawal.route(from: payload)
         nonisolated(unsafe) let answer = completionHandler
         Task { @MainActor in
             SystemRouter.shared.route(route)

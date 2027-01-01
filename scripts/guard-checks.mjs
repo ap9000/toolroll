@@ -24,7 +24,38 @@ export const FIXES = Object.freeze({
   11: "assert what the page shows or does, not mock calls — see docs/TESTING.md implementation checks",
   12: "move synchronous subprocess or git I/O out of the SQLite write transaction (BEGIN IMMEDIATE, transact, savepoint): run it before the transaction begins, so the write lock isn't held across it",
   13: "keep screenshots and other check evidence out of the branch: put them in the run's evidence/ folder (ignored by git) and share them from there; product images belong under docs/media/, test/fixtures/ or an app's assets",
+  14: "remove the product analytics SDK or foreign CLI identity hash; use provider status only for local execution",
 });
+// Check dependency declarations and production imports without executing candidate code.
+// Matching the module specifier keeps e.g. the optional PostHog MCP URL out of this rule.
+const dependencyFile = path => /(?:^|\/)(?:package(?:-lock)?\.json|Cargo\.toml|Package\.(?:swift|resolved)|project\.pbxproj)$/.test(path);
+const privacySource = path => dependencyFile(path) || /\.(?:[cm]?[jt]sx?|swift|rs)$/.test(path);
+const analytics = /^(?:@(?:posthog|segment|amplitude|mixpanel)\/|(?:posthog(?:swift)?|mixpanel(?:swift)?|amplitude(?:swift)?|segment(?:-analytics)?|analytics-node)(?:$|[-./_]))/i;
+const authFile = /(?:^|[\\/])(?:\.claude\.json|\.?credentials\.json|auth\.json|oauth_creds\.json|google_accounts\.json)$/i;
+const hasher = /^(?:createHash|createHmac|hash|hashSync|sha(?:1|256|512)|digest|fingerprint|hashIdentity|hashIdentifier)$/i;
+
+function checkPrivacy(path, tokens, changed, emit) {
+  if (!privacySource(path)) return;
+  const manifest = dependencyFile(path);
+  let foreign, hash;
+  for (const [at, token] of tokens.entries()) {
+    const prev = tokens[at - 1]?.value;
+    if (token.kind === "string") {
+      const name = token.value.slice(1, -1);
+      const specifier = manifest ? name.split(/node_modules\/|github\.com\/|^npm:/i).at(-1) : name;
+      const imported = prev === "from" || prev === "import" ||
+        (prev === "(" && ["import", "require", "resolve"].includes(tokens[at - 2]?.value));
+      if ((manifest || imported) && analytics.test(specifier)) emit(14, token.line);
+      if (authFile.test(name) && (!foreign || changed(token.line))) foreign = token.line;
+    } else {
+      if ((prev === "import" || prev === "use" || manifest) && analytics.test(token.value)) emit(14, token.line);
+      if (hasher.test(token.value) && ["(", ".", "::"].includes(tokens[at + 1]?.value) && (!hash || changed(token.line))) hash = token.line;
+    }
+  }
+  // Include unchanged sources when a hash is added later (and vice versa).
+  if (!manifest && foreign && hash) emit(14, changed(hash) ? hash : foreign);
+}
+
 const sourcePath = path => ["src/", "scripts/", "test/", "tui/"].some(prefix => path.startsWith(prefix));
 const shellPath = path => path.endsWith(".sh") || path.endsWith(".bash") || path.endsWith(".zsh") || path.startsWith(".github/workflows/");
 const rustTestsPath = path => path.startsWith("tui/") && path.split("/").includes("tests");
@@ -783,6 +814,10 @@ export function checkFiles({ files, messages = [], all = false, mainSchemaVersio
       seen.add(key);
       findings.push({ rule, path, line, severity: all ? "report" : rule === 8 ? "warning" : "error", message: `${FIXES[rule]}${detail}` });
     };
+    checkPrivacy(path, ts, changed, emit);
+    if (privacySource(path) && !sourcePath(path) && path !== "vitest.config.ts") {
+      for (const line of now.oversized) if (changed(line)) emit(14, line, " (split this oversized line for inspection)");
+    }
     if (!(sourcePath(path) || shellPath(path) || ceilingPath(path) || path === "vitest.config.ts")) continue;
     for (const line of now.oversized) if (changed(line)) findings.push({ rule: 0, path, line, severity: all ? "report" : "error", message: "split this source line to at most 4 KiB so guard checks can inspect it whole" });
     const rustRanges = path.endsWith(".rs") ? rustTestRanges(ts, pairs) : [];
@@ -992,7 +1027,7 @@ export function readGuardInput(root, base, head, all = false, {
   const addedPaths = all ? paths : changes.filter(one => one.status === "A").map(one => one.path);
   // A stale branch can still carry a higher allowance even when it never edited that file.
   if (!all && from !== base && !paths.includes(reviewBaselinePath) && at(head).id(reviewBaselinePath) !== undefined) paths.push(reviewBaselinePath);
-  const read = paths.filter(path => sourcePath(path) || shellPath(path) || ceilingPath(path) || path === "vitest.config.ts");
+  const read = paths.filter(path => privacySource(path) || sourcePath(path) || shellPath(path) || ceilingPath(path) || path === "vitest.config.ts");
   const previous = path => path === reviewBaselinePath ? base : from;
   if (read.length > 0) at(head).load(read);
   for (const rev of new Set(read.map(previous))) at(rev).load(read.filter(path => previous(path) === rev));
