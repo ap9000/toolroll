@@ -1,6 +1,14 @@
 /* The app shell (UI revamp wave B; prototype app.css .rail, .ph, .dock): the slim rail on the frame grey at a desk,
  * the phone header and the page’s action dock. Colours are tokens only; no shadows; the console's one breakpoint (760px). */
 
+/* The dark frame uses the raised cell, while the canvas stays on opaque paper. */
+:root:is([data-theme="slate-glass"], [data-theme="obsidian-ink"]) :is(.so-workspace, .so-sidebar, .so-rail) {
+  background: light-dark(var(--tr-surface-window), var(--tr-surface-cell));
+}
+:root:is([data-theme="slate-glass"], [data-theme="obsidian-ink"]) .so-main-column {
+  background: var(--tr-surface-content);
+}
+
 /* ---------- Rail ---------- */
 .so-rail { display: flex; flex-direction: column; gap: 1px; height: 100%; min-height: 420px; padding: var(--tr-space-sm) 10px 10px; background: var(--tr-surface-window); }
 .so-rail-top { display: flex; align-items: center; padding: 0 0 6px 6px; }
@@ -109,7 +117,6 @@ html.so-nav-shallower::view-transition-new(so-page) { animation: so-page-shallow
 .so-rail .so-activity .k-btn::after { content: "⌘."; margin-left: auto; font: var(--tr-type-mono); color: var(--tr-text-secondary); }
 .so-project-state { display: grid; place-content: center; width: 16px; }
 .so-project-state .so-glyph { scale: .8; }
-.k-pop:has(.so-activity-list) { border: none; box-shadow: var(--tr-shadow-float); }
 .so-activity-list { max-height: 64dvh; overflow: auto; padding: var(--tr-space-xs); }
 .so-activity-list .k-grp { height: auto; padding: var(--tr-space-xs); margin-block: var(--tr-space-xs); border: none; color: var(--tr-text-secondary); }
 .so-activity-list .so-ti { grid-template-columns: auto minmax(0, 1fr); gap: 2px var(--tr-space-sm); padding: var(--tr-space-sm) var(--tr-space-xs); overflow-wrap: anywhere; border-radius: var(--tr-radius-md); min-height: 44px; }

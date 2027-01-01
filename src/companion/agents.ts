@@ -158,7 +158,6 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
   return (proofOf: (p: Phone, params: Params) => PasskeyActionProof) => ({
     read,
     signIn: { ...signIn, start: (p: Phone, params: Params) => {
-      if (!params["assertion"] || !params["challenge"]) refuse("passkey_required", "Confirm this sign-in with your passkey.");
       return signIn.start(p, params, proofOf(p, params));
     } },
     check: async (p: Phone, params: Params) => {
@@ -183,11 +182,10 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
       const prepared = params["action"] === "routing" ? null : prepare(params);
       const result = store.transact(() => {
         if (prepared === null) {
-          onlyKeys(params, ["action", "project", "role", "model", "digest", "challenge", "assertion"]);
+          onlyKeys(params, ["action", "project", "role", "model", "digest", "challenge", "assertion", "useFreshSession"]);
           const now = runtime.clock();
           const { binding, repo } = ruleChange(p, params, now);
           const proof = proofOf(p, params);
-          if (proof.kind === "lease") return refuse("passkey_required", "Confirm this rule with your passkey.");
           const door = { kind: "phone" as const, actor: p.accountName, repo, binding, proof, live: () => gate.stands(p) };
           const saved = binding.role === "keep" ? keepRule(store, Number(binding.model), door, now)
             : acceptSuggestion(store, { repo, id: binding.model }, door, now);
@@ -195,7 +193,6 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
           return { project: binding.project };
         }
         const { binding, repo, scope, state, slot } = derive(p, params, prepared);
-        if ((!params["assertion"] && !sessionRequested(params)) || !params["challenge"]) refuse("passkey_required", "Confirm this change with your passkey.");
         onlyKeys(params, [...fields, "useFreshSession", "assertion", "challenge", "repairFollowed"]);
         // A phone that only understands a single role cannot consent to additional changes.
         if (canonicalJson(params["repairFollowed"] ?? []) !== canonicalJson(binding.repairFollowed)) {

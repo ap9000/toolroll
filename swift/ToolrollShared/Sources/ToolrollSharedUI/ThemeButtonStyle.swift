@@ -113,12 +113,13 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         let colors = env.toolrollThemeColors
         let theme = colors.buttons
-        let pair = theme.pair(configuration.role == .destructive ? .stop : role,
+        let effectiveRole: ButtonTheme.Role = configuration.role == .destructive ? .stop : role
+        let pair = theme.pair(effectiveRole,
                               accent: env.toolrollButtonAccent, cell: colors.surfaceCell, in: env)
         let shape = theme.outline
         let label = face(configuration.label, text: pair.text, theme: theme, inline: env.inlineCardActions)
-        if #available(iOS 26, macOS 26, *), theme.style == .glass, env.isEnabled, !env.accessibilityReduceTransparency, !plain {
-            // The colors already say "destructive": passing the role too would repaint the glass system red under them.
+        if #available(iOS 26, macOS 26, *), theme.style == .glass, effectiveRole == .primary,
+           env.toolrollInterface == .glass, !env.accessibilityReduceTransparency, env.isEnabled, !plain {
             Button(action: configuration.trigger) { label }
                 .buttonStyle(.glassProminent)
                 .buttonBorderShape(theme.shape == .capsule ? .capsule : .roundedRectangle(radius: theme.radius))
@@ -128,7 +129,7 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
                 label
             }
             .buttonStyle(TactileButtonChrome(
-                role: configuration.role == .destructive ? .stop : role,
+                role: effectiveRole,
                 fill: plain ? Color.clear : pair.fill,
                 shape: shape,
                 plain: plain,

@@ -3764,3 +3764,39 @@ extension ToolrollClient {
         return reply.data
     }
 }
+
+public struct ServiceUpdate: Decodable, Sendable, Equatable {
+    public let version: Int
+    public let state: String
+    public let id: String?
+    public let kind: String?
+    public let from: String
+    public let to: String?
+    public let primary: String
+    public let secondary: String
+    public let running: Bool
+    public let rollbackTo: String?
+    public let rollbackAttemptId: String?
+}
+
+extension ToolrollClient {
+    public func serviceUpdate(check: Bool = false) async throws -> ServiceUpdate {
+        struct Reply: Decodable {
+            let ok: Bool
+            let message: String
+            let status: ServiceUpdate
+        }
+        let status: ServiceUpdate
+        if check {
+            guard transport.isLocalSession else { throw ToolrollClientError.refused("Check for updates locally.") }
+            let request = try makeRequest(path: "/engine/update/check", method: "POST", body: Data("{}".utf8))
+            let reply = try await send(request, as: Reply.self, allowRedirects: false)
+            guard reply.ok else { throw ToolrollClientError.refused(reply.message) }
+            status = reply.status
+        } else {
+            status = try await send(makeRequest(path: "/engine/update"), as: ServiceUpdate.self, allowRedirects: false)
+        }
+        guard status.version == 1 else { throw ToolrollClientError.refused("Unknown update status format.") }
+        return status
+    }
+}

@@ -219,7 +219,9 @@ struct WorkbenchSettings: View {
         case .terminal:
             TerminalSettingsView(store: store)
         case .about:
-            AboutUpdateView()
+            AboutUpdateView(client: store.activeProfile.isDemo ? nil : store.client) {
+                store.openInBrowser(path: "/settings/updates")
+            }
         }
     }
 

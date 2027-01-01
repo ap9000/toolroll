@@ -116,6 +116,8 @@ final class SparkleDriver: NSObject, UpdateDriver, SPUUserDriver, SPUUpdaterDele
         if !offered { reply(.dismiss) }
         else if state.stage == .installing {
             model.resumeInstallation { reply(.install) }
+        } else if !state.userInitiated && automatic && UserDefaults.standard.bool(forKey: "downloadSignedUpdates") {
+            model.download()
         }
     }
 

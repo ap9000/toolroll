@@ -1,3 +1,4 @@
+import type { UpdateStatusRead } from "../contracts/engine-api.js";
 import { clearPageDrafts } from "./canvas/page-drafts.js";
 /**
  * One live stream per page (GET /live). Every part of the page that follows
@@ -32,10 +33,23 @@ import { browserSupervisorDeps, fetchStreamsSupported, LIVE_HIDDEN_GRACE_MS, Liv
 
 /** `retrying`: the line dropped and the browser is reconnecting by itself (what is shown may be stale until the next
  * `change`); `lost`: it gave up. */
-export type LiveEventName = "change" | "here" | "gone" | "turn" | "reload" | "lost" | "retrying";
+export type LiveEventName = "change" | "here" | "gone" | "turn" | "update.changed" | "reload" | "lost" | "retrying";
 export type LiveListener = (event: LiveEventName, data: Record<string, unknown>) => void;
 export const LIVE_EVENT = "so:live";
-const EVENTS = ["change", "here", "gone", "turn"] as const;
+const EVENTS = ["change", "here", "gone", "turn", "update.changed"] as const;
+// Validate just the fields rendered by the browser. Server schemas depend on Node.
+type UpdateProgress = Pick<UpdateStatusRead, "state" | "primary" | "id" | "to" | "steps" | "cancellable" | "expectedRestartSeconds" | "carryingOver" | "error">;
+export function updateProgress(value: unknown): UpdateProgress | null {
+  if (!value || typeof value !== "object") return null;
+  const s = value as Partial<UpdateStatusRead>;
+  const textOrNull = (v: unknown) => v === null || typeof v === "string";
+  if (s.version !== 1 || !s.state || !["idle", "available", "scheduled", "downloading", "waiting-for-idle", "restarting",
+    "done", "failed", "rolled-back", "needs-attention", "cancelled"].includes(s.state) ||
+    typeof s.primary !== "string" || !textOrNull(s.id) || !textOrNull(s.to) || !textOrNull(s.error) ||
+    typeof s.cancellable !== "boolean" || !Number.isSafeInteger(s.expectedRestartSeconds) || !Number.isSafeInteger(s.carryingOver) ||
+    !Array.isArray(s.steps) || !s.steps.every(step => step && typeof step.label === "string" && ["done", "current", "pending"].includes(step.status))) return null;
+  return s as UpdateProgress;
+}
 const RETRY_MS = 30_000;
 /** After the server refused a room (`gone`), how long a page waits for the stream's own verdict before it reopens. */
 const REFUSAL_SETTLE_MS = 2_000;
@@ -205,6 +219,7 @@ export class LiveHub {
       this.deliver("reload", "{}");
     });
     for (const name of EVENTS) source.addEventListener(name, event => {
+      if (this.source !== source || this.quiet) return;
       const raw = (event as MessageEvent<string>).data;
       if (name === "gone" && this.source === source) this.heardGone(raw);
       this.deliver(name, raw);

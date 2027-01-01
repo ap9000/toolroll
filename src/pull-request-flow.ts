@@ -24,7 +24,7 @@ import { run as execRun } from "./exec.js";
 import { flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { bodyHashOf, publicationBody, publicationGrantOf, type ObservedPullRequest, type PublishExec } from "./publish.js";
 import { failingChecks, summarizeChecks } from "./pulls.js";
-import { assignmentOf, checkAssignmentAsOperator, resultSessionAllowed } from "./assignment.js";
+import { assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { requestResultChanges } from "./result-actions.js";
 import { ciSource } from "./task-source.js";
 import { revisionSourceOf } from "./result-review.js";
@@ -447,16 +447,12 @@ export async function mergeAsPerson(
     const passkey = input.passkey;
     const bindingOf = (base: string) => ({ verb: "ship" as const, runId: input.runId, taskId: taskRef.externalId, prNumber: publication.prNumber!,
       headSha: publication.headSha, method, anyway: input.anyway === true, githubRepo: publication.githubRepo, base });
-    // The person's passkey, proved before anything else runs (a follow-up check request, a GitHub read): everything it
-    // signed but the base, which only GitHub's fresh read below can confirm.
-    const allowed = () => !usesPasskeyLease(passkey) || (!input.anyway && !!input.evidenceRoot &&
-      resultSessionAllowed(store, taskRef.externalId, input.runId, input.evidenceRoot) && fullCheckGate(store, input.runId, clock()).state === "clear");
-    if (!allowed()) return refuse("password", "Confirm this merge with your passkey.");
-    const row = getPasskeyChallenge(store.handle, passkey.challenge ?? "");
-    const bound = row === null ? null : (JSON.parse(row.bindingJson) as { base?: unknown }).base;
+    // The paired phone's standing, proved before anything else runs (a follow-up check request, a GitHub read).
+    const row = passkey.challenge ? getPasskeyChallenge(store.handle, passkey.challenge) : null;
+    const bound = row === null ? (usesPasskeyLease(passkey) ? publication.base : null) : (JSON.parse(row.bindingJson) as { base?: unknown }).base;
     const early = verifyBoundPhoneAction(store, { preview: true, accountName: input.name, repo, verb: "ship", expectedBinding: bindingOf(typeof bound === "string" ? bound : ""), proof: passkey, now: clock() });
     if (!early.ok) return refuse(early.code === "binding_mismatch" ? "changed" : "password", early.message);
-    /** What the verified passkey signed: the base (proved by the check above) and the head. Every merged observation
+    /** What the verified proof bound: the base and the head. Every merged observation
      * GitHub reports — an already-merged pull request as much as this merge's answer — is held to it. */
     const signed = { base: typeof bound === "string" ? bound : "", head: publication.headSha };
     const merged = await mergePullRequest(store, { ...guard,
@@ -471,9 +467,9 @@ export async function mergeAsPerson(
       destination: seen => seen.base !== signed.base
         ? `It merged into ${seen.base ?? "another branch"}, not ${signed.base}: the pull request's base changed on GitHub.`
         : seen.head !== signed.head ? `It merged at ${(seen.head ?? "another commit").slice(0, 7)}, not the approved ${signed.head.slice(0, 7)}.` : null,
-      beforeMerge: () => !usesPasskeyLease(passkey) || (allowed() && verifyPasskeyLease(store, {
+      beforeMerge: () => !usesPasskeyLease(passkey) || verifyPasskeyLease(store, {
         verb: "ship", accountName: input.name, repo, proof: passkey, now: clock(),
-      }).ok),
+      }).ok,
       beforeReserve: seen => {
         if (seen.head !== publication.headSha) return { ok: false, message: "The pull request head moved before merging." };
         // The binding, from what GitHub said just now (the pull request's repository and base) and Toolroll's record
@@ -481,7 +477,7 @@ export async function mergeAsPerson(
         const expectedBinding = bindingOf(seen.base ?? "");
         const latest = store.publicationForRun(input.runId);
         const current = repo ? store.publicationGrantFor(repo) : null;
-        if (!allowed() || !current?.merge || current.githubRepo !== publication.githubRepo || (current.mergeMethod ?? "squash") !== method ||
+        if (!current?.merge || current.githubRepo !== publication.githubRepo || (current.mergeMethod ?? "squash") !== method ||
             latest?.id !== publication.id || latest.prNumber !== publication.prNumber || latest.githubRepo !== publication.githubRepo ||
             latest.headSha !== publication.headSha || latest.base !== publication.base || belongsToRelease(store, taskRef.externalId))
           return { ok: false, reason: "changed", message: "Review this pull request again." };

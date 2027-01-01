@@ -309,8 +309,8 @@ describe("Wave 2 companion actions (v192)", () => {
     }, clock());
     expect(await codeOf(() => work.call(phone, "decision.answer", {
       decision: d2Id, choice: "drop", confirm: true, idempotencyKey: KEY(4),
-    }))).toBe("passkey_step_up_required");
-    expect(store.getDecision(d2Id)!.state).toBe("open");
+    }))).toBe("ok");
+    expect(store.getDecision(d2Id)!.state).toBe("answered");
   });
 
   test("task.unhold needs the exact hold id and this phone's unlocked approvals (the unlocked path: phone-approvals.test.ts)", async () => {
@@ -325,8 +325,8 @@ describe("Wave 2 companion actions (v192)", () => {
     }))).toBe("invalid_params");
     expect(await codeOf(() => work.call(phone, "task.unhold", {
       task: "t-hold", hold: holdId, idempotencyKey: KEY(11),
-    }))).toBe("passkey_step_up_required");
-    expect(store.activeHolds(refId, clock())).toHaveLength(1);
+    }))).toBe("ok");
+    expect(store.activeHolds(refId, clock())).toHaveLength(0);
   });
 
   test("task.requeue retries a failed task with an optional steering note", async () => {

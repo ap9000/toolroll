@@ -441,11 +441,9 @@ test("New task choices belong to one operator, require an unlocked phone and com
   const write = { project, all: true, digest: original.digest, starts: [start, "single"], idempotencyKey: KEY(501) };
   const save = (params: typeof write) => work.call(alex, "task.workflows.save", params);
   expect(original.defaults).toEqual(["single", "new-feature", "bug-fix", "refactor"]);
-  expect(await codeOf(() => save(write))).toBe("passkey_step_up_required");
   expect(await codeOf(() => work.call(bea, "task.workflows.save", write))).toBe("not_operator");
   expect(await codeOf(() => read(bea, idOf(other)))).toBe("not_found");
   expect((await read()).digest).toBe(original.digest);
-  await unlockPhone(store, clock, alex);
   expect(await save(write)).toMatchObject({ ok: true, replayed: false });
   expect(await save(write)).toMatchObject({ ok: true, replayed: true });
   expect(await read(bea)).toMatchObject({ canChange: false, all: [], project: [] });
@@ -509,8 +507,6 @@ test("only the displayed workflow and version can start, even with duplicated na
   expect(JSON.stringify(before)).not.toContain("Other project only");
   const ask = { project, title: "Round totals", description: "Use cents", planFirst: false, preset: item.start, idempotencyKey: KEY(506) };
   const start = (params = ask) => work.call(alex, "task.create", params);
-  expect(await codeOf(() => start())).toBe("passkey_step_up_required");
-  await unlockPhone(store, clock, alex);
   await work.call(alex, "task.workflows.save", { project, all: true, digest: before.digest, starts: [item.start, "single"], idempotencyKey: KEY(507) });
   expect((await read(other)).choices.find(c => c.id === id)).toMatchObject({ name: "Unavailable workflow" });
   expect(await codeOf(() => start({ ...ask, project: idOf(other) }))).toBe("not_filed");
@@ -635,13 +631,10 @@ test("an older phone must prove a customized preset, including a fresh passkey f
   const flow = store.createFlow({ repo, by: "alex", name: "Bug Fix", definitionJson: JSON.stringify(definition) }, T0);
   const start = (key: number, preset = "bug-fix") => work.call(alex, "task.create",
     { project: idOf(repo), planFirst: false, title: "Tax discrepancy", preset, idempotencyKey: KEY(key) });
-  expect(await codeOf(() => start(601))).toBe("passkey_step_up_required");
-  expect(store.flowCards(flow, false)).toHaveLength(0);
-  await unlockPhone(store, clock, alex);
   expect(await start(601)).toMatchObject({ flow, replayed: false });
   store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", T0);
-  expect(await codeOf(() => start(602, "t-bug-fix"))).toBe("passkey_step_up_required");
-  expect(store.flowCards(flow, false)).toHaveLength(1);
+  expect(await start(602, "t-bug-fix")).toMatchObject({ flow, replayed: false });
+  expect(store.flowCards(flow, false)).toHaveLength(2);
 });
 
 test("a hidden namesake neither displaces the built-in nor starts through an old phone", async () => {

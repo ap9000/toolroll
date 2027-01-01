@@ -52,7 +52,21 @@ const publicHostOf = (env: Env): string => (env.RELAY_PUBLIC_HOST ?? "").trim().
 const challengeSecrets = (env: Env): string[] =>
   [env.CHALLENGE_SECRET, env.CHALLENGE_SECRET_PREVIOUS].filter((one): one is string => typeof one === "string" && one.length >= 32);
 const limited = async (binding: RateLimit | undefined, key: string): Promise<boolean> => binding !== undefined && !(await binding.limit({ key })).success;
-const roomOf = (env: Env, machineId: string): DurableObjectStub => env.MACHINE_ROOM.get(env.MACHINE_ROOM.idFromName(machineId));
+// Only the verified Mac registration suggests initial placement. Never store edge coordinates.
+function placement(request: Request): DurableObjectLocationHint | undefined {
+  const colo = request.cf?.colo;
+  if (typeof colo === "string") {
+    if (/^(SEA|SFO|SJC|LAX|PDX|YVR|DEN|PHX|LAS)$/.test(colo)) return "wnam";
+    if (/^(WAW|OTP|SOF|PRG|BUD|KBP)$/.test(colo)) return "eeur";
+    if (/^(DXB|DOH|BAH|TLV|RUH)$/.test(colo)) return "me";
+  }
+  const regions: Record<string, DurableObjectLocationHint> = {
+    NA: "enam", SA: "sam", EU: "weur", AS: "apac", AF: "afr", OC: "oc",
+  };
+  return regions[String(request.cf?.continent)];
+}
+const roomOf = (env: Env, machineId: string, locationHint?: DurableObjectLocationHint): DurableObjectStub =>
+  env.MACHINE_ROOM.get(env.MACHINE_ROOM.idFromName(machineId), locationHint ? { locationHint } : {});
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -75,7 +89,7 @@ export default {
       if (path === "/v1/challenge") return jsonResponse(200, { challenge: await mintChallenge(secrets[0]!, Date.now()), expiresInSec: LIMITS.challengeTtlMs / 1000 });
       const checked = await verifyRegistration(await readJsonObject(request, LIMITS.registerBodyBytes), publicHostOf(env), secrets, Date.now());
       if ("code" in checked) return refuse(route, checked);
-      return roomOf(env, checked.machineId).fetch("https://room/internal/register", { method: "POST", body: JSON.stringify({ machineId: checked.machineId, relayMachinePub: checked.pub }) });
+      return roomOf(env, checked.machineId, placement(request)).fetch("https://room/internal/register", { method: "POST", body: JSON.stringify({ machineId: checked.machineId, relayMachinePub: checked.pub }) });
     }
 
     if (path === "/v1/connect") {

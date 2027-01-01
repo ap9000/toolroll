@@ -400,25 +400,48 @@ public struct InboxSidebarView: View {
         let waiting = store.automations?.automations.filter { $0.group == "needs" }.count ?? 0
         let inWorkHome = store.workspaceMode == .workbench && store.isShowingWorkHome
 
-        navigationRow("For you", icon: "tray.full", count: store.needsCount, selected: inWorkHome && !store.showLeadConversation) {
-            store.openWorkHome()
-            Task { await store.refreshLeadChat() }
-        }
-        .accessibilityLabel(store.needsCount > 0 ? "For you, \(store.needsCount) needing attention" : "For you")
-        .help("Open For you")
+        let inMore = (inWorkHome && store.showLeadConversation) || store.workspaceMode == .decide || store.workspaceMode == .archive
+        HStack(spacing: 4) {
+            navigationRow("For you", icon: "tray.full", count: store.needsCount, selected: inWorkHome && !store.showLeadConversation) {
+                store.openWorkHome()
+                Task { await store.refreshLeadChat() }
+            }
+            .accessibilityLabel(store.needsCount > 0 ? "For you, \(store.needsCount) needing attention" : "For you")
 
-        navigationRow(
-            store.leadChat.leadName,
-            icon: "sparkles",
-            count: pending,
-            liveDot: store.leadIsWorking,
-            selected: inWorkHome && store.showLeadConversation
-        ) {
-            store.openLeadCanvas()
-            Task { await store.refreshLeadChat() }
+            Menu {
+                Button {
+                    store.openLeadCanvas()
+                } label: {
+                    Label(pending > 0 ? "\(store.leadChat.leadName) (\(pending) pending)" : store.leadChat.leadName, systemImage: "sparkles")
+                }
+                if store.decideController.isEnabled {
+                    Button("Swipe to decide (\(store.decideController.remainingCount))", systemImage: "rectangle.stack") {
+                        if store.workspaceMode == .decide { store.workspaceMode = .workbench } else { store.openDecideDeck() }
+                    }
+                }
+                Button("Archive (\(store.archivedRows.count))", systemImage: "archivebox") {
+                    if store.workspaceMode == .archive { store.workspaceMode = .workbench } else { store.openArchive() }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    if pending > 0 { Text("\(pending)").monospacedDigit() }
+                    Image(systemName: pending > 0 || store.leadIsWorking ? "sparkles" : "ellipsis")
+                }
+                .frame(minWidth: DesignTokens.targetDesktop, minHeight: DesignTokens.targetDesktop)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .toolrollHoverSurface(cornerRadius: 6, isSelected: inMore)
+            .accessibilityLabel("More in For you")
+            .accessibilityValue(pending > 0 ? "\(pending) pending proposals" : (store.leadIsWorking ? "Lead working" : ""))
+            .help("Lead chat (\(store.shortcutDisplay(.chat))) and more")
         }
-        .accessibilityLabel(pending > 0 ? "\(store.leadChat.leadName), \(pending) proposals" : store.leadChat.leadName)
-        .toolrollTooltip("Open \(store.leadChat.leadName)", shortcut: store.shortcutDisplay(.chat))
+
+        navigationRow("Canvas", icon: "rectangle.on.rectangle", selected: store.workspaceMode == .canvas) {
+            store.workspaceMode = store.workspaceMode == .canvas ? .workbench : .canvas
+        }
 
         navigationRow("Agents", icon: "square.grid.2x2", count: active, selected: store.workspaceMode == .fleet) {
             store.toggleAgents()
@@ -426,42 +449,22 @@ public struct InboxSidebarView: View {
         .accessibilityLabel(active > 0 ? "Agents, \(active) active" : "Agents")
         .toolrollTooltip("Agents", shortcut: store.shortcutDisplay(.agents))
 
-        navigationRow("Canvas", icon: "rectangle.on.rectangle", selected: store.workspaceMode == .canvas) {
-            store.workspaceMode = store.workspaceMode == .canvas ? .workbench : .canvas
-        }
-        .toolrollTooltip("Visual Canvas")
-
-        navigationRow("Workflows", icon: "clock.arrow.2.circlepath", count: waiting, selected: store.workspaceMode == .automations) {
+        navigationRow("Flows", icon: "clock.arrow.2.circlepath", count: waiting, selected: store.workspaceMode == .automations) {
             store.workspaceMode = store.workspaceMode == .automations ? .workbench : .automations
         }
-        .accessibilityLabel(waiting > 0 ? "Workflows, \(waiting) waiting" : "Workflows")
-
-        if store.decideController.isEnabled {
-            navigationRow("Swipe to decide", icon: "rectangle.stack", count: store.decideController.remainingCount, selected: store.workspaceMode == .decide) {
-                if store.workspaceMode == .decide { store.workspaceMode = .workbench } else { store.openDecideDeck() }
-            }
-        }
-
-        navigationRow("Archive", icon: "archivebox", count: store.archivedRows.count, selected: store.workspaceMode == .archive) {
-            if store.workspaceMode == .archive { store.workspaceMode = .workbench } else { store.openArchive() }
-        }
+        .accessibilityLabel(waiting > 0 ? "Flows, \(waiting) waiting" : "Flows")
     }
 
-    private func navigationRow(_ title: String, icon: String, count: Int = 0, liveDot: Bool = false, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func navigationRow(_ title: String, icon: String, count: Int = 0, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Label(title, systemImage: icon)
                     .fontWeight(selected ? .semibold : .regular)
                     .foregroundStyle(ToolrollPalette.ink)
                 Spacer()
-                if liveDot {
-                    Circle()
-                        .fill(ToolrollPalette.live)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                }
                 if count > 0 { Text("\(count)").foregroundStyle(ToolrollPalette.muted) }
             }
+            .frame(minHeight: DesignTokens.targetDesktop)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1031,6 +1034,7 @@ extension NeedRow {
 }
 
 private struct SidebarInsetCardWrapper: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
     let enabled: Bool
     let isRightSidebar: Bool
 
@@ -1042,10 +1046,10 @@ private struct SidebarInsetCardWrapper: ViewModifier {
                 .padding(.bottom, 10)
                 .padding(.leading, isRightSidebar ? 4 : 10)
                 .padding(.trailing, isRightSidebar ? 10 : 4)
-                .background(ToolrollPalette.ground.ignoresSafeArea())
+                .background(ToolrollPalette.workspaceFrame(colorScheme).ignoresSafeArea())
         } else {
             content
-                .background(ToolrollPalette.isThemed ? ToolrollPalette.ground.ignoresSafeArea() : Color.clear.ignoresSafeArea())
+                .background(ToolrollPalette.isThemed ? ToolrollPalette.workspaceFrame(colorScheme).ignoresSafeArea() : Color.clear.ignoresSafeArea())
         }
     }
 }

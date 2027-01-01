@@ -1416,6 +1416,10 @@ impl App {
     pub fn run_pick(&mut self, pick: Pick) -> Vec<Effect> {
         match pick {
             Pick::Action(action) => self.run_action(action),
+            Pick::ServiceUpdate { check } => {
+                self.say(Tone::Said, "Checking Toolroll…");
+                vec![Effect::ServiceUpdate { check }]
+            }
             Pick::Answer(n) => self.answer_key(n),
             Pick::Task(id) => self.show_task(&id),
             Pick::Project(name) => self.set_filter(Filter::Project(name)),

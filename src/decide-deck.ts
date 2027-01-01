@@ -26,7 +26,7 @@ import { expired } from "./turbo.js";
 import { refArchived } from "./task-archive.js";
 import { isProtectedWork } from "./approval-policy.js";
 import { approvalPasswordField } from "./approval-password.js";
-import { acceptWindowCovers, assignmentOf, owedAcceptance, resultSessionAllowed } from "./assignment.js";
+import { assignmentOf, owedAcceptance } from "./assignment.js";
 import { resultEvidenceOf } from "./engine-reads.js";
 import { ENGINE_API_VERSION } from "./contracts/engine-api.js";
 import { ROADMAP_BUILTIN_SCHEMAS } from "./contracts/roadmap.js";
@@ -43,7 +43,6 @@ import {
 import { candidateReviewStanding, findingsOfTask, type Finding } from "./findings.js";
 import { SUBSCRIPTION_CAPABLE } from "./keys.js";
 import { oneLineOf, visibleWords } from "./plain-words.js";
-import { taskNeedsLive } from "./companion/phone-policy.js";
 import { projectName } from "./project.js";
 import { forDisplay } from "./evidence.js";
 import { readyMerges, type ReadyMerge } from "./ready-merges.js";
@@ -60,7 +59,7 @@ import {
   type RoadmapColumnSummary,
   type RoadmapSchemaDef,
 } from "./roadmap-types.js";
-import { approvalOf, approvalWindowCovers, liveChainFromJson, localWorkEligible, releaseCheckScope, type Scope } from "./scope.js";
+import { approvalOf, liveChainFromJson, localWorkEligible, releaseCheckScope, type Scope } from "./scope.js";
 import { relativeAge } from "./server/chrome-helpers.js";
 import { NO_HOME_ASKS, releaseSheetHref, type HomeAskRow, type HomeAsks } from "./server/home-asks.js";
 import type { Decision, Store, TaskRef } from "./store.js";
@@ -115,12 +114,6 @@ export type BuildDecideDeckInput = {
   /** Which of what waits comes first, as the list shows it. Without it, each kind keeps its own order. */
   order?: WorkOrder;
 };
-
-/** Whether an act asks this phone for its passkey (companion/phone-policy.ts authorizePhoneChange, which asks again).
- * `covers`: what its act needs of an unlocked phone (passkey-gate.ts PHONE_COVERAGE). */
-function asksPasskey(store: Store, viewer: DecideDeckViewer, taskId: string, covers: "routine" | "session"): boolean {
-  return (covers === "session" ? viewer.passkeySession : viewer.passkeyUnlocked) !== true || taskNeedsLive(store, taskId);
-}
 
 function makeChoice(base: Partial<DecideChoice> & Pick<DecideChoice, "id" | "label" | "actKind">): DecideChoice {
   return {
@@ -970,24 +963,13 @@ function buildPlanCard(input: {
     blockCode = "needs-review";
     reason = door?.title ?? "This plan needs changes on the task page before it can be approved.";
     opensPrompt = "card";
-  } else if (isRelease) {
+  } else if (isRelease && surface !== "companion") {
     blockCode = "auth-required";
     requiresAuth = "passkey";
-    opensPrompt = surface === "companion" ? "passkey" : "card";
-    reason = surface === "companion" ? "Releases need your passkey — swipe opens the passkey prompt." : "Releases need your passkey on the release sheet.";
+    opensPrompt = "card";
+    reason = "Releases need your passkey on the release sheet.";
   } else if (surface === "companion") {
-    const windowCovers = approvalWindowCovers(store, taskId, viewer.name);
-    const mustPromptPasskey = !windowCovers || protectedWork || viewer.passkeyUnlocked !== true || gate?.verdict === "vote";
-    if (mustPromptPasskey) {
-      blockCode = "auth-required";
-      requiresAuth = "passkey";
-      opensPrompt = "passkey";
-      reason = protectedWork || gate?.verdict === "vote"
-        ? "Protected work — two approvers and a live passkey."
-        : "Needs your passkey — swipe opens the passkey prompt.";
-    } else {
-      swipeAllowed = true;
-    }
+    swipeAllowed = true;
   } else {
     // Web / Mac / TUI: read the one authoritative password rule (`approvalPasswordField`),
     // using the console's `taskViewData(..., { mintNonce: false })` preview when supplied.
@@ -1173,21 +1155,13 @@ function buildResultCard(input: {
     blockCode = "needs-review";
     reason = oneLineOf(item.status.detail || "Open the result before accepting.", 140);
     opensPrompt = "card";
-  } else if (isRelease) {
+  } else if (isRelease && surface !== "companion") {
     blockCode = "auth-required";
     requiresAuth = "passkey";
-    opensPrompt = surface === "companion" ? "passkey" : "card";
+    opensPrompt = "card";
     reason = "Releases need your passkey before completing.";
   } else if (surface === "companion") {
-    const windowCovers = assignment !== null && acceptWindowCovers(store, assignment, false, evidenceRoot);
-    if (!windowCovers || protectedWork || viewer.passkeyUnlocked !== true) {
-      blockCode = "auth-required";
-      requiresAuth = "passkey";
-      opensPrompt = "passkey";
-      reason = protectedWork ? "Protected work — two approvers and a live passkey." : "Needs your passkey — swipe opens the passkey prompt.";
-    } else {
-      swipeAllowed = true;
-    }
+    swipeAllowed = true;
   } else {
     // Web: check local-owner eligibility / protected work.
     if (protectedWork) {
@@ -1398,7 +1372,7 @@ function buildFindingOrUnblockCard(input: {
     const hold = (surface === "companion" ? holds.find(h => h.ownerKind === "operator") : null) ?? holds[0] ?? null;
     const inspectOnly = surface === "companion" && (ref === null || refArchived(store, ref.id) || hold?.ownerKind !== "operator"
       || holds.some(h => h.ownerKind === "operator" && h.ownerId !== String(ref.id)));
-    const needsPasskey = surface === "companion" && asksPasskey(store, viewer, taskId, "routine");
+    const needsPasskey = false;
     const swipeAllowed = canAct && hold !== null && !needsPasskey && !paid;
     const blockCode: DecideSwipeBlockCode | null = !canAct
       ? "viewer-only"
@@ -1471,7 +1445,7 @@ function buildFindingOrUnblockCard(input: {
     const ref = store.lookupRef(taskId);
     const lastRun = ref === null ? null : store.lastBuilderRun(ref.id);
     const ready = canAct && !paid && lastRun !== null && scope !== null;
-    const needsPasskey = ready && surface === "companion" && asksPasskey(store, viewer, taskId, "session");
+    const needsPasskey = false;
     const swipeAllowed = ready && !needsPasskey;
     const blockCode: DecideSwipeBlockCode | null = !canAct ? "viewer-only" : paid ? "paid" : lastRun === null || scope === null ? "needs-review" : needsPasskey ? "auth-required" : null;
     const reason = !canAct
@@ -1632,14 +1606,12 @@ function buildAskRowCard(row: HomeAskRow, kind: "release" | "flow" | "unblock", 
       ...(row.agentQuote === undefined ? {} : { agentQuote: row.agentQuote }),
     };
   }
-  const blockCode: DecideSwipeBlockCode = !canAct ? "viewer-only" : isRelease ? "auth-required" : "needs-review";
-  const requiresAuth: DecideAuthKind = isRelease && canAct ? "passkey" : "none";
+  const blockCode: DecideSwipeBlockCode = !canAct ? "viewer-only" : isRelease && surface !== "companion" ? "auth-required" : "needs-review";
+  const requiresAuth: DecideAuthKind = isRelease && canAct && surface !== "companion" ? "passkey" : "none";
   const reason = !canAct
     ? "Your account can view only."
-    : isRelease
-      ? surface === "companion"
-        ? "Releases need your passkey — swipe opens the passkey prompt."
-        : "Releases need your passkey on the release sheet."
+    : isRelease && surface !== "companion"
+      ? "Releases need your passkey on the release sheet."
       : "Open the card to decide.";
   return {
     id: row.id,
@@ -1668,7 +1640,7 @@ function buildAskRowCard(row: HomeAskRow, kind: "release" | "flow" | "unblock", 
       blockCode,
       reason,
       requiresAuth,
-      opensPrompt: isRelease && surface === "companion" ? "passkey" : "card",
+      opensPrompt: "card",
       actKind: "open",
       endpoint: row.href,
     }),
@@ -1700,7 +1672,7 @@ function readableRequest(detail: string): boolean {
  * saved with a waiting step says it is safe, and its words are never guessed from. The card's button allows it, with the
  * whole request on screen; one that can't be read there opens the chat. Every answer goes through the chat's own door
  * (turbo.ts decideStep), which checks the digest, the time and the turn again. */
-function stepCards(store: Store, ids: readonly number[], viewer: DecideDeckViewer, now: Date): DecideCard[] {
+function stepCards(store: Store, ids: readonly number[], _viewer: DecideDeckViewer, now: Date): DecideCard[] {
   if (ids.length === 0) return [];
   const rows = store.handle.prepare(`SELECT s.*, h.title AS chat, h.provider FROM turbo_step s
     JOIN direct_chat_thread h ON h.id = s.thread_id JOIN direct_chat_turn t ON t.id = s.turn_id AND t.status = 'running' AND t.stop_requested_at IS NULL
@@ -1710,12 +1682,10 @@ function stepCards(store: Store, ids: readonly number[], viewer: DecideDeckViewe
     if (expired(at, now)) return [];
     const id = Number(row["id"]), repo = String(row["repo"]), thread = String(row["thread_id"]), digest = String(row["input_digest"]);
     const detail = String(row["detail"]), hidden = Number(row["hidden"]) !== 0, long = detail.length > STEP_ON_CARD;
-    const rules = store.approvalRules(repo);
-    const everyTime = rules.protectProject || rules.protectedPaths.length > 0;
     const href = `/direct-chats/${thread}`, endpoint = `/engine/direct-chats/${thread}/steps/${id}`;
     const unread = hidden || (!long && !readableRequest(detail)) ? "Toolroll can’t show the full request. Open the chat to answer it."
       : long ? "This request is too long for a card. Open the chat to read it." : null;
-    const locked = unread === null && (everyTime || viewer.passkeyUnlocked !== true);
+    const locked = false;
     // Neither answer is a swipe, so an iPhone app that doesn't know steps can't make one out of it.
     const step = { taskId: null, digest, endpoint, swipeAllowed: false, blockCode: "needs-review" } as const;
     const mainChoice = makeChoice({ ...step, id: "allow-step", label: "Allow once", consequence: "Runs this step, and only this one.", actKind: "allow-step",
@@ -1769,14 +1739,14 @@ function sendBackOf(of: { canAct: boolean; alreadyAnswered: boolean; notesWaitin
  * workflow, a release or a project that merges by itself). The merge itself is the phone's own (companion/actions.ts
  * taskShip): it reads GitHub again and binds the passkey to the head and base named here. Never "merge anyway". */
 function mergeCards(input: BuildDecideDeckInput, merges: readonly ReadyMerge[], projectLabelOf: (repo: string | null) => string | null): DecideCard[] {
-  const { store, now, evidenceRoot, viewer } = input;
+  const { store, now, evidenceRoot } = input;
   return merges.map((merge): DecideCard => {
     const { run, taskId, repo, head, base, method, at, root } = merge;
     limitWorkReuse(); // The saved diff lives on disk.
     const stat = forDisplay(() => terminalDiffView(store.artifactsFor(run).filter(one => one.kind === "diff-stat"), evidenceRoot)?.stat);
     const counted = stat && !("problem" in stat) && stat.head === head ? stat : null;
     const hasSecurityFinding = openSecurityFindingsForTask(store, taskId).length > 0;
-    const locked = !hasSecurityFinding && (viewer.passkeySession !== true || !resultSessionAllowed(store, taskId, run, evidenceRoot));
+    const locked = false;
     const error = merge.error === null ? null : oneLineOf(merge.error, 160);
     const href = taskLinkOf({ task: root.id });
     // The commit, branch and way named here are what the phone shows, and all it may merge.
@@ -2030,7 +2000,6 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
         age,
         canAct,
         surface,
-        ...(surface === "companion" ? { asksPasskey: asksPasskey(store, viewer, item.activeTaskId, "routine") || store.proofAcceptance(decision.run)?.note != null } : {}),
       }));
       continue;
     }

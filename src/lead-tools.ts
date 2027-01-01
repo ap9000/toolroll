@@ -1,3 +1,5 @@
+import { PACKAGE_VERSION } from "./version.js";
+import { updateStatus } from "./update-status.js";
 import { savedProgram } from "./lead-join.js";
 import { defaultCrewSize } from "./crew/board.js";
 import { chatChoice, readSetup, withoutDefaultChat } from "./task-setup.js";
@@ -827,6 +829,8 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   get_direct_chat: ["direct chat", "chat", "chats", "thread", "threads", "claude", "codex", "gemini", "conversation", "messages", "reply", "tokens", "context"],
   get_direct_chat_diff: ["direct chat", "chat", "diff", "changes", "patch", "files", "ship", "merge", "branch", "git", "code", "edits"],
   manage_direct_chat: ["direct chat", "chat", "chats", "thread", "threads", "stop", "archive", "unarchive", "rename", "model", "effort", "switch", "claude", "codex", "gemini"],
+  get_update_status: ["toolroll", "version", "update", "current", "rollback"],
+  propose_update: ["toolroll", "upgrade", "update", "rollback", "install"],
   get_usage_limits: ["usage", "limit", "limits", "quota", "budget", "spend", "rate", "window", "percent", "remaining", "claude", "codex", "gemini", "subscription"],
   get_recent_updates: ["away", "since", "recent", "updates", "catch up", "catchup", "continuity", "happened", "missed", "summary", "today", "digest", "morning", "overnight"],
   propose_direct_chat: ["direct chat", "chat", "start chat", "open chat", "follow up", "reply", "promote", "ship", "merge", "keep branch", "handoff", "claude", "codex", "gemini"],
@@ -984,6 +988,7 @@ function settleViewChanges(ctx: LeadToolContext): void {
 function controlTarget(ctx: LeadToolContext, args: Record<string, unknown>): { ok: true; control: ChatControl; task: string | null; project: string | null; run: unknown } | { ok: false; message: string } {
   const control = args["control"];
   if (!isChatControl(control)) return { ok: false, message: "Choose an available control." };
+  if (control === "updates" && !ctx.store.isInstanceOperator(ctx.who.name)) return { ok: false, message: operatorRequired };
   const entry = CHAT_CONTROLS[control];
   const perProject = control === "skills" || control === "tools";
   const project = perProject ? repoPathOf(ctx.who,args["repo"]) : null;
@@ -2230,7 +2235,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         const row = ctx.store.phaseConfig(INSTALLATION_SCOPE, phase);
         return { role: phase, provider: row?.provider ?? null, model: row?.model ?? null, effort: row?.effort ?? null, runs: row === null ? (phase === "repair" ? "same as the builder" : "not set") : modelWords(ctx.store, row.provider, row.model) };
       });
-      const tools = runtimeStates(ctx.store).map(one => ({ name: one.name, installed: one.installed, latest: one.latest, updateAvailable: one.behind }));
+      const tools = runtimeStates(ctx.store).map(one => ({ name: one.name, installed: one.installed, latest: one.latest, updateAvailable: one.behind, method: one.method, instructions: one.instructions, modelHints: one.modelHints, problem: one.problem }));
       const newModels = (["claude", "codex", "gemini"] as const).flatMap(source => seenModels(ctx.store, source)).filter(model => isNewModel(model, ctx.now)).map(model => ({ name: model.name, id: model.id, price: priceWords(model), released: model.releasedAt }));
       // Results routing: the same suggestions and rules Settings → Models and `toolroll models suggestions` show.
       const suggestions = ctx.who.repos.flatMap(repo => suggestionsFor(ctx.store, repo, ctx.now)).map(one => ({ id: one.id, repo: one.repo, words: suggestionWords(one),
@@ -3004,6 +3009,25 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         return { ok: true, body: { chat: chatId, operation: op, said: `Switched Direct Chat to ${directChatProviderLabel(nextProvider)} ${nextModel}${nextEffort === null ? "" : ` (${nextEffort} effort)`} for the next message.` } };
       }
       return { ok: false, message: "Choose stop, archive, unarchive, set_model, or rename." };
+    },
+  },
+  get_update_status: {
+    description: "Read Toolroll’s current version, last known service update and available rollback. No network check.",
+    handle: ctx => {
+      const file = ctx.store.databaseFile();
+      if (!file || !ctx.store.isInstanceOperator(ctx.who.name)) return { ok: false, message: operatorRequired };
+      const { state, primary, id, to, kind, security, rollbackTo, rollbackAttemptId, expectedRestartSeconds, carryingOver } =
+        updateStatus({ stateDir: dirname(file), current: PACKAGE_VERSION, now: ctx.now });
+      return { ok: true, body: { current: PACKAGE_VERSION, state, primary, id, to, kind, security, rollbackTo,
+        rollbackAttemptId, expectedRestartSeconds, carryingOver } };
+    },
+  },
+  propose_update: {
+    description: "Show Review update for the operator to confirm an update or rollback in Settings. Never ask for a password in chat. This schedules and installs nothing.",
+    handle: ctx => {
+      if (!ctx.store.databaseFile() || !ctx.store.isInstanceOperator(ctx.who.name)) return { ok: false, message: operatorRequired };
+      const card = ctx.draft("control", { control: "updates", task: "", taskTitle: "" });
+      return card === null ? tooMany() : { ok: true, body: { card, label: CHAT_CONTROLS.updates.label, action: "Review in Settings. Nothing changed." } };
     },
   },
   get_usage_limits: {

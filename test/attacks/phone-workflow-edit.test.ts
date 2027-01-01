@@ -400,7 +400,7 @@ const grant = (id: number) => store.handle.prepare(`INSERT INTO flow_unattended_
     VALUES (?, ?, 1, '{}', ?, 'sam', ?, ?)`).run(id, repo, "c".repeat(64), now.toISOString(), "2027-01-01T00:00:00Z");
 const granted = (id: number) => store.handle.prepare("SELECT 1 FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL").get(id) !== undefined;
 
-test.each(["schedule", "merge", "project"])("a reviewed option still needs a live passkey for a protected %s", async risk => {
+test.each(["schedule", "merge", "project"])("a reviewed option works from a standing paired phone and refuses a revoked phone (%s)", async risk => {
   const id = upkeep({ merge: risk === "merge" });
   if (risk === "schedule") {
     expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "schedule", schedule: "weekly:1:09:00", title: "Check" }, "sam", now, null).ok).toBe(true);
@@ -413,7 +413,9 @@ test.each(["schedule", "merge", "project"])("a reviewed option still needs a liv
     store.handle.prepare("UPDATE flow SET definition_json=? WHERE id=?").run(JSON.stringify(definition), id);
   }
   const before = store.getFlow(id)!;
-  await expect(flip(id, "audit", "off", "on")).rejects.toMatchObject({ code: "passkey_step_up_required", live: true });
+  const { revokePairedDeviceRecord } = await import("../../src/companion/store.js");
+  expect(revokePairedDeviceRecord(store.handle, phone.deviceId, now)).toBe(true);
+  await expect(flip(id, "audit", "off", "on")).rejects.toMatchObject({ code: "standing_revoked" });
   expect(store.getFlow(id)?.definitionJson).toBe(before.definitionJson);
 });
 
@@ -640,7 +642,6 @@ test("a workflow whose settings stay on the Mac shows what it is for, takes flip
   for (const secret of ["tell-desk", "DESK_TOKEN", "desk.internal", "Posts to the desk", "vault desk", "Priya", "See what is out of date", "Update them.", "Only direct dependencies", "known security problems"]) expect(JSON.stringify(shown)).not.toContain(secret);
   const change = { project, revision: 1, id: String(id), act: "option", option: "audit", from: "off", to: "on" };
   const request = { change, idempotencyKey: crypto.randomUUID() };
-  await expect(actions.workflowChange(phone, request)).rejects.toMatchObject({ code: "passkey_step_up_required", live: true });
   const body = JSON.stringify(request), salt = "s".repeat(32);
   const digest = createHash("sha256").update([salt, "workflow.change", body].join("\n")).digest("hex");
   const { challenge } = await actions.approvalChallenge(phone, { verb: "policy", action: "phone", digest }) as { challenge: string };

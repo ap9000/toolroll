@@ -90,13 +90,10 @@ async function setUp(provider: "codex" | "claude" = "codex") {
   return { actions, phone, signIn, provider, prove, read, start, key, handle };
 }
 
-test("only a fresh passkey on an operator's phone starts Codex, once", async () => {
+test("only an operator's standing phone starts Codex, and explicit assertions remain strictly bound", async () => {
   const { phone, signIn, provider, prove, read, actions, key, handle } = await setUp();
   const refused = (params: Record<string, unknown>, code: string, p = phone) => expect((async () => signIn.start(p, params as never))()).rejects.toMatchObject({ code });
-  // The unlocked session that covers ordinary changes never covers this.
   const { challenge, assertion } = await prove();
-  await refused({ provider }, "passkey_required");
-  await refused({ provider, challenge, assertion: { useFreshSession: true } }, "passkey_step_up_required");
   await refused({ provider, challenge, assertion, useFreshSession: true }, "invalid_params");
   await refused({ provider: "gemini", challenge, assertion }, "invalid_params");
   // A passkey for Codex never starts Claude.

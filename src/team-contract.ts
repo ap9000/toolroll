@@ -6,7 +6,20 @@ export type TeamActor = { name: string; generation: number; via?: "cookie" | "be
   /** Set when an `so_` API token signed in: its scope and project limit narrow every check, never widen one. */
   principal?: Principal };
 export type TeamRole = 'viewer' | 'contributor' | 'manager';
-export type TeamLead = { id: string; name: string; instructions: string; projects: string[]; revision: number; status: 'active' | 'paused'; createdBy: string };
+export const avatarShapes = ["arch", "shield", "clover", "capsule", "cloud", "hex", "starburst", "sparkle"] as const;
+export const avatarColors = ["lead", "codex", "claude", "gemini", "blue", "berry", "slate", "teal"] as const;
+export const avatarAccessories = ["none", "visor", "star", "headphones", "glasses", "sprout", "wrench"] as const;
+export type LeadProfile = {
+  avatar_shape: typeof avatarShapes[number];
+  avatar_color: typeof avatarColors[number];
+  avatar_accessory: typeof avatarAccessories[number];
+  domain_summary: string;
+};
+export type LeadPin = Partial<LeadProfile> & {
+  leadId: string; name: string; status?: "active" | "paused"; thread?: number;
+  scope?: { kind: "project" | "task"; key: string };
+};
+export type TeamLead = Partial<LeadProfile> & { id: string; name: string; instructions: string; projects: string[]; revision: number; status: 'active' | 'paused'; createdBy: string };
 export type TeamConversation = { id: string; leadId: string; title: string; visibility: 'private' | 'team'; projects: string[]; revision: number; threadId: number; createdBy: string; follow: boolean };
 type TeamParticipant = { account: string; role: TeamRole; active: boolean };
 export type TeamMessage = { setup?: import("./contracts/task-setup.js").TaskSetup; id: number; author: string; role: 'operator' | 'assistant'; text: string; status: 'queued' | 'running' | 'answered' | 'failed' | 'cancelled' | 'uncertain'; revision: number; createdAt: string; requestId: string | null; turnId: number | null; error: string | null };

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "models": [
+    { "tool": "claude", "id": "claude-opus-5-6", "name": "Opus 5.6", "listedFrom": "2.1.354", "runsFrom": null }
+  ]
+}

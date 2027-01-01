@@ -125,6 +125,8 @@
     "get_direct_chat": [{ "chat": "dc-1234", "limit": 12 }],
     "get_direct_chat_diff": [{ "chat": "dc-1234" }, { "chat": "dc-1234", "max_patch_chars": 4000 }],
     "manage_direct_chat": [{ "chat": "dc-1234", "operation": "stop" }, { "chat": "dc-1234", "operation": "set_model", "provider": "codex", "model": "gpt-6-astra", "effort": "high" }, { "chat": "dc-1234", "operation": "rename", "title": "Homepage polish" }],
+    "get_update_status": [{}],
+    "propose_update": [{}],
     "get_usage_limits": [{}],
     "get_recent_updates": [{}, { "repo": "r1", "hours": 12 }, { "since": "2026-11-24T00:00:00Z" }],
     "get_attachment": [{ "file": "412.1" }, { "file": "412.2", "offset": 32768 }],

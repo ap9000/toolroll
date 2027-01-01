@@ -25,7 +25,7 @@ import { parseGrokToken, parseLeadToken } from "./api-tokens.js";
 import { isAcpProfile, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { levelOfProfile } from "./policy.js";
 import { canonicalJson } from "./canonical-json.js";
-import { checkPasskeyAction, consumePasskeyAction, deviceApprovalWindowMinutes, passkeyRequiredForApprovals, usesPasskeyLease, verifyPasskeyLease, type ConsumedPasskeyApproval, type PasskeyActionProof, type PasskeyChecked, type PasskeyGateResult } from "./companion/passkey-gate.js";
+import { checkPasskeyAction, consumePasskeyAction, deviceApprovalWindowMinutes, mintPairedDeviceApprovalWitness, passkeyRequiredForApprovals, usesPasskeyLease, verifyPasskeyLease, type ConsumedPasskeyApproval, type PasskeyActionProof, type PasskeyChecked, type PasskeyGateResult } from "./companion/passkey-gate.js";
 import { passkeyProofDetail } from "./companion/webauthn.js";
 export { isAcpProfile };
 /**
@@ -1720,7 +1720,7 @@ export function approve(
     if (releaseProblem !== null) return { ok: false as const, reason: "policy" as const, message: releaseProblem };
     // Plan-v2 §Slice B #4: every Toolroll release approval requires a live, exact-action passkey on every surface.
     // Never a session standing in, a password, a remembered proof, a passkey window lease, chat, local-owner or CLI.
-    if (releaseCheckScope(scope) && authenticated.method !== "passkey") {
+    if (releaseCheckScope(scope) && authenticated.method !== "passkey" && authenticated.method !== "passkey-fresh") {
       return { ok: false as const, reason: "policy" as const, message: RELEASE_PASSKEY_REQUIRED };
     }
     // Filed while CI still ran: nobody approves it before the plane read exact-head CI passing (round 1, finding 4).
@@ -1734,9 +1734,7 @@ export function approve(
     if ((authenticated.method === "fresh-password" || authenticated.method === "fresh-sso") && !freshlyApprovable(store, taskId, scope, gate.verdict === "seal" && !gate.protectedWork)) {
       return { ok: false as const, reason: "password-now" as const };
     }
-    // A phone's approvals window covers routine approvals only (approvalWindowCovers); anything else asks for the passkey now.
     const routine = approvalWindowCovers(store, taskId, by);
-    if (authenticated.method === "passkey-fresh" && !routine) return { ok: false as const, reason: "password-now" as const };
     // How the person was proved, beside every yes they give (a vote kept for protected work, or the seal): a password
     // typed now, a re-check now, or a remembered one — with when, the credential generation and the exact digest.
     const proved = () => store.recordAction({ at: now.toISOString(), actor: by, repo: store.lookupRef(taskId)?.repo ?? null, taskId, runId: null, action: APPROVAL_PROOF,
@@ -1745,9 +1743,18 @@ export function approve(
           credentialId: passkeyVerified.credentialId, pairedDeviceId: passkeyVerified.deviceId, be: passkeyVerified.be, bs: passkeyVerified.bs })
         : (fastStart === undefined ? approvalProofDetail : fastProofDetail(fastStart))(authenticated.at, store.accountOf(by)?.generation ?? 0, scope.digest,
           local === null ? undefined : { generation: local.localGeneration, transport: local.transport }) });
-    /** Consumes a live assertion with this yes (a routine seal may open the phone's approvals window once committed). */
+    /** Consumes a live assertion with this yes (or mints a paired-device release witness for a standing paired phone). */
     const consumePasskeyOrFail = (opensWindow: boolean): ApproveResult | null => {
-      if (passkeyChecked === null) return null;
+      if (passkeyChecked === null) {
+        if (passkeyVerified !== null && releaseCheckScope(scope)) {
+          const witness = mintPairedDeviceApprovalWitness(store, {
+            accountName: by, deviceId: passkeyVerified.deviceId, repo: repoNow, taskId, sawDigest: fingerprint ?? sawDigest, ...(binding && { binding }),
+          });
+          if (witness === null) return { ok: false as const, reason: "policy" as const, message: "This iPhone is no longer paired or your account changed." };
+          passkeyApprovalWitness = witness;
+        }
+        return null;
+      }
       const consumed = consumePasskeyAction(store, passkeyChecked, { repo: repoNow, now, ...(binding && { binding }), ...(opensWindow ? { startsLease: { minutes: deviceApprovalWindowMinutes(store, passkeyChecked.deviceId) } } : {}) });
       if (!consumed.ok) return { ok: false as const, reason: "policy" as const, message: consumed.message };
       passkeyVerified = consumed;

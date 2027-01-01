@@ -356,10 +356,33 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 .k-needs-item p { margin: 2px 0 0; font-size: 12.5px; color: var(--tr-text-muted); line-height: 1.45; }
 .k-needs-item .k-acts .k-btn { min-width: 124px; }
 
-/* ---------- Floating: popover, drawer, sheet, menu (bordered, never a shadow) ---------- */
+/* ---------- Floating: popover, drawer, sheet, menu ---------- */
 .k-scrim { position: fixed; inset: 0; z-index: 25; background: transparent; animation: k-fade var(--m-slow) var(--m-ease) both; }
 .k-scrim.dim { background: var(--tr-scrim); }
-.k-pop { position: fixed; z-index: 40; box-sizing: border-box; width: 336px; max-width: calc(100vw - 16px); padding: 14px; border-radius: 10px; background: var(--tr-surface-cell); color: var(--tr-text-primary); border: 1px solid var(--tr-overlay-line); display: grid; gap: 10px; }
+:is(.k-pop, .k-drawer, .k-sheet) {
+  background: var(--tr-surface-cell);
+  color: var(--tr-text-primary);
+  border: 1px solid var(--tr-overlay-line);
+  box-shadow: var(--tr-shadow-float);
+  overflow-wrap: anywhere;
+}
+/* Keep stacked panels, approvals and credential prompts on a solid surface. */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (background: color-mix(in srgb, white, transparent)) {
+  @media (not (prefers-reduced-transparency: reduce)) and (not (forced-colors: active)) {
+    :root[data-interface="glass"]:is([data-theme="slate-glass"], [data-theme="obsidian-ink"])
+      :is(.k-pop, .k-drawer, .k-sheet, .so-live-state):not(.stacked):not(:has(
+        .k-pop-terms, .k-sproof, [data-approval-mode], [data-task-approval], .so-task-approval,
+        .so-work-batch, .dd-sheet-stack, input[type="password"], input[autocomplete="one-time-code"]
+      )) {
+      background: color-mix(in srgb, var(--tr-surface-cell) var(--tr-glass-coverage), transparent);
+      -webkit-backdrop-filter: var(--tr-glass-filter);
+      backdrop-filter: var(--tr-glass-filter);
+      border-color: var(--tr-glass-rim);
+      box-shadow: inset 0 1px 0 var(--tr-glass-edge), var(--tr-shadow-float);
+    }
+  }
+}
+.k-pop { position: fixed; z-index: 40; box-sizing: border-box; width: 336px; max-width: calc(100vw - 16px); padding: 14px; border-radius: 10px; display: grid; gap: 10px; }
 .k-pop-h { display: flex; align-items: center; gap: 8px; margin: -4px -6px 0 0; }
 .k-pop-h h3 { margin: 0; font: var(--tr-typography-title-sm); flex: 1; }
 .k-pop p { margin: 0; font-size: 12.5px; color: var(--tr-text-muted); line-height: 1.5; }
@@ -367,15 +390,16 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 .k-pop .k-pop-foot { font-size: 12px; border-top: 1px solid var(--tr-separator); padding-top: 10px; }
 .k-pop .k-input { height: 36px; }
 .k-pop.k-pop-menu { width: 240px; }
-.k-drawer { position: fixed; top: 8px; right: 8px; bottom: 8px; width: 400px; max-width: calc(100vw - 16px); z-index: 30; background: var(--tr-surface-cell); color: var(--tr-text-primary); border-radius: 12px; border: 1px solid var(--tr-overlay-line); overflow: auto; display: flex; flex-direction: column; }
+.k-drawer { position: fixed; top: 8px; right: 8px; bottom: 8px; width: 400px; max-width: calc(100vw - 16px); z-index: 30; border-radius: 12px; overflow: auto; display: flex; flex-direction: column; }
 .k-drawer-h { display: flex; align-items: center; gap: 6px; padding: 10px 10px 10px 20px; border-bottom: 1px solid var(--tr-separator); position: sticky; top: 0; background: var(--tr-surface-cell); }
 .k-drawer-h h2 { margin: 0; font: 600 14px/1.3 var(--tr-font-sans); flex: 1; color: var(--tr-text-primary); }
 .k-drawer-b { padding: 18px 20px 28px; display: grid; gap: 22px; align-content: start; }
-.k-sheet { position: fixed; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 45; max-height: calc(100dvh - 16px); display: flex; flex-direction: column; background: var(--tr-surface-cell); color: var(--tr-text-primary); border-radius: 14px; border: 1px solid var(--tr-overlay-line); }
+.k-sheet { position: fixed; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 45; max-height: calc(100dvh - 16px); display: flex; flex-direction: column; border-radius: 14px; }
 .k-sheet-h { display: flex; align-items: center; gap: 8px; padding: 6px 6px 8px 16px; border-bottom: 1px solid var(--tr-separator); flex: none; }
 .k-sheet-ht { flex: 1; min-width: 0; display: grid; gap: 2px; padding-top: 4px; }
-.k-sheet-h h2 { margin: 0; font: 600 15px/1.3 var(--tr-font-sans); display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+.k-sheet-h h2 { margin: 0; font: 600 15px/1.3 var(--tr-font-sans); display: flex; gap: 8px; align-items: center; }
 .k-sheet-b { overflow: auto; padding: 0 0 12px; }
+.k-sheet-b > .k-facts { padding: var(--tr-space-md) var(--tr-space-lg) 0; }
 .k-pop:focus, .k-drawer:focus, .k-sheet:focus { outline: none; }
 .k-pop[hidden], .k-drawer[hidden], .k-sheet[hidden] { display: none; }
 /* An approval asked from inside a drawer, sheet or popover opens over it. */
@@ -822,11 +846,4 @@ pre.k-scode { white-space: pre-wrap; }
   border-radius: var(--tr-radius-sm);
 }
 .so-home-ask .k-composer-field { background: var(--tr-surface-cell); }
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .so-home-ask .k-composer-field {
-    background: var(--tr-surface-float);
-    -webkit-backdrop-filter: var(--tr-backdrop);
-    backdrop-filter: var(--tr-backdrop);
-  }
-}
 .so-shimmer { color: var(--tr-text-secondary); font-weight: 500; }

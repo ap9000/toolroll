@@ -334,6 +334,8 @@ export type NetworkRequestData = {
 };
 
 export type UpdateJournalData = {
+  id: string;
+  kind: string;
   phase: string;
   targetVersion: string;
   startedAt: string;
@@ -897,6 +899,7 @@ export type SettingsBrowserView = { nav?: import("../../settings-shared.js").Set
         running: boolean;
         whatsNew: { version: string; notes: string[] } | null;
         rollbackTo: string | null;
+        rollbackAttemptId?: string | null;
         drift: { installed: string; running: string; message?: string } | null;
         active: boolean;
         waiting?: { words: string; short: string } | null;

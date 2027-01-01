@@ -23,6 +23,8 @@ import { noticeQuestion, HIDDEN_QUESTION, hiddenText } from "../helper-question.
 import { alertLineOf } from "../push-line.js";
 import {
   ApnsSender,
+  HostedPushSender,
+  hostedPushConfig,
   isTimeSensitiveNotification,
   loadApnsConfig,
   normalizeApnsToken,
@@ -35,6 +37,7 @@ import { PresenceHold, type PresenceProbe } from "../presence-hold.js";
 import {
   deviceAccountStands,
   getPairedDevice,
+  readCompanionHostKeys,
   type CompanionDb,
 } from "./store.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
@@ -159,10 +162,16 @@ function deleteCompanionPushToken(
   );
 }
 
-/** Auto-prune an invalidated token reported by APNs (`410 Unregistered` / `BadDeviceToken`). */
-function prunePushTokenByHex(db: CompanionDb, tokenHex: string): number {
-  const normalized = normalizeApnsToken(tokenHex) ?? tokenHex.trim().toLowerCase();
-  return Number(db.prepare("DELETE FROM companion_push_token WHERE token_hex = ?").run(normalized).changes);
+/** A delayed rejection must never retire another pairing or a refreshed registration. */
+function pruneRegistration(db: CompanionDb, row: CompanionPushTokenRow, result: ApnsDeliveryResult): number {
+  if (result.invalidSince !== undefined && result.invalidSince < Date.parse(row.updatedAt)) return 0;
+  return removeRegistration(db, row);
+}
+
+function removeRegistration(db: CompanionDb, row: CompanionPushTokenRow): number {
+  return Number(db.prepare(`DELETE FROM companion_push_token WHERE device_id = ? AND kind = ?
+    AND activity_id = ? AND token_hex = ? AND sandbox = ? AND updated_at = ?`)
+    .run(row.deviceId, row.kind, row.onlyWhenNeeded ? ACTION_ALERTS : row.activityId, row.tokenHex, Number(row.sandbox), row.updatedAt).changes);
 }
 
 /** List active push tokens belonging to live, standing paired devices in this recovery generation. */
@@ -301,6 +310,11 @@ export function createCompanionPush(opts: {
       }
       const sandbox = rawSandbox ?? false;
 
+      // A refresh within the same millisecond is still a different registration.
+      const previous = opts.store.handle.prepare(`SELECT max(updated_at) AS stamp FROM companion_push_token
+        WHERE device_id = ? AND kind = ? AND (kind = 'alert' OR activity_id = ?)`).get(principal.deviceId, rawKind, activityId);
+      const stamp = Date.parse(String(previous?.["stamp"]));
+      const updatedAt = new Date(Math.max(nowMs(), Number.isFinite(stamp) ? stamp + 1 : 0)).toISOString();
       const onlyWhenNeeded = rawKind === "alert" && params["onlyWhenNeeded"] === true;
       if (rawKind === "alert") deleteCompanionPushToken(opts.store.handle, { deviceId: principal.deviceId, kind: rawKind });
       upsertCompanionPushToken(opts.store.handle, {
@@ -309,7 +323,7 @@ export function createCompanionPush(opts: {
         kind: rawKind,
         activityId: onlyWhenNeeded ? ACTION_ALERTS : activityId,
         sandbox,
-        updatedAt: new Date(nowMs()).toISOString(),
+        updatedAt,
       });
 
       // Never echo raw tokenHex in RPC responses.
@@ -338,6 +352,7 @@ export interface ApnsPassReport {
 }
 
 interface PendingApnsAlert {
+  accepted?: boolean;
   notificationId: number;
   deviceId: string;
   tokenHex: string;
@@ -352,7 +367,8 @@ interface PendingApnsAlert {
 
 export interface ApnsPushCoordinatorOptions {
   store: Store;
-  sender?: ApnsSender;
+  sender?: ApnsSender | HostedPushSender;
+  encrypted?: boolean;
   config?: ApnsConfig;
   transport?: ApnsTransport;
   probe?: PresenceProbe;
@@ -362,7 +378,8 @@ export interface ApnsPushCoordinatorOptions {
 }
 
 export class ApnsPushCoordinator {
-  readonly sender: ApnsSender;
+  readonly sender: ApnsSender | HostedPushSender;
+  private readonly encrypted: boolean;
   readonly presenceHold: PresenceHold<PendingApnsAlert>;
   private readonly store: Store;
   private readonly clock: () => number;
@@ -376,6 +393,9 @@ export class ApnsPushCoordinator {
 
   constructor(opts: ApnsPushCoordinatorOptions) {
     this.store = opts.store;
+    // Explicitly injected senders/configurations may still speak the legacy protocol.
+    // The service factory below always enables encryption.
+    this.encrypted = opts.sender instanceof HostedPushSender || opts.encrypted === true;
     this.clock = opts.clock ?? (() => Date.now());
 
     if (opts.sender !== undefined) {
@@ -385,9 +405,6 @@ export class ApnsPushCoordinator {
         config: opts.config,
         ...(opts.transport === undefined ? {} : { transport: opts.transport }),
         clock: this.clock,
-        onInvalidToken: tokenHex => {
-          this.prunedCounter += prunePushTokenByHex(this.store.handle, tokenHex);
-        },
       });
     } else {
       throw new Error("ApnsPushCoordinator requires sender or config");
@@ -410,6 +427,14 @@ export class ApnsPushCoordinator {
     if (row === null || row.resolvedAt !== null) return false;
     if (releaseReadyObsolete(this.store, row)) return false;
     return true;
+  }
+
+  private deliveryOptions(live: CompanionPushTokenRow) {
+    if (!this.encrypted) return { sandbox: live.sandbox };
+    const host = readCompanionHostKeys(this.store.handle);
+    const phone = getPairedDevice(this.store.handle, live.deviceId);
+    if (!host || !phone || phone.revokedAt !== null || phone.activatedAt === null) return null;
+    return { sandbox: live.sandbox, pairing: { machineId: host.machineId, deviceId: phone.deviceId, devicePsk: phone.devicePsk } };
   }
 
   private async deliverAlert(item: PendingApnsAlert): Promise<void> {
@@ -439,6 +464,8 @@ export class ApnsPushCoordinator {
     // A queued alert may contain only the start of a question. Check the full original at delivery.
     const hidden = notif.kind === "flow-card" && (noticeQuestion(this.store, notif.dedupeKey) === null
       || hiddenText(notif.subject, notif.body, item.detailedTitle ?? "", item.detailedBody ?? ""));
+    const options = this.deliveryOptions(live);
+    if (!options) { this.lastPassFailed++; return; }
     const res = await this.sender.sendAlert(
       item.tokenHex,
       {
@@ -452,15 +479,16 @@ export class ApnsPushCoordinator {
         badge,
         url: item.url,
       },
-      { sandbox: item.sandbox },
+      options,
     );
 
     if (res.ok) {
-      this.trackRemoval(item.notificationId, item);
+      item.accepted = true;
+      this.trackRemoval(item.notificationId, live);
       if (alertOpened(this.store, live.accountName, notif)) void this.withdrawOpened(now, live.accountName).catch(() => {});
     } else if (res.invalidToken) {
       // Auto-prune even if caller supplied a custom ApnsSender without an onInvalidToken hook.
-      this.prunedCounter += prunePushTokenByHex(this.store.handle, item.tokenHex);
+      this.prunedCounter += pruneRegistration(this.store.handle, live, res);
     } else {
       this.lastPassFailed += 1;
     }
@@ -541,9 +569,11 @@ export class ApnsPushCoordinator {
           if (!live || live.accountName !== token.accountName || (row?.recipient != null && row.recipient !== live.accountName)) continue;
           const badge = badges.get(live.accountName) ?? phoneNeedsCount(this.store, live.accountName, now);
           badges.set(live.accountName, badge);
-          const result = await this.sender.sendWithdrawal(live.tokenHex, String(id), { sandbox: live.sandbox, badge });
+          const options = this.deliveryOptions(live);
+          if (!options) { this.lastPassFailed++; continue; }
+          const result = await this.sender.sendWithdrawal(live.tokenHex, String(id), { ...options, badge });
           if (result.ok) withdrawn++;
-          else if (result.invalidToken) this.prunedCounter += prunePushTokenByHex(this.store.handle, live.tokenHex);
+          else if (result.invalidToken) this.prunedCounter += pruneRegistration(this.store.handle, live, result);
           else { this.lastPassFailed++; continue; }
           const delivered = this.deliveredAlerts.get(id);
           if (delivered?.get(live.tokenHex)?.deviceId === live.deviceId) delivered.delete(live.tokenHex);
@@ -658,12 +688,12 @@ export class ApnsPushCoordinator {
 
           if (releasePromptAsked(notif)) {
             await this.deliverAlert(pending);
-            report.sent += 1;
+            if (pending.accepted) report.sent += 1;
             continue;
           }
           const outcome = await this.presenceHold.enqueue(pairKey, pending);
           if (outcome === "sent") {
-            report.sent += 1;
+            if (pending.accepted) report.sent += 1;
           } else if (outcome === "held") {
             report.held += 1;
             let keys = this.heldByNotification.get(notif.id);
@@ -697,7 +727,7 @@ export class ApnsPushCoordinator {
   /** The console supplies Work as this phone's account, including its project limits.
    * The titles preference lives on the phone. Send only counts, a task link and fixed status words. */
   async syncLiveActivities(read: (name: string) => { page: WorkIndexPage; other: number } | null): Promise<void> {
-    if (this.store.isDemo()) return;
+    if (this.store.isDemo() || this.sender instanceof HostedPushSender) return;
     const { groupedNeeds } = await this.counts;
     const tokens = listActivePushTokens(this.store, { kind: "liveactivity" });
     for (const key of this.activities.keys()) {
@@ -717,7 +747,7 @@ export class ApnsPushCoordinator {
       const active = needsCount > 0 || runningCount > 0;
       const state = {
         needsCount, runningCount, runningMore: false, topNeedsYou,
-        topTaskId: asking.top ?? (topNeedsYou || run ? top?.rootId ?? null : null),
+        topTaskId: this.encrypted ? null : asking.top ?? (topNeedsYou || run ? top?.rootId ?? null : null),
         topStatus: topNeedsYou ? "Needs you" : run ? phaseOf(run.phase)?.live ?? "Running" : null,
         workspaceLabel: "Your Mac", topTitle: null,
       };
@@ -732,7 +762,7 @@ export class ApnsPushCoordinator {
       });
       if (!result.sent) continue;
       if (active) this.activities.set(tokenHex, { state: fingerprint, at: now });
-      else deleteCompanionPushToken(this.store.handle, token);
+      else removeRegistration(this.store.handle, token);
     }
   }
 
@@ -754,6 +784,7 @@ export class ApnsPushCoordinator {
       // Re-prove this exact registration after any earlier asynchronous send.
       const target = opts.target;
       if (target && (target.deviceId !== token.deviceId || target.activityId !== token.activityId || target.tokenHex !== token.tokenHex)) continue;
+      if (this.sender instanceof HostedPushSender) { failed++; continue; }
       const res = await this.sender.sendLiveActivity(
         token.tokenHex,
         {
@@ -768,7 +799,7 @@ export class ApnsPushCoordinator {
       if (res.ok) {
         sent += 1;
       } else if (res.invalidToken) {
-        this.prunedCounter += prunePushTokenByHex(this.store.handle, token.tokenHex);
+        this.prunedCounter += pruneRegistration(this.store.handle, token, res);
       } else {
         failed += 1;
       }
@@ -779,7 +810,7 @@ export class ApnsPushCoordinator {
 
   close(): void {
     this.presenceHold.clear();
-    this.sender.close();
+    if (this.sender instanceof ApnsSender) this.sender.close();
   }
 }
 
@@ -798,7 +829,12 @@ export function setStoreApnsCoordinator(store: Store, coordinator: ApnsPushCoord
 
 /** Whether this Mac can send iPhone alerts at all: a sender is running, or its key is in place. */
 export function canSendApns(store: Store, configDir?: string): boolean {
-  return storeCoordinators.has(store) || loadApnsConfig(configDir === undefined ? {} : { configDir }) !== null;
+  if (storeCoordinators.has(store)) return true;
+  const options = configDir === undefined ? {} : { configDir };
+  const hosted = hostedPushConfig(options);
+  return hosted === undefined ? loadApnsConfig(options) !== null :
+    hosted !== null && readCompanionHostKeys(store.handle) !== null &&
+    listActivePushTokens(store, { kind: "alert" }).some(row => Object.hasOwn(hosted.routes, row.deviceId));
 }
 
 /** Retrieve the active APNs coordinator for a store, auto-creating one if APNs config is available. */
@@ -809,12 +845,14 @@ export function getOrCreateStoreApnsCoordinator(
   const existing = storeCoordinators.get(store);
   if (existing !== undefined) return existing;
 
-  const config = loadApnsConfig({ ...(opts.configDir === undefined ? {} : { configDir: opts.configDir }) });
-  if (config === null) return null;
-
+  const hosted = hostedPushConfig(opts);
+  if (hosted === null) return null;
+  const host = readCompanionHostKeys(store.handle);
+  const config = hosted === undefined ? loadApnsConfig(opts) : null;
+  if (config === null && (!hosted || !host)) return null;
   const coordinator = new ApnsPushCoordinator({
-    store,
-    config,
+    store, encrypted: true,
+    ...(hosted && host ? { sender: new HostedPushSender(hosted, host, opts.clock) } : { config: config! }),
     ...(opts.clock === undefined ? {} : { clock: opts.clock }),
   });
   storeCoordinators.set(store, coordinator);

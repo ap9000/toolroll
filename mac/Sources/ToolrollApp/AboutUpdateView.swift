@@ -4,6 +4,9 @@ import ToolrollCore
 
 struct AboutUpdateView: View {
     var updates = AutoUpdater.shared
+    var client: ToolrollClient?
+    var reviewService: () -> Void = {}
+    @AppStorage("downloadSignedUpdates") private var backgroundDownload = false
     @State private var confirming = false
 
     var body: some View {
@@ -38,10 +41,18 @@ struct AboutUpdateView: View {
                     }
                 }
             }
+            if let client {
+                Section("Toolroll service") {
+                    EngineUpdateBannerView(client: client, review: reviewService).id(ObjectIdentifier(client))
+                }
+            }
             if updates.phase != .off {
                 Section {
                     Toggle("Check for updates automatically", isOn: Binding(
                         get: { updates.automatic }, set: { updates.setAutomatic($0) }))
+                    if updates.automatic {
+                        Toggle("Download Mac app updates in the background", isOn: $backgroundDownload)
+                    }
                 }
             }
         }

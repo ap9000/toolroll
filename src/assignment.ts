@@ -853,7 +853,6 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
       if (input.passkey !== undefined) {
         const routine = acceptWindowCovers(store, before, false, root);
         const lease = usesPasskeyLease(input.passkey);
-        if (lease && !routine) return { ok: false, reason: "step-up-required", message: "Confirm with your passkey to accept this result." };
         const verified = usesPasskeyLease(input.passkey) && !input.publish && !input.passkey.challenge
           ? verifyPasskeyLease(store, { verb: "accept", accountName: who.name, repo: before.repo, proof: input.passkey, now })
           : verifyBoundPhoneAction(store, {
