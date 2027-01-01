@@ -42,18 +42,17 @@ export function savePersonalVersion(root: string) {
         try { linkSync(temp, path); } finally { unlinkSync(temp); }
       }
     }
-    return () => {};
   };
 }
 
 // Match Canvas history's response contract. References grant no access: validate
 // the account, current digest and Page on every request. Cache no document text.
 export function personalHistoryReader() {
-  const refs = new Map<string, {scope:string; child:string; count:number}>();
-  function issue(kind: "n" | "v", scope: string, child: string, count: number) {
+  const refs = new Map<string, {scope:string; child:string; count:number; seen?: Set<string>}>();
+  function issue(kind: "n" | "v", scope: string, child: string, count: number, seen?: Set<string>) {
     const key = kind + randomBytes(24).toString("hex");
     if (refs.size >= 4096) refs.delete(refs.keys().next().value!);
-    refs.set(key, {scope, child, count});
+    refs.set(key, {scope, child, count, ...(seen ? {seen} : {})});
     return key;
   }
   return (root: string, slug: string, request: PageHistoryRequest, reader: string): PageHistory => {
@@ -63,6 +62,8 @@ export function personalHistoryReader() {
     const scope = JSON.stringify([root,slug,digest,reader]);
     const saved = refs.get(history);
     if (history !== "list" && saved?.scope !== scope) return {state:"expired"};
+    if (saved?.seen) refs.delete(history);
+    const seen = saved?.seen ?? new Set([digest]);
     let child = saved?.child ?? digest, count = saved?.count ?? 0;
     const entries: PageVersion[] = [];
     try {
@@ -70,13 +71,15 @@ export function personalHistoryReader() {
         const page = previous(root, slug, child);
         if (!page) return history.startsWith("v") ? {state:"unreadable"} : {state:"list", entries, limited:false};
         const f = page.frontmatter;
+        if (seen.has(page.digest) || !Number.isFinite(Date.parse(f.updated_at))) return {state:"unreadable"};
+        seen.add(page.digest);
         if (history.startsWith("v")) return {state:"version", ref:history, title:f.title, body:page.body};
         entries.push({ref:issue("v",scope,child,count),commit:page.digest,committedAt:f.updated_at,author:f.updated_by ?? "",deleted:false});
         child = page.digest;
         count++;
       }
       const more = !!previous(root, slug, child);
-      return {state:"list", entries, limited:more && count === 1000, ...(more && count < 1000 ? {next:issue("n",scope,child,count)} : {})};
+      return {state:"list", entries, limited:more && count === 1000, ...(more && count < 1000 ? {next:issue("n",scope,child,count,seen)} : {})};
     } catch { return {state:"unreadable"}; }
   };
 }

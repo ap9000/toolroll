@@ -218,7 +218,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         ...(taskIds !== undefined ? { taskIds: strings(taskIds)! } : {}),
         ...(chosen !== undefined ? { chosenOption: chosen as string | null } : {}),
         ...(typeof body["expectedDigest"] === "string" ? { expectedDigest: body["expectedDigest"] } : {}),
-        ...(own ? { prepare: savePersonalVersion(project) } : {}),
+        ...(own ? { prepareVersion: savePersonalVersion(project) } : {}),
         textOnly: true, decision: { store, repo: project, project: found.project.id },
         allowed: () => writableProjects().includes(project),
         actor: who.person, rationale: typeof body["rationale"] === "string" ? body["rationale"] : "", now: ctx.now,

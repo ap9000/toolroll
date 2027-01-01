@@ -1117,7 +1117,7 @@ function pageWriter(ctx: LeadToolContext, repo: string, rationale: string, mode:
   const project = pageProjectId(repo);
   const writer = { actor: "lead for " + ctx.who.name, rationale, now: ctx.now,
     allowed: () => pageAccess(ctx, repo) && !ctx.store.isDemo() && project !== null && pageProjectId(repo) === project };
-  if (!ctx.who.repos.includes(repo)) return { ...writer, textOnly: true, prepare: savePersonalVersion(repo) };
+  if (!ctx.who.repos.includes(repo)) return { ...writer, textOnly: true, prepareVersion: savePersonalVersion(repo) };
   if (turn === undefined || mode === "detach") return writer;
   if (!project) throw Error("This project is unavailable.");
   return { ...writer, prepare(before, after) {

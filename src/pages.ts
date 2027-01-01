@@ -376,6 +376,7 @@ export function pageOptions(body: string, genre?: string): PageOption[] {
 export type PageWrite = {
   textOnly?: boolean;
   allowed?: () => boolean;
+  prepareVersion?: (before: PageRecord, after: PageRecord) => void;
   prepare?: (before: PageRecord, after: PageRecord) => () => void;
   section?: { change: SectionChange; header: string };
   published?: (before: PageRecord | null, after: PageRecord) => void;
@@ -454,6 +455,8 @@ function writeAtomic(dir: string, slug: string, text: string, input: PageWrite, 
         const unchanged = () => { const now = pageFile(dir, slug)?.parsed; return now?.ok === true && now.page.digest === previous.digest; };
         // Checked before Undo is recorded too: a refused save must not use it up.
         if (!unchanged()) return stale();
+        try { input.prepareVersion?.(previous, parsed.page); }
+        catch { return fail(409, "history", "Couldn’t save the previous version. Your changes haven’t been saved."); }
         const commit = input.prepare?.(previous, parsed.page);
         if (input.allowed && !input.allowed()) return denied();
         if (!unchanged()) return stale();
@@ -582,7 +585,15 @@ export function replaceLockedPage(project: string, before: PageRecord, source: {
   changes: Record<string, unknown> = {}): ParsedPage {
   const dir = pagesDir(project, false);
   if (!dir) return fail(404, "not-found", "No such page in this project.");
-  const header = patchHeader(source.header, { ...changes, updated_at: input.now.toISOString(),
+  // Restoring identical text under a frozen or backwards clock must still
+  // produce a new revision, since the digest identifies its predecessor.
+  let updated = input.now;
+  if (input.prepareVersion) {
+    const prior = Date.parse(before.frontmatter.updated_at);
+    if (prior >= updated.getTime()) updated = new Date(prior + 1);
+    if (!Number.isFinite(updated.getTime())) return fail(409, "history", "The previous version has an invalid date.");
+  }
+  const header = patchHeader(source.header, { ...changes, updated_at: updated.toISOString(),
     updated_by: input.actor.trim(), rationale: input.rationale.trim() });
   const result = writeAtomic(dir, before.slug, header + source.body, input, before);
   if (result.ok) input.published?.(before, result.page);
