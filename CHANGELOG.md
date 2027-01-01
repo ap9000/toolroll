@@ -5,6 +5,26 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.270 — 2027-01-01
+
+Curated mobile themes, Iris Violet attention styling, inline question answers, richer iPhone threads and terminals, and Mac shortcut tooltips.
+
+### New
+- **Curated themes and Iris Violet.** Choose Catppuccin, Tokyo Night, Rose Pine, or Flexoki from Settings → Appearance,
+  with Iris Violet replacing amber for Needs you across iPhone, Mac, web, and the TUI.
+- **Inline questions and Question Dock.** Answer open questions directly inside Needs you cards or from the collapsible
+  tray above the Lead composer on iPhone without leaving the thread.
+- **Subagents inspector and terminal bar.** Inspect running subagents from Threads and use the Copy, Paste, modifier,
+  and snippet bar above the keyboard in the iPhone terminal.
+- **Mac shortcut hover tooltips.** Hover toolbar buttons on Mac to see their live keyboard shortcuts (`⌘B`, `⌘J`, `⌥⌘D`,
+  `⇧⌘B`, `⌘I`, `⌘K`), updated automatically if customized.
+
+### Changed
+- **Single-row For you header.** Compacted the iPhone For you bar to project scope, Needs you / All, and More (holding
+  Activity and Pages), and moved Task detail recommendations right above the decision buttons.
+- **Themed iPhone Threads and loading.** Threads now adopt the active theme surface with shimmer loading skeletons,
+  richer media and diff cards, and trailing card-footer Undo controls on Lead pages.
+
 ## 0.9.268 — 2026-12-31
 
 Pair Macs to move Direct Chats safely, polish inline decisions and composers on Mac and iPhone, and fix mobile crashes.
