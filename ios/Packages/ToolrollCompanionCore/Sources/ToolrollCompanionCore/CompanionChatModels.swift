@@ -1360,6 +1360,12 @@ public enum ChatTimeline {
 // MARK: - Handoff to the Mac's chat
 
 public extension CompanionHandoff {
+    static func leadURL(consoleUrl: String?, leadId: String) -> URL? {
+        guard UUID(uuidString: leadId) != nil,
+              let chat = chatURL(consoleUrl: consoleUrl, thread: .lead) else { return nil }
+        return chat.appending(queryItems: [URLQueryItem(name: "lead", value: leadId)])
+    }
+
     /// `consoleUrl` + `/chat` (or `/chat?task=<id>`), under the same origin rules as `taskURL`.
     static func chatURL(consoleUrl: String?, thread: ChatThread) -> URL? {
         guard let base = taskURL(consoleUrl: consoleUrl, taskId: "chat"),

@@ -1,3 +1,4 @@
+import ToolrollSharedUI
 import AppKit
 import os
 import SwiftUI
@@ -75,6 +76,35 @@ private struct Asking: View {
 struct AccountSwitchTests {
     let install = "/nonexistent/" + UUID().uuidString + "/orders.db"
     let typed = UUID().uuidString, chat = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+
+    @Test("Review an advice request and send only the saved brief")
+    func sendAdviceRequest() async throws {
+        let path = "/api/consultations/62a27bdb-d32f-4bbf-9e16-a94ea65ab470/confirm"
+        let sample = #"{"result":[{"id":"62a27bdb-d32f-4bbf-9e16-a94ea65ab470","source":{"name":"Lead"},"destination":{"name":"Design","roomTitle":"Booking experience"},"requestedBy":"Alex","purpose":"review","audienceNote":"Shared with thread members.","projectIds":["Bookings"],"brief":{"objective":"Can an agent compare offers and see the payout before accepting a booking?","currentState":"Shortlist ready for review.","acceptance":["Show the net payout before confirmation."],"constraints":["Keep the talent roster private."],"refs":["booking/checkout"]}}]}"#
+        let store = opened(["/api/consultations": ["data": Data(sample.utf8)], path: ["ok": true]])
+        AccountEngine.with { $0.afterPost[path] = ["/api/consultations": ["result": []]] }
+        let client = try #require(store.client)
+        let screen = Screen(AdviceReview {
+            try await client.adviceInbox()
+        } decide: { id, send in
+            try await client.decideAdvice(id: id, send: send)
+        }.frame(width: 500, height: 520))
+        defer { screen.close() }
+        try await until("advice review") { screen.exposes("Booking experience") }
+        #expect(sentBy(path).isEmpty)
+        if let out = ProcessInfo.processInfo.environment["TOOLROLL_RENDER_OUT"] {
+            let view = try #require(screen.window.contentView)
+            view.layoutSubtreeIfNeeded()
+            screen.window.displayIfNeeded()
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("mac-advice-demo.png"))
+        }
+        try await until("send request") { screen.press("Send request") }
+        try await until("sent") { screen.exposes("Request sent.") }
+        #expect(sentBy(path) == ["alice"])
+    }
 
     func opened(_ replies: [String: [String: Any]] = [:], database: String? = nil) -> WorkbenchStore {
         AccountEngine.with { $0 = .init(replies: replies) }

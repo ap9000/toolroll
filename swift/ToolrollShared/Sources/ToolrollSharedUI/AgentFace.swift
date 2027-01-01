@@ -12,6 +12,12 @@ public struct FaceIdentity: Codable, Equatable, Sendable {
         self.accessory = accessory
     }
 
+    public init(pin: LeadPin) {
+        self.init(shape: pin.shape.flatMap(AvatarShape.init(rawValue:)) ?? .arch,
+                  color: pin.color.flatMap(AvatarColor.init(rawValue:)) ?? .lead,
+                  accessory: pin.accessory.flatMap(AvatarAccessory.init(rawValue:)) ?? .none)
+    }
+
     public static let lead = Self(shape: .arch, color: .lead)
     public static func legacy(_ agent: String) -> Self {
         switch agent.lowercased() {

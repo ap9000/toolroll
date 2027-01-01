@@ -36,12 +36,24 @@ The page compares `claude --version`, `codex --version` and `gemini --version` w
 
 ## Automatic checks and notices
 
-Checks are off until an approver turns them on (Models page → Automatic checks, or `toolroll models watch on`). While on, the service checks every 6 hours and sends one message per event through your usual channel (Telegram, Slack, Discord or Teams):
+Checks start enabled. An approver can pause them in Models → Automatic checks or run `toolroll models watch off`. While on, the service checks every 6 hours and sends one message per event through your usual channel (Telegram, Slack, Discord or Teams):
 
 - **New model:** e.g. "Anthropic released Claude Opus 5.6 ($4 / $20 per 1M tokens). Choose it in Settings → Models." Each model is announced once. The first check only records the current list and announces nothing.
 - **CLI update:** e.g. "Codex 0.156.0 is available". Each version is announced once.
 
 Opening the Models page also refreshes the lists if the last check is more than an hour old.
+
+### Install a staged native release when idle
+
+Claude and Codex default to reminders. Run `toolroll models watch codex` to see the policy. Use `off` to mute update notices for that tool, or `remind` to restore them. Both revoke pending permission to install. Substitute `claude` for Claude Code.
+
+On macOS an operator can authorize one exact same-major release. First run `toolroll models check`. The native launcher must be a direct link at `~/.local/bin/<tool>`. Stage the verified executable alongside the installed release at `~/.codex/packages/standalone/<version>/bin/codex` or `~/.local/share/claude/versions/<version>`. Obtain the target's SHA-256 independently from a trusted source. Toolroll does not download or run an installer.
+
+```
+toolroll models watch codex auto-when-idle <version> <sha256>
+```
+
+Confirm with a fresh operator password. With checks enabled, Toolroll waits at least 24 hours after approval, restarts the wait if the channel changes and switches the link only while the provider is idle. An unverified or interrupted attempt has a 24-hour cooldown and at most one retry. Success returns the tool to reminders. The private `cli-maintenance/<tool>.json` in the state folder records the versions and rollback arguments. If verification fails, inspect the current link and version before restoring the old link while idle.
 
 ## Chat
 

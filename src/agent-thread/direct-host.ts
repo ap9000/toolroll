@@ -1,3 +1,4 @@
+import { withCliLaunch } from "../cli-launch.js";
 import { detachedWork } from "../remote-run.js";
 import { captureGit, decodeMove, encodeMove, fromMovingDevice, moveDigest, movedBy, heldReceipt, MOVE_HELD, moveHeld, moveReceipt, moveRequest, MoveError, quoted, readMoveReview, restoreGit, settledReceipt, type ChatMove, type MoveReview } from "./chat-move.js";
 import { livePairedDevices, movedFrom } from "../companion/store.js";
@@ -1381,8 +1382,13 @@ export class DirectChatHost {
   }
 
   private async sendCurrentMessage(input: DirectMessageInput, thread: DirectChatThreadRow | null): Promise<ReturnType<DirectChatHost["sendMessageNow"]>> {
-    if (thread !== null && !thread.isLegacy && this.chatTurnCommand !== null && isChatTurnProvider(thread.provider)) return this.sendOwnedMessage(input, thread, thread.provider);
-    if (thread === null || thread.isLegacy || this.turnForRequest(thread.id, input.requestId) !== null) return this.sendMessageNow(input, null, null);
+    if (!thread) return this.sendMessageNow(input, null, null);
+    return withCliLaunch(this.store.databaseFile(), thread.provider, () => this.sendAdmittedMessage(input, thread));
+  }
+
+  private async sendAdmittedMessage(input: DirectMessageInput, thread: DirectChatThreadRow): Promise<ReturnType<DirectChatHost["sendMessageNow"]>> {
+    if (!thread.isLegacy && this.chatTurnCommand !== null && isChatTurnProvider(thread.provider)) return this.sendOwnedMessage(input, thread, thread.provider);
+    if (thread.isLegacy || this.turnForRequest(thread.id, input.requestId) !== null) return this.sendMessageNow(input, null, null);
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
     const fenced = thread.provider === "claude" && this.fenceTurnFn !== null;
     if (fenced && thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };

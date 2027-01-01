@@ -2,7 +2,7 @@ import { deriveMachineId } from "../../cloudflare/src/contract.js";
 
 export const utf8 = (s: string) => new TextEncoder().encode(s);
 export const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-function decode(text: string) {
+export function decode(text: string) {
   const raw = Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), ch => ch.charCodeAt(0));
   if (encode(raw) !== text) throw new Error("Invalid encoding");
   return raw;
@@ -30,8 +30,7 @@ async function routeKey(env: Authority) {
   return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-// Trusted enrollment tool only. Never exposed as a Worker endpoint. The issuer must
-// first verify control of the destination and the pairing with this exact Mac.
+// Call only after verifying the exact destination and paired Mac (see enroll.ts).
 export async function sealRoute(env: Authority, route: Route) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: binding(env) },
@@ -74,7 +73,7 @@ export type Delivery = NonNullable<Awaited<ReturnType<typeof authenticate>>>;
 // No durable replay ledger. Fail closed at capacity, never evict a live entry.
 const used = new Map<string, number>();
 let sweepAt = 0;
-export function reserve({ jti, tr_mid, exp }: Delivery, now: number) {
+export function reserve({ jti, tr_mid, exp }: Pick<Delivery, "jti" | "tr_mid" | "exp">, now: number) {
   if (now >= sweepAt) {
     for (const [id, until] of used) if (until <= now) used.delete(id);
     sweepAt = now + 10;

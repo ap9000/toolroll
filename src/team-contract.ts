@@ -15,6 +15,41 @@ export type LeadProfile = {
   avatar_accessory: typeof avatarAccessories[number];
   domain_summary: string;
 };
+type AgentFace = { shape: LeadProfile["avatar_shape"]; color: LeadProfile["avatar_color"]; accessory: LeadProfile["avatar_accessory"] };
+const face = (shape: AgentFace["shape"], color: AgentFace["color"], accessory: AgentFace["accessory"]): AgentFace =>
+  ({ shape, color, accessory });
+export type LeadStarterPreset = {
+  name: string;
+  face: AgentFace;
+  domainSummary: string;
+  instructions: string;
+  firstRunPrompt: string;
+};
+
+/** Defaults only. Choosing a starter never enables chat, starts work or changes project access. */
+export const LEAD_STARTER_PRESETS = [
+  { name: "Main", face: face("arch", "lead", "sprout"),
+    domainSummary: "Priorities and coordination across projects",
+    instructions: "Connect related work, flag dependencies and recommend one next step. Ask before starting work.",
+    firstRunPrompt: "Read my project updates and tell me which decision needs me first. Make no changes." },
+  { name: "Design", face: face("clover", "berry", "star"),
+    domainSummary: "Usability, accessibility and visual consistency",
+    instructions: "Start with the user’s goal. Check small screens, keyboard access and failure states before recommending changes.",
+    firstRunPrompt: "Read recent interface tasks and point out one usability concern. Make no changes." },
+  { name: "Release", face: face("capsule", "blue", "visor"),
+    domainSummary: "Release readiness and failing checks",
+    instructions: "Match check results to the exact candidate. Explain what still needs verification or approval before shipping.",
+    firstRunPrompt: "Read the latest check results and tell me what could delay release. Make no changes." },
+  { name: "Security", face: face("shield", "slate", "glasses"),
+    domainSummary: "Access, approvals and sensitive data",
+    instructions: "Review requested access and explain who can do what. Prefer the narrowest scope and omit sensitive values.",
+    firstRunPrompt: "Read pending approvals and flag any request for broader access. Make no changes." },
+  { name: "Support", face: face("cloud", "teal", "headphones"),
+    domainSummary: "Customer questions and follow-ups",
+    instructions: "Group repeated reports, separate confirmed facts from guesses and draft replies for review.",
+    firstRunPrompt: "Read open support tasks and summarize the oldest unanswered question. Make no changes." },
+] as const satisfies readonly LeadStarterPreset[];
+
 export type LeadPin = Partial<LeadProfile> & {
   leadId: string; name: string; status?: "active" | "paused"; thread?: number;
   scope?: { kind: "project" | "task"; key: string };
@@ -26,7 +61,9 @@ export type TeamMessage = { setup?: import("./contracts/task-setup.js").TaskSetu
 export type TeamChatAuthorization = { enabled: boolean; provider: string | null; model: string | null; dailyTurns: number; weeklyCeilingUsd: number | null; conversationCeilingUsd: number | null; termsDigest: string; waitingReason?: string };
 /** Browser cards extend the existing CLI summary; both refer to the same saved proposal. */
 export type TeamProposal = { id: number; turnId: number; title: string; state: string; href: string; card?: BrowserActionCard };
-export type TeamSnapshot = { crew?: import("./crew/conversation.js").CrewConversation; leads: TeamLead[]; conversations: TeamConversation[]; selected: TeamConversation | null; participants: TeamParticipant[]; messages: TeamMessage[]; canManage: boolean; canSend: boolean; canCreateLead?: boolean; cursor: number; truncated: boolean; projects: string[]; accounts: string[]; chatAuthorization?: TeamChatAuthorization; tasks?: WorkIndexPage; proposals?: TeamProposal[] };
+export type TeamSnapshot = {
+  consultations?: import("./contracts/lead-consultation.js").LeadConsultation[] | null;
+  crew?: import("./crew/conversation.js").CrewConversation; leads: TeamLead[]; conversations: TeamConversation[]; selected: TeamConversation | null; participants: TeamParticipant[]; messages: TeamMessage[]; canManage: boolean; canSend: boolean; canCreateLead?: boolean; cursor: number; truncated: boolean; projects: string[]; accounts: string[]; chatAuthorization?: TeamChatAuthorization; tasks?: WorkIndexPage; proposals?: TeamProposal[] };
 export const TEAM_OPERATIONS = ['pins', 'pin', 'reorder-pins', 'crew', 'list', 'show', 'create-lead', 'update-lead', 'create-conversation', 'member', 'send', 'edit', 'withdraw', 'read', 'authorize', 'follow', 'stop', 'transfer'] as const;
 export type TeamOperation = typeof TEAM_OPERATIONS[number];
 /** Whether each operation writes anything (a read receipt included). Exhaustive, so a new operation can't default to read. */

@@ -8,24 +8,6 @@
  * however it arrived. The address read is the one the server drew, and only a run's own fragment is followed. A file
  * already read, or being read, is never read twice.
  */
-import { useState } from "react";
-
-/** Raw patches use the run's verified download, rendered as text only. */
-export function useLazyPatch(href: string, initial: string | null) {
-  const [text, setText] = useState(initial);
-  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
-  const toggle = async (open: boolean) => {
-    if (!open || text !== null || status === "loading") return;
-    setStatus("loading");
-    try {
-      const response = await fetch(href, { credentials: "same-origin", redirect: "error", cache: "no-store" });
-      if (!response.ok) throw new Error(String(response.status));
-      setText(await response.text());
-    } catch { setStatus("error"); }
-  };
-  return { toggle, text, message: status === "idle" ? null : status === "loading" ? "Loading patch…" : "Couldn’t load the patch. Close and reopen to retry." };
-}
-
 const FRAGMENT = /^\/r\/[0-9]{1,15}\?fragment=diff-file&path=[^#]*$/;
 
 function loadLazyDiff(file: HTMLDetailsElement, fetcher: typeof fetch = (input, init) => fetch(input, init)): Promise<void> {
@@ -76,5 +58,7 @@ export function installLazyDiffs(fetcher?: typeof fetch): () => void {
   // A page drawn with such a link already in the address (a reload, a link from elsewhere, an in-place change).
   window.addEventListener("standing-orders:workspace-rendered", follow, { signal: stop.signal });
   follow();
+  // A user may already have opened a file while the module was downloading.
+  for (const file of document.querySelectorAll<HTMLDetailsElement>("details[open][data-diff-lazy]")) void loadLazyDiff(file, fetcher);
   return () => stop.abort();
 }

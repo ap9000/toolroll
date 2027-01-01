@@ -1,6 +1,10 @@
 {
   "about": "Calls the lead and gateway tools accepted in 0.9.36, as the model and coordinators made them (taken from the behavior suites). Every one is read the same by the 0.9.36 schema (schemas-0.9.36.json) and the derived one.",
   "lead": {
+    "ask_advice": [{ "destination": { "kind": "task", "taskId": "checkout" }, "requestId": "review", "purpose": "review", "brief": { "objective": "Review checkout", "acceptance": [], "constraints": [], "currentState": "", "refs": [] } }],
+    "list_advice": [{}],
+    "read_advice": [{ "id": "021d954a-d983-4b81-bb21-84319119aa62" }],
+    "give_advice": [{ "id": "021d954a-d983-4b81-bb21-84319119aa62", "summary": "Ready", "recommendations": [] }],
     "get_brief": [{}, { "repo": "r1" }],
     "get_project_activity": [{ "repo": "r1" }, { "repo": "r1", "offset": 10 }],
     "get_project_context": [{ "repo": "r1", "query": "where the footer link is rendered" }, { "repo": "r2", "query": "src/serve.ts", "mode": "impact" }],

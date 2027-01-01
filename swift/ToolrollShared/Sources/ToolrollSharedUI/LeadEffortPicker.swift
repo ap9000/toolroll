@@ -406,6 +406,7 @@ private struct LeadChoices: View {
                 Text("Reload").frame(minHeight: rowTarget).contentShape(Rectangle())
             }
             .padding(.horizontal, D.spaceSm)
+            .buttonStyle(ThemeButtonStyle(.secondary, expand: false, floating: true))
             .accessibilityIdentifier("lead.reload")
         } else if menu.needsReload && menu.reload == nil {
             explanation("Offline")
@@ -469,7 +470,7 @@ private struct LeadChoices: View {
 
     private var phoneDone: some View {
         Button(action: close) { Text("Done").fixedSize().padding(.horizontal, D.spaceXs).frame(minHeight: rowTarget) }
-            .buttonStyle(ThemeButtonStyle(.primary, expand: false))
+            .buttonStyle(ThemeButtonStyle(.primary, expand: false, floating: true))
             .keyboardShortcut(.cancelAction)
             .accessibilityIdentifier("lead.done")
     }

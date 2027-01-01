@@ -106,7 +106,7 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
               }
             }}
           >
-            <KNote>A workflow file from another Toolroll, a teammate or a gist. Nothing runs until you import it, and any script it brings waits for your approval.</KNote>
+            <KNote>Review before importing. Nothing runs during review. Scripts require your approval.</KNote>
             <ProjectField projects={view.projects} current={view.scope} id="fl-imp-project" />
             <div className="k-field">
               <span className="k-label">File</span>
@@ -122,7 +122,7 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
                       setFileError("");
                       if (!file) { setFileName("No file chosen"); return; }
                       if (file.size > view.maxFileBytes) {
-                        setFileError(`That file is too big: a workflow file is at most ${view.maxFileBytes / 1024} KB.`);
+                        setFileError(`Choose a file up to ${view.maxFileBytes / 1024} KB.`);
                         e.currentTarget.value = "";
                         setFileName("No file chosen");
                         return;
@@ -171,7 +171,7 @@ export function FlowImportView({ view }: { view: BrowserFlowImportView }) {
             {view.plan.about !== null && <KNote>{view.plan.about}</KNote>}
             <section className="k-sec">
               <h3>Steps</h3>
-              <KInfoLine>Its instructions come from the file, not from you: read what each step is asked before you import.</KInfoLine>
+              <KInfoLine>Its instructions come from the file, not from you. Review each step.</KInfoLine>
               {view.plan.steps.length > 0 && <ul className="fl-terms">{view.plan.steps.map((s, i) => <li key={i}>{s}</li>)}</ul>}
             </section>
             {view.plan.triggers.length > 0 && (

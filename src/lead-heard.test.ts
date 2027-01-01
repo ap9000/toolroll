@@ -4,7 +4,7 @@ import { OWN_RESULTS } from "./lead-heard.js";
 import { LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 
 /** Results that may hold words an agent, a file, a page or another person wrote. When unsure, a tool belongs here. */
-const MAY_QUOTE = `ask_owner canvas_list_screens canvas_read_pins commit_to get_acceptance_evidence get_action_status get_actions get_agents get_attachment get_brief
+const MAY_QUOTE = `ask_advice give_advice list_advice read_advice ask_owner canvas_list_screens canvas_read_pins commit_to get_acceptance_evidence get_action_status get_actions get_agents get_attachment get_brief
   get_capabilities get_check_log get_code_map get_controls get_decision get_diff get_direct_chat get_direct_chat_diff get_findings get_flaky_tests
   get_flow_insights get_flows get_integrations get_models get_person get_project_activity get_project_context get_project_knowledge get_project_tools
   get_recent_updates get_result get_result_images get_skills get_subagents get_sweep get_task get_task_conversation get_update_status get_usage_limits handoff_task

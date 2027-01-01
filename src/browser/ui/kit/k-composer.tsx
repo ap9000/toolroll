@@ -2,11 +2,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, KeyboardEvent, ReactNode, Ref } from "react";
 import { composerSync, composerWatch, composerWorking, installKitBehavior, isPhone, openMenu } from "./behavior.js";
+import { ComposerPickerMenu } from "../../composer-picker-menu.js";
+import type { PickerContext } from "../../composer-pickers.js";
 import { useMarkdownComposer } from "../../use-markdown-composer.js";
 import { cn } from "./utils.js";
 import { KIcon } from "./k-icon.js";
 import { formatAttachmentBytes } from "../../chat-attachments.js";
-import { formatPastedSnippetMeta, makePastedSnippetFile, shouldConvertPasteToChip } from "../../smart-composer.js";
+import { formatPastedSnippetMeta, makePastedSnippetFile } from "../../smart-composer.js";
 
 export type KComposerAttachment = {
   id: string;
@@ -31,7 +33,7 @@ export type KComposerAttachment = {
  * aria-disabled while the box has words (a send still on its way, a lost connection).
  */
 export function KComposer({ id, label, placeholder, value, onChange, onSend, onStop, working = false, rows = 1, maxRows = 8, project, onProject, attach, onLongPaste, accept, attachments, onRemoveAttachment, mentions, menu, before, note, error, disabled, line, gate = true, sendLabel = "Send", stopLabel = "Stop",
-  submit = false, sendDisabled = false, textareaId, name, maxLength, textareaRef, onKeyDown, enterSends, combobox = null }: {
+  submit = false, sendDisabled = false, textareaId, name, maxLength, textareaRef, onKeyDown, enterSends, picker }: {
   id: string; label: string; placeholder?: string; value: string; onChange: (value: string) => void; onSend: () => void; onStop?: () => void; working?: boolean;
   rows?: number; maxRows?: number; project?: { current: string; items: readonly string[]; sub?: string }; onProject?: (name: string) => void;
   attach?: (file: File) => void; onLongPaste?: (text: string) => void; accept?: string; attachments?: ReadonlyArray<KComposerAttachment>; onRemoveAttachment?: (id: string) => void;
@@ -39,7 +41,7 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
   disabled?: boolean; line?: boolean; gate?: boolean; sendLabel?: string; stopLabel?: string;
   submit?: boolean; sendDisabled?: boolean; textareaId?: string; name?: string; maxLength?: number; textareaRef?: Ref<HTMLTextAreaElement>;
   onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void; enterSends?: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
-  combobox?: { expanded: boolean; controls: string } | null;
+  picker?: PickerContext;
 }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
@@ -81,7 +83,8 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
     if ((gate && empty) || sendDisabled) return;
     if (submit) textarea.current?.form?.requestSubmit(); else onSend();
   };
-  const markdown = useMarkdownComposer(textarea, value, onChange, onKeyDown, enterSends ?? (() => !isPhone()), send);
+  const markdown = useMarkdownComposer(textarea, value, onChange, onKeyDown, enterSends ?? (() => !isPhone()), send, picker,
+    onLongPaste ?? (attach && (text => attach(makePastedSnippetFile(text).file))));
   const textId = textareaId ?? `${id}-text`;
   const setTextarea = (node: HTMLTextAreaElement | null) => {
     textarea.current = node;
@@ -121,7 +124,7 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
     for (const one of dropped) attach(one);
   };
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!attach || disabled || !event.clipboardData) return;
+    if (!markdown.input.onPaste(event) || !attach) return;
     const pastedImages: File[] = [];
     const items = Array.from(event.clipboardData.items ?? []);
     for (const item of items) {
@@ -139,20 +142,10 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
       const plain = event.clipboardData.getData("text/plain");
       if (plain === "") event.preventDefault();
       for (const image of pastedImages) attach(image);
-      return;
-    }
-    const plain = event.clipboardData.getData("text/plain");
-    if (plain !== "" && shouldConvertPasteToChip(plain)) {
-      event.preventDefault();
-      if (onLongPaste) {
-        onLongPaste(plain);
-      } else {
-        attach(makePastedSnippetFile(plain).file);
-      }
     }
   };
   const onlyAttach = attach !== undefined && plusItems.length === 1;
-  return <div className="k-composer-field"><div
+  return <div className="k-composer-field"><ComposerPickerMenu menu={markdown.menu} /><div
     className={cn("k-composer", line && "line", disabled && "off", !empty && "has-text", working && "working", dragging && "is-dragging")}
     data-k-composer={id}
     data-has-files={hasReadyAttachments ? "1" : undefined}
@@ -171,9 +164,8 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
       </span>)}
     </div>
     <textarea ref={setTextarea} className="k-composer-ta" id={textId} name={name} maxLength={maxLength} rows={rows} data-min={rows} data-max={maxRows} placeholder={placeholder} disabled={disabled}
-      role={combobox ? "combobox" : undefined} aria-expanded={combobox ? combobox.expanded : undefined} aria-controls={combobox ? combobox.controls : undefined}
-      aria-invalid={error || markdown.problem ? true : undefined} aria-describedby={`${id}-err`} onPaste={onPaste}
-      {...markdown.input} />
+      aria-invalid={error || markdown.problem ? true : undefined} aria-describedby={`${id}-err`}
+      {...markdown.input} onPaste={onPaste} />
     <div className="k-composer-bar">
       {plusItems.length > 0 && <button type="button" className="k-composer-plus" aria-haspopup={onlyAttach ? undefined : "dialog"} aria-label={onlyAttach ? "Attach a file" : "Add to your message"} disabled={disabled}
         onClick={event => {

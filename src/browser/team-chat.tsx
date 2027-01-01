@@ -1,7 +1,10 @@
+import { ConsultationCards } from "./lazy-consultations.js";
 import { avatarAccessories, avatarColors, avatarShapes, type LeadPin, type LeadProfile, type TeamLead } from "../team-contract.js";
-import { pinHref, refreshLeadPins, useLeadPins } from "./pinned-leads.js";
+import { pinHref, refreshLeadPins, useLeadPins } from "./lead-pins.js";
 import { AgentFace } from "./ui/agent-face.js";
 import { KIcon, KOverlay } from "./ui/kit/index.js";
+import { chatFiles } from "./composer-pickers.js";
+import { ComposerPickerMenu } from "./composer-picker-menu.js";
 import { useMarkdownComposer } from "./use-markdown-composer.js";
 import { returnSends } from "./return-sends.js";
 import { useTurnEscape } from "./turn-escape.js";
@@ -13,7 +16,7 @@ import { Button } from './ui/button.js';
 import { Badge } from './ui/badge.js';
 import { Input, Label, Textarea } from './ui/form-controls.js';
 import { Alert, Disclosure } from './ui/index.js';
-import { ActionCards, WorkflowReviews } from './chat-cards.js';
+import { ActionCards, CHAT_COMMANDS, WorkflowReviews } from './chat-cards.js';
 import { leaveFor } from './first-run.js';
 import { keyed } from './mutation-key.js';
 import { searchOf, useBrowserState, usePagePath } from "./render-env.js";
@@ -248,7 +251,13 @@ function TeamRoom({ initial, user, csrf, onSnapshot, canConfigure }: TeamChatPro
   const markdown = useMarkdownComposer(box, draft.text,
     text => storeDraft({ ...recordEdit(draft, text), requestId: draft.uncertain ? crypto.randomUUID() : draft.requestId, uncertain: false }),
     event => undoKey(event, draft, next => storeDraft({ ...draft, ...next })), returnSends,
-    () => box.current?.form?.requestSubmit());
+    () => box.current?.form?.requestSubmit(), {
+      csrf, commands: CHAT_COMMANDS.lead!, references: () => ({
+        tasks: (snapshot.tasks?.items ?? []).map(row => ({ id: row.activeTaskId, title: row.title })),
+        files: chatFiles(snapshot.messages),
+      }),
+    });
+  const [expanded, setExpanded] = useState(false);
   async function send(event: FormEvent) {
     event.preventDefault();
     if (!conversation || !snapshot.canSend || !snapshot.chatAuthorization?.enabled || !draft.text.trim() || draft.uncertain) return;
@@ -306,7 +315,7 @@ function TeamRoom({ initial, user, csrf, onSnapshot, canConfigure }: TeamChatPro
       {!conversation && snapshot.leads.length > 0 && <>{snapshot.conversations.length > 0 && <nav className="so-team-room-list" aria-label="Threads">{snapshot.conversations.map(room => <a key={room.id} href={'/chat?conversation=' + encodeURIComponent(room.id)}><strong>{room.title}</strong><span>{room.visibility === 'team' ? 'Shared' : 'Private'}</span></a>)}</nav>}{createConversation}</>}
       {!conversation && snapshot.leads.length === 0 && <>{!canCreateLead && <p>Ask someone who manages a thread to invite you.</p>}{canCreateLead && <form className="so-team-form" onSubmit={event => { void create(event, 'create-lead'); }}><label>Lead name<Input name="name" defaultValue="Lead" required maxLength={120} /></label><Projects projects={snapshot.projects} /><Appearance /><Disclosure summary="Working instructions"><Textarea name="instructions" rows={4} placeholder="What should this lead focus on?" /></Disclosure><Button className="h-11 min-h-11" type="submit" disabled={busy || !snapshot.projects.length}>Create lead</Button></form>}</>}
       <WorkflowReviews key={revoked ? "revoked" : conversation?.id}>
-      {conversation && <>{snapshot.messages.length === 0 && <div className="so-team-empty"><h3>What would you like to work on?</h3><p>{conversation.visibility === 'team' ? 'People you invite can join this thread.' : 'Only you can read this thread.'}</p></div>}
+      {conversation && <>{snapshot.messages.length === 0 && !snapshot.consultations?.length && <div className="so-team-empty"><h3>What would you like to work on?</h3><p>{conversation.visibility === 'team' ? 'People you invite can join this thread.' : 'Only you can read this thread.'}</p></div>}
       <ThreadView className="so-team-messages" items={threadItems} readMark={readMark} renderMessage={item => {
         const message = item.key.startsWith('lm:') ? byId.get(Number(item.key.slice(3))) : undefined;
         if (message === undefined) return undefined;
@@ -319,12 +328,19 @@ function TeamRoom({ initial, user, csrf, onSnapshot, canConfigure }: TeamChatPro
 
       </article>;
       }} />{snapshot.truncated && <p className="so-team-small">Showing the most recent messages.</p>}</>}
+      {conversation && !revoked && snapshot.canSend && snapshot.consultations !== undefined && <ConsultationCards thread={conversation.id} csrf={csrf} rows={snapshot.consultations} refresh={() => void refresh().catch(() => setDisconnected(true))} />}
       {proposalsAt(null)}
       </WorkflowReviews>
       <div ref={end} />
       <Disclosure summary="Threads" className="so-team-settings">{conversation && <><nav className="so-team-room-list" aria-label="Other threads">{snapshot.conversations.filter(room => room.id !== conversation.id).map(room => <a key={room.id} href={'/chat?conversation=' + encodeURIComponent(room.id)}>{room.title}</a>)}</nav><h3>New thread</h3>{createConversation}</>}<a href="/chat?private=1">Private chat</a>{snapshot.canManage && lead && <Disclosure summary="Lead settings"><form key={lead.revision} className="so-team-form" onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); void execute('update-lead', { leadId: lead.id, expectedRevision: lead.revision, ...profileFields(form), name: form.get('name'), instructions: form.get('instructions'), status: form.get('status') }); }}><label>Lead name<Input name="name" defaultValue={lead.name} required maxLength={120} /></label><Appearance lead={lead} /><label>Working instructions<Textarea name="instructions" defaultValue={lead.instructions} rows={4} /></label><label>Status<select name="status" defaultValue={lead.status}><option value="active">Active</option><option value="paused">Paused</option></select></label><p className="so-team-small">Projects: {lead.projects.map(project => project.split('/').pop()).join(', ')}</p><Button className="h-11 min-h-11" type="submit" disabled={busy}>Save lead</Button></form></Disclosure>}</Disclosure>
     </div>
-    {conversation && <div className="so-team-composer"><TeamConsent canConfigure={!!canConfigure} snapshot={snapshot} execute={execute} busy={busy} />{snapshot.canSend && !revoked ? <form onSubmit={event => { void send(event); }}><Label htmlFor="team-message" className="so-sr-only">Message {lead?.name ?? 'the lead'}</Label><Textarea id="team-message" rows={3} placeholder={'Message ' + (lead?.name ?? 'your lead')} ref={box} {...markdown.input} disabled={busy || draft.uncertain} maxLength={2_000} /><div className="so-team-compose-actions">{running && <Button className="h-11 min-h-11" variant="secondary" onClick={stopTurn} disabled={busy}>Stop</Button>}{draft.uncertain ? <Button className="h-11 min-h-11" onClick={() => { void refresh().then(() => { if (state.current.draft.uncertain) { setCheckedMissing(true); setProblem('This message is not in saved history. You can send the saved message with its original request identity.'); } }).catch(() => setProblem('Saved messages could not be checked. Your draft is preserved.')); }}>Check messages</Button> : <Button className="h-11 min-h-11" type="submit" disabled={busy || !draft.text.trim() || !snapshot.chatAuthorization?.enabled}>{busy ? 'Saving…' : 'Send'}</Button>}{draft.uncertain && checkedMissing && <Button className="h-11 min-h-11" disabled={busy} onClick={() => { void execute('send', { conversationId: conversation.id, text: draft.text, requestId: draft.requestId }).then(result => { if (result) storeDraft(fresh()); }); }}>Send saved message</Button>}</div></form> : !revoked && <p className="so-team-small">{lead?.status === "paused" ? "This Lead is paused." : "Ask a thread manager for access."} <a href="/chat?private=1">Open private chat</a></p>}{markdown.problem && <Alert tone="error">{markdown.problem}</Alert>}{storageProblem && <Alert>Keep this tab open until your message is sent; draft storage is unavailable.</Alert>}</div>}
+    {conversation && <div className="so-team-composer"><TeamConsent canConfigure={!!canConfigure} snapshot={snapshot} execute={execute} busy={busy} />{snapshot.canSend && !revoked ? <form onSubmit={event => { void send(event); }}><ComposerPickerMenu menu={markdown.menu} />
+      {markdown.snippet && <Button variant="ghost" type="button" className="min-h-11" aria-expanded={expanded}
+        aria-controls="team-message" onClick={() => setExpanded(!expanded)}>
+        <KIcon name="chevron" small className={expanded ? "rotate-180" : ""} />
+        {expanded ? "Collapse" : "Expand"} pasted text
+      </Button>}
+      <Label htmlFor="team-message" className="so-sr-only">Message {lead?.name ?? 'the lead'}</Label><Textarea id="team-message" style={{ maxHeight: markdown.snippet && !expanded ? 80 : "min(220px, 30dvh)" }} rows={3} placeholder={'Message ' + (lead?.name ?? 'your lead')} ref={box} {...markdown.input} disabled={busy || draft.uncertain} maxLength={2_000} /><div className="so-team-compose-actions">{running && <Button className="h-11 min-h-11" variant="secondary" onClick={stopTurn} disabled={busy}>Stop</Button>}{draft.uncertain ? <Button className="h-11 min-h-11" onClick={() => { void refresh().then(() => { if (state.current.draft.uncertain) { setCheckedMissing(true); setProblem('This message is not in saved history. You can send the saved message with its original request identity.'); } }).catch(() => setProblem('Saved messages could not be checked. Your draft is preserved.')); }}>Check messages</Button> : <Button className="h-11 min-h-11" type="submit" disabled={busy || !draft.text.trim() || !snapshot.chatAuthorization?.enabled}>{busy ? 'Saving…' : 'Send'}</Button>}{draft.uncertain && checkedMissing && <Button className="h-11 min-h-11" disabled={busy} onClick={() => { void execute('send', { conversationId: conversation.id, text: draft.text, requestId: draft.requestId }).then(result => { if (result) storeDraft(fresh()); }); }}>Send saved message</Button>}</div></form> : !revoked && <p className="so-team-small">{lead?.status === "paused" ? "This Lead is paused." : "Ask a thread manager for access."} <a href="/chat?private=1">Open private chat</a></p>}{markdown.problem && <Alert tone="error">{markdown.problem}</Alert>}{storageProblem && <Alert>Keep this tab open until your message is sent; draft storage is unavailable.</Alert>}</div>}
   </section>;
 }
 function TeamConsent({ snapshot, execute, busy, canConfigure }: { canConfigure: boolean; snapshot: TeamSnapshot; execute: (operation: TeamOperation, args: Record<string, unknown>) => Promise<TeamResponse | null>; busy: boolean }) {

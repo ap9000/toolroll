@@ -1,10 +1,9 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { Appearance, Gallery } from "../../appearance.js";
-import { applyAppearance, beginAppearanceChange, readAppearance, saveAppearance } from "../appearance.js";
 import { FormToken } from "../ui/post-form.js";
 import { KActs, KButton, KLinkButton, KSeg } from "../ui/kit/index.js";
 
-async function previewAppearance(value: Appearance) {
+async function previewAppearance(value: Appearance, { beginAppearanceChange, applyAppearance, readAppearance }: typeof import("../appearance.js")) {
   const current = beginAppearanceChange();
   const loaded = applyAppearance(value);
   if (loaded === value.theme) return;
@@ -34,11 +33,13 @@ export function AppearancePicker({ gallery, firstRun = false }: { gallery: Galle
     setFailed(null);
     setBusy(finish);
     try {
+      const appearance = await import("../appearance.js");
+      if (latest.current !== current) return;
       if (finish) {
-        await saveAppearance(csrf, next);
+        await appearance.saveAppearance(csrf, next);
         location.assign("/welcome");
       } else {
-        await Promise.all([previewAppearance(next), !firstRun && saveAppearance(csrf, next)]);
+        await Promise.all([previewAppearance(next, appearance), !firstRun && appearance.saveAppearance(csrf, next)]);
       }
     } catch {
       if (latest.current === current) { setFailed(finish || !firstRun ? "save" : "preview"); setBusy(false); }

@@ -1,3 +1,4 @@
+import { pollExternalCommitments } from "./lead-commitments.js";
 import { adapterPolicy } from "./server/route-policy.js";
 import { viewerZone } from "./when.js";
 import { bareInlineDocument } from "./server/bare-document.js";
@@ -9,7 +10,7 @@ import { html, htmlString, postForm, type Html } from "./html.js";
  * - button   — a named button with questions; pressing it makes a card from the answers.
  * - schedule — a card on a schedule (every N minutes, daily, weekdays, weekly), or a standing order's task;
  *              v90: or a project script run on the schedule, each item it prints a card.
- * - github   — new issues (optionally with a label), new pull requests, or failed checks on a branch.
+ * - github   — issues, pull requests, reviews, conflicts, CI, security alerts and deployments.
  * - linear   — Linear issues in a team, moving into a state, and/or with a label.
  * - flow     — another flow's cards reaching one of its zones.
  * - webhook  — anything that can post JSON to the trigger's secret address.
@@ -32,6 +33,7 @@ import { html, htmlString, postForm, type Html } from "./html.js";
  * text from outside the team is left out unless the trigger says anyone;
  * and a card's work is an ordinary task under the usual approvals.
  */
+import { z } from "zod";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { SecretStoreError, readHeldSecret, writeHeldSecret } from "./tool-secret-store.js";
@@ -193,12 +195,17 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
     }
     case "github": {
       const repo = said(input.repo) ?? githubRepoOf(context.store, context.flow.repo);
-      if (repo === null || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) refuse("repo", "name the GitHub repository as owner/name");
+      if (repo === null || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split("/").some(part => part === "." || part === "..")) refuse("repo", "name the GitHub repository as owner/name");
       const watch = input.watch ?? "issues";
+      const machine = ["ci_failed", "security_alert", "deploy_finished"].includes(watch);
+      if ((machine || watch === "review_comment") && said(input.label)) refuse("label", "this event has no labels");
+      if (watch === "review_comment" && input.from === "anyone") refuse("from", "review comments require write access");
       const label = watch === "checks" ? null : said(input.label);
-      const branch = watch === "checks" ? said(input.branch) ?? "main" : null;
+      const branch = watch === "checks" ? said(input.branch) ?? "main" : watch === "ci_failed" ? said(input.branch) : null;
       if (branch !== null && !/^[A-Za-z0-9._/-]+$/.test(branch)) refuse("branch", "that branch name isn't valid");
-      return { kind: "github", repo: repo!, watch, label, branch, from: input.from ?? "team", delivery: input.delivery ?? "poll", zone };
+      return { kind: "github", repo: repo!, watch, label, branch, from: input.from ?? "team",
+        ...(input.exceptFrom !== undefined && { exceptFrom: input.exceptFrom }), ...(input.textContains && { textContains: input.textContains }),
+        ...(input.subject && { subject: input.subject }), delivery: input.delivery ?? "poll", zone };
     }
     case "linear": {
       const team = said(input.team), state = said(input.state), label = said(input.label);
@@ -273,7 +280,6 @@ function followedFlow(store: Store, id: number, viewer: string | null): FlowRow 
 
 /** The trigger in the words the canvas and its cards use. */
 export function describeTrigger(config: TriggerConfig, store: Store, viewer: string | null = null): string {
-  const from = (value: "team" | "anyone") => value === "team" ? ", from people with write access" : ", from anyone";
   const way = (delivery: "poll" | "webhook") => delivery === "poll" ? " (checked every 2 minutes)" : " (sent to its webhook address)";
   switch (config.kind) {
     case "button": return `The “${config.label}” button asks: ${config.questions.join(" · ")}`;
@@ -284,9 +290,7 @@ export function describeTrigger(config: TriggerConfig, store: Store, viewer: str
       if (config.order !== undefined) return `${when.charAt(0).toUpperCase()}${when.slice(1)}: files the task “${config.title}”`;
       return config.script !== undefined ? `${when.charAt(0).toUpperCase()}${when.slice(1)}: runs the ${config.script} script, and each item it prints becomes a card` : `${when.charAt(0).toUpperCase()}${when.slice(1)}: “${config.title}”`;
     }
-    case "github":
-      return config.watch === "checks" ? `Failed checks on ${config.branch} in ${config.repo}${way(config.delivery)}`
-        : `${config.watch === "issues" ? "GitHub issues" : "Pull requests"} in ${config.repo}${config.label === null ? "" : ` labeled ${config.label}`}${from(config.from)}${way(config.delivery)}`;
+    case "github": return githubDescription(config) + way(config.delivery);
     case "linear":
       return `Linear issues${config.team === null ? "" : ` in ${config.team}`}${config.state === null ? "" : ` that move to ${config.state}`}${config.label === null ? "" : ` labeled ${config.label}`}${way(config.delivery)}`;
     case "flow": {
@@ -313,7 +317,8 @@ export function triggerHeadline(config: TriggerConfig, store: Store, viewer: str
       const when = schedule === null ? config.schedule : schedule.kind === "every" ? describeSchedule(schedule) : `${schedule.kind === "daily" ? "daily" : schedule.kind === "weekdays" ? "weekdays" : `${WEEKDAYS[schedule.day]}s`} at ${schedule.hhmm}`;
       return { name: `${when.charAt(0).toUpperCase()}${when.slice(1)}`, detail: config.script !== undefined ? `Runs ${config.script}` : config.order !== undefined ? `Files “${config.title}”` : `“${config.title}”` };
     }
-    case "github": return { name: config.watch === "checks" ? `Failed checks on ${config.branch}` : config.watch === "pulls" ? `New pull requests${config.label === null ? "" : ` labeled ${config.label}`}` : config.label === null ? "New issues" : `Issues labeled ${config.label}`, detail: `GitHub · ${config.repo}` };
+    case "github": if (lifecycle(config.watch)) return { name: watchNames[config.watch], detail: githubDescription(config) };
+      return { name: config.watch === "checks" ? `Failed checks on ${config.branch}` : config.watch === "pulls" ? `New pull requests${config.label === null ? "" : ` labeled ${config.label}`}` : config.label === null ? "New issues" : `Issues labeled ${config.label}`, detail: `GitHub · ${config.repo}` };
     case "linear": return { name: `Linear${config.team === null ? "" : ` ${config.team}`}${config.state === null ? "" : ` → ${config.state}`}`, detail: config.label === null ? "Linear issues" : `Labeled ${config.label}` };
     case "flow": {
       const flow = followedFlow(store, config.flow, viewer);
@@ -584,6 +589,11 @@ function makeCard(store: Store, trigger: FlowTriggerRow, config: TriggerConfig, 
   // Claimed inside the write lock: a worker and a console (or an old and a new worker) checking at once make one card.
   return store.transact(() => {
     if (store.flowTriggerSaw(trigger.id, item.key)) return { made: "seen" as const, note: null, card: null };
+    if (config.kind === "github") {
+      const live = store.getFlowTrigger(trigger.id);
+      if (live?.state !== "active" || live.configJson !== trigger.configJson)
+        return { made: "skipped" as const, note: "the GitHub trigger changed", card: null };
+    }
     // One failing run is one fix: a second trigger watching the same checks in this project leaves it to the first.
     const filed = item.key.startsWith("checks:") ? checksCardOf(store, flow.repo, item.key) : null;
     if (filed !== null) {
@@ -718,6 +728,33 @@ export async function runFlowTriggers(store: Store, repo: string, now: Date, io:
       pass.problems.push(`trigger ${trigger.id}: ${error instanceof Error ? error.message : "could not run"}`);
     }
   }
+  await pollExternalCommitments(store, repo, io.clock?.() ?? now, async (condition, source, since) => {
+    if (condition.kind === "linear-issue") {
+      const key = readLinearKey(io.dir);
+      if (!key) throw Error("Linear is unavailable.");
+      const response = await io.fetch(LINEAR_URL, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
+        headers: { "content-type": "application/json", authorization: key },
+        body: JSON.stringify({ query: "query Wait($id:String!){issue(id:$id){identifier state{name}}}", variables: { id: condition.identifier } }) });
+      const body = await response.json();
+      const issue = body?.data?.issue;
+      if (!response.ok || body?.errors || issue?.identifier !== condition.identifier || typeof issue.state?.name !== "string") throw Error("Unreadable Linear status.");
+      return issue.state.name.toLowerCase() === condition.state.toLowerCase();
+    }
+    const path = "repos/" + source + "/pulls/" + condition.number;
+    const comments = condition.event === "review_comment";
+    const answer = await io.gh("gh", ["api", comments ? path + "/comments?sort=created&direction=desc&per_page=30" : path], { timeoutMs: 10_000 });
+    if (answer.code !== 0) throw Error("GitHub is unavailable.");
+    const data = JSON.parse(answer.stdout);
+    const url = "https://api.github.com/" + path.toLowerCase();
+    if (comments) {
+      if (!Array.isArray(data)) throw Error("Unreadable review.");
+      return data.slice(0, 30).some(item => item?.pull_request_url?.toLowerCase() === url && TEAM.has(item.author_association)
+        && item.user?.login && Date.parse(item.created_at) > Date.parse(since) && !looksSecret(JSON.stringify(item)));
+    }
+    if (data?.url?.toLowerCase() !== url || data.number !== condition.number || typeof data.merged !== "boolean"
+      || !["open", "closed"].includes(data.state)) throw Error("Unreadable pull request.");
+    return condition.event === "merged" ? data.merged : data.state === "closed" && !data.merged;
+  }, io.clock ?? (() => now));
   return pass;
 }
 
@@ -1014,6 +1051,156 @@ async function fetchMail(store: Store, config: Extract<TriggerConfig, { kind: "e
   return { ok: true, items, cursor: mailCursorText(read.at), more: read.more, ...(said === undefined ? {} : { said }) };
 }
 
+type GithubConfig = Extract<TriggerConfig, { kind: "github" }>;
+const watchNames = {
+  review_requested: "Review requested", review_comment: "Review comment", pr_conflicted: "Merge conflict",
+  ci_failed: "Failed CI run", pr_merged: "Merged pull request", security_alert: "Security alert", deploy_finished: "Deployment finished",
+};
+function lifecycle(watch: GithubConfig["watch"]): watch is keyof typeof watchNames {
+  return Object.hasOwn(watchNames, watch);
+}
+const loginList = (names: string | string[]) => (Array.isArray(names) ? names : [names]).map(name => name.replace(/^@/, "").toLowerCase());
+export function githubDescription(c: GithubConfig): string {
+  const name = lifecycle(c.watch) ? watchNames[c.watch] : c.watch === "checks" ? "Failed checks" : c.watch === "issues" ? "GitHub issues" : "Pull requests";
+  const machine = ["checks", "ci_failed", "security_alert", "deploy_finished"].includes(c.watch);
+  const from = c.from == null || c.from === "team" ? machine ? "" : ", from people with write access" : c.from === "anyone" ? ", from anyone"
+    : ", from " + loginList(c.from).map(s => "@" + s).join(", ") + (machine ? "" : " with write access");
+  return name + (c.branch ? " on " + c.branch : "") + " in " + c.repo + (c.label ? " labeled " + c.label : "") + from
+    + (c.exceptFrom ? ", excluding " + loginList(c.exceptFrom).map(s => "@" + s).join(", ") : "")
+    + (c.subject ? ", subject contains “" + c.subject + "”" : "") + (c.textContains ? ", text contains “" + c.textContains + "”" : "");
+}
+
+function matchesGithub(c: GithubConfig, login?: string, subject = "", body = ""): boolean {
+  const author = login?.toLowerCase();
+  if (c.from !== "team" && c.from !== "anyone" && (!author || !loginList(c.from).includes(author))) return false;
+  if (c.exceptFrom && (!author || loginList(c.exceptFrom).includes(author))) return false;
+  if (c.subject && !subject.toLowerCase().includes(c.subject.toLowerCase())) return false;
+  if (c.textContains && !(subject + "\n" + body).toLowerCase().includes(c.textContains.toLowerCase())) return false;
+  return !looksSecret([login, subject, body].join("\n"));
+}
+
+// Read the same fields from a signed event and a project poll. Machine facts have no
+// commenter. Never turn a comment into a machine event or inherit a PR author's standing.
+const githubActor = z.object({ login: z.string().min(1).max(100) }).nullish();
+const eventId = z.int().positive();
+const prEvent = z.object({
+  number: eventId, title: z.string(), body: z.string().nullish(), user: githubActor, author_association: z.string().optional(),
+  labels: z.array(z.object({ name: z.string() })).optional(), updated_at: z.string().optional(),
+  head: z.object({ sha: z.string() }).optional(), mergeable: z.boolean().nullish(), mergeable_state: z.string().optional(),
+  merged: z.boolean().optional(), merged_at: z.string().nullish(), state: z.string().optional(),
+});
+const githubLifecycle = z.object({
+  action: z.string().optional(), sender: githubActor, requested_reviewer: githubActor,
+  requested_team: z.object({ slug: z.string() }).nullish(),
+  pull_request: prEvent.optional(),
+  comment: z.object({ id: eventId, body: z.string(), user: githubActor, author_association: z.string(),
+    created_at: z.string().optional(), pull_request_url: z.string().optional(), path: z.string().optional() }).optional(),
+  workflow_run: z.object({ id: eventId, name: z.string(), conclusion: z.string(), head_branch: z.string().nullish(),
+    head_repository: z.object({ full_name: z.string() }), updated_at: z.string().optional(), actor: githubActor }).optional(),
+  alert: z.object({ number: eventId, created_at: z.string().optional(), security_advisory: z.object({ summary: z.string() }).optional(),
+    rule: z.object({ description: z.string() }).optional() }).optional(),
+  deployment_status: z.object({ id: z.union([eventId, z.string().regex(/^[\w=-]{1,100}$/)]), state: z.string(), environment: z.string(), created_at: z.string().optional(), creator: githubActor }).optional(),
+});
+
+function lifecycleItem(c: GithubConfig, event: string, raw: unknown): Found | null {
+  if (!lifecycle(c.watch) || looksSecret(JSON.stringify(raw) ?? "")) return null;
+  const item = githubLifecycle.safeParse(raw).data;
+  if (!item) return null;
+  const { action, pull_request: pr, comment, workflow_run: run, alert, deployment_status: deployment } = item;
+  const label = watchNames[c.watch];
+  const card = (id: string, at: string | undefined, path: string, login: string | undefined, subject: string, body = ""): Found | null => {
+    if (!identityOf(id).ok || !matchesGithub(c, login, subject, body)) return null;
+    return { key: c.watch + ":" + id, at: at ?? null, title: (label + ": " + subject).slice(0, 160),
+      description: body.slice(0, 4000) || null, source: { kind: "github", label, url: "https://github.com/" + c.repo + "/" + path } };
+  };
+  if (c.watch === "review_comment" && event === "pull_request_review_comment" && action === "created" && comment) {
+    if (!TEAM.has(comment.author_association) || !comment.user) return null;
+    const url = comment.pull_request_url ?? "";
+    const number = pr?.number ?? Number(url.split("/").at(-1));
+    if (!Number.isSafeInteger(number) || number < 1 || (url && url.toLowerCase() !== "https://api.github.com/repos/" + c.repo.toLowerCase() + "/pulls/" + number)) return null;
+    return card(String(comment.id), comment.created_at, "pull/" + number + "#discussion_r" + comment.id, comment.user.login,
+      "PR #" + number + (comment.path ? " · " + comment.path : ""), comment.body);
+  }
+  if (event === "pull_request" && pr) {
+    if (c.from !== "anyone" && !TEAM.has(pr.author_association ?? "")) return null;
+    if (c.label && !pr.labels?.some(one => one.name.toLowerCase() === c.label!.toLowerCase())) return null;
+    const subject = "#" + pr.number + " " + pr.title, path = "pull/" + pr.number;
+    if (c.watch === "pr_merged" && action === "closed" && pr.merged === true)
+      return card(String(pr.number), pr.merged_at ?? undefined, path, pr.user?.login, subject, pr.body ?? "");
+    if (c.watch === "pr_conflicted" && ["opened", "reopened", "synchronize", "edited", "ready_for_review"].includes(action ?? "")
+      && pr.state === "open" && (pr.mergeable === false || pr.mergeable_state === "dirty") && pr.head?.sha)
+      return card(pr.number + ":" + pr.head.sha, pr.updated_at, path, pr.user?.login, subject, pr.body ?? "");
+    if (c.watch === "review_requested" && action === "review_requested") {
+      const reviewer = item.requested_reviewer?.login ?? item.requested_team?.slug;
+      if (reviewer) return card(pr.number + ":" + reviewer + ":" + (pr.head?.sha ?? ""), pr.updated_at, path, pr.user?.login, subject, "Review requested from " + reviewer + (pr.body ? "\n" + pr.body : ""));
+    }
+  }
+  if (c.watch === "ci_failed" && event === "workflow_run" && action === "completed" && run?.conclusion === "failure"
+    && run.head_repository.full_name.toLowerCase() === c.repo.toLowerCase() && (!c.branch || run.head_branch === c.branch))
+    return card(String(run.id), run.updated_at, "actions/runs/" + run.id, run.actor?.login, run.name, run.head_branch ?? "");
+  if (c.watch === "security_alert" && action === "created" && alert) {
+    if (event === "dependabot_alert" && alert.security_advisory)
+      return card("dependency:" + alert.number, alert.created_at, "security/dependabot/" + alert.number, item.sender?.login, alert.security_advisory.summary);
+    if (event === "code_scanning_alert" && alert.rule)
+      return card("code:" + alert.number, alert.created_at, "security/code-scanning/" + alert.number, item.sender?.login, alert.rule.description);
+  }
+  if (c.watch === "deploy_finished" && event === "deployment_status" && action === "created" && deployment
+    && ["success", "failure", "error"].includes(deployment.state))
+    return card(String(deployment.id), deployment.created_at, "deployments", deployment.creator?.login, deployment.environment, deployment.state);
+  return null;
+}
+
+// Bound each pass to one page. Query mergeability and the latest deployment status
+// directly: the REST lists omit them and per-item requests would multiply the work.
+async function pollLifecycle(c: GithubConfig, trigger: FlowTriggerRow, gh: Runner): Promise<Fetched> {
+  const [owner, name] = c.repo.split("/");
+  const rest = c.watch === "review_comment" ? "pulls/comments?sort=created&direction=desc"
+    : c.watch === "security_alert" ? "dependabot/alerts?state=open" : c.watch === "ci_failed" ? "actions/runs?status=failure" : null;
+  const fields = c.watch === "deploy_finished"
+    ? "items: deployments(first:30,orderBy:{field:CREATED_AT,direction:DESC}) { nodes { latestStatus { id state environment created_at:createdAt creator { login } } } }"
+    : "items: pullRequests(first:30, orderBy:{field:UPDATED_AT,direction:DESC}, states:[" + (c.watch === "pr_merged" ? "MERGED" : "OPEN") + "]) { nodes { number title body user:author { login } author_association:authorAssociation updated_at:updatedAt merged merged_at:mergedAt mergeable headRefOid labels(first:50) { nodes { name } } reviewRequests(first:20) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } } } }";
+  const args = rest ? ["repos/" + c.repo + "/" + rest + "&per_page=30"] : ["graphql", "-f", "owner=" + owner, "-f", "name=" + name,
+    "-f", "query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){" + fields + "}}"];
+  const failed = { ok: false as const, problem: "Couldn’t read GitHub events. Check the repository and access for this event." };
+  let rows: unknown[];
+  try {
+    const reply = await gh("gh", ["api", ...args], { timeoutMs: 20_000 });
+    if (reply.code !== 0) return failed;
+    const data = JSON.parse(reply.stdout);
+    if (data?.errors) return failed;
+    rows = rest === null ? data?.data?.repository?.items?.nodes : c.watch === "ci_failed" ? data?.workflow_runs : data;
+    if (!Array.isArray(rows)) return failed;
+  } catch { return failed; }
+  const items: Found[] = [];
+  const add = (event: string, payload: unknown) => {
+    const one = lifecycleItem(c, event, payload);
+    if (one?.at && Date.parse(one.at) > Date.parse(trigger.createdAt)) items.push(one);
+  };
+  for (const row of rows.slice(0, 30)) {
+    if (!isRecord(row)) continue;
+    if (c.watch === "review_comment") add("pull_request_review_comment", { action: "created", comment: row });
+    else if (c.watch === "security_alert") add("dependabot_alert", { action: "created", alert: row });
+    else if (c.watch === "ci_failed") add("workflow_run", { action: "completed", workflow_run: row });
+    else if (c.watch === "deploy_finished") {
+      const status = row.latestStatus;
+      if (isRecord(status) && typeof status.state === "string")
+        add("deployment_status", { action: "created", deployment_status: { ...status, state: status.state.toLowerCase() } });
+    } else {
+      const pr = { ...row, labels: isRecord(row.labels) ? row.labels.nodes : [], head: { sha: row.headRefOid },
+        state: "open", mergeable: row.mergeable === "CONFLICTING" ? false : null };
+      if (c.watch === "review_requested") {
+        const requests = isRecord(row.reviewRequests) ? row.reviewRequests.nodes : null;
+        if (Array.isArray(requests)) for (const request of requests.slice(0, 20)) {
+          const reviewer = request?.requestedReviewer;
+          if (reviewer) add("pull_request", { action: "review_requested", pull_request: pr,
+            ...(reviewer.login ? { requested_reviewer: reviewer } : { requested_team: reviewer }) });
+        }
+      } else add("pull_request", { action: c.watch === "pr_merged" ? "closed" : "synchronize", pull_request: pr });
+    }
+  }
+  return { ok: true, items: unique(items.sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!))), cursor: trigger.cursor };
+}
+
 /** A GitHub issue or pull request as a card, or why it is left out; null when it doesn't match. */
 export function githubItem(config: Extract<TriggerConfig, { kind: "github" }>, raw: unknown, what: "issue" | "pull"): Found | null {
   const item = readGithubIssue(raw);
@@ -1025,7 +1212,8 @@ export function githubItem(config: Extract<TriggerConfig, { kind: "github" }>, r
   if (config.label !== null && !labels.includes(config.label.toLowerCase())) return null;
   const label = what === "issue" ? `GitHub issue #${number}` : `Pull request #${number}`;
   const key = `${what}:${number}`, at = item.updated_at || null;
-  if (config.from === "team" && !TEAM.has(item.author_association ?? "")) return { key, skip: "opened by someone without write access", label, at };
+  if (config.from !== "anyone" && !TEAM.has(item.author_association ?? "")) return { key, skip: "opened by someone without write access", label, at };
+  if (!matchesGithub(config, item.user?.login, item.title, item.body)) return null;
   const login = item.user?.login || "someone";
   const branches = what === "pull" ? ` (${item.head?.ref ?? ""} → ${item.base?.ref ?? ""})` : "";
   return { key, at, title: item.title || label,
@@ -1041,12 +1229,14 @@ export function githubRunItem(config: Extract<TriggerConfig, { kind: "github" }>
   if (sha === "") return null;
   const name = run.name || "Checks";
   const commit = run.display_title ?? "";
+  if (!matchesGithub(config, run.actor?.login, name, commit)) return null;
   return { key: `checks:${sha}`, at: run.created_at || null, title: `Checks failed on ${config.branch}: ${name}`,
     description: `From GitHub: “${name}” failed on ${config.branch} at ${sha.slice(0, 7)}${commit === "" ? "" : ` (${commit})`}.\nRun: ${run.html_url ?? ""}`,
     source: { kind: "github", label: `Failed check on ${config.branch}`, url: run.html_url || null } };
 }
 
 async function fetchGitHub(config: Extract<TriggerConfig, { kind: "github" }>, trigger: FlowTriggerRow, gh: Runner): Promise<Fetched> {
+  if (lifecycle(config.watch)) return pollLifecycle(config, trigger, gh);
   const since = trigger.cursor ?? trigger.createdAt;
   // A label trigger follows the moment the label is added (issue events), so an old labeled issue that merely gets a comment makes no card.
   const labelEvents = config.watch === "issues" && config.label !== null;
@@ -1199,15 +1389,27 @@ export function receiveFlowHook(store: Store, token: string, delivery: HookDeliv
   try { payload = JSON.parse(delivery.body.toString("utf8")); } catch { return { status: 400, said: "Send JSON." }; }
   let items: Found[] = [];
   if (config.kind === "github") {
+    // Verify the signed bytes first. Only the canonical issue or pull link can reach a card.
+    const itemKey = config.watch === "issues" ? "issue" : config.watch === "pulls" ? "pull_request" : null;
+    const item = itemKey && isRecord(payload) ? payload[itemKey] : null;
+    let screened = delivery.body.toString("utf8");
+    if (isRecord(item) && typeof item["html_url"] === "string") {
+      const link = safeLink(item["html_url"], [{ host: "github.com", subdomains: false }]);
+      if (link && link !== item["html_url"]) {
+        item["html_url"] = link;
+        try { screened = JSON.stringify(payload); } catch { return { status: 400, said: "Invalid delivery." }; }
+      }
+    }
     const event = header(delivery, "x-github-event"), body = readGithubEvent(payload), action = body.action ?? "";
     const repository = body.repository?.full_name ?? "";
     if (event === "ping") return written(() => { note("GitHub connected."); return { status: 200, said: "Connected." }; });
     if (repository.toLowerCase() !== config.repo.toLowerCase()) return { status: 202, said: "Not this repository." };
+    if (!lifecycle(config.watch) && looksSecret(screened)) return { status: 202, said: "Skipped a delivery containing a credential." };
     // A label trigger takes the moment its label is added (or an issue opened with it); a plain one takes new issues.
     const labeledNow = action === "labeled" && config.label !== null && (body.label?.name ?? "").toLowerCase() === config.label.toLowerCase();
     const found = config.watch === "issues" && event === "issues" && (action === "opened" || labeledNow) ? githubItem(config, body.issue, "issue")
       : config.watch === "pulls" && event === "pull_request" && ["opened", "ready_for_review", "labeled", "reopened"].includes(action) ? githubItem(config, body.pull_request, "pull")
-      : config.watch === "checks" && event === "workflow_run" && action === "completed" ? githubRunItem(config, body.workflow_run) : null;
+      : config.watch === "checks" && event === "workflow_run" && action === "completed" ? githubRunItem(config, body.workflow_run) : lifecycleItem(config, event, payload);
     items = found === null ? [] : [found];
     // A signed workflow run on the watched branch is tidy's CI evidence too (task-tidy.md), green or red: recorded only
     // inside `written`, which re-proves the trigger is still active with the same config, credential and address.

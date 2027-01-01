@@ -1,3 +1,4 @@
+import struct ToolrollShared.LeadPin
 import os
 import struct ToolrollShared.WorkflowEditError
 import PhotosUI
@@ -144,6 +145,13 @@ private extension UIView {
     }
 }
 
+private extension View {
+    @ViewBuilder func minimizingTabBar() -> some View {
+        if #available(iOS 26, *) { tabBarMinimizeBehavior(.onScrollDown) }
+        else { self }
+    }
+}
+
 /// Each tab keeps its own native navigation stack.
 struct RootTabs: View {
     let appState: CompanionAppState
@@ -176,6 +184,7 @@ struct RootTabs: View {
                 .tabItem { Label(Vocabulary.Phone.threads, systemImage: "bubble.left.and.bubble.right") }
                 .tag(RootTab.threads)
         }
+        .minimizingTabBar()
         .fullScreenCover(isPresented: Binding(
             get: { chat.tab == .roadmap },
             set: { if !$0 && chat.tab == .roadmap { chat.tab = .work } }
@@ -403,10 +412,12 @@ private struct TabAppearance: UIViewControllerRepresentable {
 struct LeadChatView: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
+    @Environment(\.openURL) private var openWorkspace
     @State private var continuation: MacContinuation?
     @State private var showThreads = false
     /// Picked on that page: the conversation follows, and the page stays for its model.
     @State private var pickedInSettings: ChatThread?
+    @State private var showAdvice = false
     @State private var showConversations = false
     @State private var workflow: PhoneChatCard?
     @State private var showWorkflows = false
@@ -601,14 +612,14 @@ struct LeadChatView: View {
             }
             .sheet(isPresented: $showConversations) { conversationList }
             .toolbar {
-                if !crew.fanned && (appState.supportsLists || supportsDirect) {
+                if !crew.fanned && (appState.supportsLists || supportsDirect || chat.teamLeads != nil || chat.leadLoadProblem != nil) {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             dismissKeyboard()
                             showArchived = false
                             showConversations = true
                         } label: {
-                            AgentFace(agent: "Lead", status: chat.chat?.busy == true ? .working : .fine, size: 38, badge: false)
+                            AgentFace(identity: currentLeadFace, status: chat.chat?.busy == true ? .working : .unknown, size: 38, badge: false)
                                 .frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
                                 .contentShape(Rectangle())
                         }
@@ -871,7 +882,7 @@ struct LeadChatView: View {
             clearCardNavigation(keepingDirect: true, keepingSettings: picked)
             editingQueue = false
         }
-        .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
+        .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead && !showConversations) { activity in
             activity.title = chat.threadTitle
             activity.webpageURL = chat.handoffURL
             activity.isEligibleForHandoff = true
@@ -1143,6 +1154,65 @@ struct LeadChatView: View {
         return threadIcon(choice)
     }
 
+    private var currentLeadFace: FaceIdentity {
+        if let pin = chat.pinnedLeads.first(where: { $0.id == chat.chat?.leadId }) { return FaceIdentity(pin: pin) }
+        return .lead
+    }
+
+    @ViewBuilder private var leadSwitcher: some View {
+        let others = (chat.teamLeads?.leads ?? []).filter { lead in
+            !chat.pinnedLeads.contains { $0.id == lead.id }
+        }
+        if let problem = chat.leadLoadProblem {
+            Section {
+                Button { Task { await chat.loadTeamLeads() } } label: {
+                    Label("\(problem). Retry", systemImage: "arrow.clockwise")
+                        .frame(minHeight: DesignTokens.targetTouch)
+                }
+            }
+        }
+        if !chat.pinnedLeads.isEmpty {
+            Section("Pinned Leads") {
+                ForEach(chat.pinnedLeads) { pin in leadChoice(pin) }
+            }
+        }
+        if !others.isEmpty {
+            Section("Leads") {
+                ForEach(others) { lead in leadChoice(LeadPin(id: lead.id, name: lead.name)) }
+            }
+        }
+    }
+
+    @ViewBuilder private func leadChoice(_ pin: LeadPin) -> some View {
+        let current = chat.chat?.leadId == pin.id && !chat.thread.isPast
+        let label = HStack(spacing: DesignTokens.spaceMd) {
+            AgentFace(identity: .init(pin: pin), status: pin.status == "paused" ? .waiting : .unknown, size: 34, badge: false)
+            VStack(alignment: .leading) {
+                Text(verbatim: pin.name).fixedSize(horizontal: false, vertical: true)
+                if pin.status == "paused" { Text("Paused").font(.footnote).foregroundStyle(DesignTokens.textSecondaryOpaque) }
+            }
+            Spacer(minLength: 0)
+            if current { Image(systemName: "checkmark").accessibilityLabel("Current") }
+        }
+        .frame(minHeight: DesignTokens.targetTouch)
+        .contentShape(Rectangle())
+        if let thread = chat.personalThread(for: pin) {
+            Button {
+                showConversations = false
+                openThread(thread)
+            } label: { label }
+            .buttonStyle(.plain)
+            .themedRowSurface()
+        } else {
+            NavigationLink {
+                LeadActivityView(app: appState, pin: pin,
+                                 projects: chat.teamLeads?.leads.first { $0.id == pin.id }?.projects ?? [],
+                                 openWorkspace: openWorkspace)
+            } label: { label }
+            .themedRowSurface()
+        }
+    }
+
     private var conversationList: some View {
         let choices = visible(currentChoices + taskThreads + earlierChoices, archived: showArchived)
         return NavigationStack {
@@ -1156,6 +1226,11 @@ struct LeadChatView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
+                }
+                if !showArchived {
+                    Button("Advice requests", systemImage: "person.2.wave.2") { showAdvice = true }
+                        .accessibilityIdentifier("advice.requests")
+                    leadSwitcher
                 }
                 if choices.isEmpty {
                     Section {
@@ -1186,12 +1261,22 @@ struct LeadChatView: View {
             .listStyle(.insetGrouped)
             .listSectionSpacing(.compact)
             .themedGroupedSurface()
-            .phoneTitle("Conversations")
+            .phoneTitle(chat.pinnedLeads.isEmpty && chat.teamLeads?.leads.isEmpty != false ? "Conversations" : "Leads and chats")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { showConversations = false } }
+            .sheet(isPresented: $showAdvice) {
+                let scope = appState.chatScope
+                AdviceReview {
+                    try await appState.chatFetch(scope: scope) { try await $0.adviceInbox() }
+                } decide: { id, send in
+                    try await appState.chatFetch(scope: scope) { try await $0.decideAdvice(id: id, send: send) }
+                }.id(scope)
+            }
             .task { await appState.loadLists() }
+            .task(id: appState.chatScope) { await chat.loadTeamLeads() }
             .task(id: appState.chatScope) { if !chat.usesTabs { await chat.readDirectList() } }
         }
+        .id(appState.chatScope)
         .themedSheetBackground()
     }
 
@@ -2141,6 +2226,80 @@ private struct LeadTaskStepsObserver: View {
                 guard chat.tab == .lead else { return }
                 if let task = chat.thread.taskId { await appState.loadSteps(task, quiet: true) }
             }
+    }
+}
+
+/// A named Lead has a Crew feed on the phone. Its full conversations belong to the workspace chat.
+private struct LeadActivityView: View {
+    let app: CompanionAppState
+    let pin: LeadPin
+    let projects: [String]
+    let openWorkspace: OpenURLAction
+    @State private var crew = CrewChatModel()
+
+    var body: some View {
+        let link = CompanionHandoff.leadURL(consoleUrl: app.consoleUrl, leadId: pin.id)
+        ScrollView {
+            VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+                HStack {
+                    AgentFace(identity: .init(pin: pin), status: pin.status == "paused" ? .waiting : .unknown, badge: false)
+                    VStack(alignment: .leading) {
+                        Text(verbatim: pin.name).font(.title2.weight(.semibold))
+                        if pin.status == "paused" { Text("Paused") }
+                    }
+                }
+                if let domain = pin.domain, !domain.isEmpty { Text(verbatim: domain) }
+                if !projects.isEmpty {
+                    Label(projects.joined(separator: ", "), systemImage: "folder").foregroundStyle(DesignTokens.textSecondaryOpaque)
+                }
+                if app.usesDemoData {
+                    Text("Activity is unavailable in the demo.").foregroundStyle(DesignTokens.textSecondaryOpaque)
+                } else if let chats = app.phoneURL("/chat") {
+                    Button {
+                        guard chats == app.phoneURL("/chat"),
+                              link == CompanionHandoff.leadURL(consoleUrl: app.consoleUrl, leadId: pin.id) else { return }
+                        openWorkspace(link ?? chats)
+                    } label: {
+                        Label(link == nil ? "Open chat list" : "Open chat in browser", systemImage: "arrow.up.right")
+                    }
+                    .buttonStyle(ThemeButtonStyle(.primary, floating: true))
+                } else {
+                    Text("Browser chat needs an HTTPS connection to Toolroll.")
+                        .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                }
+                if !app.usesDemoData {
+                    if crew.offline {
+                        Button("Retry loading activity") { Task { await crew.reload() } }
+                            .buttonStyle(ThemeButtonStyle(.secondary, floating: true))
+                    } else if crew.active {
+                        CrewHeader(crew)
+                        CrewPageStart(crew)
+                        CrewRows(crew)
+                        CrewPageEnd(crew)
+                    } else if crew.loading {
+                        ProgressView("Loading activity")
+                    } else {
+                        Text("No Crew activity yet.").foregroundStyle(DesignTokens.textSecondaryOpaque)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+        .navigationTitle("Lead activity")
+        .navigationBarTitleDisplayMode(.inline)
+        .userActivity(LeadChatView.handoffActivity, isActive: link != nil) { activity in
+            activity.title = pin.name
+            activity.webpageURL = link
+        }
+        .task(id: app.chatScope) {
+            guard !app.usesDemoData, let scope = app.chatScope else { return }
+            await crew.open(leadId: pin.id, seed: nil, allowed: false, stale: app.isOffline,
+                            feedOnly: true, messages: [], scope: scope) { [weak app] request in
+                guard let app, app.chatScope == scope else { throw CompanionMacRoutingError.notActive }
+                return try await app.chatFetch(scope: scope) { try await $0.crewChat(request) }
+            }
+        }
     }
 }
 

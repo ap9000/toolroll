@@ -1,6 +1,8 @@
+import { z } from "zod";
 import { personSetup, readSetup } from "../task-setup.js";
 import { workflowCardData } from "../workflow-card-data.js";
 import { visibleProposal } from "../chat-task-actions.js";
+import { pendingAdvice, confirmAndDispatchConsultation, declineConsultation } from "../lead-consultation.js";
 import { authorizePhoneCard, authorizePhoneChange, taskNeedsLive, protectedProject } from "./phone-policy.js";
 import { planApprovalFor, PLAN_UNAVAILABLE } from "../plan-approval.js";
 /**
@@ -1298,6 +1300,28 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     return receipts.claim(principal, key, method, hash, defer => act(who, cardId, defer));
   }
 
+  function adviceAct(principal: PairedDevicePrincipal, params: Record<string, unknown>, send: boolean) {
+    onlyKeys(params, ["advice", "idempotencyKey"]);
+    const id = params["advice"];
+    if (typeof id !== "string" || !z.uuid().safeParse(id).success) throw new CompanionChatError("invalid_params", "Choose a request.");
+    const method = send ? "chat.card.confirm" : "chat.card.dismiss";
+    const key = idempotencyKeyOf(params);
+    const hash = createHash("sha256").update(JSON.stringify({ method, advice: id })).digest("hex");
+    admit(principal);
+    const replay = receipts.replay(principal, key, method, hash);
+    if (replay !== null) return replay;
+    if (limits.take(principal.deviceId, principal.accountName, nowMs()) !== "ok") refuse("rate_limited", "Wait a moment and try again.");
+    return receipts.claim(principal, key, method, hash, defer => {
+      admit(principal);
+      const now = runtime.clock(), who = approverOf(principal);
+      const use = authorizePhoneChange(store, principal, method, params, null, now);
+      if (use) defer(() => use.committed(runtime.clock()));
+      const decide = send ? confirmAndDispatchConsultation : declineConsultation;
+      decide({ store, who, now }, id);
+      return { ok: true };
+    });
+  }
+
   const cardConfirm = (principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> => cardAct(principal, params, "chat.card.confirm", (who, cardId, defer) => {
     const now = runtime.clock();
     const proposal = store.getLeadProposal(cardId);
@@ -1353,6 +1377,12 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   return {
     chatRead: (principal, params) => {
       admit(principal);
+      if (params["pendingAdvice"] === true) {
+        onlyKeys(params, ["pendingAdvice"]);
+        const result = pendingAdvice(store, approverOf(principal), runtime.clock());
+        admit(principal);
+        return { result };
+      }
       const past = pastParam(params);
       const before = params["before"];
       if (before !== undefined && (typeof before !== "number" || !Number.isSafeInteger(before) || before < 1))
@@ -1442,8 +1472,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     },
     sendWorkflow: sendMessage,
     chatSend: (principal, params) => { admit(principal); return sendMessage(principal, params); },
-    chatCardConfirm: (principal, params) => cardConfirm(principal, params),
-    chatCardDismiss: (principal, params) => cardDismiss(principal, params),
+    chatCardConfirm: (principal, params) => params["advice"] !== undefined ? adviceAct(principal, params, true) : cardConfirm(principal, params),
+    chatCardDismiss: (principal, params) => params["advice"] !== undefined ? adviceAct(principal, params, false) : cardDismiss(principal, params),
     chatWatchSubscribe: watch,
     ...(attachmentHandlers === undefined ? {} : { attachments: attachmentHandlers }),
     ...(deps.team === undefined ? {} : { teamLeads: (principal, params) => teamLeads(principal, params, deps.team!),

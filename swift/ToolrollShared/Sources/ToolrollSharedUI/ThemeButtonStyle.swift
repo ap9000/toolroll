@@ -9,6 +9,7 @@ public struct ButtonTheme: Sendable, Equatable {
     public var shape: Shape { values["buttons.shape"].flatMap(Shape.init) ?? .capsule }
     public var style: Style { values["buttons.style"].flatMap(Style.init) ?? .solid }
 
+    var allowsGlass: Bool { values["buttons.style"] == nil || style == .glass }
     var radius: CGFloat { shape == .square ? 0 : DesignTokens.radiusMd }
     var outline: AnyShape { shape == .capsule ? AnyShape(Capsule()) : AnyShape(RoundedRectangle(cornerRadius: radius)) }
 
@@ -98,16 +99,17 @@ public extension EnvironmentValues {
 /// A native button in both paths, including keyboard activation and focus.
 public struct ThemeButtonStyle: PrimitiveButtonStyle {
     private let role: ButtonTheme.Role
-    private let compact, plain, expand, busy: Bool
+    private let compact, plain, expand, busy, floating: Bool
     @Environment(\.self) private var env
 
     public init(_ role: ButtonTheme.Role = .primary, compact: Bool = true, plain: Bool = false,
-                expand: Bool = true, busy: Bool = false) {
+                expand: Bool = true, busy: Bool = false, floating: Bool = false) {
         self.role = role
         self.compact = compact
         self.plain = plain
         self.expand = expand
         self.busy = busy
+        self.floating = floating
     }
 
     public func makeBody(configuration: Configuration) -> some View {
@@ -118,12 +120,21 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
                               accent: env.toolrollButtonAccent, cell: colors.surfaceCell, in: env)
         let shape = theme.outline
         let label = face(configuration.label, text: pair.text, theme: theme, inline: env.inlineCardActions)
-        if #available(iOS 26, macOS 26, *), theme.style == .glass, effectiveRole == .primary,
-           env.toolrollInterface == .glass, !env.accessibilityReduceTransparency, env.isEnabled, !plain {
-            Button(action: configuration.trigger) { label }
-                .buttonStyle(.glassProminent)
-                .buttonBorderShape(theme.shape == .capsule ? .capsule : .roundedRectangle(radius: theme.radius))
-                .tint(pair.fill)
+        // Only floating controls opt in. Editors, consent and destructive actions keep an opaque fill.
+        if #available(iOS 26, macOS 26, *), floating, theme.allowsGlass, effectiveRole != .stop,
+           env.toolrollInterface == .glass, !env.accessibilityReduceTransparency,
+           env.colorSchemeContrast == .standard, env.isEnabled, !plain, !busy {
+            let button = Button(role: configuration.role, action: configuration.trigger) { label }
+            if effectiveRole == .primary {
+                button
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(theme.shape == .capsule ? .capsule : .roundedRectangle(radius: theme.radius))
+                    .tint(pair.fill)
+            } else {
+                button
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.tint(pair.fill).interactive(), in: shape)
+            }
         } else {
             Button(role: configuration.role, action: configuration.trigger) {
                 label

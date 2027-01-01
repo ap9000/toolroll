@@ -1,5 +1,5 @@
 /** Native React result panel views (`Summary`, `Changes`, `Checks`, `FamilyHistory`, `RequestChanges`, `Learning`, `WorkspaceResult`). */
-import { useLazyPatch } from "../lazy-diff.js";
+import { useLazyPatch } from "./evidence-record.js";
 import { isToolDenied } from "../tool-denied.js";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type {

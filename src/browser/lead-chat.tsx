@@ -1,11 +1,13 @@
+import { ConsultationCards } from "./lazy-consultations.js";
 /** The lead chat (/chat and the Ask panel beside a page): the thread, the live reply and the composer, in the revamp's
  * chat look (DESIGN.md "Composer"; prototype pages/setup.js chatView). Yours: a soft bubble on the right, its
  * time and Edit below it. The lead's: plain text under its mark and name, code blocks with Copy, what it proposed as
  * slim rows, then Copy and Retry. Sending, the receipt and the queue are useWorkspace's (app.tsx), unchanged. */
+import { chatFiles } from "./composer-pickers.js";
 import { ResultProof } from "./result-proof.js";
 import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
-import { Fragment, useContext, useEffect, useId, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, ReactNode } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
 import type { BrowserCatchUpBrief, BrowserChatControls, BrowserMessage, BrowserReplyBlock, BrowserReplyInline, BrowserWorkspace } from "../browser-workspace.js";
 import { WAITING_FOR_ANSWER } from "../lead-work-read.js";
 import { CardBody, FormToken, PostForm, ReplyBlocks } from "./ui/index.js";
@@ -407,11 +409,6 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const context = docked ?? (chat.taskId ? "task" : chat.project ? "tasks" : "lead");
   // "/" opens quick starts for this conversation's context.
   const commands = CHAT_COMMANDS[context] ?? CHAT_COMMANDS.lead!;
-  const commandQuery = /^\/(\w*)$/.exec(draft.text)?.[1]?.toLowerCase();
-  const [commandIndex, setCommandIndex] = useState(0);
-  const [commandsClosed, setCommandsClosed] = useState(false);
-  const commandMatches = commandQuery === undefined || commandsClosed ? [] : commands.filter(one => one.command.startsWith(commandQuery));
-  const commandList = useId();
   // A refused send keeps the words in the box with the reason under it (DESIGN.md "Composer").
   const [refused, setRefused] = useState(false);
   // Pending attachment uploads & attachment-specific validation/upload errors.
@@ -420,7 +417,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const uploadSeq = useRef(0);
   const snippetSeq = useRef(0);
   const snippetLinesRef = useRef<Map<string, number>>(new Map());
-  const cancelledUploads = useRef<Set<string>>(new Set());
+  const pendingUploads = useRef<Set<string>>(new Set());
   // 60-second Take Back state for the newest operator message.
   const [takeBackBusyId, setTakeBackBusyId] = useState<number | null>(null);
   const [takeBackError, setTakeBackError] = useState<{ messageId: number; text: string } | null>(null);
@@ -448,7 +445,6 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const [stopping, setStopping] = useState<string>("idle");
   const focusBox = () => requestAnimationFrame(() => { const node = box.current; if (node) { node.focus(); node.setSelectionRange(node.value.length, node.value.length); } });
   const edit = (text: string) => { setRefused(false); setAttachError(null); controller.edit(text); };
-  const applyCommand = (one: { text: string }) => { edit(one.text); setCommandIndex(0); focusBox(); };
   // Watch once the send has returned (the server has begun the turn), or
   // while a turn is known to be running.
   const live = useLiveReply(chat, busy || (draft.pending !== null && !sending), controller.replyDone);
@@ -461,11 +457,19 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     ...uploading,
   ];
   const attachmentIds = readyAttachments.map(one => one.id);
+  // An upload may finish after in-place navigation. Only its original conversation can accept it.
+  useLayoutEffect(() => {
+    setUploading([]);
+    setAttachError(null);
+    const pending = pendingUploads.current;
+    return () => pending.clear();
+  }, [workspace.user, chat.sessionId, chat.project, chat.taskId]);
   const attachFile = (file: File, snippetLines?: number) => {
     setAttachError(null);
     const problem = validateAttachmentFile(file);
     if (problem !== null) { setAttachError(problem); return; }
     const tempId = `uploading-${++uploadSeq.current}`;
+    pendingUploads.current.add(tempId);
     setUploading(previous => [...previous, {
       id: tempId,
       filename: file.name || "attachment",
@@ -475,8 +479,8 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
       uploading: true,
     }]);
     void uploadChatAttachment(file, workspace.csrf).then(result => {
+      if (!pendingUploads.current.delete(tempId)) return;
       setUploading(previous => previous.filter(one => one.id !== tempId));
-      if (cancelledUploads.current.delete(tempId)) return;
       if (!result.ok) { setAttachError(result.error); return; }
       if (snippetLines !== undefined) snippetLinesRef.current.set(result.attachment.id, snippetLines);
       controller.addAttachment(result.attachment);
@@ -491,7 +495,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     setAttachError(null);
     snippetLinesRef.current.delete(id);
     if (id.startsWith("uploading-")) {
-      cancelledUploads.current.add(id);
+      pendingUploads.current.delete(id);
       setUploading(previous => previous.filter(one => one.id !== id));
       return;
     }
@@ -537,7 +541,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     setStopping(await stopLeadTurn(workspace.csrf, activeTurnId));
     void controller.check();
   };
-  useTurnEscape(working && commandMatches.length === 0, () => { void stop(); });
+  useTurnEscape(working, () => { void stop(); });
   const previous = !dock ? chat.previous?.messages ?? [] : [];
   const previousJoinedIds = joinedMessageIds(previous, null);
   const joinedIds = joinedMessageIds(chat.messages, live);
@@ -623,7 +627,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const lastStopped = lastThreadMsg?.role === "assistant" && splitStoppedNotice(lastThreadMsg.blocks, lastThreadMsg.text).stopped;
   const failureIsStoppedCopy = chat.failure != null && (/was stopped before it finished/i.test(chat.failure) || isStoppedText(chat.failure));
   const showFailure = !showingLive && chat.failure != null && chat.failure !== "" && !(lastStopped && failureIsStoppedCopy);
-  const empty = chat.messages.length === 0 && previous.length === 0;
+  const empty = chat.messages.length === 0 && previous.length === 0 && !chat.consultations?.length;
   const projectName = chat.project ? workspace.projects.find(one => one.path === chat.project)?.name ?? chat.project.split("/").filter(Boolean).at(-1) ?? chat.project : null;
   // New conversation (/chat/mate/new): this place's conversation moves to Earlier with its words kept. An earlier
   // conversation is read only: no composer, and a way back to the current one.
@@ -631,14 +635,6 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const readOnly = past !== null || !!chat.blocked;
   const earlierConversations = chat.earlier ?? [];
   const openMenu = useKMenu();
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    controller.history(event);
-    if (commandMatches.length === 0) return;
-    const current = Math.min(commandIndex, commandMatches.length - 1);
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setCommandIndex((current + (event.key === "ArrowDown" ? 1 : commandMatches.length - 1)) % commandMatches.length); return; }
-    if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") { event.preventDefault(); applyCommand(commandMatches[current]!); return; }
-    if (event.key === "Escape") { event.preventDefault(); setCommandsClosed(true); }
-  };
   const warning = !storageAvailable ? "Draft stays on this page only." : draft.text.length > chat.maxChars - 200 ? `${draft.text.length} / ${chat.maxChars}` : null;
   const suggest = (text: string) => { edit(withSuggestion(draft.text, text)); focusBox(); };
   const starters = (words: readonly string[]) => <div className="lc-sugs">{words.map(one =>
@@ -703,6 +699,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           retry={message.automatic || asked === null || readOnly ? null : () => controller.steer(asked)} />;
       }}>
         {!history?.detached && <>
+        {!readOnly && !workspace.localStepUp && chat.consultations !== undefined && <ConsultationCards thread={threadKey} task={chat.taskId} csrf={workspace.csrf} rows={chat.consultations} refresh={() => void controller.check()} />}
         {showingLive && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
         {chat.messages.map(m => m.role === "operator" && m.pageRefs && <ReplyPages key={m.id} refs={m.pageRefs} />)}
         {waitingMessages.map(message => <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} takeBack={null} onEdit={null} />)}
@@ -731,15 +728,9 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         {chat.taskId && <input type="hidden" name="task" value={chat.taskId} />}
         {!chat.taskId && chat.project && <input type="hidden" name="project" value={chat.project} />}
         {attachmentIds.length > 0 && <input type="hidden" name="attachmentIds" value={JSON.stringify(attachmentIds)} />}
-        {commandMatches.length > 0 && <ul id={commandList} role="listbox" aria-label="Commands" className="lc-slash">
-          {commandMatches.map((one, index) => <li key={one.command} role="option" aria-selected={index === Math.min(commandIndex, commandMatches.length - 1)}
-            onMouseDown={event => { event.preventDefault(); applyCommand(one); }}>
-            <span className="lc-slash-name">/{one.command}</span><span className="lc-slash-hint">{one.hint}</span>
-          </li>)}
-        </ul>}
         <KComposer id="lead-chat" textareaId="lead-message" name="message" maxLength={chat.maxChars} label="Message" textareaRef={box}
           placeholder={dock?.placeholder ?? "Message…"} value={draft.text}
-          onChange={value => { setCommandsClosed(false); edit(value); }} onSend={() => form.current?.requestSubmit()} submit
+          onChange={edit} onSend={() => form.current?.requestSubmit()} submit
           sendDisabled={sendBlocked} sendLabel={working ? "Queue message" : "Send message"}
           working={working} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
           attach={file => attachFile(file)} onLongPaste={handleLongPaste} accept={ATTACHMENT_ACCEPT} attachments={attachmentChips} onRemoveAttachment={removeAttachment}
@@ -749,8 +740,14 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
             if (chosen && chosen.path !== chat.project) window.location.assign(`/chat?project=${encodeURIComponent(chosen.path)}`);
           } } : {})}
           {...(!dock && workspace.controls != null ? { menu: [{ label: "Conversation settings", act: () => setSettingsFrom(document.querySelector<HTMLElement>('[data-k-composer="lead-chat"] .k-composer-plus')) }] } : {})}
-          combobox={commandMatches.length > 0 ? { expanded: true, controls: commandList } : null}
-          onKeyDown={onKeyDown} enterSends={event => returnSends() || event.metaKey || event.ctrlKey}
+          picker={{ csrf: workspace.csrf, commands, references: () => ({
+            tasks: [...(workspace.focus ? [workspace.focus] : []), ...(workspace.projectStates ?? [])
+              .filter(project => !chat.project || project.path === chat.project).flatMap(project => project.tasks)],
+            files: [...readyAttachments.map(file => file.filename),
+              ...chat.messages.flatMap(message => (message as BrowserMessage & { attachments?: ChatAttachment[] }).attachments?.map(file => file.filename) ?? []),
+              ...(workspace.result?.panel.changes.files.map(file => file.path) ?? []), ...chatFiles(chat.messages)],
+          }) }}
+          onKeyDown={controller.history} enterSends={event => returnSends() || event.metaKey || event.ctrlKey}
           note={warning} error={attachError ?? (refused && notice ? notice : null)} />
       </PostForm>
       {/* The conversation's settings (crew updates, details, End the conversation) open from the composer's + menu,

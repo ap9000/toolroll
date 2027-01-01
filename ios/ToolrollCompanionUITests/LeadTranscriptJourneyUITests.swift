@@ -41,6 +41,21 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         XCTAssertTrue(app.editableField("Message").isHittable)
     }
 
+    func testReviewAdviceRequest() {
+        launch(["--demo", "--lead-tab"])
+        tap("Conversations")
+        tap("advice.requests")
+        waitFor("Booking experience")
+        shot("advice-request-demo")
+        tap("Review shared details")
+        waitFor("Reference · booking/checkout")
+        let send = app.buttons["advice.send"].firstMatch
+        if !send.isHittable { send.scrollIntoViewIfNeeded(in: app) }
+        send.tap()
+        waitFor("Request sent.")
+        XCTAssertFalse(send.exists)
+    }
+
     func testBuildersAndProjects() {
         for mode in ["light", "dark"] {
             launch(["--demo", "--lead-tab", "--sample-builders", "--scheme", mode, "--lead-scroll-message", "56"])

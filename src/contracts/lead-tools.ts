@@ -9,6 +9,7 @@
  * that succeeds is never refused because of one (an output schema is a record of the contract, not a gate).
  */
 
+import { consultationDraft, consultationReply } from "./lead-consultation.js";
 import { alternativeCosts, setupSignals, workflowDraft } from "./workflow-draft.js";
 import { PAGE_GENRES } from "./canvas-page.js";
 import { CANVAS_OUTPUTS } from "./canvas.js";
@@ -120,7 +121,11 @@ const cardSpec = z.strictObject({ root: z.string().max(40), elements: z.object({
 
 const pageDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const LEAD_TOOL_INPUTS = {
-  get_brief: z.strictObject({ repo: repoId.optional() }),
+  ask_advice: consultationDraft,
+  list_advice: z.strictObject({}),
+  read_advice: z.strictObject({ id: z.string().regex(/^[a-f0-9-]{36}$/) }),
+  give_advice: consultationReply.extend({ id: z.string().regex(/^[a-f0-9-]{36}$/) }),
+  get_brief: z.strictObject({ repo: repoId.optional(), morning: z.boolean().optional() }),
   get_project_activity: z.strictObject({ repo: repoId, offset: offset.optional() }),
   get_project_context: z.strictObject({ repo: repoId, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),
   canvas_list_screens: z.strictObject({ query: text("memorySearch").min(2).regex(/\S.*\S/).optional(), repo: repoId }),
@@ -183,7 +188,9 @@ export const LEAD_TOOL_INPUTS = {
   get_flaky_tests: z.strictObject({ repo: repoId, timingsOnly: z.boolean().optional(), row: text("knowledgeReference").optional() }),
   get_task_conversation: z.strictObject({ task: taskRef, limit: z.int().min(1).max(30).optional() }),
   commit_to: z.strictObject({
-    what: text("promise").min(3), when: z.enum(["task", "run", "check", "time"]), task: taskRef.optional(), run: id.optional(),
+    what: text("promise").min(3), when: z.enum(["task", "run", "check", "time", "github-pr", "linear-issue"]),
+    repo: repoId.optional(), number: id.optional(), event: z.enum(["merged", "closed", "review_comment"]).optional(),
+    identifier: z.string().max(64).optional(), state: z.string().max(80).optional(), task: taskRef.optional(), run: id.optional(),
     states: z.array(enumOf(TASK_STATES)).min(1).max(6).optional(), outcome: z.enum(RUN_OUTCOMES).optional(),
     result: z.enum(CHECK_RESULTS).optional(), at: z.string().optional(), checkAfter: z.string().optional(),
   }),
@@ -503,6 +510,10 @@ export const decisionOutput = z.looseObject({ repo: str, decision: int, task: st
 export const queueColumnsOutput = { columns: rows({ column: str, tasks: list }) };
 
 export const LEAD_TOOL_OUTPUTS = {
+  ask_advice: z.looseObject({ id: str, status: str, audienceNote: str }),
+  list_advice: z.looseObject({ consultations: list }),
+  read_advice: z.looseObject({ id: str, status: str }),
+  give_advice: z.looseObject({ id: str, status: str }),
   get_brief: catchUpOutput,
   get_project_activity: z.looseObject({ asOf: str, since: str, days: int, limit: int, truncated: z.boolean(), ready: z.object({ count: int, oldestFinishedAgeMs: nullable(int), dated: int }), completed: z.looseObject({ count: int }), families: list, familiesTotal: int, familiesOffset: int, nextOffset: nullable(int), incompleteHistory: int }),
   get_project_context: repositoryContextOutput,

@@ -3,7 +3,7 @@
  * and its sealed audit log entries. The same parts on the task page's Record section and on the full record page
  * (/t/<id>/evidence); each adds its own tools around them.
  */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { EvidencePack } from "../../evidence-pack.js";
 import { KChip, KDisclose, KFacts, KNote, KNotice } from "../ui/kit/index.js";
 import { whenTitle } from "./when.js";
@@ -106,4 +106,20 @@ export function EvidenceRecordParts({ pack }: { pack: EvidencePack }) {
     </Sec>
     <p className="k-note h-foot">Record digest <span className="k-mono">{pack.digest}</span>. Each entry's seal can be rechecked from the JSON: <span className="k-mono">{pack.ledger.recipe}</span>.</p>
   </>;
+}
+
+/** Raw patches use the run's verified download, rendered as text only. */
+export function useLazyPatch(href: string, initial: string | null) {
+  const [text, setText] = useState(initial);
+  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
+  const toggle = async (open: boolean) => {
+    if (!open || text !== null || status === "loading") return;
+    setStatus("loading");
+    try {
+      const response = await fetch(href, { credentials: "same-origin", redirect: "error", cache: "no-store" });
+      if (!response.ok) throw new Error(String(response.status));
+      setText(await response.text());
+    } catch { setStatus("error"); }
+  };
+  return { toggle, text, message: status === "idle" ? null : status === "loading" ? "Loading patch…" : "Couldn’t load the patch. Close and reopen to retry." };
 }

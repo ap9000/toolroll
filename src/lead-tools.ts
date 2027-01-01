@@ -1,3 +1,5 @@
+import { answerConsultation, ConsultationRefusal, listConsultations, proposeConsultation, readConsultation } from "./lead-consultation.js";
+import type { Participant } from "./contracts/lead-consultation.js";
 import { PACKAGE_VERSION } from "./version.js";
 import { updateStatus } from "./update-status.js";
 import { savePersonalVersion } from "./personal-history.js";
@@ -46,7 +48,7 @@ import { fastRefusalWords, type FastPreview } from "./fast-start.js";
 import { conversationKnowledge, knowledgeView } from "./project-knowledge.js";
 import { checkInsights } from "./ci-insights.js";
 import { fixTaskOf, flakyList, flakyShow } from "./flaky.js";
-import { cancelCommitment, CHECK_RESULTS, type CommitmentChannel, conditionWords, latestResultRun, recordCommitment, RUN_OUTCOMES, TASK_STATES, type CommitmentCondition, type TaskState } from "./lead-commitments.js";
+import { buildMorningBrief, cancelCommitment, CHECK_RESULTS, type CommitmentChannel, conditionWords, latestResultRun, recordCommitment, RUN_OUTCOMES, TASK_STATES, type CommitmentCondition, type TaskState } from "./lead-commitments.js";
 import { searchMemory } from "./project-memory.js";
 import { integrationsNow, STATE_WORDS, type Integration } from "./integrations.js";
 import { capabilitiesOf } from "./lead-capabilities.js";
@@ -172,6 +174,8 @@ export type LeadToolContext = {
   /** The verbatim human message for this turn (null on automated wake/follow turns), used as default HandoffBrief.userWords. */
   setup?: import("./contracts/task-setup.js").TaskSetup;
   operatorMessage?: string | null;
+  /** Only an admitted personal or named conversation started by a person. */
+  consultationTurn?: boolean;
   /** The chat this turn arrived on, where a promise is reported; absent: the console or terminal conversation. */
   channel?: CommitmentChannel;
   /** The integrations as Settings → Integrations shows them; absent: read from the files beside the database. */
@@ -846,6 +850,10 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   propose_flow: ["flow", "automation", "workflow", "schedule", "trigger", "every", "when", "email", "inbox", "sort", "follow-up", "nudge"],
   get_findings: ["finding", "findings", "review", "handover", "follow-through", "failed check", "send back"],
   get_flows: ["flow", "automation", "workflow", "running", "card"],
+  ask_advice: ["consult", "consultation", "ask another lead", "cross-lead", "second opinion", "advice", "review"],
+  list_advice: ["consult", "consultation", "requests", "replies", "advice"],
+  read_advice: ["consult", "consultation", "request", "brief", "advice"],
+  give_advice: ["consult", "consultation", "reply", "advice", "respond"],
   get_flow_insights: ["flow", "insights", "stats", "how flows"],
   propose_subagent: ["subagent", "assistant", "rep", "support", "sales", "teammate", "rules", "persona"],
   get_subagents: ["subagent", "assistant", "teammate", "rules"],
@@ -1162,11 +1170,54 @@ function agentChoiceProblem(store: Store, repo: string, role: "builder" | "revie
   return "That " + role + " isn't available for this project. " + options + " Change agents in Settings → Models.";
 }
 
+function consult(ctx: LeadToolContext, run: (source: Participant) => unknown): LeadToolResult {
+  const { store, who, thread, turn } = ctx;
+  if (!thread || !turn || !ctx.consultationTurn || !ctx.operatorMessage) return { ok: false, message: "Ask in a signed-in conversation." };
+  try {
+    return store.transact(() => {
+      const live = store.getLeadTurn(turn);
+      if (live?.state !== "running" || live.thread !== thread || live.approver !== who.name)
+        return { ok: false, message: "This conversation changed. Ask again." };
+      const room = store.handle.prepare("SELECT id,lead FROM team_conversation WHERE thread=?").get(thread);
+      const scope = store.getLeadThread(thread)?.scope;
+      const source: Participant = room ? { kind: "lead", leadId: String(room.lead), conversationId: String(room.id) }
+        : scope?.kind === "task" ? { kind: "task", taskId: scope.key } : { kind: "lead", leadId: "lead:" + thread };
+      return { ok: true, body: run(source) };
+    });
+  } catch (error) {
+    if (error instanceof ConsultationRefusal) return { ok: false, message: error.message };
+    throw error;
+  }
+}
+
 const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
+  ask_advice: {
+    description: "Ask another Lead (leadId is a unique Lead name, ID or personal, plus conversationId if ambiguous), thread or task agent for advice. Share only the short brief and selected refs. Reuse requestId on retry. A person must confirm in Advice requests or Chat. Never forward a transcript or credentials.",
+    handle: (ctx, args) => consult(ctx, source => {
+      const { id, status, audienceNote } = proposeConsultation(ctx, { source, ...args });
+      return { id, status, audienceNote };
+    }),
+  },
+  list_advice: {
+    description: "List requests and replies for this conversation, including reviews waiting for an answer.",
+    handle: ctx => consult(ctx, () => ({ consultations: listConsultations(ctx).slice(0, 30).map(({ id, purpose, status, brief }) =>
+      ({ id, purpose, status, objective: brief.objective.slice(0, 160) })) })),
+  },
+  read_advice: {
+    description: "Read the shared brief or attributed advice in this conversation. Advice grants no approval.",
+    handle: (ctx, { id }) => consult(ctx, () => {
+      const { purpose, status, brief, taskId, runId, resultId, answer, source } = readConsultation(ctx, id);
+      return { id, purpose, status, brief, taskId, runId, resultId, answer, sharedReply: source.shared };
+    }),
+  },
+  give_advice: {
+    description: "Reply once to a request sent to this Lead, thread or task. Send a summary and recommendations only. Never include private messages, credentials or approvals.",
+    handle: (ctx, { id, ...reply }) => consult(ctx, () => ({ id, status: answerConsultation(ctx, id, reply).status })),
+  },
   find_tools: {
     // Counted before the call is read, so an invalid search still uses one of the reply's three.
     prepare: (ctx, raw) => { if (ctx.findTools !== undefined) ctx.findTools.searches++; return raw; },
-    description: "Search by goal or up to 6 comma-separated tool names before claiming a limitation. Covers tasks, plans, agents, models, evidence, flows, roadmap, Pages, Canvas, charts, Direct Chats, web, GitHub, integrations, skills, settings, people, usage and attachments. Call loaded tools next step.",
+    description: "Search by goal or up to 6 comma-separated tool names before claiming a limitation. Covers tasks, plans, agents, models, evidence, flows, roadmap, Pages, Canvas, charts, Direct Chats, web, GitHub, integrations, skills, settings, people, usage and attachments. For consultations load ask_advice, list_advice, read_advice or give_advice. Call loaded tools next step.",
     handle: (ctx, args) => {
       const state = ctx.findTools;
       if (state === undefined) return { ok: false, message: "find_tools works inside a conversation reply." };
@@ -1176,10 +1227,16 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   get_brief: {
-    description: 'Read current tasks, decisions, results and project knowledge from the local database. No model or mutation.',
+    description: 'Read tasks, decisions, results and knowledge. Set morning for decisions, failing checks, stale Ready tasks and open PRs.',
     handle: (ctx, args) => {
       const repo = args['repo'] === undefined ? null : repoPathOf(ctx.who, args['repo']);
       if (args['repo'] !== undefined && repo === null) return { ok: false, message: 'Choose a project from list_repos.' };
+      if (args.morning) {
+        const projects = buildMorningBrief(ctx.store, ctx.who, ctx.now, repo).map(project =>
+          ({ repo: repoIdOf(ctx.who, project.repo), cards: project.cards }));
+        return { ok: true, body: { version: 1, asOf: ctx.now.toISOString(), readOnly: true, assignments: [], projects,
+          omissions: { projects: repo === null ? ctx.who.repos.length - projects.length : 0 } } };
+      }
       return { ok: true, body: assignmentCatchUp(ctx.store, ctx.now, { principal: 'operator', repos: ctx.who.repos }, repo === null ? {} : { repo }, ctx.evidenceRoot) };
     },
   },
@@ -1729,9 +1786,10 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_flow: {
-    description: "Draft a flow change as a card the operator confirms. To make a flow, create with a template or the steps in plain names; leave instructions out unless the operator gave them, and use decider 'me' when they decide. To change one, edit with the whole step list, keeping existing steps by id. For cards use add_card, move_card, approve, send_back with the operator's note, or cancel_card; find the card by what it is about; comment (with @name to ping someone), assign and follow here too. For triage, spam, lead, effort or exception routing, start from the matching template, with the sort as the first step. Use remindAfter and thenMoveTo for follow-ups and decisions that stall. The Issues to PRs template runs GitHub issues labelled toolroll through build, approval, pull request and a comment on the issue. When the operator asks for something to happen every time, offer the matching starter; each is one yes, and none merges without a person. When someone new wants a support desk, bug triage, sales follow-up or requests handled, a kit sets up the subagent and its flow in one card. Subagents are managed with propose_subagent (a lasting rule change edits its soul file; a one-off is a note); put one to work with a flow here. Actions: starter: switch on a starter flow in a project (repo, starter: ci-fix files a fix task when CI fails on the main branch, issue-task makes a task of each GitHub issue labelled toolroll, overnight holds cards added in the day until 22:00 and leaves results for the morning, plane-review reviews the plane's last 24 hours every morning and turns each problem worth fixing into a researched fix and a pull request) — its zones and trigger in one card. kit: set up a starter kit in a project (repo, kit: support-desk, bug-triage, sales-follow-up or ops-requests) — a subagent, the flow it works and its buttons, in one card. create: a template, or the steps in order (each leads to the next; Done is added; instructions may be left out). 'request' calls a web address (method, url with its host written out, headers — {{secret.NAME}} uses a secret the operator saved on the step, never in chat — and body); 'email' sends mail (to, subject, body; {{card.email}} is the card's email address); 'tool' calls one of the project's tools (server: the tool's name from get_project_tools, tool: its function, args: an object). Put a decision before any of these when they send what a model wrote or what an outsider sent. A 'draft' step has Claude write something from the card (instructions: what to write); follow it with an approval step (decider 'owner' asks the flow's owner in their chat app, where they can approve, edit or send it back), then an 'update' or 'notify' step whose message is '{{stage.<draft id>}}'. A 'sort' step has Jev pick one of its answers; make it the first step (never a holding step before it, or new cards wait unsorted): question, answers (answer, means: a few words Jev reads, goesTo: a step), sureAt (percent, default 80), ifNotSure (a step; otherwise the card waits for a person), and up to 3 alsoNote (score with levels lowest first, or yes-no); a sort has no next, so give each branch's last step its own next. "
-      + "A 'pull-request' step opens a pull request for the card's built result and waits for CI: next when it passes, ifFails when it fails (only this step defaults it: to the build before it, as a revision carrying the failing check); merge ('squash', 'merge' or 'rebase') merges once checks pass, and needs an approval step before it on every path. waitFor 'hours' with from and until (like '22:00' and '06:00') holds cards until the clock is inside those hours. A 'wait' step, after an 'email' step, waits for a reply to that email from someone it went to (waitFor 'reply', the default): next is where a reply goes (the reply is {{stage.<wait id>}}), ifNoReply where the card goes when none comes within wait (like '3 days', up to 30 days); waitFor 'time' just waits, then next. Any step but wait and done can have remindAfter (like '2 days': whoever it waits on is reminded once; 'none' removes it) and, on holding and approval steps, thenMoveTo (a step the card moves to then). subagents (get_subagents): an approval step with subagent (its short name) is decided by that subagent within its rules, and it hands hard ones to the step's decider; a 'subagent' step (subagent, instructions, routes of answer and goesTo) has it read the card, pick where it goes and write what the next steps send (the email body is then {{stage.<id>}}), asking the flow's owner when its rules say to. edit: the full step list, keeping existing steps by id — what a kept step leaves out carries over. add_card (starts in the first zone unless zone is named), move_card, approve, send_back (needs a note), cancel_card, comment (note; @name pings that person), assign (owner: a name, 'me', or 'nobody'), follow, unfollow, save_script (repo, and script: name, about, language python|node|shell, and either body (short) or file (a path in the project, like scripts/enrich.py), and timeoutMinutes; scripts belong to the project, so no flow is needed; a 'check' step in any of its flows names it). A 'check' step runs its script with the card as JSON on stdin (and in $FLOW_INPUT); what it prints is its result for later steps ({{stage.<id>}}); runIn 'folder' (an empty folder: for scripts that work on data) or 'copy' (a copy of the card's work, after setup: for tests on code; the default); routes (answer, goesTo) that a last printed line 'goto: <answer>' picks; ifFails is where a failing script sends the card, such as back to the build (it has no default: without it the card waits there); secrets (names of saved secrets it gets as variables; a step you give another script loses its secrets and browser unless you name them again, and the operator reads what the script gets). add_trigger with settings (kind button: label, questions; schedule: schedule like 'daily 09:00 Europe/London', and title, or script (a saved script whose printed items — one per line, a title or JSON with title, description, key — each become a card, once) with secrets; github: repo owner/name, watch issues|pulls|checks, label, branch, from team|anyone; linear: team, state, label; flow: follow (another flow's id), when (its zone); email: folder (default INBOX), sender (addresses or domains), subject (words it must contain); plane-review: at (HH:MM, default 07:30), timeZone — every day it reads the plane's last 24 hours and makes one card per problem worth fixing, a returning problem joining its card); pause_trigger, resume_trigger, remove_trigger with trigger. "
-      + "A 'send' step ('Send to me') sends the card's owner what the step before produced (summary, links, screenshots) in their chat apps, then moves on; a 'choose' step sends the same with 2 to 4 options (label, goesTo: a step, or 'end' to ignore the card) as buttons, ifReplied (where a reply goes as {{note}}; the build before by default), and remindAfter with ifNoReply. choose (card, and choice by number or a note to reply) answers one for the operator. A 'task' step may build in another project: repo (from list_repos). Read get_flows first except to create. allow_browser (flow): when get_flows says a flow's browser zones wait, propose allowing them to start Chromium; the operator allows it with their own password in the secure screen, never on the card. turn_off_browser (flow) stops it.",
+    description: "Draft a flow card for operator confirmation. create from template or ordered plain step names (Done added). Only include supplied instructions. Use decider 'me' for operator decisions. edit sends all steps, retaining ids. Find cards by topic. Use add_card, move_card, approve, send_back with operator note, cancel_card, comment (@name to ping), assign or follow. For stalls use remindAfter and thenMoveTo. Issues to PRs builds GitHub issues labelled toolroll, asks approval, opens PR and comments. For repeated work offer starter (repo, starter, one confirmation for zones and trigger, no automatic merge): ci-fix tasks main CI failures, issue-task tasks toolroll-labelled GitHub issues, overnight holds daytime cards until 22:00 for morning results, plane-review each morning researches prior day's plane problems and opens fix PRs. kit (repo, kit: support-desk, bug-triage, sales-follow-up or ops-requests) bundles subagent, flow and buttons. Manage via propose_subagent (rules in soul, one-offs via note). Put decisions before sending model or outside content. request: method, literal-host url, headers ({{secret.NAME}} saved on step, never in chat), body. email: to, subject, body ({{card.email}}). tool: server name from get_project_tools, tool function, args object. Claude draft (instructions) → approval (decider 'owner' approves, edits or returns via chat app) → update or notify with message '{{stage.<draft id>}}'. For triage, spam, lead, effort or exception templates put sort first, never after a holding step. Jev uses question, answers (answer, means, goesTo), sureAt (default 80%), ifNotSure (step, else wait for human), up to 3 alsoNote (yes-no or score levels lowest first). A sort has no next, so give each branch's last step its own next. "
+      + "pull-request opens the built result and waits for CI. Pass → next. Failure → ifFails (default previous build with failing check as revision). Merge via squash, merge or rebase only after passing checks and prior approval on EVERY path. waitFor hours uses from/until (22:00–06:00). After email, waitFor reply (default) waits for a recipient, next gets {{stage.<wait id>}}, ifNoReply after wait (max 30 days); time waits then next. Except wait/done, remindAfter (2 days or none) reminds once; holding/approval may thenMoveTo. Approval subagent (short name from get_subagents) uses its rules and escalates to decider. subagent step uses instructions and routes (answer, goesTo) to choose and write {{stage.<id>}}, asking owner per rules. Kept steps inherit omitted fields. add_card defaults to first zone. assign owner name/me/nobody. unfollow removes subscription. "
+      + "save_script (repo, script: name, about, language python|node|shell, body or project file, timeoutMinutes). check runs it with JSON card via stdin and FLOW_INPUT, stdout becomes {{stage.<id>}}. runIn copy (default, work after setup) or folder (empty). Final 'goto: <answer>' picks route (answer, goesTo). Failure waits unless ifFails. Name saved secrets for env access. Replacing script drops secrets/browser unless explicitly renewed and shown. add_trigger settings by kind: button label/questions; schedule schedule/title or script (secrets, one title or JSON title/description/key per line, deduplicated); github repo owner/name, watch, label, branch, from, exceptFrom, textContains, subject; linear team/state/label; flow follow id/when zone; email folder (INBOX), sender, subject; plane-review at HH:MM (07:30), timeZone, groups repeats. pause_trigger/resume_trigger/remove_trigger take trigger. "
+      + "send delivers prior results to owner via chat then advances. choose offers 2–4 options (label, goesTo or end), ifReplied receives {{note}} (default previous build), remindAfter/ifNoReply. Respond with card and choice number or note. task can target another repo (list_repos). Read get_flows before changes except creation. allow_browser only for waiting zones, requires operator password in secure screen, never on card. turn_off_browser stops Chromium.",
     // An edit's kept steps may leave their kind and name to the zone they keep: they are filled in before the call is read.
     prepare: (ctx, given) => {
       const editing = given["operation"] === "edit" && Number.isSafeInteger(given["flow"]) ? ctx.store.getFlow(Number(given["flow"])) : null;
@@ -1867,7 +1925,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_subagent: {
-    description: "Draft a subagent change as a card the operator confirms. ask: delegate to a subagent (subagent, text: what the operator wants, in their words) — whenever they say 'ask Rosa to …' or write to one by name ('@rosa, …'); once they confirm, it lands on its desk, it works it within its own rules and tools (asking them first where its rules say to), and its answer goes back to them. Don't do its work yourself or answer for it. create: a subagent in a project (repo) from a template (support, sales, ops, triage; name renames it) or a whole soul file (markdown: front matter with name and role, then sections like ## Who you are, ## How you write, ## What you know, ## Decide on your own, ## Ask first, ## Never). edit_section: replace one section of its soul file (section: its title, like 'Decide on your own'; text: the new section, as lines; a new title adds the section) — use this for changing its rules; edit_soul: the whole new soul file, when it's short (keep its name). pause, resume, remove. note: something for it to remember (note, one line); forget and edit_memory change what it remembers (memory: its id from get_subagents, text for the new words). add_routine gives it a routine (schedule like 'weekdays 09:00', 'daily 17:00 Europe/London', 'monday 09:00' or 'every 2 hours'; text: what to do each time, one line) — a card on its desk each time, its answer to its manager; stop_routine (routine: its id). answer: answer its open question (question, and choice: one of its options, or text); a tool call waiting for approval is a question too (choice approve or deny, or text to say what to do instead). Tools (get_subagents lists each subagent's tools and their actions; get_project_tools the project's): use_tool lets it use one of the project's tools (tool: the tool's name, like shop) — actions that only read start as do-it and the rest ask first; stop_tool; tool_rule sets one action's rule (tool: the tool's name, like shop; action: one of its actions, like refund_order; use: free, ask or never; with free, limitField and limitOver make it ask first above that number, like limitField amount and limitOver 100; undoWith: another action of the tool that undoes it, like remove_label for add_label, so a person can press Undo on its receipts). undo: undo one of its tool calls (call: its id from get_subagents) with the action its rule names. Put a subagent to work with propose_flow (an approval step's subagent, or a 'subagent' step).",
+    description: "Draft a card for operator confirmation. For 'ask Rosa' or @rosa use ask (subagent, text in operator's words); it works under its own rules and tools after confirmation and replies directly. Never impersonate it. create with repo and template support/sales/ops/triage (optional name) or markdown soul (name/role front matter, identity, voice, knowledge, decisions, Ask first, Never). edit_section replaces or adds a named section with text lines. edit_soul replaces a short file preserving name. pause/resume/remove. note saves one line. forget/edit_memory use memory id from get_subagents, text for edits. add_routine (schedule e.g. weekdays 09:00, daily 17:00 Europe/London or every 2 hours, text one line) creates recurring desk cards reporting to manager. stop_routine by routine id. answer question with choice or text; pending tools require approve/deny or alternative instructions. get_subagents lists access, get_project_tools lists project tools. use_tool by name defaults reads to free, writes ask first. stop_tool revokes. tool_rule by tool/action sets use free/ask/never. With free, limitField and limitOver require approval above threshold. undoWith names reverse action for receipts. undo uses call id from get_subagents and configured reversal. Use propose_flow for approval or subagent steps.",
     handle: (ctx, args) => {
       const given: Record<string, unknown> = args, pick = (keys: readonly string[]) => pickDefined(given, keys);
       const subagentOf = () => {
@@ -2029,7 +2087,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   commit_to: {
-    description: "Whenever you tell the operator you will follow up ('I'll tell you when the checks pass'), record it here in the same turn. when: task (reaching states), run (an attempt finishing), check (the next checks on a task, or an attempt's checks, passing or failing) or time (an ISO time). You report with one short line on the chat the promise was made on when it is met; promises lapse after 7 days.",
+    description: "Record each promised follow-up this turn. Report once here within 7 days. Use task + states, run + outcome, check + task (next) or run + result, time + at (ISO), github-pr + repo/number/event, or linear-issue + repo/identifier/state from an active feed.",
     handle: (ctx, args) => {
       if (ctx.thread === undefined) return { ok: false, message: "Promises are kept in a conversation; this one cannot record them." };
       if (!honest(args["what"], 240)) return { ok: false, message: "Say what you promised in one short sentence." };
@@ -2074,7 +2132,13 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       } else if (when === "time") {
         if (typeof args["at"] !== "string" || !ISO_STAMP.test(args["at"])) return { ok: false, message: "at is an ISO time in UTC." };
         condition = { kind: "time", at: new Date(args["at"]).toISOString() };
-      } else return { ok: false, message: "when is task, run, check or time." };
+      } else if (when === "github-pr" || when === "linear-issue") {
+        repo = repoPathOf(ctx.who, args.repo);
+        if (!repo) return notFound();
+        if (when === "github-pr" && args.number && args.event) condition = { kind: when, number: args.number, event: args.event };
+        else if (when === "linear-issue" && args.identifier && args.state) condition = { kind: when, identifier: args.identifier.toUpperCase(), state: args.state };
+        else return { ok: false, message: "Name a PR and event or a Linear issue and state." };
+      } else return { ok: false, message: "Choose a follow-up condition." };
       try {
         const made = recordCommitment(ctx.store, { owner: ctx.who.name, repo, thread: ctx.thread, turn: ctx.turn ?? null, channel: ctx.channel ?? "chat", what: String(args["what"]), condition,
           checkAt: typeof args["checkAfter"] === "string" ? new Date(args["checkAfter"]).toISOString() : null }, ctx.now);
@@ -3951,7 +4015,7 @@ export const LEAD_TOOLS: LeadTool[] = (Object.keys(LEAD_TOOL_INPUTS) as LeadTool
   // unknown keys reach prepareSharedAction, whose per-operation check refused them in 0.9.36 and still does. Every other
   // tool ignored unknown arguments and still strips them.
   // toolroll_view_set also reads loosely: a key it doesn't take (keys above all) is refused in words, never dropped.
-  const reader = name === "propose_flow" ? LEAD_TOOL_READ_INPUTS[name] : name === "propose_action" || name === "toolroll_view_set" ? LEAD_TOOL_READ_INPUTS[name].loose() : LEAD_TOOL_READ_INPUTS[name].strip();
+  const reader = name === "propose_flow" || name.endsWith("_advice") ? LEAD_TOOL_READ_INPUTS[name] : name === "propose_action" || name === "toolroll_view_set" ? LEAD_TOOL_READ_INPUTS[name].loose() : LEAD_TOOL_READ_INPUTS[name].strip();
   const handler = LEAD_TOOL_HANDLERS[name] as LeadToolHandler<N>;
   return {
     name,
@@ -4080,10 +4144,10 @@ const taskFields: Partial<Record<LeadToolName, string[]>> = {
   get_result: ["root", "currentExecution"], get_acceptance_evidence: ["root", "currentExecution"],
   get_result_images: ["root", "currentExecution"], propose_dependency_repair: ["blocker"],
   list_tasks: ["tasks.*.task", "tasks.*.execution", "tasks.*.otherActive.*", "tasks.*.dispatch.blockerTaskId"],
-  get_brief: ["assignments.*.taskId", "assignments.*.rootId", "assignments.*.nextAction.target.taskId"],
+  get_brief: ["projects.*.cards.*.task", "assignments.*.taskId", "assignments.*.rootId", "assignments.*.nextAction.target.taskId"],
   get_project_activity: ["families.*.task", "families.*.root"],
   get_recent_updates: ["tasksReady.*.task", "tasksReady.*.execution", "tasksFailed.*.task", "tasksCompleted.*.task", "openDecisions.*.task", "recentActions.*.task"],
-  get_flows: ["cards.*.task"], get_sweep: ["items.*.task"], get_findings: ["findings.*.task"],
+  get_flows: ["cards.*.task"], get_sweep: ["items.*.task"], get_findings: ["findings.*.task"], read_advice: ["taskId"],
   queue: ["columns.*.tasks.*.task", "columns.*.tasks.*.dispatch.blockerTaskId"],
   list_decisions: ["decisions.*.task"], tidy_preview: ["groups.*.tasks.*.task"],
   recap: ["waitsOnYou.decisions.*.task", "waitsOnYou.scopesAwaitingApproval.*.task", "running.*.task"],

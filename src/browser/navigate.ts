@@ -17,7 +17,8 @@
  * step, and only while it is still the latest one begun: Back, a newer change or the document leaving calls it off.
  */
 import type { BrowserWorkspace } from "../browser-workspace.js";
-import { installPrefetch, mayPrefetch, prefetch, takePrefetched } from "./prefetch.js";
+type Prefetch = typeof import("./prefetch.js");
+let aheadCache: Prefetch | null = null;
 import { directionOf, skipTransition, swap } from "./transition.js";
 import { readPage, readWorkspace } from "./workspace-client.js";
 
@@ -318,7 +319,7 @@ export async function follow(href: string, mode: "push" | "pop", saved: Scroll |
   readingAt = addressOf(url);
   if (host === null || from === undefined || from.inPlace !== true || !mayBeInPlace(url) || leavingAsks()) { loadDocument(href, replace); return; }
   const leftHref = window.location.href;
-  const ahead = takePrefetched(url);
+  const ahead = aheadCache?.takePrefetched(url) ?? null;
   const ready = async (page: BrowserWorkspace | null): Promise<BrowserWorkspace | null> => { if (page !== null) await host?.ready?.(page); return page; };
   const read = readPage(url.pathname + url.search, "navigate", fetch, mine.signal).then(ready);
   let early: BrowserWorkspace | null = null;
@@ -452,10 +453,10 @@ function afterArrival(leftHref: string, mode: "push" | "pop"): void {
   if (mode !== "push") return;
   let left: URL;
   try { left = new URL(leftHref); } catch { return; }
-  if (!mayPrefetch(left)) return;
+  if (!aheadCache?.mayPrefetch(left)) return;
   leftTimer = setTimeout(() => {
     leftTimer = null;
-    if (host !== null && reading === null && host.current().inPlace === true) prefetch(left);
+    if (host !== null && reading === null && host.current().inPlace === true) aheadCache?.prefetch(left);
   }, LEFT_AHEAD_MS);
 }
 
@@ -559,7 +560,7 @@ export async function refreshInPlace(): Promise<void> {
 }
 
 /** Start following links in place for this document; returns the stop. One host at a time. */
-export function installNavigation(next: InPlaceHost): () => void {
+export function installNavigation(next: InPlaceHost, prefetch: Prefetch | Promise<Prefetch>): () => void {
   host = next;
   shownAt = here();
   shownEntry = entryOf(window.history.state);
@@ -580,12 +581,22 @@ export function installNavigation(next: InPlaceHost): () => void {
   document.addEventListener("pointerdown", stay, true);
   document.addEventListener("keydown", stay, true);
   document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-  const stopPrefetch = installPrefetch(aheadOf, page => { void next.ready?.(page); });
+  // Links work immediately. Only speculative reads wait for the optional module.
+  let stopPrefetch: (() => void) | undefined;
+  let active = true;
+  const start = (cache: Prefetch) => {
+    if (!active || host !== next) return;
+    aheadCache = cache;
+    stopPrefetch = cache.installPrefetch(aheadOf, page => { void next.ready?.(page); });
+  };
+  if ("then" in prefetch) void prefetch.then(start, () => { /* ordinary navigation remains available */ });
+  else start(prefetch);
   return () => {
-    if (host === next) host = null;
+    active = false;
+    if (host === next) { host = null; aheadCache = null; }
     callOff();
     cancelSave();
-    stopPrefetch();
+    stopPrefetch?.();
     document.removeEventListener("click", onClick);
     window.removeEventListener("popstate", onPop);
     window.removeEventListener("hashchange", onHash);

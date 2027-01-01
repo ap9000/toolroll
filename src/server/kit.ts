@@ -1,5 +1,5 @@
 /** The page and its no-script fallback share the same symbols, outside the React mount. */
-import { KIT_ICONS, symbolShapes, type KitIcon } from "../design/kit.js";
+import { KIT_ICONS, symbolShapes, type KitIcon } from "../design/kit-icons.js";
 import { attributes, html, htmlString, type Html } from "../html.js";
 
 const symbols = new Map((Object.keys(KIT_ICONS) as KitIcon[]).map(name => {

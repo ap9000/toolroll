@@ -3,5 +3,19 @@
     "apps": [
       "R2LSGQ532L.dev.toolroll.ios"
     ]
+  },
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "R2LSGQ532L.dev.toolroll.ios"
+        ],
+        "components": [
+          {
+            "/": "/pair"
+          }
+        ]
+      }
+    ]
   }
 }

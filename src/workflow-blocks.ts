@@ -2,7 +2,7 @@
  * The one source of these words. An app that reads a reply without them falls back to the kind's label. */
 import type { TriggerConfig } from "./contracts/flow.js";
 import { STAGE_HANDOFFS, stageFieldsOf } from "./contracts/stage-output.js";
-import { CHAT_APP_NAMES } from "./flow-triggers.js";
+import { CHAT_APP_NAMES, githubDescription } from "./flow-triggers.js";
 import { FLOW_KIND_WORDS, type FlowStageKind } from "./flows.js";
 import { parseSchedule, WEEKDAYS } from "./flow-schedule.js";
 
@@ -143,7 +143,9 @@ export function startBlock(config: TriggerConfig, paused: boolean): StartBlock {
       return config.kind === "schedule" ? made(when, "alarm.fill", config.script || /\{\{/.test(config.title) ? "Request" : config.title)
         : made(when + ", look over the last day", "alarm.fill", "Problem");
     }
-    case "github": return config.watch === "checks" ? made(`When checks fail on ${config.branch} in ${config.repo}`, "bolt.fill", "Failed check")
+    case "github": if (!["checks", "pulls", "issues"].includes(config.watch) || config.subject || config.textContains || config.exceptFrom || (config.from != null && config.from !== "team" && config.from !== "anyone"))
+      return made(githubDescription(config), "bolt.fill", "GitHub event");
+      return config.watch === "checks" ? made(`When checks fail on ${config.branch} in ${config.repo}`, "bolt.fill", "Failed check")
       : config.watch === "pulls" ? made(`When a pull request${about(config.label)} opens in ${config.repo}`, "bolt.fill", "Pull request")
       : made(`When an issue${about(config.label)} opens in ${config.repo}`, "bolt.fill", "Issue");
     case "linear": return made(`When a Linear issue${about(config.label)}${config.team === null ? "" : ` in ${config.team}`} ${config.state === null ? "arrives" : `moves to ${config.state}`}`, "bolt.fill", "Issue");

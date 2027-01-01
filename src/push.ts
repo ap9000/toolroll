@@ -23,6 +23,7 @@ import { createCipheriv, createECDH, createPrivateKey, hkdfSync, randomBytes, cr
 import type { Notification, Store } from "./store.js";
 import { releasePushOf, releaseReadyObsolete } from "./release-approval.js";
 import { alertLineOf } from "./push-line.js";
+import { ntfyPass } from "./ntfy-push.js";
 export { LINK_SHAPES, privacySafeLine, PUSH_WORDS, pushLineOf, safePushLink } from "./push-line.js";
 import {
   getOrCreateStoreApnsCoordinator,
@@ -255,6 +256,7 @@ export type PushPassReport = {
   retired: number;
   credentialProblem: boolean;
   apns?: ApnsPassReport;
+  ntfy?: { sent: number; failed: number };
 };
 
 function backoffFor(attempts: number, retryAfter: string | null, now: Date): Date {
@@ -411,6 +413,8 @@ export async function pushPass(
     }
   }
 
+  const ntfy = await ntfyPass(store, { configDir: options.configDir, owner, clock });
+  if (ntfy) report.ntfy = ntfy;
   return report;
 }
 

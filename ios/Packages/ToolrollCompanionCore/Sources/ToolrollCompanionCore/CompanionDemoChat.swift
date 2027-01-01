@@ -5,6 +5,17 @@ import ToolrollShared
 /// Zero network; one book per process.
 actor DemoChatBook {
     static let shared = DemoChatBook()
+    private var advicePending = true
+
+    func inbox() throws -> AdviceInbox {
+        let sample = #"{"result":[{"id":"62a27bdb-d32f-4bbf-9e16-a94ea65ab470","source":{"name":"Lead"},"destination":{"name":"Design","roomTitle":"Booking experience"},"requestedBy":"Alex","purpose":"review","audienceNote":"Shared with thread members.","projectIds":["Bookings"],"brief":{"objective":"Can an agent compare offers and see the payout before accepting a booking?","currentState":"Shortlist ready for review.","acceptance":["Show the net payout before confirmation."],"constraints":["Keep the talent roster private."],"refs":["booking/checkout"]}}]}"#
+        return try JSONDecoder().decode(AdviceInbox.self, from: Data((advicePending ? sample : #"{"result":[]}"#).utf8))
+    }
+
+    func decide(_ id: String) throws {
+        guard try inbox().result.first?.id == id else { throw URLError(.badServerResponse) }
+        advicePending = false
+    }
 
     private var threads: [String: [PhoneChatMessage]] = [:]
     /// The answers still to write, oldest first: the first one runs, the others wait for it.
@@ -543,6 +554,9 @@ actor DemoChatBook {
 }
 
 extension DemoCompanionSource {
+    public func adviceInbox() async throws -> AdviceInbox { try await DemoChatBook.shared.inbox() }
+    public func decideAdvice(id: String, send: Bool) async throws { try await DemoChatBook.shared.decide(id) }
+
     public func chatQueuedRemove(thread: ChatThread, message: Int) async throws -> Bool {
         try await Task.sleep(for: .milliseconds(80))
         return await DemoChatBook.shared.removeWaiting(thread, message: message)

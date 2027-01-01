@@ -49,7 +49,7 @@ export function WhatsNewView({ view }: { view: WhatsNew }) {
         const onlyImprovements = !actions.length && !additions.length;
         return <Fragment key={version}>
           {entry === divider && <p className="whats-new-seen">You've seen the updates below</p>}
-          <section>
+          <section className={!before && version === newest ? "k-glass-preview" : undefined}>
             <header>
               <h2>{version}</h2>
               <time dateTime={date}>

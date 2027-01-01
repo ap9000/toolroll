@@ -1,3 +1,4 @@
+import { consultationCards } from "./lead-consultation.js";
 import { detachedWork } from "./remote-run.js";
 import { teamMessageSetup } from "./task-setup.js";
 /** Central shared-conversation execution. Queue delivery is independent from
@@ -91,7 +92,9 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     const selected=view.selected;
     const grant=authorization(actor,view);
     const waitingReason=selected&&view.canSend&&grant.enabled?admission(actor,selected.id).reason:null;
-    return { ...view, chatAuthorization:{...grant,...(waitingReason?{waitingReason}:{})},
+    const reader = actor.via === "cookie" && !actor.principal && selected && view.canSend
+      ? verifyApproverStanding(store, actor.name, actor.generation, options.repos(), "personal") : null;
+    return { ...view, ...(reader?.ok && selected && consultationCards(store, reader.who, clock(), selected.threadId)), chatAuthorization:{...grant,...(waitingReason?{waitingReason}:{})},
       ...(selected ? {tasks:tasksFor(selected),
       proposals:store.listLeadProposals(selected.threadId).filter(p=>p.state!=='drafting').slice(-40).map(p=>({id:p.id,turnId:p.turn,title:typeof p.payload['title']==='string'?p.payload['title'].slice(0,160):`Review ${p.kind.replaceAll('_',' ')}`,state:p.state,href:`/chat?conversation=${encodeURIComponent(selected.id)}&proposal=${p.id}`}))}: {}) };
   }

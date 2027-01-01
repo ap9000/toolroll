@@ -1414,8 +1414,9 @@ await journey("task", SCRIPTED, "Send it back asking for more than the plan allo
 
 /** Press a key with nothing focused (shortcuts sleep in text fields). */
 async function pressKey(key) {
-  // WorkspaceApp installs shortcuts before its later effect queues workspace-rendered, even on a slow load.
+  // The keyboard handler loads after the first render, including on a full navigation.
   await untilHydrated(page);
+  await page.locator("html[data-shortcuts-ready]").waitFor({ state: "attached" });
   await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
   await page.keyboard.press(key);
 }

@@ -578,7 +578,20 @@ func recentsAndCacheBounds() {
 }
 
 @Test("Handoff to the Mac's chat names the thread and refuses unsafe ids")
-func chatHandoff() {
+func chatHandoff() throws {
+    let response = """
+    {"pins":[{"leadId":"26612680-3df1-4345-b5e2-49bb9bc2b199","name":"Design","status":"paused",
+              "avatar_shape":"clover","avatar_color":"berry","avatar_accessory":"sprout","domain_summary":"User experience"},
+             {"leadId":"lead:42","name":"Lead","thread":42}]}
+    """
+    let pins = try JSONDecoder().decode(LeadPins.self, from: Data(response.utf8)).pins
+    try #require(pins.count == 2)
+    #expect(pins.map(\.personal) == [false, true])
+    #expect([pins[0].shape, pins[0].color, pins[0].accessory, pins[0].domain] == ["clover", "berry", "sprout", "User experience"])
+    let lead = pins[0].id
+    #expect(CompanionHandoff.leadURL(consoleUrl: "https://example.org", leadId: lead)?.absoluteString == "https://example.org/chat?lead=" + lead)
+    #expect(CompanionHandoff.leadURL(consoleUrl: "https://example.org", leadId: pins[1].id) == nil)
+    #expect(CompanionHandoff.leadURL(consoleUrl: "https://example.org/path", leadId: lead) == nil)
     #expect(CompanionHandoff.chatURL(consoleUrl: "http://127.0.0.1:4180", thread: .lead)?.absoluteString == "http://127.0.0.1:4180/chat")
     #expect(CompanionHandoff.chatURL(consoleUrl: "http://127.0.0.1:4180", thread: .task("fix-1"))?.absoluteString == "http://127.0.0.1:4180/chat?task=fix-1")
     #expect(CompanionHandoff.chatURL(consoleUrl: "http://127.0.0.1:4180", thread: .task("../x")) == nil)

@@ -93,10 +93,15 @@ function triggerOf(config: TriggerConfig, ask: (parameter: FlowFileParameter) =>
   switch (config.kind) {
     case "button": return { kind: "button", label: config.label, questions: config.questions, ...zone };
     case "schedule": return { kind: "schedule", schedule: config.schedule, ...(config.script !== undefined ? { script: config.script, ...(config.secrets === undefined ? {} : { secrets: config.secrets }) } : { title: config.title, ...(config.description === null ? {} : { description: config.description }) }), ...zone };
-    case "github": return { kind: "github", watch: config.watch,
+    case "github":
+      // A person's login must never travel in a shared file. Omitting just the
+      // filter would make imports accept a wider audience than was reviewed.
+      if (config.exceptFrom || (config.from !== "team" && config.from !== "anyone")) return "the GitHub trigger filtered by personal logins";
+      return { kind: "github", watch: config.watch,
       repo: ask({ id: "github-repo", about: "The GitHub repository, as owner/name (left empty: the project's own)", optional: true }),
       ...(config.label === null ? {} : { label: ask({ id: "github-label", about: `The label ${config.watch === "pulls" ? "pull requests" : "issues"} need`, default: config.label }) }),
       ...(config.branch === null ? {} : { branch: ask({ id: "github-branch", about: "The branch whose failed checks start cards", default: config.branch }) }),
+      ...(config.textContains && { textContains: config.textContains }), ...(config.subject && { subject: config.subject }),
       from: config.from, delivery: config.delivery, ...zone };
     case "linear": return { kind: "linear",
       ...(config.team === null ? {} : { team: ask({ id: "linear-team", about: "The Linear team's short key, like ENG", default: config.team }) }),
