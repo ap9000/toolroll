@@ -182,6 +182,7 @@ struct BeforeAfterProofView: View {
             }
             .background(ToolrollTheme.raised)
             .clipShape(shape)
+            .overlay(shape.strokeBorder(ToolrollTheme.border, lineWidth: 0.5))
             .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: pictures[side].ready != nil)
             .accessibilityHidden(true)
             .overlay {
@@ -323,7 +324,17 @@ private struct ProofUnloaded: View {
             }
             .padding(12)
         } else {
-            ProgressView().accessibilityLabel("Loading the \(name) screenshot")
+            ZStack {
+                Rectangle()
+                    .fill(ToolrollTheme.raised)
+                    .toolrollShimmer()
+                Image(systemName: "photo")
+                    .font(.title2)
+                    .foregroundStyle(ToolrollTheme.subtle.opacity(0.5))
+                    .accessibilityHidden(true)
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Loading the \(name) screenshot")
         }
     }
 }

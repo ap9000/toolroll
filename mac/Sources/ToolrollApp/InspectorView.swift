@@ -41,7 +41,7 @@ public struct InspectorView: View {
                                 .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: store.inspectorTab == .launcher)
                         }
                         .buttonStyle(.plain)
-                        .help(store.inspectorTab == .launcher ? "Close surface picker" : "Open a surface")
+                        .toolrollTooltip(store.inspectorTab == .launcher ? "Close Surface Picker" : "Open a Surface")
                         .accessibilityLabel("Open a surface")
 
                         ViewThatFits(in: .horizontal) {
@@ -60,7 +60,7 @@ public struct InspectorView: View {
                                     .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm)
                             }
                             .buttonStyle(.plain)
-                            .help("Pop out browser")
+                            .toolrollTooltip("Pop Out Browser")
                             .accessibilityLabel("Pop out browser")
                         }
 
@@ -74,7 +74,7 @@ public struct InspectorView: View {
                                 .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: store.isBottomTerminalOpen)
                         }
                         .buttonStyle(.plain)
-                        .help(store.isBottomTerminalOpen ? "Hide Bottom Terminal" : "Open Bottom Terminal")
+                        .toolrollTooltip("Toggle Terminal", shortcut: store.shortcutDisplay(.drawer))
                         .accessibilityLabel("Bottom Terminal")
 
                         Button {
@@ -87,7 +87,7 @@ public struct InspectorView: View {
                                 .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm)
                         }
                         .buttonStyle(.plain)
-                        .help("Close side panel")
+                        .toolrollTooltip("Close Inspector", shortcut: store.shortcutDisplay(.inspector))
                         .accessibilityLabel("Close side panel")
                     }
                     .padding(.horizontal, 8)
@@ -164,11 +164,21 @@ public struct InspectorView: View {
                     .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: active)
                 }
                 .buttonStyle(.plain)
-                .help(name)
+                .toolrollTooltip(name, shortcut: shortcut(for: tab))
                 .accessibilityLabel(name)
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
             Spacer(minLength: 0)
+        }
+    }
+
+    private func shortcut(for tab: InspectorTab) -> String? {
+        switch tab {
+        case .diff: return "⌥⌘D"
+        case .lead: return "⌘L"
+        case .session: return "⌥⌘I"
+        case .browser: return "⇧⌘B"
+        default: return nil
         }
     }
 

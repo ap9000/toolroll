@@ -3,6 +3,7 @@ import Observation
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// A file in the composer before it is sent: prepared on the phone (photos re-encoded and stripped, PDFs' first pages
 /// rendered), then uploaded to the Mac in the background. Send waits until every one is uploaded.
@@ -242,7 +243,9 @@ struct ChatAttachmentThumb: View {
                     .font(.title3)
                     .foregroundStyle(ToolrollTheme.subtle)
             } else {
-                ProgressView().controlSize(.small)
+                Rectangle()
+                    .fill(ToolrollTheme.raised)
+                    .toolrollShimmer()
             }
         }
         .frame(width: width, height: height)
@@ -269,14 +272,19 @@ struct ChatFileChip: View {
     let mime: String
     let bytes: Int
     var unavailable = false
+    @Environment(\.toolrollThemeColors) private var colors
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: mime == "application/pdf" ? "doc.richtext" : "doc.plaintext")
-                .font(.title3)
-                .foregroundStyle(ToolrollTheme.ink)
+            Image(systemName: iconName)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(unavailable ? ToolrollTheme.muted : colors.tint)
                 .frame(width: 36, height: 36)
-                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+                )
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(filename)
@@ -288,16 +296,35 @@ struct ChatFileChip: View {
                     .font(.caption)
                     .foregroundStyle(ToolrollTheme.muted)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            if !unavailable {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.subtle)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(10)
         .frame(maxWidth: 280, alignment: .leading)
         .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+        )
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(kindWord), \(filename)")
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(unavailable ? "" : "Opens a preview")
+    }
+
+    private var iconName: String {
+        switch mime {
+        case "application/pdf": return "doc.richtext"
+        case "application/json": return "curlybraces"
+        case "text/markdown": return "doc.text"
+        default: return (filename as NSString).pathExtension.lowercased() == "log" ? "terminal" : "doc.plaintext"
+        }
     }
 
     private var kindWord: String {

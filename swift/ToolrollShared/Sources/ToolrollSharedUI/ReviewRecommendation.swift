@@ -338,6 +338,7 @@ public struct DecisionRecommendation: Equatable, Sendable {
 public struct DecisionRecommendationBanner: View {
     public let recommendation: DecisionRecommendation
     public var compact: Bool
+    @Environment(\.toolrollThemeColors) private var colors
 
     public init(_ recommendation: DecisionRecommendation, compact: Bool = false) {
         self.recommendation = recommendation
@@ -345,53 +346,62 @@ public struct DecisionRecommendationBanner: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 5 : 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: symbolName)
-                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                    .foregroundStyle(accentColor)
-                    .accessibilityHidden(true)
-                Text(recommendation.headline)
-                    .font(.system(size: compact ? 12 : 12.5, weight: .semibold))
-                    .foregroundStyle(titleColor)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(accentColor)
+                .frame(width: 2.5)
+                .accessibilityHidden(true)
 
-            if !recommendation.rationale.isEmpty {
-                Text(recommendation.rationale)
-                    .font(.system(size: compact ? 11.5 : 12))
-                    .foregroundStyle(DesignTokens.textPrimary.opacity(0.84))
-                    .lineSpacing(2.5)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            VStack(alignment: .leading, spacing: compact ? 3 : 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: symbolName)
+                        .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                        .accessibilityHidden(true)
+                    Text(compact ? recommendation.actionLabel : recommendation.headline)
+                        .font(.system(size: compact ? 12 : 12.5, weight: .semibold))
+                        .foregroundStyle(titleColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-            if !recommendation.unmetTags.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(recommendation.unmetTags, id: \.self) { tag in
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(accentColor)
-                                    .frame(width: 5, height: 5)
-                                Text(tag)
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(titleColor)
+                if !recommendation.rationale.isEmpty {
+                    Text(recommendation.rationale)
+                        .font(.system(size: compact ? 11.5 : 12))
+                        .foregroundStyle(DesignTokens.textSecondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !recommendation.unmetTags.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(recommendation.unmetTags, id: \.self) { tag in
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(accentColor)
+                                        .frame(width: 5, height: 5)
+                                    Text(tag)
+                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(titleColor)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(colors.surfaceRaised, in: Capsule())
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(accentColor.opacity(0.12), in: Capsule())
                         }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, compact ? 10 : 12)
         .padding(.vertical, compact ? 8 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
-                .strokeBorder(accentColor.opacity(0.24), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(DesignTokens.separator, lineWidth: 0.5)
         )
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("decision.recommendation")

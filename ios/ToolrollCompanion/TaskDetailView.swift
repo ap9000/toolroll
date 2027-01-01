@@ -43,6 +43,7 @@ struct TaskDetailView: View {
     }
 
     @State private var liveSheet: LiveSheet?
+    @State private var subagentsTarget: SubagentsTarget?
     @State private var proposals: [PhoneChatCard] = []
     @State private var proposalReads = 0
     @State private var showHistory = false
@@ -56,6 +57,7 @@ struct TaskDetailView: View {
     @State private var recoverySettings: SettingsPage?
     @State private var acceptedAnswer: AcceptedAnswer?
     @State private var sendingQuestion: Int?
+    @State private var selectedTaskOption: String?
     @State private var showSteps = false
     @State private var changingPlan = false
     @State private var approvedFlash = false
@@ -400,8 +402,8 @@ struct TaskDetailView: View {
         if let failure = steps.failure, steps.value == nil {
             loadFailure(failure)
         } else if steps.value == nil, !awaitsMac {
-            HStack { Spacer(); ProgressView(); Spacer() }
-                .padding(.vertical, 32)
+            ConversationSkeleton()
+                .transition(.opacity)
         }
         if appState.isOffline, steps.value != nil, !showsChat {
             StaleDataBanner(lastUpdated: appState.lastUpdated)
@@ -520,25 +522,18 @@ struct TaskDetailView: View {
         .onChange(of: answerToSendBack, initial: true) { _, answer in sendBackWith(answer) }
         .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
         .discardingLinks()
-        .navigationTitle(Text(verbatim: title))
+        .navigationTitle(Text(verbatim: (pageTitleShown && hasPageTitle) ? (headerProject ?? title) : title))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(ToolrollTheme.paper, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .modifier(TaskNavBarChrome(
+            title: title,
+            project: headerProject,
+            run: steps.value?.latestRun.map { "#\($0)" },
+            repeats: pageTitleShown && hasPageTitle,
+            provider: headerProvider
+        ))
         // By where this page lives, not the tab on show: a task left open in Threads would hide the dock everywhere.
         .toolbar(inThreadsTab ? .visible : .hidden, for: .tabBar)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                SessionTitle { unlocked in
-                    let repeats = pageTitleShown && hasPageTitle
-                    if unlocked {
-                        Text(repeats ? headerProject ?? title : title).font(.headline).lineLimit(1)
-                    } else {
-                        let run = steps.value?.latestRun.map { "#\($0)" }
-                        ThreadBarTitle(mark: headerProvider, title: repeats ? headerProject ?? "" : title,
-                                       details: repeats ? [run] : [headerProject, run])
-                    }
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) { AskLeadButton(appState: appState, taskId: taskId, title: title) }
         }
         .background(VisibleThread(app: appState, opening: visibleOpening))
@@ -682,6 +677,15 @@ struct TaskDetailView: View {
         }
         .fullScreenCover(item: $liveSheet) { sheet in
             LiveWatchView(appState: appState, taskId: taskId, run: sheet.run, title: title)
+        }
+        .sheet(item: $subagentsTarget) { target in
+            SubagentsInspectorSheet(
+                appState: appState,
+                target: target,
+                onWatchFullRun: { runId, _, _ in
+                    liveSheet = LiveSheet(run: runId)
+                }
+            )
         }
         .confirmationDialog(
             confirmIrreversibleOption.map { "“\($0.label)” can't be undone" } ?? "Confirm answer",
@@ -840,6 +844,7 @@ struct TaskDetailView: View {
                                  paused: waitingToContinue || appState.isOffline || tile.isQuietOrOffline || tile.state != "working")
                         .padding(.horizontal, 16).padding(.vertical, 8).card(radius: 16)
                 }
+                inlineSubagentsSection(cards)
             } else if acceptedAnswer == nil && closedAsk == nil && problemNotes(cards).isEmpty {
                 subtitleLine
             }
@@ -857,6 +862,7 @@ struct TaskDetailView: View {
                 DeferredTaskSection { historySectionView(cards) }
                 DeferredTaskSection { changesSectionView() }.id("changes")
             } else {
+                inlineSubagentsSection(cards)
                 taskTerminalRow(cards)
                 DeferredTaskSection { changesSectionView() }.id("changes")
                 DeferredTaskSection { historySectionView(cards) }
@@ -1142,19 +1148,6 @@ struct TaskDetailView: View {
         }
         let allBlockers = cards.review?.accept?.blockers ?? []
         let blockers = allBlockers.filter { $0 != cards.resultAsk?.sentence }
-        let handoff = appState.result(taskId).value?.handoff
-        let recommendation = DecisionRecommendation.forResultReview(
-            blockers: allBlockers,
-            checksFailed: cards.review?.checksFailed == true,
-            risks: handoff?.risks ?? [],
-            notDone: handoff?.notDone ?? [],
-            summary: writtenConclusion ?? whatChanged(cards) ?? "",
-            diffFileCount: diff.value?.files.count ?? 0,
-            canSendBack: revisionTarget(cards) != nil
-        )
-        if cards.review != nil || cards.resultAsk != nil {
-            DecisionRecommendationBanner(recommendation)
-        }
         let passed = cards.passedChecks
         if cards.review?.checksFailed == true {
             ResultFailureCard(failure: ResultFailure(resultEvidence?.checks),
@@ -1820,6 +1813,33 @@ struct TaskDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func inlineSubagentsSection(_ cards: StepCards) -> some View {
+        let activeRun = cards.liveRun ?? cards.latestRun ?? tile?.runId
+        let children = appState.liveFleetTiles.filter { candidate in
+            candidate.runId != activeRun && (
+                (activeRun != nil && candidate.parentRun == activeRun) ||
+                (candidate.rootId == taskId && candidate.taskId != taskId)
+            )
+        }
+        let subCount = max(tile?.subagentCount ?? 0, children.count)
+        if !appState.isOffline, let run = activeRun, run > 0, subCount > 0 {
+            InlineSubagentsCard(
+                subagentCount: subCount,
+                childTiles: children,
+                isLive: cards.liveRun != nil
+            ) {
+                subagentsTarget = SubagentsTarget(
+                    taskId: taskId,
+                    run: run,
+                    title: title,
+                    provider: headerProvider,
+                    startedAt: RelativeTime.date(tile?.startedAt)
+                )
+            }
+        }
+    }
+
     /// The working page groups Terminal with the history, away from the primary action dock.
     @ViewBuilder
     private func taskTerminalRow(_ cards: StepCards) -> some View {
@@ -1899,7 +1919,11 @@ struct TaskDetailView: View {
         if hasDecisionCard, next == .approvePlan {
             if pinDecisionActions, !isDemoDone, let cards = steps.value,
                let terms = cards.waitingTerms, let decision = terms.decision {
+                let rec = TaskPlanView.planRecommendation(terms: terms, cards: cards)
                 VStack(spacing: 8) {
+                    if rec.tone != .positive || !rec.rationale.isEmpty {
+                        DecisionRecommendationBanner(rec, compact: true)
+                    }
                     decisionActions(decision: decision, terms: terms, cards: cards)
                 }
                 .pageGutter()
@@ -1926,6 +1950,19 @@ struct TaskDetailView: View {
                     if let cards = steps.value { unblockDock(cards) }
                     else if recoveryLink != nil { recoveryAction }
                 case .reviewChanges:
+                    if let cards = steps.value, cards.review != nil || cards.resultAsk != nil {
+                        let handoff = appState.result(taskId).value?.handoff
+                        let rec = DecisionRecommendation.forResultReview(
+                            blockers: cards.review?.accept?.blockers ?? [],
+                            checksFailed: cards.review?.checksFailed == true,
+                            risks: handoff?.risks ?? [],
+                            notDone: handoff?.notDone ?? [],
+                            summary: writtenConclusion ?? whatChanged(cards) ?? "",
+                            diffFileCount: diff.value?.files.count ?? 0,
+                            canSendBack: revisionTarget(cards) != nil
+                        )
+                        DecisionRecommendationBanner(rec, compact: true)
+                    }
                     reviewDock(proxy: proxy)
                 case .viewChanges:
                     if let finishOffer { finishDock(finishOffer) }
@@ -2106,54 +2143,189 @@ struct TaskDetailView: View {
 
     private func questionContent(_ question: StepQuestion) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
-            : AnyLayout(HStackLayout(spacing: 16))
-        let muted = Color.primary.opacity(0.74)
-        return VStack(alignment: .leading, spacing: 16) {
+            : AnyLayout(HStackLayout(spacing: 12))
+        let muted = DesignTokens.textSecondary
+        let disabled = isDemoDone || sendingAnswer || appState.isOffline || appState.actionInFlight || !appState.canRunActions
+        let defaultID = question.options.first(where: \.recommended)?.id ?? question.options.first?.id
+        let activeID = question.options.contains(where: { $0.id == selectedTaskOption }) ? selectedTaskOption : defaultID
+        let activeOption = question.options.first(where: { $0.id == activeID })
+        return VStack(alignment: .leading, spacing: 12) {
             layout {
-                AgentFace(agent: asker(question) ?? "Agent", status: .asking, size: 56)
-                VStack(alignment: .leading, spacing: 3) {
+                AgentFace(agent: asker(question) ?? "Agent", status: .asking, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
                     Text("\(asker(question) ?? "The agent") needs your answer").font(.headline)
-                    // Irreversible questions have only the question text on the inbox row.
                     if let need = row?.need, need.ask == .answer,
                        need.question?.id == question.id || (need.question == nil && need.line == question.text) {
                         if let at = RelativeTime.date(need.at) {
-                            Text("Paused for \(at, style: .relative)").font(.subheadline).foregroundStyle(muted)
+                            Text("Paused for \(at, style: .relative)").font(.footnote).foregroundStyle(muted)
                         } else if !need.age.isEmpty {
-                            Text("Paused \(need.age)").font(.subheadline).foregroundStyle(muted)
+                            Text("Paused \(need.age)").font(.footnote).foregroundStyle(muted)
                         }
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: question.text).font(.title.bold()).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: question.text).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 if !question.recap.isEmpty && question.recap != question.text {
-                    markdownText(question.recap).font(.callout).foregroundStyle(muted)
+                    markdownText(question.recap).font(.subheadline).foregroundStyle(muted)
                 }
             }
             if !appState.supportsWorkV2 || question.options.isEmpty {
                 recoveryAction
             } else {
-                QuestionAnswersBox(
-                    options: question.options.map {
-                        QuestionAnswers.Option($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
-                    },
-                    note: answerDraft,
-                    busy: sendingAnswer
-                ) { id in
-                    guard let option = question.options.first(where: { $0.id == id }) else { return }
-                    dismissKeyboard()
-                    if option.reversible { sendAnswer(question, option: option, confirm: false) }
-                    else { confirmIrreversibleOption = option }
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(question.options.indices), id: \.self) { index in
+                        let option = question.options[index]
+                        let isSelected = activeID == option.id
+                        Button {
+                            guard !disabled else { return }
+                            selectedTaskOption = option.id
+                        } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                ZStack {
+                                    if isSelected {
+                                        Circle()
+                                            .fill(DesignTokens.tintAction)
+                                            .frame(width: 19, height: 19)
+                                        Circle()
+                                            .fill(DesignTokens.statusOnFill)
+                                            .frame(width: 7, height: 7)
+                                    } else {
+                                        Circle()
+                                            .strokeBorder(
+                                                option.recommended ? DesignTokens.tintAction : DesignTokens.textTertiary,
+                                                lineWidth: option.recommended ? 1.5 : 1.25
+                                            )
+                                            .frame(width: 19, height: 19)
+                                    }
+                                }
+                                .padding(.top, 2)
+                                .accessibilityHidden(true)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Text(verbatim: option.label)
+                                            .font(.subheadline.weight(isSelected || option.recommended ? .semibold : .medium))
+                                            .foregroundStyle(DesignTokens.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        if option.recommended {
+                                            Text("Recommended")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(DesignTokens.tintAction)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(DesignTokens.tintAction.opacity(0.14), in: Capsule())
+                                        }
+                                    }
+                                    if !option.consequence.isEmpty {
+                                        Text(verbatim: option.consequence)
+                                            .font(DesignTokens.typeCaption)
+                                            .foregroundStyle(DesignTokens.textSecondary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    if !option.reversible {
+                                        Text("Cannot be undone")
+                                            .font(DesignTokens.typeCaption.weight(.medium))
+                                            .foregroundStyle(DesignTokens.textFailed)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                if !dynamicTypeSize.isAccessibilitySize {
+                                    Text("\(index + 1)")
+                                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                                        .foregroundStyle(isSelected ? DesignTokens.tintAction : DesignTokens.textSecondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            isSelected ? DesignTokens.tintAction.opacity(0.12) : ToolrollTheme.raised,
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        )
+                                        .padding(.top, 1)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(minHeight: 44, alignment: .leading)
+                            .background(isSelected ? DesignTokens.tintAction.opacity(0.08) : .clear)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(disabled)
+                        .accessibilityIdentifier("question.option.\(option.id)")
+                        if index + 1 < question.options.count {
+                            Rectangle()
+                                .fill(ToolrollTheme.border)
+                                .frame(height: 0.5)
+                                .padding(.leading, 40)
+                        }
+                    }
                 }
-                .id(question.id)
-                .disabled(isDemoDone || sendingAnswer || appState.isOffline || appState.actionInFlight || !appState.canRunActions)
-                if sendingAnswer { ProgressView("Sending answer…") }
+                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+                )
+
+                HStack(spacing: 8) {
+                    TextField(
+                        "Add a note (optional)",
+                        text: answerDraft,
+                        prompt: Text("Add a note (optional)").foregroundStyle(ToolrollTheme.muted),
+                        axis: .vertical
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.subheadline)
+                    .lineLimit(1...4)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .frame(minHeight: 40)
+                    .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+                    )
+                    .accessibilityIdentifier("question.note")
+                    .disabled(disabled)
+
+                    Button {
+                        guard let option = activeOption else { return }
+                        dismissKeyboard()
+                        if option.reversible { sendAnswer(question, option: option, confirm: false) }
+                        else { confirmIrreversibleOption = option }
+                    } label: {
+                        Group {
+                            if sendingAnswer {
+                                ProgressView().controlSize(.small).tint(DesignTokens.statusOnFill)
+                            } else {
+                                Text(activeOption?.reversible == false ? "Review" : "Confirm")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .foregroundStyle(DesignTokens.statusOnFill)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 40)
+                        .background(DesignTokens.tintAction, in: Capsule())
+                        .frame(minHeight: DesignTokens.targetTouch)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(disabled || activeOption == nil)
+                    .opacity(disabled || activeOption == nil ? 0.45 : 1)
+                    .accessibilityIdentifier("question.submit")
+                }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(18)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusComposerPhone))
+        .card(radius: DesignTokens.radiusCard)
+        .onChange(of: question.id, initial: true) { _, _ in
+            selectedTaskOption = question.options.first(where: \.recommended)?.id ?? question.options.first?.id
+        }
     }
 
     private func pausedSteps(_ items: [PlanProgress.Step]) -> some View {
@@ -3962,6 +4134,38 @@ private struct PageTitleWatch: ViewModifier {
 private struct AnswerDraftContent<Content: View>: View {
     let content: () -> Content
     var body: some View { content() }
+}
+
+private struct TaskNavBarChrome: ViewModifier {
+    let title: String
+    let project: String?
+    let run: String?
+    let repeats: Bool
+    let provider: String?
+
+    func body(content: Content) -> some View {
+        let subtitle = (repeats ? [run] : [project, run]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        if #available(iOS 26.0, *) {
+            content
+                .navigationSubtitle(Text(verbatim: subtitle))
+        } else {
+            content
+                .toolbarBackground(ToolrollTheme.paper, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        SessionTitle { unlocked in
+                            if unlocked {
+                                Text(repeats ? project ?? title : title).font(.headline).lineLimit(1)
+                            } else {
+                                ThreadBarTitle(mark: provider, title: repeats ? project ?? "" : title,
+                                               details: repeats ? [run] : [project, run])
+                            }
+                        }
+                    }
+                }
+        }
+    }
 }
 
 private struct QuestionAnswersBox: View {

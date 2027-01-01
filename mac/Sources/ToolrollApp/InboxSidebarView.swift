@@ -36,7 +36,7 @@ public struct InboxSidebarView: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .frame(width: DesignTokens.targetDesktop, height: DesignTokens.targetDesktop)
-                    .help("New task")
+                    .toolrollTooltip("New Task", shortcut: store.shortcutDisplay(.newTask))
 
                 Button {
                     withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
@@ -57,7 +57,7 @@ public struct InboxSidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .toolrollHoverSurface(cornerRadius: 6, isSelected: showSearchBar)
-                .help("Search threads")
+                .toolrollTooltip("Search Threads")
 
                 filterMenuButton
             }
@@ -418,18 +418,18 @@ public struct InboxSidebarView: View {
             Task { await store.refreshLeadChat() }
         }
         .accessibilityLabel(pending > 0 ? "\(store.leadChat.leadName), \(pending) proposals" : store.leadChat.leadName)
-        .help("Open \(store.leadChat.leadName) conversation")
+        .toolrollTooltip("Open \(store.leadChat.leadName)", shortcut: store.shortcutDisplay(.chat))
 
         navigationRow("Agents", icon: "square.grid.2x2", count: active, selected: store.workspaceMode == .fleet) {
             store.toggleAgents()
         }
         .accessibilityLabel(active > 0 ? "Agents, \(active) active" : "Agents")
-        .help(store.agentsHelp)
+        .toolrollTooltip("Agents", shortcut: store.shortcutDisplay(.agents))
 
         navigationRow("Canvas", icon: "rectangle.on.rectangle", selected: store.workspaceMode == .canvas) {
             store.workspaceMode = store.workspaceMode == .canvas ? .workbench : .canvas
         }
-        .help("Canvas (⌘3)")
+        .toolrollTooltip("Visual Canvas")
 
         navigationRow("Workflows", icon: "clock.arrow.2.circlepath", count: waiting, selected: store.workspaceMode == .automations) {
             store.workspaceMode = store.workspaceMode == .automations ? .workbench : .automations
@@ -618,7 +618,7 @@ public struct InboxSidebarView: View {
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
             .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .help("Open Settings (⌘,)")
+            .toolrollTooltip("Settings", shortcut: "⌘,")
 
             Menu {
                 if let spend = store.workRowsResponse.spend?.todayLabel {

@@ -2,7 +2,16 @@ import SwiftUI
 import ToolrollShared
 
 public extension AppearancePreference {
-    var palette: Theme { Theme(rawValue: theme) ?? .system }
+    static func resolvedTheme(_ raw: String) -> Theme {
+        if let exact = Theme(rawValue: raw) { return exact }
+        switch raw {
+        case "apricot-press": return .flexoki
+        case "orchard-blush": return .rosePine
+        default: return .system
+        }
+    }
+
+    var palette: Theme { Self.resolvedTheme(theme) }
     var colorScheme: ColorScheme? { scheme == "dark" ? .dark : scheme == "light" ? .light : nil }
     var accentChoice: Theme.Accent {
         if accent == "system" { return .system }
@@ -20,7 +29,7 @@ public extension AppearancePreference {
 
     static func legacy(theme: String, glass: Bool) -> Self {
         let scheme = theme == "high-contrast" ? "dark" : theme
-        return Self(theme: Theme(rawValue: theme)?.rawValue ?? "system",
+        return Self(theme: resolvedTheme(theme).rawValue,
                     scheme: ["light", "dark"].contains(scheme) ? scheme : "auto",
                     interface: glass ? "glass" : "classic")
     }
@@ -183,6 +192,9 @@ public struct AppearancePicker: View {
             return usesSurfaces ? colors.surfaceCell : nil
             #endif
         }()
+        let pickerTint: Color = model.value.accentChoice == .system
+            ? DesignTokens.textWorking
+            : model.value.palette.colors.tint
         Section {
             Picker("Color scheme", selection: field(\.scheme)) {
                 Text("Auto").tag("auto")
@@ -206,29 +218,36 @@ public struct AppearancePicker: View {
                 else { Text("Theme").tag("theme") }
             }.id("accent")
         }
+        .tint(pickerTint)
         .listRowBackground(rowBackground)
         Section("Theme") {
+            ThemeLivePreview(
+                palette: model.value.palette,
+                accent: model.value.action
+            )
+            .padding(.vertical, 4)
+
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 12)], spacing: 16) {
                 ForEach(Theme.allCases, id: \.self) { theme in
                     let selected = model.value.palette == theme
                     let isFocused = focused == theme
                     Button { select(theme) } label: {
                         VStack(spacing: 6) {
-                            ThemeSample(colors: theme.colors)
+                            ThemeSample(colors: theme.colors, selected: selected)
                                 .overlay {
                                     if isFocused {
                                         RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
                                             .strokeBorder(DesignTokens.focus, lineWidth: 2.5)
+                                    } else if selected {
+                                        RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
+                                            .strokeBorder(theme.colors.tint, lineWidth: 2)
                                     }
                                 }
                                 .accessibilityHidden(true)
-                            HStack(spacing: 4) {
-                                if selected {
-                                    Image(systemName: "checkmark")
-                                        .accessibilityHidden(true)
-                                }
-                                Text(theme.name).fontWeight(selected ? .semibold : .regular)
-                            }.font(.subheadline)
+                            Text(theme.name)
+                                .font(.subheadline)
+                                .fontWeight(selected ? .semibold : .regular)
+                                .foregroundStyle(selected ? DesignTokens.textPrimary : DesignTokens.textSecondaryOpaque)
                         }.contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -277,8 +296,66 @@ public struct AppearancePicker: View {
     }
 }
 
+private struct ThemeLivePreview: View {
+    let palette: Theme
+    let accent: Color
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let colors = palette.colors
+        let env = EnvironmentValues()
+        let pair = colors.buttons.pair(.primary, accent: accent, cell: colors.surfaceCell, in: {
+            var e = env
+            e.colorScheme = scheme
+            return e
+        }())
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Circle()
+                    .fill(colors.surfaceRaised)
+                    .frame(width: 28, height: 28)
+                    .overlay {
+                        ActiveWorkRing(size: 32, lineWidth: 1.5, color: DesignTokens.statusWorking)
+                    }
+                    .overlay {
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(colors.tint)
+                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Refresh cookie policy")
+                        .font(DesignTokens.typeFootnote.weight(.semibold))
+                        .foregroundStyle(DesignTokens.textPrimary)
+                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text("api-gateway ·")
+                            .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                        Text("Plan ready")
+                            .fontWeight(.medium)
+                            .foregroundStyle(DesignTokens.textNeeds)
+                    }
+                    .font(DesignTokens.typeCaption)
+                }
+                Spacer(minLength: 4)
+                Text("Approve")
+                    .font(DesignTokens.typeCaption.weight(.semibold))
+                    .foregroundStyle(pair.text)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(pair.fill, in: Capsule())
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(colors.surfaceWindow, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Preview of \(palette.name) theme")
+    }
+}
+
 private struct ThemeSample: View {
     let colors: ThemeColors
+    var selected: Bool = false
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 6) {
@@ -291,7 +368,18 @@ private struct ThemeSample: View {
             HStack(spacing: 0) {
                 ForEach(0..<16, id: \.self) { index in Rectangle().fill(colors.terminalAnsi[index]) }
             }.frame(height: 12)
-        }.padding(12).background(colors.terminalBackground, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard))
+        }
+        .padding(12)
+        .background(colors.terminalBackground, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard))
+        .overlay(alignment: .topTrailing) {
+            if selected {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(colors.tint)
+                    .background(Circle().fill(colors.surfaceCell).padding(1))
+                    .offset(x: 5, y: -5)
+            }
+        }
     }
 }
 

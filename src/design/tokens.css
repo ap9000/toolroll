@@ -6,7 +6,7 @@
   --tr-face-claude: #b4532f;
   --tr-face-gemini: #5b42b6;
   --tr-message-sent: #d6e8ff;
-  --tr-surface-question: #fff6d6;
+  --tr-surface-question: #f3eeff;
   --tr-surface-window: #f2f2f7;
   --tr-surface-cell: #ffffff;
   --tr-surface-raised: #e5e5ea;
@@ -15,7 +15,7 @@
   --tr-text-primary: #1d1d1f;
   --tr-text-secondary: #58585f;
   --tr-text-tertiary: rgba(60,60,67,.30);
-  --tr-text-needs: #7d4f08;
+  --tr-text-needs: #6438c7;
   --tr-text-working: #1f53a6;
   --tr-text-done: color-mix(in srgb, var(--tr-success) 80%, var(--tr-text-primary));
   --tr-text-failed: color-mix(in srgb, var(--tr-danger) 85%, var(--tr-text-primary));
@@ -25,13 +25,13 @@
   --tr-tint-on-action: #ffffff;
   --tr-selection: rgba(0,122,255,.12);
   --tr-focus: rgba(0,122,255,.35);
-  --tr-status-needs: #c2821c;
+  --tr-status-needs: #6f42d6;
   --tr-status-working: #2d64b8;
   --tr-status-done: #247a47;
   --tr-status-failed: #c43e33;
   --tr-status-neutral: rgba(60,60,67,.30);
   --tr-status-on-fill: #ffffff;
-  --tr-status-on-needs: #1d1d1f;
+  --tr-status-on-needs: #ffffff;
   --tr-diff-added: #17643e;
   --tr-diff-removed: #a42b0c;
   --tr-diff-added-fill: #e6f6eb;
@@ -233,7 +233,7 @@
   --tr-face-claude: #b4532f;
   --tr-face-gemini: #7054c6;
   --tr-message-sent: #16375c;
-  --tr-surface-question: #2d2714;
+  --tr-surface-question: #241d38;
   --tr-surface-window: #1c1c1e;
   --tr-surface-cell: #2c2c2e;
   --tr-surface-raised: #3a3a3c;
@@ -242,7 +242,7 @@
   --tr-text-primary: #f5f5f7;
   --tr-text-secondary: #bcbcc4;
   --tr-text-tertiary: rgba(235,235,245,.30);
-  --tr-text-needs: #e2b25e;
+  --tr-text-needs: #c5a6ff;
   --tr-text-working: #86b3f5;
   --tr-text-done: #6ece96;
   --tr-text-failed: #ef948d;
@@ -252,13 +252,13 @@
   --tr-tint-on-action: #1c1c1e;
   --tr-selection: rgba(10,132,255,.20);
   --tr-focus: rgba(10,132,255,.35);
-  --tr-status-needs: #d8a24a;
+  --tr-status-needs: #c7aaff;
   --tr-status-working: #6397e8;
   --tr-status-done: #67c790;
   --tr-status-failed: #e87a72;
   --tr-status-neutral: rgba(235,235,245,.30);
   --tr-status-on-fill: #ffffff;
-  --tr-status-on-needs: #1c1c1e;
+  --tr-status-on-needs: #151122;
   --tr-diff-added: #76efad;
   --tr-diff-removed: #ffb4a8;
   --tr-diff-added-fill: rgba(48,209,88,.18);
@@ -323,7 +323,7 @@
   --tr-face-claude: #b4532f;
   --tr-face-gemini: #7054c6;
   --tr-message-sent: #16375c;
-  --tr-surface-question: #2d2714;
+  --tr-surface-question: #241d38;
   --tr-surface-window: #1c1c1e;
   --tr-surface-cell: #2c2c2e;
   --tr-surface-raised: #3a3a3c;
@@ -332,7 +332,7 @@
   --tr-text-primary: #f5f5f7;
   --tr-text-secondary: #bcbcc4;
   --tr-text-tertiary: rgba(235,235,245,.30);
-  --tr-text-needs: #e2b25e;
+  --tr-text-needs: #c5a6ff;
   --tr-text-working: #86b3f5;
   --tr-text-done: #6ece96;
   --tr-text-failed: #ef948d;
@@ -342,13 +342,13 @@
   --tr-tint-on-action: #1c1c1e;
   --tr-selection: rgba(10,132,255,.20);
   --tr-focus: rgba(10,132,255,.35);
-  --tr-status-needs: #d8a24a;
+  --tr-status-needs: #c7aaff;
   --tr-status-working: #6397e8;
   --tr-status-done: #67c790;
   --tr-status-failed: #e87a72;
   --tr-status-neutral: rgba(235,235,245,.30);
   --tr-status-on-fill: #ffffff;
-  --tr-status-on-needs: #1c1c1e;
+  --tr-status-on-needs: #151122;
   --tr-diff-added: #76efad;
   --tr-diff-removed: #ffb4a8;
   --tr-diff-added-fill: rgba(48,209,88,.18);
@@ -405,7 +405,7 @@
   --tr-warning-soft: rgb(255 202 22 / .12);
   --tr-seg-thumb: var(--tr-surface-raised);
 }
-[data-theme="apricot-press"], [data-theme="fern-print"], [data-theme="night-ferry"], [data-theme="orchard-blush"], [data-theme="salt-air"], [data-theme="violet-index"] {
+[data-theme="catppuccin"], [data-theme="fern-print"], [data-theme="flexoki"], [data-theme="night-ferry"], [data-theme="rose-pine"], [data-theme="salt-air"], [data-theme="tokyo-night"], [data-theme="violet-index"] {
   --tr-surface-input: light-dark(rgba(118,118,128,.14), rgba(255,255,255,.085));
   --tr-composer-control: light-dark(#dcdcdf, #3a3a3a);
   --tr-code-bg: light-dark(#fafafa, #111111);

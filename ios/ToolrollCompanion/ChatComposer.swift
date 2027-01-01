@@ -42,6 +42,9 @@ struct ChatComposer: View {
     var setupThread: String?
     var everyone: (() -> Void)?
     var onSetup: ((SendSetup) -> Void)?
+    /// Allows tapping Send (or showing a labeled Confirm/Next pill) to commit a selected option in a docked tray.
+    var canSubmitSelection = false
+    var selectionSendLabel: String? = nil
     let onSend: () -> Void
     @State private var plan: SendSetup?
     @State private var voice = VoiceInputController()
@@ -52,7 +55,7 @@ struct ChatComposer: View {
     private var count: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
     private var over: Bool { count > ChatLimits.maxCharacters }
     private var uploading: Bool { attachments.contains { $0.uploaded == nil } }
-    private var sendable: Bool { canSend && question == nil && (count > 0 || !attachments.isEmpty) && !over && !uploading }
+    private var sendable: Bool { canSend && question == nil && (count > 0 || !attachments.isEmpty || canSubmitSelection) && !over && !uploading }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -109,12 +112,24 @@ struct ChatComposer: View {
                                 action(choice)
                             } }
                         ) {
-                            ComposerSendIcon(busy: uploading && canSend)
+                            if let label = selectionSendLabel, count == 0 && attachments.isEmpty {
+                                Text(label)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DesignTokens.statusOnFill)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 34)
+                                    .background(DesignTokens.tintAction, in: Capsule())
+                                    .frame(minHeight: DesignTokens.targetTouch)
+                                    .opacity(sendable ? 1 : 0.4)
+                            } else {
+                                ComposerSendIcon(busy: uploading && canSend)
+                            }
                         }
                         .buttonStyle(.plain)
                         .disabled(!sendable)
                         .hoverEffect(.highlight)
                         .padding(.trailing, 2)
+                        .accessibilityIdentifier(selectionSendLabel != nil ? "question.submit" : "composer.send")
                     }
                 }
             }
@@ -147,7 +162,14 @@ struct ChatComposer: View {
     }
 
     private var messageField: some View {
-        TextField(everyone == nil ? placeholder : "Message…", text: $text, axis: .vertical)
+        let promptText = everyone == nil ? placeholder : "Message…"
+        return TextField(
+            text: $text,
+            prompt: Text(promptText).foregroundStyle(DesignTokens.textSecondaryOpaque),
+            axis: .vertical
+        ) {
+            Text(promptText)
+        }
             .composerInput(lines: 6, focus: $focused)
             .accessibilityLabel(placeholder.hasPrefix("Message") ? placeholder : "Message")
             .accessibilityIdentifier("Message")
@@ -227,11 +249,13 @@ extension View {
 struct PlanAndCrewMenu: View {
     @Binding var plan: SendSetup?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollAppearance) private var appearance
     private var title: String {
         switch plan {
         case .both: "Workflow + crew"
         case .drafted: "Workflow"
-        case .crew: "Crew chat"
+        case .crew: "Crew"
         case .automatic: "Auto"
         case nil: "Plan & crew"
         }
@@ -249,12 +273,26 @@ struct PlanAndCrewMenu: View {
             }
             if plan != nil { Button("Use default") { plan = nil } }
         } label: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: DesignTokens.spaceXs) {
-                    Text(title).font(.subheadline.weight(.medium))
-                    Image(systemName: "chevron.down").font(.caption)
-                }.fixedSize()
-                Image(systemName: plan == nil ? "person.2" : "person.2.fill")
+            Group {
+                if plan == nil {
+                    Image(systemName: "person.2")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .frame(width: 34, height: 34)
+                        .background(colors.surfaceRaised, in: Circle())
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.2.fill")
+                            .font(.caption2.weight(.semibold))
+                        Text(title)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(appearance.tintText)
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(appearance.tintSoft, in: Capsule())
+                }
             }
             .frame(minWidth: DesignTokens.targetTouch, minHeight: DesignTokens.targetTouch)
             .contentShape(Rectangle())
@@ -326,7 +364,7 @@ extension View {
         modifier(ComposerBar(surface: surface, softEdge: softEdge, bar: bar))
     }
 
-    func softTopScrollEdge(toolbarBackdrop: Bool = true) -> some View {
+    func softTopScrollEdge(toolbarBackdrop: Bool = false) -> some View {
         modifier(SoftTopScrollEdge(toolbarBackdrop: toolbarBackdrop))
     }
 
@@ -367,7 +405,13 @@ struct InlineComposer: View {
         let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(alignment: .bottom, spacing: 0))
         layout {
             if !stacked, let cancel { cancelButton(cancel) }
-            TextField(prompt, text: $text, axis: .vertical)
+            TextField(
+                text: $text,
+                prompt: Text(prompt).foregroundStyle(DesignTokens.textSecondaryOpaque),
+                axis: .vertical
+            ) {
+                Text(prompt)
+            }
                 .composerInput(lines: liveWatch ? watchLines : size == .compact || stacked ? 2 : 6, focus: $focused)
                 .accessibilityLabel(label ?? prompt)
                 .accessibilityIdentifier(fieldIdentifier ?? identifier.map { "\($0).input" } ?? (label ?? prompt))

@@ -262,15 +262,15 @@ struct DirectChatView: View {
                 } description: { Text(readError) } actions: {
                     Button("Try again") { retryRead() }.buttonStyle(PillButtonStyle(filled: true))
                 }
-            } else if headerInfo != nil {
-                Color.clear
             } else {
-                ProgressView()
+                ConversationSkeleton()
+                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .themedGroupedSurface()
         .softTopScrollEdge()
+        .animation(ToolrollMotion.quick(reduceMotion: reduceMotion), value: snapshot == nil)
         .opacity(showingTerminal ? 0 : 1)
         .allowsHitTesting(!showingTerminal)
         .accessibilityHidden(showingTerminal)

@@ -440,6 +440,15 @@ final class LeadChatModel {
     // The question each tapped answer is for, until the Mac's next read says it's answered.
     private var answeredAsks: [String: Int] = [:]
     func answered(_ ask: ChatAsk) -> Bool { answeredAsks.values.contains(ask.turn) }
+    /// The latest open, unanswered Lead question in this conversation, rendered in the docked QuestionDockTray.
+    var activeAsk: ChatAsk? {
+        for item in timeline.reversed() {
+            if case .message(let message) = item, let ask = message.ask, ask.open, !answered(ask) {
+                return ask
+            }
+        }
+        return nil
+    }
     /// Where "Back to Current Conversation" goes from an earlier conversation: the place it was opened from.
     private(set) var pastReturn: ChatThread = .lead
     /// This person's earlier conversations, newest first, as the Mac last listed them (plus one just moved there).

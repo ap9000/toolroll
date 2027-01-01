@@ -41,6 +41,7 @@
 		AADC00330000000000000001 /* DirectChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00330000000000000001 /* DirectChatView.swift */; };
 		AADC00330000000000000002 /* TurboModeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00330000000000000002 /* TurboModeView.swift */; };
 		AADC00340000000000000001 /* ThreadViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00340000000000000001 /* ThreadViews.swift */; };
+		AADC00350000000000000001 /* SubagentsInspectorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00350000000000000001 /* SubagentsInspectorSheet.swift */; };
 		AAF400010000000000000001 /* ForYouRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF400010000000000000001 /* ForYouRows.swift */; };
 		AA00AF330000000000000001 /* ListActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00AF330000000000000001 /* ListActions.swift */; };
 		AA00AF3300000000000000A1 /* ThreadSelectionBars.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00AF3300000000000000A1 /* ThreadSelectionBars.swift */; };
@@ -178,6 +179,7 @@
 		BBDC00330000000000000001 /* DirectChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectChatView.swift; sourceTree = "<group>"; };
 		BBDC00330000000000000002 /* TurboModeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurboModeView.swift; sourceTree = "<group>"; };
 		BBDC00340000000000000001 /* ThreadViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadViews.swift; sourceTree = "<group>"; };
+		BBDC00350000000000000001 /* SubagentsInspectorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentsInspectorSheet.swift; sourceTree = "<group>"; };
 		BBF400010000000000000001 /* ForYouRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForYouRows.swift; sourceTree = "<group>"; };
 		BB00AF330000000000000001 /* ListActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListActions.swift; sourceTree = "<group>"; };
 		BB00AF3300000000000000A1 /* ThreadSelectionBars.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadSelectionBars.swift; sourceTree = "<group>"; };
@@ -333,6 +335,7 @@
 				BBDC00330000000000000001 /* DirectChatView.swift */,
 				BBDC00330000000000000002 /* TurboModeView.swift */,
 				BBDC00340000000000000001 /* ThreadViews.swift */,
+				BBDC00350000000000000001 /* SubagentsInspectorSheet.swift */,
 				BBF400010000000000000001 /* ForYouRows.swift */,
 				BB00AF330000000000000001 /* ListActions.swift */,
 				BB00AF3300000000000000A1 /* ThreadSelectionBars.swift */,
@@ -636,6 +639,7 @@
 				AADC00330000000000000001 /* DirectChatView.swift in Sources */,
 				AADC00330000000000000002 /* TurboModeView.swift in Sources */,
 				AADC00340000000000000001 /* ThreadViews.swift in Sources */,
+				AADC00350000000000000001 /* SubagentsInspectorSheet.swift in Sources */,
 				AAF400010000000000000001 /* ForYouRows.swift in Sources */,
 				AA00AF330000000000000001 /* ListActions.swift in Sources */,
 				AA00AF3300000000000000A1 /* ThreadSelectionBars.swift in Sources */,

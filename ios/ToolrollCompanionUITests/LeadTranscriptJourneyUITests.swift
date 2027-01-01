@@ -295,6 +295,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
 
     func testRetryPageThumbnail() {
         launch(["--demo", "--demo-page-thumbnail-failure"])
+        tap("More")
         let pages = app.buttons["Pages"].firstMatch
         XCTAssertTrue(pages.waitForExistence(timeout: 20))
         pages.tap()
@@ -319,6 +320,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
     func testPagesFromHomeAndLead() {
         for mode in ["light", "dark"] {
             launch(["--demo", "--scheme", mode, "--demo-page-save-failure"])
+            tap("More")
             let pages = app.buttons["Pages"].firstMatch
             XCTAssertTrue(pages.waitForExistence(timeout: 20))
             pages.tap()

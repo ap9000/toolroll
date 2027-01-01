@@ -1704,6 +1704,8 @@ struct LeadChatView: View {
 /// Isolated composer subview so typing in `$chat.draft` doesn't invalidate the virtualized conversation list.
 private struct LeadComposerDock: View {
     @State private var focusRequest = 0
+    @State private var questionExpanded = true
+    @State private var selectedAskOption: String?
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     let crew: CrewChatModel
@@ -1728,6 +1730,21 @@ private struct LeadComposerDock: View {
         } else if chat.send(setup: nil, crew: box.crew) { crew.sentToCrew() }
     }
 
+    private func leadQuestionTray(_ ask: ChatAsk) -> some View {
+        let name = chat.chat?.leadName ?? "Lead"
+        let options = ask.options.enumerated().map { QuestionDockTray.Option(String($0.offset), label: $0.element) }
+        return QuestionDockTray(
+            id: "\(chat.thread.key)#\(ask.turn)",
+            header: "\(name) asks",
+            prompt: ask.question,
+            options: options,
+            dockedToComposer: true,
+            selectedID: $selectedAskOption,
+            expanded: $questionExpanded,
+            enabled: chat.canSendNow
+        )
+    }
+
     var body: some View {
         if chat.phase != .notApprover && chat.phase != .unsupported {
             let box = crew.box(chat.draft, files: !chat.attachments.isEmpty)
@@ -1741,45 +1758,81 @@ private struct LeadComposerDock: View {
                 if chat.appliedPageThread == chat.thread {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
+                let activeAsk = chat.activeAsk
+                let foldShelfForQuestion = activeAsk != nil && questionExpanded
                 if chat.thread.taskId == nil && (appState.supportsModels || appState.isDemoMode) {
                     PhoneShelfRow(app: appState, project: leadProject, pairing: appState.chatScope,
-                                  working: chat.isWorking, lead: box.agent == nil, keyboardUp: keyboardUp)
+                                  working: chat.isWorking, lead: box.agent == nil, keyboardUp: keyboardUp,
+                                  folded: foldShelfForQuestion)
                         .equatable().id([appState.chatScope, leadProject])
                 } else {
-                    PhoneLiveShelf(app: appState, keyboardUp: keyboardUp).equatable()
+                    PhoneLiveShelf(app: appState, folded: foldShelfForQuestion, keyboardUp: keyboardUp).equatable()
                 }
                 CrewTo(crew).modifier(CrewMarks())
                 if let note = box.note {
                     Text(note).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("crew.to.note")
                 }
-                ChatComposer(
-                    text: $chat.draft,
-                    canSend: chat.canSendNow && box.sends,
-                    placeholder: box.placeholder ?? (chat.thread == .lead ? "Message Lead" : "Ask about this task"),
-                    attachments: chat.attachments,
-                    canAttach: chat.canAttach,
-                    photosLeft: chat.photosLeft,
-                    filesLeft: chat.filesLeft,
-                    onAttach: onAttach,
-                    onRemoveAttachment: { chat.removeAttachment($0) },
-                    onRetryAttachment: { chat.retryAttachment($0) },
-                    onStop: chat.isWorking ? onStop : nil,
-                    stopBesideSend: true,
-                    stopping: stoppingReply,
-                    canStop: chat.canStopTurn,
-                    focusRequest: focusRequest,
-                    focusChanged: focusChanged,
-                    setupThread: chat.thread.key,
-                    everyone: box.crew != nil && crew.choice == nil && crew.reach.count == 1 ? { crew.choose(.lead) } : nil,
-                    onSetup: box.agent == nil && box.crew == nil && box.sends ? { if chat.send(setup: $0) { crew.sentToCrew() } } : nil,
-                    onSend: { send(box) }
-                )
+                VStack(alignment: .leading, spacing: activeAsk != nil ? -12 : 0) {
+                    if let ask = activeAsk {
+                        leadQuestionTray(ask)
+                            .zIndex(0)
+                    }
+                    ChatComposer(
+                        text: $chat.draft,
+                        canSend: chat.canSendNow && (activeAsk != nil || box.sends),
+                        placeholder: activeAsk != nil ? "Or type your own answer…" : (box.placeholder ?? (chat.thread == .lead ? "Message Lead" : "Ask about this task")),
+                        attachments: chat.attachments,
+                        canAttach: chat.canAttach,
+                        photosLeft: chat.photosLeft,
+                        filesLeft: chat.filesLeft,
+                        onAttach: onAttach,
+                        onRemoveAttachment: { chat.removeAttachment($0) },
+                        onRetryAttachment: { chat.retryAttachment($0) },
+                        onStop: chat.isWorking ? onStop : nil,
+                        stopBesideSend: true,
+                        stopping: stoppingReply,
+                        canStop: chat.canStopTurn,
+                        focusRequest: focusRequest,
+                        focusChanged: focusChanged,
+                        setupThread: chat.thread.key,
+                        everyone: box.crew != nil && crew.choice == nil && crew.reach.count == 1 ? { crew.choose(.lead) } : nil,
+                        onSetup: box.agent == nil && box.crew == nil && box.sends ? { if chat.send(setup: $0) { crew.sentToCrew() } } : nil,
+                        canSubmitSelection: activeAsk != nil && selectedAskOption != nil,
+                        selectionSendLabel: activeAsk != nil ? "Confirm" : nil,
+                        onSend: {
+                            let typed = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if let ask = activeAsk, typed.isEmpty, chat.attachments.isEmpty,
+                               let sel = selectedAskOption, let index = Int(sel), ask.options.indices.contains(index) {
+                                chat.answer(ask, with: ask.options[index])
+                                selectedAskOption = nil
+                            } else {
+                                send(box)
+                            }
+                        }
+                    )
+                    .zIndex(1)
+                }
                 .onChange(of: crew.chosen) { _, _ in focusRequest += 1 }
                 .onChange(of: crew.told) { _, told in
                     if let told, told.text == chat.draft.trimmingCharacters(in: .whitespacesAndNewlines) { chat.draft = "" }
                 }
                 .onChange(of: chat.draft, initial: true) { _, words in crew.typed(words) }
+                .onChange(of: activeAsk?.turn, initial: true) { _, turn in
+                    if let ask = activeAsk, turn != nil {
+                        questionExpanded = true
+                        selectedAskOption = ask.options.isEmpty ? nil : "0"
+                        if appState.shelfSelection.expanded { appState.shelfSelection.expanded = false }
+                    } else {
+                        selectedAskOption = nil
+                    }
+                }
+                .onChange(of: appState.shelfSelection.expanded) { _, shelfOpen in
+                    if shelfOpen && questionExpanded { questionExpanded = false }
+                }
+                .onChange(of: questionExpanded) { _, trayOpen in
+                    if trayOpen && appState.shelfSelection.expanded { appState.shelfSelection.expanded = false }
+                }
                 .onChange(of: chat.canvasFocusTarget, initial: true) { _, target in
                     guard target == chat.thread else { return }
                     chat.canvasFocusTarget = nil
@@ -1809,7 +1862,7 @@ private struct LeadComposerDock: View {
 private struct PhoneShelfRow: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working
-            && lhs.lead == rhs.lead && lhs.keyboardUp == rhs.keyboardUp
+            && lhs.lead == rhs.lead && lhs.keyboardUp == rhs.keyboardUp && lhs.folded == rhs.folded
     }
 
     let app: CompanionAppState
@@ -1819,11 +1872,12 @@ private struct PhoneShelfRow: View, Equatable {
     /// The Lead gets the message, so its model matters.
     let lead: Bool
     let keyboardUp: Bool
+    var folded = false
     @State private var notice: String?
 
     var body: some View {
-        let shelf = PhoneLiveShelf(app: app, keyboardUp: keyboardUp)
-        ShelfRow(expanded: app.shelfSelection.expanded && !keyboardUp && !shelf.feed.projects.isEmpty, shown: lead) {
+        let shelf = PhoneLiveShelf(app: app, folded: folded, keyboardUp: keyboardUp)
+        ShelfRow(expanded: !folded && app.shelfSelection.expanded && !keyboardUp && !shelf.feed.projects.isEmpty, shown: lead) {
             shelf.equatable()
         } pill: {
             PhoneLeadModel(app: app, project: project, pairing: pairing, working: working, told: { notice = $0 }, short: true)

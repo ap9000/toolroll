@@ -69,6 +69,7 @@ struct WorkInboxView: View {
     @State private var filingPrompt = ""
     @State private var filingScope: String?
     @State private var showActivity = false
+    @State private var showPages = false
     @State private var activity: [WorkRow]?
     @State private var activityFailure: String?
     @State private var activityRetry = 0
@@ -118,25 +119,35 @@ struct WorkInboxView: View {
     private static let homeTestWidth = [320, 375, 390].first { ProcessInfo.processInfo.arguments.contains("--home-width-\($0)") }.map { CGFloat($0) }
     #endif
 
-    /// One slim line over the first card. A section header, because a row's rounded corners would cut into the words.
-    private var scopeLine: some View {
-        HStack(spacing: DesignTokens.spaceSm) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: [headerTitle, headerSubtitle].compactMap { $0 }.joined(separator: "\u{a0}· "))
-                    .font(DesignTokens.typeFootnote).foregroundStyle(.secondary).lineLimit(2)
-                    .accessibilityIdentifier("home.scope")
-                SessionIndicator().dynamicTypeSize(...DynamicTypeSize.xLarge)
+    /// Compact project scope control placed directly in the single navigation bar row.
+    @ViewBuilder
+    private var navScopeControl: some View {
+        let shortTitle = appState.workProject?.name ?? (appState.isDemoMode ? "Demo" : headerTitle)
+        if canFilterProjects || appState.hasSeveralMacs {
+            Menu {
+                titleMenuItems
+            } label: {
+                HStack(spacing: 4) {
+                    Text(verbatim: shortTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DesignTokens.textPrimary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
-            if !appState.isTerminal, !appState.isOffline || filter == .archived { filterControl }
+            .accessibilityLabel([headerTitle, headerSubtitle].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityIdentifier("home.scope")
+        } else {
+            Text(verbatim: shortTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DesignTokens.textPrimary)
+                .lineLimit(1)
+                .accessibilityIdentifier("home.scope")
         }
-        .foregroundStyle(DesignTokens.textPrimary)
-        // Stops growing where the bar above it does, so the filter stays on screen.
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .frame(minHeight: DesignTokens.targetTouch)
-        .textCase(nil)
-        .background { DisableListPrefetch(position: rowPosition).allowsHitTesting(false).accessibilityHidden(true) }
-        .listRowInsets(EdgeInsets())
     }
 
     private var listHeader: some View {
@@ -159,7 +170,8 @@ struct WorkInboxView: View {
                 if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
                 if isStatusNarrowed, !appState.isOffline || filter == .archived { statusFilterLine }
             }
-        } header: { scopeLine }
+        }
+        .background { DisableListPrefetch(position: rowPosition).allowsHitTesting(false).accessibilityHidden(true) }
         .buttonStyle(.borderless)
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: DesignTokens.spaceSm, trailing: 0))
@@ -355,6 +367,7 @@ struct WorkInboxView: View {
             .sheet(isPresented: $showActivity) {
                 activitySheet
             }
+            .modifier(PagesSheet(app: appState, showing: $showPages))
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }
@@ -678,30 +691,36 @@ struct WorkInboxView: View {
 
     @ToolbarContentBuilder
     private var workToolbar: some ToolbarContent {
-        if !appState.isTerminal && !appState.isOffline {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Activity", systemImage: "waveform.path.ecg") {
-                    if activity == nil, appState.workProject == nil, appState.needsOrder == .newest,
-                       let page = appState.latestInbox(.all).value, !page.firstPageIds.isEmpty {
-                        let firstPage = Set(page.firstPageIds)
-                        activity = page.rows.filter { firstPage.contains($0.id) }
-                    }
-                    activityCached = activity != nil
-                    activityFailure = nil
-                    promptFocused = false
-                    showActivity.toggle()
-                }
-                .keyboardShortcut(".", modifiers: .command)
+        ToolbarItem(placement: .topBarLeading) {
+            navScopeControl
+        }
+        if !appState.isTerminal, !appState.isOffline || filter == .archived {
+            ToolbarItem(placement: .principal) {
+                filterControl
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
         }
-        ToolbarItemGroup(placement: .topBarTrailing) {
+        ToolbarItem(placement: .topBarTrailing) {
             if !appState.isTerminal {
-                HomeCrewTitleSlot {
-                    promptFocused = false
-                    appState.leadChat.open(.lead)
-                }
-                PagesButton(app: appState).accessibilityLabel("Pages")
                 Menu("More", systemImage: "ellipsis") {
+                    if !appState.isOffline {
+                        Button("Activity", systemImage: "waveform.path.ecg") {
+                            if activity == nil, appState.workProject == nil, appState.needsOrder == .newest,
+                               let page = appState.latestInbox(.all).value, !page.firstPageIds.isEmpty {
+                                let firstPage = Set(page.firstPageIds)
+                                activity = page.rows.filter { firstPage.contains($0.id) }
+                            }
+                            activityCached = activity != nil
+                            activityFailure = nil
+                            promptFocused = false
+                            showActivity.toggle()
+                        }
+                        .keyboardShortcut(".", modifiers: .command)
+                    }
+                    if appState.canOpenPages {
+                        PagesButton(app: appState, showing: $showPages)
+                    }
+                    Divider()
                     Button("Roadmap", systemImage: "rectangle.split.3x1") {
                         promptFocused = false
                         appState.leadChat.selectTab(.roadmap)
@@ -712,7 +731,6 @@ struct WorkInboxView: View {
                             .disabled(!appState.canSelectThreads)
                     }
                     Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
-                    if canFilterProjects || appState.hasSeveralMacs { Section { titleMenuItems } }
                     if !appState.isOffline {
                         Section("Status") {
                             // Needs you and All live on the segmented control; this narrows All.
@@ -726,11 +744,10 @@ struct WorkInboxView: View {
                             .pickerStyle(.inline)
                         }
                         if InboxTicket.ordered(filter.view) {
-                            Section("Sort waiting tasks") {
+                            Menu("Sort waiting tasks", systemImage: "arrow.up.arrow.down") {
                                 Picker("Sort", selection: $appState.needsOrder) {
                                     ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
                                 }
-                                .pickerStyle(.inline)
                             }
                         }
                     }
@@ -1596,7 +1613,7 @@ private struct HomeWorkComposer: View {
         let lanes = PhoneLiveShelf(app: app).feed.agents
         let scope = app.chatScope
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-            HomeAgents(lanes, open: { lane in
+            HomeAgents(lanes, compact: promptFocused, open: { lane in
                 switch lane.thread {
                 case .task(let id):
                     openRun("/t/" + id)
@@ -1619,6 +1636,7 @@ private struct HomeWorkComposer: View {
                 }
                 return note == nil ? "Stop requested" : "Note sent"
             }
+            .modifier(CrewMarks())
             if let receipt {
                 Button(receipt.isEmpty ? "Sent · Open Lead" : "Started · Open thread") {
                     if receipt.isEmpty { chat.open(receiptProject.map { .project($0) } ?? .lead) } else { openRun(receipt) }
@@ -1657,7 +1675,14 @@ private struct HomeWorkComposer: View {
                         .disabled(sending)
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
-                    TextField(mode == "lead" ? "Ask the Lead…" : (mode == "swarm" || mode == "crew") ? "Describe the swarm…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
+                    let promptLabel = mode == "lead" ? "Ask the Lead…" : (mode == "swarm" || mode == "crew") ? "Describe the swarm…" : "Describe the task…"
+                    TextField(
+                        text: $chat.homeDraft,
+                        prompt: Text(promptLabel).foregroundStyle(DesignTokens.textSecondaryOpaque),
+                        axis: .vertical
+                    ) {
+                        Text(promptLabel)
+                    }
                         // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
                         .composerInput(lines: slim ? 2 : 4, focus: $focused).accessibilityIdentifier("work.prompt")
                         .onChange(of: focused) { promptFocused = focused }
@@ -1672,9 +1697,9 @@ private struct HomeWorkComposer: View {
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
                     if canStartWork { HomeModes(chosen).layoutPriority(slim ? 1 : 0) }
+                    if mode == "lead", promptFocused || !chat.homeDraft.isEmpty { PlanAndCrewMenu(plan: $plan).layoutPriority(1) }
                     if slim { projectPicker.lineLimit(1).homeControlSize("Project") }
                     Spacer(minLength: 0)
-                    if mode == "lead", promptFocused || !chat.homeDraft.isEmpty { PlanAndCrewMenu(plan: $plan).layoutPriority(1) }
                     modelChip(scope).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                     Button { send(scope) } label: {
                         ComposerSendIcon(busy: sending)
@@ -1721,7 +1746,7 @@ private struct HomeWorkComposer: View {
 
     @ViewBuilder private func modelChip(_ scope: String?) -> some View {
         if mode == "lead" && (app.supportsModels || app.isDemoMode) {
-            PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: !promptFocused, told: { modelProblem = $0 }, short: promptFocused || !chat.homeDraft.isEmpty)
+            PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: !promptFocused, told: { modelProblem = $0 }, short: false)
         } else if mode == "swarm" || mode == "crew" {
             Button {
                 showSwarmRoster = true

@@ -1,6 +1,5 @@
 ---
 source: crates/toolroll-tui/tests/look.rs
-assertion_line: 186
 expression: "themed(ThemeName::HighContrast, Depth::TrueColor, None)"
 ---
  Toolroll   shop   $1.84 today · plan 62%                                ◐ 2 working    2 need you  
@@ -58,11 +57,11 @@ b = fg #ffffff bg #000000 bold
 c = fg #ffffff bg #2e2e2e bold
 d = fg #d4d4d4 bg #000000
 e = fg #8ec8ff bg #0d2742
-f = fg #ffd60a bg #000000 bold reversed
+f = fg #d9c2ff bg #000000 bold reversed
 g = fg #a3a3a3 bg #000000
 h = fg #d4d4d4 bg #2e2e2e
 i = fg #000000 bg #ffffff bold
-j = fg #ffd60a bg #000000 bold
+j = fg #d9c2ff bg #000000 bold
 k = fg #ffffff bg #141414
 l = fg #d4d4d4 bg #141414 bold
 m = fg #5ff0a8 bg #141414

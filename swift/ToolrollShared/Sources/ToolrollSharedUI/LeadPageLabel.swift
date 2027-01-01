@@ -495,48 +495,38 @@ public struct LeadPageRows<Row: View>: View {
                 Group {
                     if page?.deleted == true { Text("This page was deleted.").foregroundStyle(.secondary) }
                     else if let page, page.slug != nil, page.project != nil {
-                        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
-                        layout {
-                            row(page)
-                            if page.undone == true {
-                                Text("Undone").font(.footnote.weight(.medium)).fixedSize().foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 14)
-                            } else if let undo, window.canEdit, page.undoFields != nil {
-                                let pair = colors.buttons.pair(.secondary, accent: env.toolrollButtonAccent, cell: colors.surfaceField, in: env)
-                                Button {
-                                    pending = page.id
-                                    Task { @MainActor in
-                                        defer { pending = nil; window.revision += 1 }
-                                        do {
-                                            try await undo(page)
-                                            if let i = window.cards.firstIndex(where: { $0.id == page.id && $0.undo == page.undo }) {
-                                                window.cards[i].undone = true
-                                            }
-                                        } catch is CanvasPageConflict {
-                                            failure = "This part of the page has changed since the Lead edited it."
-                                        } catch { failure = "Couldn’t undo this edit. Try again." }
+                        let hasFooter = page.undone == true || (undo != nil && window.canEdit && page.undoFields != nil)
+                        if page.latest == true {
+                            VStack(alignment: .leading, spacing: 0) {
+                                row(page)
+                                if hasFooter {
+                                    Divider()
+                                        .overlay(DesignTokens.separator.opacity(0.5))
+                                        .padding(.horizontal, 14)
+                                    HStack(spacing: 8) {
+                                        Spacer(minLength: 0)
+                                        undoControl(for: page)
                                     }
-                                } label: {
-                                    Label("Undo", systemImage: "arrow.uturn.backward")
-                                        .labelStyle(.titleAndIcon)
-                                        .font(.footnote.weight(.semibold))
-                                        .fixedSize()
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .foregroundStyle(pair.text)
-                                        .background(pair.fill, in: colors.buttons.outline)
-                                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 2)
                                 }
-                                .buttonStyle(.plain).padding(.horizontal, 10).padding(.top, 4)
-                                .disabled(inactive || pending != nil)
-                                .accessibilityIdentifier("lead.undo.\(page.id)")
                             }
-                        }
-                        .font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                        .background(page.latest == true ? colors.surfaceField : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-                        .overlay {
-                            if page.latest == true {
+                            .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                            .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+                            .overlay {
                                 RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
                                     .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
                             }
+                        } else {
+                            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                            layout {
+                                row(page)
+                                if hasFooter {
+                                    undoControl(for: page)
+                                        .padding(.horizontal, 10)
+                                }
+                            }
+                            .font(.subheadline).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     else if window.failed || page != nil { Button("Retry page") { window.revision += 1 } }
@@ -553,5 +543,42 @@ public struct LeadPageRows<Row: View>: View {
         .alert(Text(verbatim: failure ?? ""), isPresented: Binding(
             get: { failure != nil }, set: { if !$0 { failure = nil } }
         )) { Button("OK", role: .cancel) {} }
+    }
+
+    @ViewBuilder
+    private func undoControl(for page: LeadPage) -> some View {
+        if page.undone == true {
+            Text("Undone")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                .fixedSize()
+                .frame(minHeight: 36)
+        } else if let undo, window.canEdit, page.undoFields != nil {
+            Button {
+                pending = page.id
+                Task { @MainActor in
+                    defer { pending = nil; window.revision += 1 }
+                    do {
+                        try await undo(page)
+                        if let i = window.cards.firstIndex(where: { $0.id == page.id && $0.undo == page.undo }) {
+                            window.cards[i].undone = true
+                        }
+                    } catch is CanvasPageConflict {
+                        failure = "This part of the page has changed since the Lead edited it."
+                    } catch { failure = "Couldn’t undo this edit. Try again." }
+                }
+            } label: {
+                Label("Undo", systemImage: "arrow.uturn.backward")
+                    .labelStyle(.titleAndIcon)
+                    .font(.footnote.weight(.semibold))
+                    .fixedSize()
+                    .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(inactive || pending != nil)
+            .accessibilityIdentifier("lead.undo.\(page.id)")
+        }
     }
 }

@@ -6,10 +6,12 @@ import XCTest
 final class ThemeSurfacesUITests: JourneyCase {
     private static let themes = [
         "system",
+        "catppuccin",
+        "tokyo-night",
+        "rose-pine",
+        "flexoki",
         "night-ferry",
-        "apricot-press",
         "fern-print",
-        "orchard-blush",
         "salt-air",
         "violet-index",
     ]
@@ -21,6 +23,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         shot("\(theme)-work-\(mode)")
 
         // Activity sheet
+        tap("More")
         tap("Activity")
         XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 10), "\(theme) \(mode): Activity sheet missing")
         let activityRow = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "activity.task.")).firstMatch
@@ -45,6 +48,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10))
 
         // Settings sheet (plus Appearance sub-page when extras enabled)
+        tap("More")
         tap("Settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         shot("\(theme)-settings-\(mode)")
@@ -59,6 +63,16 @@ final class ThemeSurfacesUITests: JourneyCase {
         XCTAssertTrue(closeSettings.waitForExistence(timeout: 5))
         closeSettings.tap()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10))
+
+        // Threads tab (themed grouped surface + badges + toolbar)
+        app.tabBars.buttons["Threads"].tap()
+        if !app.navigationBars["Threads"].waitForExistence(timeout: 3) {
+            app.tabBars.buttons["Threads"].tap()
+        }
+        XCTAssertTrue(app.navigationBars["Threads"].waitForExistence(timeout: 10), "\(theme) \(mode): Threads nav bar missing")
+        let needsHeading = app.staticTexts["Needs you"].firstMatch
+        _ = needsHeading.waitForExistence(timeout: 10)
+        shot("\(theme)-threads-\(mode)")
 
         // Lead tab (messages + composer band)
         app.tabBars.buttons["Lead"].tap()
@@ -94,20 +108,20 @@ final class ThemeSurfacesUITests: JourneyCase {
         }
     }
 
-    func testLeadKeyboardApricotDark() {
-        launch(["--demo", "--theme", "apricot-press", "--scheme", "dark"])
+    func testLeadKeyboardTokyoNightDark() {
+        launch(["--demo", "--theme", "tokyo-night", "--scheme", "dark"])
         let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
         XCTAssertTrue(prompt.wait(for: \.isHittable, toEqual: true, timeout: 15))
         prompt.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
-        shot("apricot-press-work-keyboard-dark")
+        shot("tokyo-night-work-keyboard-dark")
 
-        launch(["--demo", "--theme", "apricot-press", "--scheme", "dark", "--lead-tab"])
+        launch(["--demo", "--theme", "tokyo-night", "--scheme", "dark", "--lead-tab"])
         let field = app.descendants(matching: .any)["Message"].firstMatch
         XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 15))
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
-        shot("apricot-press-lead-keyboard-dark")
+        shot("tokyo-night-lead-keyboard-dark")
     }
 
     func testAllThemesDark() throws {
@@ -144,6 +158,7 @@ final class ThemeSurfacesUITests: JourneyCase {
 
         launch(["--demo"])
         XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 20))
+        tap("More")
         tap("Settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         let appearanceRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Appearance")).firstMatch
@@ -170,6 +185,10 @@ final class ThemeSurfacesUITests: JourneyCase {
         closeSettings.tap()
         XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 10))
         shot("live-switch-work-dark")
+
+        app.tabBars.buttons["Threads"].tap()
+        XCTAssertTrue(app.navigationBars["Threads"].waitForExistence(timeout: 10))
+        shot("live-switch-threads-dark")
 
         app.tabBars.buttons["Lead"].tap()
         let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Stop task")).firstMatch

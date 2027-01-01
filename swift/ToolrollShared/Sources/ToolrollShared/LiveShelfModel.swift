@@ -36,6 +36,7 @@ public struct LiveShelfModel: Equatable, Sendable {
         public let waiting: Bool
         public let unseen: Bool
         public let runningSince: Date?
+        public let startedAt: Date?
         let updated: Date
 
         public init?(thread: Thread, run: Int? = nil, task: String? = nil, provider: String = "", title: String, project: String?, state: String = "needs-you",
@@ -54,8 +55,10 @@ public struct LiveShelfModel: Equatable, Sendable {
             waiting = state == "needs-you"
             unseen = waiting && seen != true
             let moved = Self.date(activeStepAt)
+            let started = Self.date(startedAt)
             runningSince = state == "working" && !quiet && activeIndex != nil ? moved : nil
-            updated = [Self.date(signalAt), moved, Self.date(startedAt)].compactMap { $0 }.max() ?? .distantPast
+            self.startedAt = state == "working" && !quiet ? started : nil
+            updated = [Self.date(signalAt), moved, started].compactMap { $0 }.max() ?? .distantPast
             activity = Self.clean(now) ?? (waiting ? self.title : quiet ? "Quiet" : "Working")
         }
 

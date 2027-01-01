@@ -294,7 +294,7 @@ public enum ToolrollPalette {
             field: themed(custom, \.fill, base.surfaceField),
             content: cellColor,
             tint: themed(custom, \.tint, base.tint),
-            terminalBackground: windowColor,
+            terminalBackground: themed(custom, \.ground, base.terminalBackground),
             terminalForeground: themed(custom, \.ink, base.terminalForeground)
         )
         colors.buttons.merge(custom.buttons)

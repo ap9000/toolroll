@@ -30,11 +30,11 @@ struct LeadConversationMenu: View {
             }
         } label: {
             Label("New Lead conversation", systemImage: "square.and.pencil")
+                .toolrollTooltip("New Lead Conversation", shortcut: "⇧⌘N")
         } primaryAction: {
             Task { [sender = store.sender] in await store.newLeadConversation(from: sender) }
         }
         .disabled(store.isStartingLeadConversation)
-        .help("New Lead conversation (⇧⌘N)")
     }
 }
 

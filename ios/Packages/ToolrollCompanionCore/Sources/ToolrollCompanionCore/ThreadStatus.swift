@@ -149,7 +149,14 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
 
     public var stateWords: String {
         let prefix = agent + " · "
-        let words = summary.hasPrefix(prefix) ? String(summary.dropFirst(prefix.count)) : summary
+        var words = summary.hasPrefix(prefix) ? String(summary.dropFirst(prefix.count)) : summary
+        if !agent.isEmpty, words.hasPrefix(agent + " ") {
+            var rest = words.dropFirst(agent.count + 1)
+            if rest.hasPrefix("is ") { rest = rest.dropFirst(3) }
+            if let first = rest.first {
+                words = first.uppercased() + rest.dropFirst()
+            }
+        }
         return switch words {
         case "Answer", "Has a question": "Needs answer"
         case "Approve plan": "Plan ready"
@@ -179,6 +186,39 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public let signal: Date?
     public let steps: [ThreadStep]
     public let retryAt: Date?
+    public let subagentCount: Int
+    public let changedFiles: Int
+    public let insertions: Int?
+    public let deletions: Int?
+    public let startedAt: Date?
+    public let activeTerminalId: String?
+
+    /// Project label suitable for display (omits internal "Unplaced" placeholder noise).
+    public var displayProject: String? {
+        guard let trimmed = project?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.caseInsensitiveCompare("Unplaced") != .orderedSame else { return nil }
+        return trimmed
+    }
+
+    public var isDirect: Bool {
+        if case .direct = id { return true }
+        return false
+    }
+
+    public var stepProgressText: String? {
+        guard !steps.isEmpty else { return nil }
+        let completed = steps.filter { $0.state == "completed" }.count
+        if let active = steps.firstIndex(where: { $0.state == "in_progress" }) {
+            return "Step \(active + 1)/\(steps.count)"
+        }
+        return "\(completed)/\(steps.count) steps"
+    }
+
+    public var diffSummaryText: String? {
+        guard changedFiles > 0 else { return nil }
+        return changedFiles == 1 ? "1 file" : "\(changedFiles) files"
+    }
 
     public init(_ chat: DirectChatSummary, turboPending: Bool = false, host: String? = nil) {
         retryAt = nil
@@ -186,6 +226,12 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         id = .direct(chat.id)
         project = chat.project.isEmpty ? nil : chat.project
         self.host = host
+        subagentCount = 0
+        changedFiles = max(0, chat.changed)
+        insertions = nil
+        deletions = nil
+        startedAt = RelativeTime.date(chat.live?.startedAt)
+        activeTerminalId = chat.sessionView?.activeTerminalId
         provider = switch chat.agent {
         case "": nil
         case "GitHub Copilot": "copilot"
@@ -263,6 +309,12 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         let afterBuild = ["Checking", "Reviewing"].contains(kind.word(for: row))
         provider = row.provider
         agent = row.threadAgent ?? Self.agentName(tile?.provider) ?? "Agent"
+        subagentCount = max(0, tile?.subagentCount ?? 0)
+        changedFiles = max(0, tile?.changedFiles ?? 0)
+        insertions = tile?.insertions
+        deletions = tile?.deletions
+        startedAt = RelativeTime.date(tile?.startedAt)
+        activeTerminalId = nil
         // The fleet and work reads can land in either order. A newer answer from the
         // same run supersedes "Running", never a decision already on the work row.
         if kind == .running, let tile {

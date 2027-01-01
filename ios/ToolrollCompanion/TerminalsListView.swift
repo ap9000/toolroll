@@ -47,7 +47,7 @@ struct TerminalsListView: View {
     var body: some View {
         Group {
             if !store.loaded {
-                ProgressView("Connecting…")
+                TerminalListSkeleton(count: 3)
             } else if let pending = store.pendingStart, !hasSessions {
                 terminalEmptyState(title: "Shell start unconfirmed", actionTitle: "Check start") {
                     checkStart(pending.operation)
@@ -256,7 +256,7 @@ struct TaskTerminalsView: View {
     var body: some View {
         Group {
             if !store.loaded {
-                ProgressView("Connecting…")
+                TerminalListSkeleton(count: 2)
             } else if let failure = store.failure {
                 VStack(spacing: 12) {
                     Text(failure)
@@ -390,20 +390,75 @@ struct TaskTerminalsView: View {
     }
 }
 
-/// Plain two-line row: title (17 regular) + detail (13 secondary), no pills/dots/previews.
+/// Polished themed terminal session row with live status tile and concise metadata.
 struct TerminalSessionRow: View {
     let session: InteractiveTerminalSession
 
+    private var statusColor: Color {
+        switch session.connectionState {
+        case .ended, .inputLocked:
+            return ToolrollTheme.muted
+        case .inputStopped:
+            return DesignTokens.statusFailed
+        case .connecting, .reconnecting:
+            return DesignTokens.statusWorking
+        case .connected:
+            if session.owner.isThisDevice { return DesignTokens.statusDone }
+            if session.owner.isAnotherDevice { return ToolrollTheme.muted }
+            return DesignTokens.statusWorking
+        }
+    }
+
+    private var statusBadge: String? {
+        switch session.connectionState {
+        case .ended:
+            return "Ended"
+        case .inputStopped:
+            return "Input stopped"
+        case .inputLocked:
+            return "Locked"
+        case .connecting, .reconnecting:
+            return "Syncing"
+        case .connected:
+            if session.owner.isThisDevice { return "Control" }
+            if session.owner.isAnotherDevice { return "In use" }
+            return "Live"
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(session.title)
-                .font(.body)
-                .foregroundStyle(ToolrollTheme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(session.detailLine)
-                .font(.footnote)
-                .foregroundStyle(ToolrollTheme.muted)
-                .lineLimit(2)
+        HStack(alignment: .center, spacing: DesignTokens.spaceMd) {
+            ZStack {
+                RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous)
+                    .fill(ToolrollTheme.raised)
+                    .frame(width: 32, height: 32)
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(statusColor)
+            }
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(session.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if let statusBadge {
+                        Text(statusBadge)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(statusColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(ToolrollTheme.raised, in: Capsule())
+                    }
+                }
+                Text(session.detailLine)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .lineLimit(2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)

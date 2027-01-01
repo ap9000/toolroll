@@ -29,7 +29,6 @@ public struct HomeModes: View {
         } label: {
             chip(active: true) {
                 Text(verbatim: mode.capitalized)
-                Image(systemName: "chevron.down").font(DesignTokens.typeCaption).accessibilityHidden(true)
             }
         }
         .buttonStyle(.plain)
@@ -71,14 +70,14 @@ public struct HomeModes: View {
         .accessibilityIdentifier("home." + title.lowercased())
     }
 
-    /// The chosen one is ink with a check, so it is the strongest in light, in dark and without color. The others are words.
+    /// Quiet context pill so Send keeps the sole high-contrast primary fill.
     private func chip<Label: View>(active: Bool, @ViewBuilder label: () -> Label) -> some View {
         HStack(spacing: DesignTokens.spaceXs) { label() }
-            .font(DesignTokens.typeCallout.weight(active ? .semibold : .medium)).fixedSize()
-            .foregroundStyle(active ? colors.surfaceCell : DesignTokens.textPrimary)
-            .padding(.horizontal, DesignTokens.spaceSm).padding(.vertical, DesignTokens.spaceXs)
-            .background(active ? DesignTokens.textPrimary : .clear, in: Capsule())
-            // Slimmer than what takes the tap, so the ink never touches the words above it.
+            .font(DesignTokens.typeFootnote.weight(active ? .semibold : .medium)).fixedSize()
+            .foregroundStyle(active ? DesignTokens.textPrimary : DesignTokens.textSecondaryOpaque)
+            .padding(.horizontal, 11).padding(.vertical, 6)
+            .background(active ? colors.surfaceRaised : .clear, in: Capsule())
+            // Slimmer than what takes the tap, so the fill never crowds the text above it.
             .frame(minHeight: homeTarget)
             .contentShape(Rectangle())
     }
@@ -210,7 +209,9 @@ public struct HomeAgents: View {
 
     private let compact: Bool
     @State private var hidden = false
+    @State private var expandWhileCompact = false
     @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         _ lanes: [Lane],
@@ -224,54 +225,111 @@ public struct HomeAgents: View {
         self.send = send
     }
 
+    private func elapsedSince(for lane: Lane) -> Date? {
+        lane.runningSince ?? lane.startedAt
+    }
+
     private var earliestStart: Date? {
-        lanes.compactMap(\.runningSince).min()
+        lanes.compactMap { elapsedSince(for: $0) }.min()
+    }
+
+    private var isCollapsed: Bool {
+        if active != nil || busy || message != nil { return false }
+        if compact { return !expandWhileCompact }
+        return hidden
     }
 
     private var summaryHeading: String {
         if lanes.count == 1, let only = lanes.first {
             return "Working · \(only.title)"
         }
-        return "Working · \(lanes.count) agents"
+        return "\(lanes.count) agents working"
+    }
+
+    private func toggleCollapse() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast)) {
+            if !isCollapsed {
+                active = nil
+                editing = false
+                message = nil
+                if compact {
+                    expandWhileCompact = false
+                } else {
+                    hidden = true
+                }
+            } else {
+                if compact {
+                    expandWhileCompact = true
+                } else {
+                    hidden = false
+                }
+            }
+        }
     }
 
     public var body: some View {
         if !lanes.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: isCollapsed ? 0 : 4) {
                 HStack(spacing: 8) {
-                    ActiveWorkRing(size: 13, lineWidth: 1.6, color: DesignTokens.statusWorking)
-                    Text(verbatim: summaryHeading)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(DesignTokens.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 6)
-                    if let earliestStart {
-                        LiveElapsedLabel(since: earliestStart, color: DesignTokens.textSecondary)
+                    Button(action: toggleCollapse) {
+                        HStack(spacing: 8) {
+                            ActiveWorkRing(size: 13, lineWidth: 1.6, color: DesignTokens.statusWorking)
+                            Text(verbatim: summaryHeading)
+                                .font(DesignTokens.typeFootnote.weight(.semibold))
+                                .foregroundStyle(DesignTokens.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 6)
+                            if isCollapsed, let earliestStart {
+                                LiveElapsedLabel(since: earliestStart, color: DesignTokens.textSecondaryOpaque)
+                            }
+                            HStack(spacing: 3) {
+                                Text(isCollapsed ? "Show" : "Hide")
+                                    .font(DesignTokens.typeCaption.weight(.semibold))
+                                Image(systemName: isCollapsed ? "chevron.up" : "chevron.down")
+                                    .font(.caption2.weight(.bold))
+                                    .accessibilityHidden(true)
+                            }
+                            .foregroundStyle(DesignTokens.textPrimary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(colors.surfaceRaised, in: Capsule())
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: homeTarget)
+                        .contentShape(Rectangle())
                     }
-                    Button(hidden ? "Show" : "Hide") {
-                        hidden.toggle()
-                    }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(DesignTokens.textSecondary)
                     .buttonStyle(.plain)
+                    .accessibilityLabel(isCollapsed ? "Show \(summaryHeading)" : "Hide \(summaryHeading)")
+                    .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+                    .accessibilityIdentifier("home.agents.toggle")
+
                     if lanes.count == 1, let only = lanes.first {
                         Button("Stop", role: .destructive) { act(only, nil) }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(DesignTokens.textPrimary)
+                            .font(DesignTokens.typeFootnote.weight(.medium))
+                            .foregroundStyle(DesignTokens.statusFailed)
+                            .frame(minHeight: homeTarget)
+                            .padding(.trailing, 8)
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("agent.stop")
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
 
-                if !hidden || active != nil || busy || message != nil {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(lanes) { lane in
-                            subagentRow(lane)
+                if !isCollapsed {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(lanes.enumerated()), id: \.element.id) { index, lane in
+                                subagentRow(lane)
+                                if index < lanes.count - 1 {
+                                    Divider()
+                                        .overlay(DesignTokens.separator)
+                                        .padding(.leading, 42)
+                                }
+                            }
                         }
                     }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: min(CGFloat(lanes.count) * 56, 168))
                 }
 
                 if let lane = lanes.first(where: { $0.id == active }) {
@@ -280,7 +338,12 @@ public struct HomeAgents: View {
                             .foregroundStyle(DesignTokens.statusFailed)
                             .fixedSize().frame(minHeight: homeTarget)
                             .accessibilityIdentifier("agent.stop")
-                        TextField("Steer \(lane.title)…", text: Binding(get: { drafts[lane.id] ?? "" }, set: { drafts[lane.id] = $0 }))
+                        TextField(
+                            text: Binding(get: { drafts[lane.id] ?? "" }, set: { drafts[lane.id] = $0 }),
+                            prompt: Text("Steer \(lane.title)…").foregroundStyle(DesignTokens.textSecondaryOpaque)
+                        ) {
+                            Text("Steer \(lane.title)…")
+                        }
                             .textFieldStyle(.plain).modifier(NoteFocus(focus: $editing, id: lane.id))
                             .accessibilityIdentifier("agent.note")
                             .padding(.horizontal, DesignTokens.spaceMd).frame(minHeight: homeTarget)
@@ -300,22 +363,22 @@ public struct HomeAgents: View {
                     Text(verbatim: message)
                         .font(DesignTokens.typeCallout)
                         .padding(.horizontal, homeInset)
+                        .padding(.vertical, DesignTokens.spaceXs)
                         .homeSolid(DesignTokens.Radius.field, field: false)
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.horizontal, 4)
+            .padding(.vertical, isCollapsed ? 0 : 4)
+            .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
             .disabled(busy)
+            .onChange(of: compact) { _, next in
+                if next { expandWhileCompact = false }
+            }
         }
     }
 
     private func subagentRow(_ lane: Lane) -> some View {
-        HStack(spacing: 8) {
-            Text("└")
-                .font(.system(size: 12, weight: .regular, design: .monospaced))
-                .foregroundStyle(DesignTokens.textTertiary)
-                .padding(.leading, 4)
-                .accessibilityHidden(true)
-
+        HStack(alignment: .center, spacing: 4) {
             Button {
                 message = nil
                 if let open {
@@ -325,37 +388,37 @@ public struct HomeAgents: View {
                     if active == nil { editing = false }
                 }
             } label: {
-                HStack(spacing: 7) {
-                    AgentFace(agent: lane.provider, status: .working, size: 16, badge: false)
-                        .accessibilityHidden(true)
-                    Text(verbatim: lane.title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(DesignTokens.textPrimary)
-                        .lineLimit(1)
-                    if !lane.activity.isEmpty {
-                        Text(verbatim: lane.activity)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(DesignTokens.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                HStack(alignment: .center, spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .fill(colors.surfaceRaised)
+                            .frame(width: 24, height: 24)
+                        CrewFace(id: lane.provider.isEmpty ? "lead" : lane.provider, size: 15, maximum: 20)
                     }
-                    Spacer(minLength: 6)
-                    Text("Running")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(DesignTokens.textWorking)
-                    if let since = lane.runningSince {
-                        LiveElapsedLabel(since: since, color: DesignTokens.textSecondary)
-                    }
-                    if open != nil {
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(DesignTokens.textSecondary)
-                            .accessibilityHidden(true)
+                    .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(verbatim: lane.title)
+                                .font(DesignTokens.typeFootnote.weight(.semibold))
+                                .foregroundStyle(DesignTokens.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            rowStatus(for: lane)
+                        }
+                        if !lane.activity.isEmpty {
+                            Text(verbatim: lane.activity)
+                                .font(DesignTokens.typeCaption)
+                                .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+                .padding(.leading, 8)
+                .frame(maxWidth: .infinity, minHeight: homeTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -370,16 +433,35 @@ public struct HomeAgents: View {
                 if active == nil { editing = false }
             } label: {
                 Image(systemName: active == lane.id ? "xmark" : "ellipsis")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DesignTokens.textSecondary)
-                    .frame(width: 24, height: 24)
+                    .font(DesignTokens.typeCaption.weight(.semibold))
+                    .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                    .frame(minWidth: homeTarget, minHeight: homeTarget)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(active == lane.id ? "Close steer controls" : "Steer or stop \(lane.title)")
         }
-        .padding(.horizontal, 6)
-        .background(colors.surfaceCell.opacity(0.6), in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func rowStatus(for lane: Lane) -> some View {
+        if lane.waiting {
+            Text("Needs you")
+                .font(DesignTokens.typeCaption.weight(.semibold))
+                .foregroundStyle(DesignTokens.textNeeds)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(colors.surfaceRaised, in: Capsule())
+                .fixedSize()
+        } else if let since = elapsedSince(for: lane) {
+            LiveElapsedLabel(since: since, color: DesignTokens.textWorking)
+                .fixedSize()
+        } else {
+            Text("Working")
+                .font(DesignTokens.typeCaption.weight(.medium))
+                .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                .fixedSize()
+        }
     }
 
     private func act(_ lane: Lane, _ note: String?) {

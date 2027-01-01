@@ -22,6 +22,7 @@ struct ChatCardView: View {
     var onDismiss: (() -> Void)? = nil
     var onApprove: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.toolrollThemeColors) private var colors
 
     private var pending: Bool { card.state == "pending" }
     /// Nothing to confirm or approve here, but the card names a task, which opens on this phone.
@@ -41,9 +42,18 @@ struct ChatCardView: View {
                     .padding(view.activity == nil ? 14 : 18)
                     .card(radius: 22)
             } else if card.data {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: title).font(.headline)
                     Text(verbatim: card.lines.isEmpty ? "This view can’t be shown." : card.lines.joined(separator: "\n"))
+                        .font(.footnote)
+                        .foregroundStyle(card.lines.isEmpty ? ToolrollTheme.muted : ToolrollTheme.ink)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+                        )
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -157,12 +167,38 @@ struct ChatCardView: View {
                         Text("Working on it").font(.footnote)
                     }
                 } else {
-                    ForEach(Array((allTerms ? terms.shown + terms.more : terms.shown).enumerated()), id: \.offset) { index, line in
-                        Group {
-                            if card.display != nil { Text(verbatim: line) }
-                            else { markdownText(line) }
+                    let visibleTerms = allTerms ? terms.shown + terms.more : terms.shown
+                    if visibleTerms.count > 1 {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(visibleTerms.enumerated()), id: \.offset) { index, line in
+                                Group {
+                                    if card.display != nil { Text(verbatim: line) }
+                                    else { markdownText(line) }
+                                }
+                                .font(index == 0 ? .subheadline.weight(.medium) : .footnote)
+                                .foregroundStyle(index == 0 ? ToolrollTheme.ink : ToolrollTheme.muted)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                if index + 1 < visibleTerms.count {
+                                    Rectangle()
+                                        .fill(ToolrollTheme.border)
+                                        .frame(height: 0.5)
+                                        .padding(.leading, 12)
+                                }
+                            }
                         }
-                        .font(index == 0 ? .subheadline : .footnote)
+                        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+                        )
+                    } else if let only = visibleTerms.first {
+                        Group {
+                            if card.display != nil { Text(verbatim: only) }
+                            else { markdownText(only) }
+                        }
+                        .font(.subheadline)
                     }
                     if let said = card.said { Text(verbatim: said).font(.footnote) }
                     if !pending, let word = stateWord {
@@ -181,7 +217,13 @@ struct ChatCardView: View {
                     .foregroundStyle(ToolrollTheme.danger)
                     .accessibilityLabel("Didn't go through. \(words)")
             }
-            CardActionRow { controls }.padding(.top, 4)
+            if card.direct != nil || card.truncated || pending || card.task != nil {
+                Rectangle()
+                    .fill(ToolrollTheme.border)
+                    .frame(height: 0.5)
+                    .padding(.top, 2)
+                CardActionRow { controls }.padding(.top, 2)
+            }
         }
         .foregroundStyle(ToolrollTheme.ink)
         .fixedSize(horizontal: false, vertical: true)
@@ -287,26 +329,345 @@ struct ChatCardView: View {
 }
 
 /// The tasks the lead pointed at in one reply, as one list: tap a row to open it here.
+/// When a single prominent card asks a question (`answer-decision`), its choices render
+/// directly inside the card so you can answer without navigating to another screen.
 struct ChatTaskList: View {
     let cards: [LeadTaskMention]
     let taskLink: (String) -> URL?
     let open: (LeadTaskMention, Bool) -> Void
     @Environment(\.newestLeadTasks) private var newest
+    @Environment(CompanionAppState.self) private var appState
+
+    private var inlineQuestionItem: (LeadTaskMention, Int?)? {
+        guard cards.count == 1,
+              let item = cards.first,
+              item.needsAttention(in: newest),
+              case .question(let decisionID) = item.destination,
+              appState.supportsWorkV2 else { return nil }
+        return (item, decisionID)
+    }
 
     var body: some View {
-        LeadTaskRows(cards, open: open) { item in
-            if let url = taskLink(item.task) {
-                CardMenu(label: "More: \(item.title)") { CopyLinkButton(url: url) }
+        if let (item, decisionID) = inlineQuestionItem {
+            InlineTaskQuestionCard(
+                item: item,
+                decisionID: decisionID,
+                appState: appState,
+                openTask: { open(item, true) }
+            )
+            .contextMenu {
+                if let url = taskLink(item.task) { CopyLinkButton(url: url) }
+            }
+        } else {
+            LeadTaskRows(cards, open: open) { item in
+                if let url = taskLink(item.task) {
+                    CardMenu(label: "More: \(item.title)") { CopyLinkButton(url: url) }
+                }
+            }
+            .background {
+                if cards.count > 1 || cards.first?.needsAttention(in: newest) == true {
+                    Color.clear.card(radius: DesignTokens.radiusCard)
+                }
+            }
+            .contextMenu {
+                if cards.count == 1, let item = cards.first, let url = taskLink(item.task) {
+                    CopyLinkButton(url: url)
+                }
             }
         }
-        .background {
-            if cards.count > 1 || cards.first?.needsAttention(in: newest) == true {
-                Color.clear.card(radius: DesignTokens.radiusCard)
+    }
+}
+
+/// Renders a task's decision question choices directly inside the chat card, with an optional
+/// note and Confirm button, while keeping the header tappable to open the full task page.
+private struct InlineTaskQuestionCard: View {
+    let item: LeadTaskMention
+    let decisionID: Int?
+    let appState: CompanionAppState
+    let openTask: () -> Void
+
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var selectedID: String?
+    @State private var note = ""
+    @State private var sending = false
+    @State private var answeredLabel: String?
+    @State private var errorText: String?
+    @State private var confirmIrreversible: StepQuestion.Option?
+
+    private var question: StepQuestion? {
+        guard let q = appState.steps(item.task).value?.question, !q.options.isEmpty else { return nil }
+        if let targetID = decisionID, q.id != targetID { return nil }
+        return q
+    }
+
+    var body: some View {
+        Group {
+            if let answeredLabel {
+                Button(action: openTask) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(DesignTokens.statusDone)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: item.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(ToolrollTheme.ink)
+                                .lineLimit(2)
+                            Text(verbatim: "Answered: \(answeredLabel)")
+                                .font(.footnote)
+                                .foregroundStyle(ToolrollTheme.muted)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(ToolrollTheme.subtle)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .card(radius: DesignTokens.radiusCard)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lead.task.\(item.id)")
+            } else if let question {
+                let defaultID = question.options.first(where: \.recommended)?.id ?? question.options.first?.id
+                let activeID = question.options.contains(where: { $0.id == selectedID }) ? selectedID : defaultID
+                let activeOption = question.options.first(where: { $0.id == activeID })
+                let disabled = sending || appState.isOffline || appState.actionInFlight || !appState.canRunActions
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Button(action: openTask) {
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                LeadNeedHeading()
+                                Text(verbatim: item.title)
+                                    .font(DesignTokens.typeHeadline)
+                                    .foregroundStyle(DesignTokens.textPrimary)
+                                    .multilineTextAlignment(.leading)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+                                Text(verbatim: question.text)
+                                    .font(DesignTokens.typeCallout)
+                                    .foregroundStyle(DesignTokens.textSecondary)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(ToolrollTheme.subtle)
+                                .padding(.top, 4)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.spokenLabel)
+                    .accessibilityHint("Opens the full task")
+                    .accessibilityIdentifier("lead.task.\(item.id)")
+
+                    // Inline radio options surface directly under the question
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(question.options.indices), id: \.self) { index in
+                            let option = question.options[index]
+                            let isSelected = activeID == option.id
+                            Button {
+                                guard !disabled else { return }
+                                selectedID = option.id
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    ZStack {
+                                        if isSelected {
+                                            Circle()
+                                                .fill(DesignTokens.tintAction)
+                                                .frame(width: 18, height: 18)
+                                            Circle()
+                                                .fill(DesignTokens.statusOnFill)
+                                                .frame(width: 6, height: 6)
+                                        } else {
+                                            Circle()
+                                                .strokeBorder(
+                                                    option.recommended ? DesignTokens.tintAction : DesignTokens.textTertiary,
+                                                    lineWidth: option.recommended ? 1.5 : 1.25
+                                                )
+                                                .frame(width: 18, height: 18)
+                                        }
+                                    }
+                                    .padding(.top, 2)
+                                    .accessibilityHidden(true)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                            Text(verbatim: option.label)
+                                                .font(.subheadline.weight(isSelected || option.recommended ? .semibold : .medium))
+                                                .foregroundStyle(DesignTokens.textPrimary)
+                                                .multilineTextAlignment(.leading)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            if option.recommended {
+                                                Text("Recommended")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(DesignTokens.tintAction)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(DesignTokens.tintAction.opacity(0.14), in: Capsule())
+                                            }
+                                        }
+                                        if !option.consequence.isEmpty {
+                                            Text(verbatim: option.consequence)
+                                                .font(DesignTokens.typeCaption)
+                                                .foregroundStyle(DesignTokens.textSecondary)
+                                                .multilineTextAlignment(.leading)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        if !option.reversible {
+                                            Text("Cannot be undone")
+                                                .font(DesignTokens.typeCaption.weight(.medium))
+                                                .foregroundStyle(DesignTokens.textFailed)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    if !dynamicTypeSize.isAccessibilitySize {
+                                        Text("\(index + 1)")
+                                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                                            .foregroundStyle(isSelected ? DesignTokens.tintAction : DesignTokens.textSecondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                            .background(
+                                                isSelected ? DesignTokens.tintAction.opacity(0.12) : colors.surfaceRaised,
+                                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            )
+                                            .padding(.top, 1)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .frame(minHeight: 44, alignment: .leading)
+                                .background(isSelected ? DesignTokens.tintAction.opacity(0.08) : .clear)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(disabled)
+                            .accessibilityIdentifier("question.option.\(option.id)")
+                            if index + 1 < question.options.count {
+                                Rectangle()
+                                    .fill(ToolrollTheme.border)
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 40)
+                            }
+                        }
+                    }
+                    .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+                    )
+
+                    if let errorText {
+                        Text(verbatim: errorText)
+                            .font(.caption)
+                            .foregroundStyle(ToolrollTheme.danger)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField(
+                            "Add a note (optional)",
+                            text: $note,
+                            prompt: Text("Add a note (optional)").foregroundStyle(ToolrollTheme.muted),
+                            axis: .vertical
+                        )
+                        .textFieldStyle(.plain)
+                        .font(.footnote)
+                        .lineLimit(1...3)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 38)
+                        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+                        )
+                        .disabled(disabled)
+                        .accessibilityIdentifier("question.note")
+
+                        Button {
+                            guard let option = activeOption else { return }
+                            dismissKeyboard()
+                            if option.reversible {
+                                submit(question, option: option, confirm: false)
+                            } else {
+                                confirmIrreversible = option
+                            }
+                        } label: {
+                            Group {
+                                if sending {
+                                    ProgressView().controlSize(.small).tint(DesignTokens.statusOnFill)
+                                } else {
+                                    Text(activeOption?.reversible == false ? "Review" : "Confirm")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
+                            .foregroundStyle(DesignTokens.statusOnFill)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 38)
+                            .background(DesignTokens.tintAction, in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(disabled || activeOption == nil)
+                        .opacity(disabled || activeOption == nil ? 0.45 : 1)
+                        .accessibilityIdentifier("question.submit")
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .card(radius: DesignTokens.radiusCard)
+                .alert(
+                    "This can’t be undone",
+                    isPresented: Binding(get: { confirmIrreversible != nil }, set: { if !$0 { confirmIrreversible = nil } }),
+                    presenting: confirmIrreversible
+                ) { option in
+                    Button("Confirm answer", role: .destructive) {
+                        submit(question, option: option, confirm: true)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { option in
+                    Text(verbatim: [option.label, option.consequence, note.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: "\n"))
+                }
+            } else {
+                LeadTaskRows([item], open: { _, _ in openTask() }) { _ in EmptyView() }
+                    .background { Color.clear.card(radius: DesignTokens.radiusCard) }
             }
         }
-        .contextMenu {
-            if cards.count == 1, let item = cards.first, let url = taskLink(item.task) {
-                CopyLinkButton(url: url)
+        .task(id: item.task) {
+            if appState.steps(item.task).value == nil && !appState.isOffline {
+                await appState.loadSteps(item.task, quiet: true)
+            }
+        }
+    }
+
+    private func submit(_ question: StepQuestion, option: StepQuestion.Option, confirm: Bool) {
+        guard !sending else { return }
+        sending = true
+        errorText = nil
+        let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            let ok = await appState.answerDecision(
+                taskId: item.task,
+                decisionId: question.id,
+                choice: option.id,
+                label: option.label,
+                note: cleanNote.isEmpty ? nil : cleanNote,
+                confirm: confirm
+            )
+            sending = false
+            if ok {
+                answeredLabel = option.label
+                note = ""
+            } else {
+                errorText = "Couldn’t save your answer. Try again."
             }
         }
     }

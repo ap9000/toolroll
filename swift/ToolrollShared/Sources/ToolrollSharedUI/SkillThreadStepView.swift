@@ -229,6 +229,8 @@ public struct QuestionInterrogationCard: View {
 
     @Environment(\.toolrollThemeColors) private var colors
     @State private var customReply = ""
+    @State private var questionExpanded = true
+    @State private var selectedChoiceID: String?
     @State private var showAnswered = false
 
     public init(
@@ -312,17 +314,27 @@ public struct QuestionInterrogationCard: View {
     }
 
     private func activeQuestionBlock(_ question: SkillQuestion) -> some View {
-        VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
-            HStack(spacing: DesignTokens.spaceSm) {
-                Text(verbatim: "Question \(min(payload.currentIndex + 1, payload.questions.count)) of \(payload.questions.count)")
-                    .font(DesignTokens.typeCaption.weight(.semibold))
-                    .foregroundStyle(DesignTokens.textSecondary)
-                    .monospacedDigit()
-                    .padding(.horizontal, DesignTokens.spaceSm)
-                    .padding(.vertical, 3)
-                    .background(colors.surfaceCell.opacity(0.8), in: Capsule())
-                Spacer(minLength: 0)
-                Button(question.decideForMeLabel) {
+        let indexLabel = "\(min(payload.currentIndex + 1, payload.questions.count))/\(payload.questions.count)"
+        let defaultID = question.choices.first(where: { $0.recommended == true })?.id ?? question.choices.first?.id
+        let activeID = question.choices.contains(where: { $0.id == selectedChoiceID }) ? selectedChoiceID : defaultID
+        let hasCustom = !customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSubmit = hasCustom || activeID != nil
+        let isLast = payload.currentIndex + 1 >= payload.questions.count
+        return VStack(alignment: .leading, spacing: -10) {
+            QuestionDockTray(
+                id: question.id,
+                header: "Question \(min(payload.currentIndex + 1, payload.questions.count))",
+                stepLabel: indexLabel,
+                prompt: question.prompt,
+                context: question.context,
+                options: question.choices.map {
+                    let detail = [$0.summary, $0.consequence].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                    return .init($0.id, label: $0.label, detail: detail, recommended: $0.recommended == true)
+                },
+                dockedToComposer: true,
+                selectedID: Binding(get: { activeID }, set: { selectedChoiceID = $0 }),
+                expanded: $questionExpanded,
+                onDecideForMe: {
                     onAction(.answerQuestion(
                         expectedRevision: sessionRevision,
                         questionId: question.id,
@@ -331,46 +343,31 @@ public struct QuestionInterrogationCard: View {
                         decideForMe: true
                     ))
                 }
-                .buttonStyle(.plain)
-                .font(DesignTokens.typeFootnote.weight(.medium))
-                .foregroundStyle(DesignTokens.tintAction)
-                .accessibilityIdentifier("skill.question.decideForMe")
-            }
+            )
+            .zIndex(0)
 
-            VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-                Text(verbatim: question.prompt)
-                    .font(DesignTokens.typeTitle2)
-                    .foregroundStyle(DesignTokens.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let context = question.context, !context.isEmpty {
-                    Text(verbatim: context)
-                        .font(DesignTokens.typeCallout)
-                        .foregroundStyle(DesignTokens.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
-                ForEach(question.choices) { choice in
-                    choiceButton(question: question, choice: choice)
-                }
-            }
-
-            if question.allowCustomReply {
-                HStack(spacing: DesignTokens.spaceSm) {
-                    TextField("Or write your own answer…", text: $customReply, axis: .vertical)
+            HStack(spacing: DesignTokens.spaceSm) {
+                if question.allowCustomReply {
+                    TextField("Or type your own answer…", text: $customReply, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(DesignTokens.typeBody)
                         .lineLimit(1...4)
                         .padding(.horizontal, DesignTokens.spaceMd)
                         .padding(.vertical, DesignTokens.spaceSm)
-                        .frame(minHeight: 36)
-                        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+                        .frame(minHeight: 40)
                         .accessibilityIdentifier("skill.question.customInput")
+                } else {
+                    Text(question.choices.first(where: { $0.id == activeID })?.label ?? "Select an option")
+                        .font(DesignTokens.typeFootnote.weight(.medium))
+                        .foregroundStyle(DesignTokens.textSecondary)
+                        .lineLimit(1)
+                        .padding(.leading, DesignTokens.spaceMd)
+                    Spacer(minLength: 8)
+                }
 
-                    Button("Send") {
-                        let trimmed = customReply.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
+                Button(isLast ? "Confirm" : "Next") {
+                    let trimmed = customReply.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
                         onAction(.answerQuestion(
                             expectedRevision: sessionRevision,
                             questionId: question.id,
@@ -378,17 +375,38 @@ public struct QuestionInterrogationCard: View {
                             customText: trimmed,
                             decideForMe: false
                         ))
+                        customReply = ""
+                    } else if let choiceId = activeID {
+                        onAction(.answerQuestion(
+                            expectedRevision: sessionRevision,
+                            questionId: question.id,
+                            choiceId: choiceId,
+                            customText: nil,
+                            decideForMe: false
+                        ))
                     }
-                    .disabled(customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    #if os(iOS)
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    #else
-                    .buttonStyle(.bordered)
-                    #endif
-                    .accessibilityIdentifier("skill.question.customSend")
                 }
+                .disabled(!canSubmit)
+                #if os(iOS)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                #else
+                .buttonStyle(.borderedProminent)
+                #endif
+                .padding(.trailing, DesignTokens.spaceSm)
+                .accessibilityIdentifier("skill.question.customSend")
             }
+            .frame(minHeight: 44)
+            .background(colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(DesignTokens.separator, lineWidth: 0.5)
+            )
+            .zIndex(1)
+        }
+        .onChange(of: question.id, initial: true) { _, _ in
+            questionExpanded = true
+            selectedChoiceID = question.choices.first(where: { $0.recommended == true })?.id ?? question.choices.first?.id
         }
     }
 
