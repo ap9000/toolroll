@@ -484,12 +484,16 @@ struct ToolrollMacApp: App {
                 .keyboardShortcut(store.shortcut(.inspector))
 
                 Button("Shared Browser") {
-                    store.isSharedBrowserSheetOpen.toggle()
+                    if store.isInspectorVisible && store.inspectorTab == .browser {
+                        store.isInspectorVisible = false
+                    } else {
+                        store.openDockedBrowser()
+                    }
                 }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
 
                 Button("Terminal Drawer") {
-                    store.toggleInspector(tab: .terminal)
+                    store.toggleBottomTerminal()
                 }
                 .keyboardShortcut(store.shortcut(.drawer))
 
@@ -518,6 +522,7 @@ struct ToolrollMacApp: App {
                 Button("Toggle Diff Inspector") {
                     store.toggleInspector(tab: .diff)
                 }
+                .keyboardShortcut("d", modifiers: [.command, .option])
 
                 Button("Toggle Artifact Window") {
                     store.toggleInspector(tab: .artifact)

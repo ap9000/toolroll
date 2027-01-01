@@ -74,7 +74,27 @@ struct InteractiveTerminalScreen: View {
         return direction == .insetWorkspace ? session.title : session.projectName
     }
 
-    var body: some View {
+    private var sessionSwitcherMenu: TerminalSessionSwitcherMenu {
+        TerminalSessionSwitcherMenu(
+            enabled: isActiveInContainer && onReturnToChat == nil && !surfaceController.isFinding && surfaceController.failure == nil,
+            sessions: store.sessions,
+            currentID: sessionID,
+            canStartNew: !store.startProjects.isEmpty,
+            onSelect: { nextID in
+                guard nextID != sessionID else { return }
+                surfaceController.hideKeyboard()
+                openRoute(.terminalSession(id: nextID, direction: direction))
+            },
+            onNewShell: { showNewShell = true },
+            onAllTerminals: {
+                surfaceController.hideKeyboard()
+                openRoute(.terminals(project: nil))
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var terminalRootContent: some View {
         Group {
             if let problem = surfaceController.failure {
                 VStack(spacing: 12) {
@@ -139,10 +159,15 @@ struct InteractiveTerminalScreen: View {
                 .background(ToolrollTheme.paper.ignoresSafeArea())
             }
         }
-        .phoneTitle(isActiveInContainer ? navTitleText : "")
+    }
+
+    var body: some View {
+        terminalRootContent
+        .phoneTitle(isActiveInContainer ? navTitleText : "", opensMenu: isActiveInContainer && onReturnToChat == nil && store.sessions.count > 1)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(isActiveInContainer && onReturnToChat != nil)
         .modifier(TerminalNavSubtitle(text: isActiveInContainer ? navSubtitleText : nil))
+        .modifier(sessionSwitcherMenu)
         .toolbar((isActiveInContainer && surfaceController.isFinding) ? .hidden : .visible, for: .navigationBar)
         .toolbar(isActiveInContainer ? .hidden : .automatic, for: .tabBar)
         .toolbar {
@@ -390,6 +415,29 @@ struct InteractiveTerminalScreen: View {
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
+        .overlay(alignment: .bottomTrailing) {
+            // Show the floating Latest pill only when the toolbar slot is occupied by Hide keyboard so Latest never duplicates.
+            if surfaceController.isScrolledUp && !surfaceController.isFinding && keyboardUp && !isLandscape {
+                Button {
+                    surfaceController.scrollToBottom()
+                } label: {
+                    Label("Latest", systemImage: "arrow.down.to.line")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(ToolrollTheme.surface, in: Capsule())
+                        .shadow(color: DesignTokens.separator.opacity(0.35), radius: 8, y: 3)
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 14)
+                .padding(.bottom, 16)
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                .accessibilityLabel("Jump to latest output")
+                .accessibilityIdentifier("terminal.jumpLatest")
+            }
+        }
+        .animation(ToolrollMotion.fast(reduceMotion: reduceMotion), value: surfaceController.isScrolledUp)
         .id(surfaceController.retry)
         .task(id: surfaceController.mounted) {
             await surfaceController.start(store: store, id: session.id)
@@ -468,6 +516,25 @@ struct InteractiveTerminalScreen: View {
                 if isWriting {
                     Button("Paste", systemImage: "doc.on.clipboard") {
                         surfaceController.requestPasteFromClipboard()
+                    }
+                    Menu("Quick commands", systemImage: "bolt") {
+                        Button("Send Ctrl-C (^C)", systemImage: "stop.circle") {
+                            surfaceController.sendQuickSequence("\u{03}")
+                        }
+                        Button("Send Ctrl-L (^L)", systemImage: "arrow.clockwise") {
+                            surfaceController.sendQuickSequence("\u{0c}")
+                        }
+                        Divider()
+                        // Insert snippets for review without trailing Return so running programs never receive unintended Enter.
+                        Button("Insert git status") {
+                            surfaceController.sendQuickSequence("git status")
+                        }
+                        Button("Insert git diff --stat") {
+                            surfaceController.sendQuickSequence("git diff --stat")
+                        }
+                        Button("Insert ls -la") {
+                            surfaceController.sendQuickSequence("ls -la")
+                        }
                     }
                 }
                 Button("Text size", systemImage: "textformat.size") {
@@ -1634,5 +1701,46 @@ private struct SheetActionBarView: View {
         }
         .padding(.horizontal, 4)
         .padding(.top, 4)
+    }
+}
+
+/// Rex-style session switcher attached to the terminal navigation bar title when multiple terminals are open.
+private struct TerminalSessionSwitcherMenu: ViewModifier {
+    let enabled: Bool
+    let sessions: [InteractiveTerminalSession]
+    let currentID: String
+    let canStartNew: Bool
+    let onSelect: (String) -> Void
+    let onNewShell: () -> Void
+    let onAllTerminals: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled && (sessions.count > 1 || canStartNew) {
+            content.toolbarTitleMenu {
+                if !sessions.isEmpty {
+                    Section("Open terminals") {
+                        ForEach(sessions) { session in
+                            Button {
+                                onSelect(session.id)
+                            } label: {
+                                if session.id == currentID {
+                                    Label("\(session.title) · \(session.projectName)", systemImage: "checkmark")
+                                } else {
+                                    Text("\(session.title) · \(session.projectName)")
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    if canStartNew {
+                        Button("New shell", systemImage: "plus", action: onNewShell)
+                    }
+                    Button("All terminals", systemImage: "list.bullet", action: onAllTerminals)
+                }
+            }
+        } else {
+            content
+        }
     }
 }

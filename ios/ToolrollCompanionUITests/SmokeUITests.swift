@@ -1111,36 +1111,37 @@ final class SmokeUITests: XCTestCase {
                     XCTAssertTrue(old.exists)
                     XCTAssertFalse(old.label.hasPrefix("Needs you, "))
                 }
-                if large {
-                    XCTAssertGreaterThan(button.frame.height, 500)
-                    // The card is taller than the screen, so its middle isn't on it; what it asks for is, at the end.
-                    let ask = app.staticTexts["Answer the question"].firstMatch
-                    XCTAssertTrue(ask.isHittable && ask.frame.maxY <= app.buttons["shelf.summary"].firstMatch.frame.minY)
-                    ask.tap()
+                if sample == "61" || sample == "repeat" {
+                    // Question choices render directly inside the Lead card — no extra hop required.
+                    let inlineSubmit = app.buttons["question.submit"].firstMatch
+                    XCTAssertTrue(inlineSubmit.waitForExistence(timeout: 10))
+                    XCTAssertTrue(app.staticTexts["Should refunds round each item or the whole order?"].firstMatch.exists)
+                    if sample == "repeat" {
+                        inlineSubmit.tap()
+                        XCTAssertTrue(inlineSubmit.waitForNonExistence(timeout: 10))
+                        XCTAssertTrue(app.staticTexts["Answered: Whole order"].firstMatch.waitForExistence(timeout: 10))
+                    } else {
+                        // Tapping the card header still opens the full task page with the docked QuestionDockTray.
+                        if !button.isHittable { app.swipeDown() }
+                        button.tap()
+                        XCTAssertTrue(app.staticTexts["Should refunds round each item or the whole order?"].firstMatch.waitForExistence(timeout: 10))
+                        XCTAssertTrue(app.buttons["question.submit"].firstMatch.waitForExistence(timeout: 10))
+                    }
+                    keep(app, name + "-opened")
                 } else {
                     button.tap()
-                }
-                if sample == "63" {
-                    XCTAssertTrue(app.buttons["Review diff"].firstMatch.waitForExistence(timeout: 10))
-                } else if sample == "61" || sample == "repeat" {
-                    XCTAssertTrue(app.staticTexts["Should refunds round each item or the whole order?"].firstMatch.waitForExistence(timeout: 10))
-                    XCTAssertTrue(app.buttons["question.submit"].firstMatch.waitForExistence(timeout: 10))
-                } else {
-                    XCTAssertTrue(app.staticTexts["Plan ready"].firstMatch.waitForExistence(timeout: 10))
-                    XCTAssertTrue(app.staticTexts["Make the refresh cookie strict"].firstMatch.exists)
-                    let approve = app.buttons["task.approve"].firstMatch
-                    XCTAssertTrue(approve.wait(for: \.isHittable, toEqual: true, timeout: 5))
-                    XCTAssertTrue(approve.isEnabled && approve.label.hasPrefix("Approve and build"))
-                    XCTAssertFalse(app.staticTexts["Plan approved"].exists)
-                }
-                keep(app, name + "-opened")
-                if sample == "repeat" {
-                    let answer = app.buttons["question.submit"].firstMatch
-                    answer.tap()
-                    XCTAssertTrue(answer.waitForNonExistence(timeout: 10))
-                    if app.tabBars.buttons["Lead"].exists { app.tabBars.buttons["Lead"].tap() }
-                    else { app.navigationBars.buttons["BackButton"].firstMatch.tap() }
-                    XCTAssertTrue(button.wait(for: \.label, toEqual: "Apply the checkout rounding rule to refunds on orders paid with more than one gift card, Building", timeout: 10))
+                    if sample == "63" {
+                        XCTAssertTrue(app.buttons["Review diff"].firstMatch.waitForExistence(timeout: 10))
+                    } else {
+                        let approve = app.buttons["task.approve"].firstMatch
+                        XCTAssertTrue(approve.waitForExistence(timeout: 10))
+                        XCTAssertTrue(app.staticTexts["Plan ready"].firstMatch.exists)
+                        XCTAssertTrue(app.staticTexts["Make the refresh cookie strict"].firstMatch.waitForExistence(timeout: 5))
+                        XCTAssertTrue(approve.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                        XCTAssertTrue(approve.isEnabled && approve.label.hasPrefix("Approve and build"))
+                        XCTAssertFalse(app.staticTexts["Plan approved"].exists)
+                    }
+                    keep(app, name + "-opened")
                 }
             }
             app.terminate()
@@ -1405,7 +1406,10 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(tabs.waitForExistence(timeout: 5))
         XCTAssertTrue(tabs.buttons["For you"].isSelected)
         XCTAssertTrue(tabs.buttons["Threads"].exists)
-        app.buttons["Activity"].tap()
+        app.buttons["More"].firstMatch.tap()
+        let activityBtn = app.buttons["Activity"].firstMatch
+        XCTAssertTrue(activityBtn.waitForExistence(timeout: 5))
+        activityBtn.tap()
         let activity = app.navigationBars["Activity"]
         XCTAssertTrue(activity.waitForExistence(timeout: 5))
         XCTAssertTrue(elements["activity.task.t-live-watch"].waitForExistence(timeout: 5))

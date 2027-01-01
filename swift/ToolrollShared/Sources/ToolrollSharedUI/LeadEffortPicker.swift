@@ -125,17 +125,22 @@ public struct LeadModelMenu: View, Equatable {
         return name.isEmpty ? "Choose model" : name
     }
 
+    @Environment(\.toolrollThemeColors) private var colors
     @ViewBuilder private var chip: some View {
         if short { shortChip } else if let mark {
-            HStack(spacing: DesignTokens.spaceXs) {
-                if caution != nil { Image(systemName: "exclamationmark.triangle").accessibilityHidden(true) }
-                mark.resizable().scaledToFit().frame(width: 20, height: 20).accessibilityHidden(true)
-                Image(systemName: "chevron.down").font(DesignTokens.typeCaption).accessibilityHidden(true)
+            HStack(spacing: 3) {
+                if caution != nil {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.caption2)
+                        .accessibilityHidden(true)
+                }
+                mark.resizable().scaledToFit().frame(width: 18, height: 18).accessibilityHidden(true)
             }
             .foregroundStyle(DesignTokens.textPrimary)
-            .padding(.horizontal, DesignTokens.spaceXs)
+            .frame(width: 34, height: 34)
+            .background(colors.surfaceRaised, in: Circle())
             .frame(minWidth: homeTarget, minHeight: homeTarget)
-            .contentShape(Rectangle())
+            .contentShape(Circle())
             .homeControlSize("Lead model: " + value)
         } else { wholeChip }
     }

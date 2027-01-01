@@ -15,7 +15,7 @@ public enum DesignTokens {
     public static let faceClaude = asset("faceClaude", light: 0xb4532f, dark: 0xb4532f)
     public static let faceGemini = asset("faceGemini", light: 0x5b42b6, dark: 0x7054c6)
     public static let messageSent = asset("messageSent", light: 0xd6e8ff, dark: 0x16375c)
-    public static let surfaceQuestion = asset("surfaceQuestion", light: 0xfff6d6, dark: 0x2d2714)
+    public static let surfaceQuestion = asset("surfaceQuestion", light: 0xf3eeff, dark: 0x241d38)
     #if os(macOS)
     public static let surfaceWindow = Color(nsColor: .windowBackgroundColor)
     #else
@@ -44,7 +44,7 @@ public enum DesignTokens {
     #else
     public static let textTertiary = Color(uiColor: .tertiaryLabel)
     #endif
-    public static let textNeeds = asset("textNeeds", light: 0x7d4f08, dark: 0xe2b25e)
+    public static let textNeeds = asset("textNeeds", light: 0x6438c7, dark: 0xc5a6ff)
     public static let textWorking = asset("textWorking", light: 0x1f53a6, dark: 0x86b3f5)
     public static let textDone = asset("textDone", light: 0x1a6439, dark: 0x6ece96)
     public static let textFailed = asset("textFailed", light: 0x9f2b22, dark: 0xef948d)
@@ -78,7 +78,7 @@ public enum DesignTokens {
     #else
     public static let focus = Color(uiColor: .systemBlue)
     #endif
-    public static let statusNeeds = asset("statusNeeds", light: 0xc2821c, dark: 0xd8a24a)
+    public static let statusNeeds = asset("statusNeeds", light: 0x6f42d6, dark: 0xc7aaff)
     public static let statusWorking = asset("statusWorking", light: 0x2d64b8, dark: 0x6397e8)
     public static let statusDone = asset("statusDone", light: 0x247a47, dark: 0x67c790)
     public static let statusFailed = asset("statusFailed", light: 0xc43e33, dark: 0xe87a72)
@@ -88,9 +88,9 @@ public enum DesignTokens {
     public static let statusNeutral = Color(uiColor: .tertiaryLabel)
     #endif
     public static let statusOnFill = asset("statusOnFill", light: 0xffffff, dark: 0xffffff)
-    public static let statusOnNeeds = asset("statusOnNeeds", light: 0x1d1d1f, dark: 0x1c1c1e)
-    public static let diffAdded = Color.green
-    public static let diffRemoved = Color.red
+    public static let statusOnNeeds = asset("statusOnNeeds", light: 0xffffff, dark: 0x151122)
+    public static let diffAdded = asset("diffAdded", light: 0x17643e, dark: 0x76efad)
+    public static let diffRemoved = asset("diffRemoved", light: 0xa42b0c, dark: 0xffb4a8)
     public static let diffAddedFill = Color.green.opacity(0.15)
     public static let diffRemovedFill = Color.red.opacity(0.15)
     #if os(macOS)
@@ -216,20 +216,24 @@ public struct ThemeColors: Sendable {
 
 public enum Theme: String, CaseIterable, Sendable {
     case system = "system"
-    case apricotPress = "apricot-press"
+    case catppuccin = "catppuccin"
     case fernPrint = "fern-print"
+    case flexoki = "flexoki"
     case nightFerry = "night-ferry"
-    case orchardBlush = "orchard-blush"
+    case rosePine = "rose-pine"
     case saltAir = "salt-air"
+    case tokyoNight = "tokyo-night"
     case violetIndex = "violet-index"
     public var name: String {
         switch self {
         case .system: "System"
-        case .apricotPress: "Apricot Press"
+        case .catppuccin: "Catppuccin"
         case .fernPrint: "Fern Print"
+        case .flexoki: "Flexoki"
         case .nightFerry: "Night Ferry"
-        case .orchardBlush: "Orchard Blush"
+        case .rosePine: "Rose Pine"
         case .saltAir: "Salt Air"
+        case .tokyoNight: "Tokyo Night"
         case .violetIndex: "Violet Index"
         }
     }
@@ -261,23 +265,23 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceRaised: DesignTokens.surfaceRaised,
             surfaceField: DesignTokens.surfaceField
         )
-        case .apricotPress: ThemeColors(
-            tint: ToolrollColor.dynamic(light: 0x9a4312, dark: 0xffb07c),
-            surfaceContent: ToolrollColor.dynamic(light: 0xfff7ef, dark: 0x281b18),
-            terminalBackground: ToolrollColor.dynamic(light: 0xfff3e6, dark: 0x201512),
-            terminalForeground: ToolrollColor.dynamic(light: 0x401f11, dark: 0xffebd9),
-            terminalCursor: ToolrollColor.dynamic(light: 0x9a4312, dark: 0xffb07c),
-            terminalSelection: ToolrollColor.dynamic(light: 0xf9daba, dark: 0x513326),
-            terminalAnsi: [ToolrollColor.dynamic(light: 0x493e37, dark: 0xb4a69c), ToolrollColor.dynamic(light: 0x882f25, dark: 0xdf938b), ToolrollColor.dynamic(light: 0x3a6c1e, dark: 0xa7de87), ToolrollColor.dynamic(light: 0x805623, dark: 0xdeb787), ToolrollColor.dynamic(light: 0x254d88, dark: 0x87aade), ToolrollColor.dynamic(light: 0x88255a, dark: 0xe08fba), ToolrollColor.dynamic(light: 0x1e6c64, dark: 0x87ded5), ToolrollColor.dynamic(light: 0x684b37, dark: 0xdeccc0), ToolrollColor.dynamic(light: 0x605248, dark: 0xbbaea5), ToolrollColor.dynamic(light: 0xb82919, dark: 0xf2a59c), ToolrollColor.dynamic(light: 0x316c0f, dark: 0xbcf29c), ToolrollColor.dynamic(light: 0x875212, dark: 0xf2cb9c), ToolrollColor.dynamic(light: 0x1a5bbc, dark: 0x9cbef2), ToolrollColor.dynamic(light: 0xb4186b, dark: 0xf29cca), ToolrollColor.dynamic(light: 0x0f6c62, dark: 0x9cf2e9), ToolrollColor.dynamic(light: 0x7c5941, dark: 0xece1da)],
-            syntaxKeyword: ToolrollColor.dynamic(light: 0x88255a, dark: 0xe08fba),
-            syntaxString: ToolrollColor.dynamic(light: 0x3a6c1e, dark: 0xa7de87),
-            syntaxNumber: ToolrollColor.dynamic(light: 0x882f25, dark: 0xdf938b),
-            syntaxComment: ToolrollColor.dynamic(light: 0x493e37, dark: 0xb4a69c),
-            syntaxFunction: ToolrollColor.dynamic(light: 0x254d88, dark: 0x87aade),
-            surfaceWindow: ToolrollColor.dynamic(light: 0xfdeddc, dark: 0x281b18),
-            surfaceCell: ToolrollColor.dynamic(light: 0xfffdfb, dark: 0x3d271f),
-            surfaceRaised: ToolrollColor.dynamic(light: 0xfbe4cc, dark: 0x482e23),
-            surfaceField: ToolrollColor.dynamic(light: 0xfce8d3, dark: 0x33221c)
+        case .catppuccin: ThemeColors(
+            tint: ToolrollColor.dynamic(light: 0x1851c4, dark: 0x89b4fa),
+            surfaceContent: ToolrollColor.dynamic(light: 0xf2f4f8, dark: 0x1e1e2e),
+            terminalBackground: ToolrollColor.dynamic(light: 0xebeef5, dark: 0x181825),
+            terminalForeground: ToolrollColor.dynamic(light: 0x2b2e42, dark: 0xedf2ff),
+            terminalCursor: ToolrollColor.dynamic(light: 0x1851c4, dark: 0x89b4fa),
+            terminalSelection: ToolrollColor.dynamic(light: 0xdce1ee, dark: 0x363a57),
+            terminalAnsi: [ToolrollColor.dynamic(light: 0x45475a, dark: 0xa6adc8), ToolrollColor.dynamic(light: 0xa6112e, dark: 0xf38ba8), ToolrollColor.dynamic(light: 0x17611d, dark: 0xa6e3a1), ToolrollColor.dynamic(light: 0x6e4806, dark: 0xf9e2af), ToolrollColor.dynamic(light: 0x144bb8, dark: 0x89b4fa), ToolrollColor.dynamic(light: 0x6528b0, dark: 0xcba6f7), ToolrollColor.dynamic(light: 0x0a5c63, dark: 0x94e2d5), ToolrollColor.dynamic(light: 0x4c4f69, dark: 0xbac2de), ToolrollColor.dynamic(light: 0x50536e, dark: 0xb4befe), ToolrollColor.dynamic(light: 0xba1434, dark: 0xf7a1b9), ToolrollColor.dynamic(light: 0x126b19, dark: 0xb8ebb4), ToolrollColor.dynamic(light: 0x784e05, dark: 0xfcebc5), ToolrollColor.dynamic(light: 0x1854cc, dark: 0xa3c4fc), ToolrollColor.dynamic(light: 0x7330c7, dark: 0xd8baf9), ToolrollColor.dynamic(light: 0x08666e, dark: 0xa8ebe0), ToolrollColor.dynamic(light: 0x585b75, dark: 0xcdd6f4)],
+            syntaxKeyword: ToolrollColor.dynamic(light: 0x6528b0, dark: 0xcba6f7),
+            syntaxString: ToolrollColor.dynamic(light: 0x17611d, dark: 0xa6e3a1),
+            syntaxNumber: ToolrollColor.dynamic(light: 0xa6112e, dark: 0xf38ba8),
+            syntaxComment: ToolrollColor.dynamic(light: 0x4c4f69, dark: 0xa6adc8),
+            syntaxFunction: ToolrollColor.dynamic(light: 0x144bb8, dark: 0x89b4fa),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xeaedf5, dark: 0x1e1e2e),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfcfdfd, dark: 0x2a2c43),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xe3e7f1, dark: 0x31344e),
+            surfaceField: ToolrollColor.dynamic(light: 0xe7eaf3, dark: 0x252639)
         )
         case .fernPrint: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x226433, dark: 0x93dba1),
@@ -297,6 +301,24 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceRaised: ToolrollColor.dynamic(light: 0xdceed9, dark: 0x233f32),
             surfaceField: ToolrollColor.dynamic(light: 0xe1f1de, dark: 0x1b2e25)
         )
+        case .flexoki: ThemeColors(
+            tint: ToolrollColor.dynamic(light: 0x1c5394, dark: 0x82b8f0),
+            surfaceContent: ToolrollColor.dynamic(light: 0xfffcf0, dark: 0x151413),
+            terminalBackground: ToolrollColor.dynamic(light: 0xf8f5ea, dark: 0x100f0f),
+            terminalForeground: ToolrollColor.dynamic(light: 0x1c1b1a, dark: 0xf0efe6),
+            terminalCursor: ToolrollColor.dynamic(light: 0x1c5394, dark: 0x82b8f0),
+            terminalSelection: ToolrollColor.dynamic(light: 0xece8dc, dark: 0x383531),
+            terminalAnsi: [ToolrollColor.dynamic(light: 0x4d4b46, dark: 0xa8a69e), ToolrollColor.dynamic(light: 0x9e2721, dark: 0xf28b80), ToolrollColor.dynamic(light: 0x485e16, dark: 0xa8bd5c), ToolrollColor.dynamic(light: 0x73520c, dark: 0xe3b94b), ToolrollColor.dynamic(light: 0x1c5394, dark: 0x6ea8e5), ToolrollColor.dynamic(light: 0x87295b, dark: 0xe082b4), ToolrollColor.dynamic(light: 0x17635c, dark: 0x66c7be), ToolrollColor.dynamic(light: 0x575653, dark: 0xbab8ae), ToolrollColor.dynamic(light: 0x5c5a54, dark: 0xb5b3aa), ToolrollColor.dynamic(light: 0xb02c25, dark: 0xf5988f), ToolrollColor.dynamic(light: 0x516919, dark: 0xb8cc70), ToolrollColor.dynamic(light: 0x805b0b, dark: 0xedd072), ToolrollColor.dynamic(light: 0x205da6, dark: 0x89bbf0), ToolrollColor.dynamic(light: 0x962f65, dark: 0xeb9cc6), ToolrollColor.dynamic(light: 0x196e66, dark: 0x82d6ce), ToolrollColor.dynamic(light: 0x63625d, dark: 0xe0dfd6)],
+            syntaxKeyword: ToolrollColor.dynamic(light: 0x87295b, dark: 0xe082b4),
+            syntaxString: ToolrollColor.dynamic(light: 0x485e16, dark: 0xa8bd5c),
+            syntaxNumber: ToolrollColor.dynamic(light: 0x9e2721, dark: 0xf28b80),
+            syntaxComment: ToolrollColor.dynamic(light: 0x575653, dark: 0xa8a69e),
+            syntaxFunction: ToolrollColor.dynamic(light: 0x1c5394, dark: 0x6ea8e5),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xf8f5e9, dark: 0x151413),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfffefc, dark: 0x272522),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xf2efe3, dark: 0x302e2a),
+            surfaceField: ToolrollColor.dynamic(light: 0xf5f2e6, dark: 0x1f1d1b)
+        )
         case .nightFerry: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x00626b, dark: 0x93c4ff),
             surfaceContent: ToolrollColor.dynamic(light: 0xf1fafa, dark: 0x141d31),
@@ -315,23 +337,23 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceRaised: ToolrollColor.dynamic(light: 0xd4edee, dark: 0x233456),
             surfaceField: ToolrollColor.dynamic(light: 0xdaf0f1, dark: 0x19253e)
         )
-        case .orchardBlush: ThemeColors(
-            tint: ToolrollColor.dynamic(light: 0xa12854, dark: 0xffa9c7),
-            surfaceContent: ToolrollColor.dynamic(light: 0xfff6f9, dark: 0x291823),
-            terminalBackground: ToolrollColor.dynamic(light: 0xfff2f6, dark: 0x21131d),
-            terminalForeground: ToolrollColor.dynamic(light: 0x441a30, dark: 0xffe7f2),
-            terminalCursor: ToolrollColor.dynamic(light: 0xa12854, dark: 0xffa9c7),
-            terminalSelection: ToolrollColor.dynamic(light: 0xf9d9e3, dark: 0x533047),
-            terminalAnsi: [ToolrollColor.dynamic(light: 0x49373d, dark: 0xb9a2aa), ToolrollColor.dynamic(light: 0x882539, dark: 0xe193a3), ToolrollColor.dynamic(light: 0x1e6c53, dark: 0x87dec2), ToolrollColor.dynamic(light: 0x885025, dark: 0xdead87), ToolrollColor.dynamic(light: 0x252788, dark: 0xa3a4e6), ToolrollColor.dynamic(light: 0x882579, dark: 0xdf8bd3), ToolrollColor.dynamic(light: 0x22697c, dark: 0x87cbde), ToolrollColor.dynamic(light: 0x794052, dark: 0xdec0ca), ToolrollColor.dynamic(light: 0x604850, dark: 0xbba5ac), ToolrollColor.dynamic(light: 0xbc1a3a, dark: 0xf29cad), ToolrollColor.dynamic(light: 0x0f6c4e, dark: 0x9cf2d7), ToolrollColor.dynamic(light: 0x944c14, dark: 0xf2c19c), ToolrollColor.dynamic(light: 0x1a1cbc, dark: 0xa1a2f2), ToolrollColor.dynamic(light: 0xaf1898, dark: 0xf29ce5), ToolrollColor.dynamic(light: 0x126a82, dark: 0x9cdff2), ToolrollColor.dynamic(light: 0x904c62, dark: 0xecdae0)],
-            syntaxKeyword: ToolrollColor.dynamic(light: 0x882579, dark: 0xdf8bd3),
-            syntaxString: ToolrollColor.dynamic(light: 0x1e6c53, dark: 0x87dec2),
-            syntaxNumber: ToolrollColor.dynamic(light: 0x882539, dark: 0xe193a3),
-            syntaxComment: ToolrollColor.dynamic(light: 0x49373d, dark: 0xb9a2aa),
-            syntaxFunction: ToolrollColor.dynamic(light: 0x252788, dark: 0xa3a4e6),
-            surfaceWindow: ToolrollColor.dynamic(light: 0xfdecf1, dark: 0x291823),
-            surfaceCell: ToolrollColor.dynamic(light: 0xfffdfe, dark: 0x3e2435),
-            surfaceRaised: ToolrollColor.dynamic(light: 0xfbe3ea, dark: 0x4a2b3f),
-            surfaceField: ToolrollColor.dynamic(light: 0xfce7ee, dark: 0x351f2d)
+        case .rosePine: ThemeColors(
+            tint: ToolrollColor.dynamic(light: 0x68449e, dark: 0xc4a7e7),
+            surfaceContent: ToolrollColor.dynamic(light: 0xfaf4ed, dark: 0x191724),
+            terminalBackground: ToolrollColor.dynamic(light: 0xf4ece4, dark: 0x14121e),
+            terminalForeground: ToolrollColor.dynamic(light: 0x29243d, dark: 0xf3f1ff),
+            terminalCursor: ToolrollColor.dynamic(light: 0x68449e, dark: 0xc4a7e7),
+            terminalSelection: ToolrollColor.dynamic(light: 0xeae2de, dark: 0x383352),
+            terminalAnsi: [ToolrollColor.dynamic(light: 0x524d66, dark: 0xa4a0bd), ToolrollColor.dynamic(light: 0x962947, dark: 0xf584a4), ToolrollColor.dynamic(light: 0x1f5c70, dark: 0x9ccfd8), ToolrollColor.dynamic(light: 0x754a10, dark: 0xf6c177), ToolrollColor.dynamic(light: 0x255673, dark: 0x82b7d9), ToolrollColor.dynamic(light: 0x68449e, dark: 0xc4a7e7), ToolrollColor.dynamic(light: 0x195e6b, dark: 0xebbcba), ToolrollColor.dynamic(light: 0x575279, dark: 0xc8c5de), ToolrollColor.dynamic(light: 0x5d5878, dark: 0xb2aecb), ToolrollColor.dynamic(light: 0xa82e50, dark: 0xf593ae), ToolrollColor.dynamic(light: 0x1b667d, dark: 0xb1dce3), ToolrollColor.dynamic(light: 0x82520f, dark: 0xf9d299), ToolrollColor.dynamic(light: 0x235f80, dark: 0x9bc7e3), ToolrollColor.dynamic(light: 0x744eb0, dark: 0xd4bef0), ToolrollColor.dynamic(light: 0x166875, dark: 0xf2cecc), ToolrollColor.dynamic(light: 0x635d85, dark: 0xeae8fa)],
+            syntaxKeyword: ToolrollColor.dynamic(light: 0x68449e, dark: 0xc4a7e7),
+            syntaxString: ToolrollColor.dynamic(light: 0x1f5c70, dark: 0x9ccfd8),
+            syntaxNumber: ToolrollColor.dynamic(light: 0x962947, dark: 0xf584a4),
+            syntaxComment: ToolrollColor.dynamic(light: 0x575279, dark: 0xa4a0bd),
+            syntaxFunction: ToolrollColor.dynamic(light: 0x255673, dark: 0x82b7d9),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xf4eee8, dark: 0x191724),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfefdfb, dark: 0x29253b),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xefe8e3, dark: 0x312d48),
+            surfaceField: ToolrollColor.dynamic(light: 0xf2ebe5, dark: 0x221f31)
         )
         case .saltAir: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x00626b, dark: 0x6ae2db),
@@ -350,6 +372,24 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceCell: ToolrollColor.dynamic(light: 0xfcfefe, dark: 0x18343a),
             surfaceRaised: ToolrollColor.dynamic(light: 0xd4edee, dark: 0x1b3c43),
             surfaceField: ToolrollColor.dynamic(light: 0xdaf0f1, dark: 0x152d33)
+        )
+        case .tokyoNight: ThemeColors(
+            tint: ToolrollColor.dynamic(light: 0x2650b3, dark: 0x8bb0ff),
+            surfaceContent: ToolrollColor.dynamic(light: 0xf2f4fa, dark: 0x1a1b26),
+            terminalBackground: ToolrollColor.dynamic(light: 0xeaedf6, dark: 0x16161e),
+            terminalForeground: ToolrollColor.dynamic(light: 0x242942, dark: 0xdfe7ff),
+            terminalCursor: ToolrollColor.dynamic(light: 0x2650b3, dark: 0x8bb0ff),
+            terminalSelection: ToolrollColor.dynamic(light: 0xdbe0f2, dark: 0x2c334d),
+            terminalAnsi: [ToolrollColor.dynamic(light: 0x414868, dark: 0x9aa5ce), ToolrollColor.dynamic(light: 0x9c223c, dark: 0xf7768e), ToolrollColor.dynamic(light: 0x246127, dark: 0x9ece6a), ToolrollColor.dynamic(light: 0x704b0c, dark: 0xe0af68), ToolrollColor.dynamic(light: 0x224aa6, dark: 0x7aa2f7), ToolrollColor.dynamic(light: 0x6130a8, dark: 0xbb9af7), ToolrollColor.dynamic(light: 0x0a5f73, dark: 0x7dcfff), ToolrollColor.dynamic(light: 0x4a5173, dark: 0xb4c0eb), ToolrollColor.dynamic(light: 0x4f577a, dark: 0xa9b1d6), ToolrollColor.dynamic(light: 0xb02644, dark: 0xfa91a5), ToolrollColor.dynamic(light: 0x1e6b22, dark: 0xb2db84), ToolrollColor.dynamic(light: 0x7d530a, dark: 0xecc283), ToolrollColor.dynamic(light: 0x2652b8, dark: 0x94b5fa), ToolrollColor.dynamic(light: 0x6e38ba, dark: 0xcbb2fa), ToolrollColor.dynamic(light: 0x096980, dark: 0x9cdbff), ToolrollColor.dynamic(light: 0x555e85, dark: 0xd5deff)],
+            syntaxKeyword: ToolrollColor.dynamic(light: 0x6130a8, dark: 0xbb9af7),
+            syntaxString: ToolrollColor.dynamic(light: 0x246127, dark: 0x9ece6a),
+            syntaxNumber: ToolrollColor.dynamic(light: 0x9c223c, dark: 0xf7768e),
+            syntaxComment: ToolrollColor.dynamic(light: 0x414868, dark: 0x9aa5ce),
+            syntaxFunction: ToolrollColor.dynamic(light: 0x224aa6, dark: 0x7aa2f7),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xeaedf7, dark: 0x1a1b26),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfcfdfe, dark: 0x23273a),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xe3e7f5, dark: 0x282e44),
+            surfaceField: ToolrollColor.dynamic(light: 0xe6eaf6, dark: 0x1f2231)
         )
         case .violetIndex: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x6140ab, dark: 0xc8adff),
@@ -580,18 +620,18 @@ public struct AccentSwatchToken: Sendable, Equatable {
 }
 public extension DesignTokens {
     static let studioPresets: [StudioPresetToken] = [
-        StudioPresetToken(name: "Obsidian", base: "dark", paper: "#12141a", ground: "#0b0d11", raised: "#1b1e27", fill: "#161922", ink: "#edf0f7", muted: "#8f98ab", line: "#262b38", selection: "#263654", chatBubble: "#181c26", live: "#6397e8", success: "#67c790", warning: "#d8a24a", danger: "#e87a72", tint: "#6397e8"),
-        StudioPresetToken(name: "Espresso", base: "dark", paper: "#1c1714", ground: "#130f0d", raised: "#26201b", fill: "#201a16", ink: "#f2ebe3", muted: "#a69788", line: "#332a24", selection: "#3d2f22", chatBubble: "#231d18", live: "#78a6d8", success: "#77c28e", warning: "#d8a24a", danger: "#e07b6e", tint: "#d8a24a"),
-        StudioPresetToken(name: "Nordic Slate", base: "dark", paper: "#1e242e", ground: "#161b23", raised: "#27303d", fill: "#222936", ink: "#e8eef5", muted: "#95a3b8", line: "#323d4f", selection: "#2a3d57", chatBubble: "#232b38", live: "#7aa8d8", success: "#7cc49b", warning: "#dcb16c", danger: "#df7e78", tint: "#7aa8d8"),
-        StudioPresetToken(name: "Rose Pine", base: "dark", paper: "#1f1d2e", ground: "#171522", raised: "#26233a", fill: "#221f33", ink: "#e0def4", muted: "#908caa", line: "#34304d", selection: "#3a3154", chatBubble: "#26233a", live: "#9ccfd8", success: "#7cc49b", warning: "#f6c177", danger: "#eb6f92", tint: "#c4a7e7"),
-        StudioPresetToken(name: "Forest Mono", base: "dark", paper: "#141d18", ground: "#0d1410", raised: "#1c2821", fill: "#17221c", ink: "#e7f1ec", muted: "#8ea69a", line: "#27382f", selection: "#213a2d", chatBubble: "#19241e", live: "#67c790", success: "#67c790", warning: "#d4b062", danger: "#e07a73", tint: "#67c790"),
-        StudioPresetToken(name: "Warm Paper", base: "light", paper: "#fcfaf5", ground: "#f3efe6", raised: "#eae4d7", fill: "#f7f4ec", ink: "#1f1c18", muted: "#6d665c", line: "#ddd6c7", selection: "#dbe6f5", chatBubble: "#f0ebe0", live: "#2d64b8", success: "#247a47", warning: "#b87a16", danger: "#c43e33", tint: "#2d64b8"),
+        StudioPresetToken(name: "Obsidian", base: "dark", paper: "#12141a", ground: "#0b0d11", raised: "#1b1e27", fill: "#161922", ink: "#edf0f7", muted: "#8f98ab", line: "#262b38", selection: "#263654", chatBubble: "#181c26", live: "#6397e8", success: "#67c790", warning: "#b896ff", danger: "#e87a72", tint: "#6397e8"),
+        StudioPresetToken(name: "Tokyo Night", base: "dark", paper: "#1f2335", ground: "#16161e", raised: "#292e42", fill: "#24283b", ink: "#c0caf5", muted: "#8a95c4", line: "#363d59", selection: "#2e3c64", chatBubble: "#24283b", live: "#7aa2f7", success: "#9ece6a", warning: "#bb9af7", danger: "#f7768e", tint: "#7aa2f7"),
+        StudioPresetToken(name: "Catppuccin Mocha", base: "dark", paper: "#1e1e2e", ground: "#181825", raised: "#313244", fill: "#262738", ink: "#cdd6f4", muted: "#9399b2", line: "#45475a", selection: "#3b3e58", chatBubble: "#2a2b3d", live: "#89b4fa", success: "#a6e3a1", warning: "#cba6f7", danger: "#f38ba8", tint: "#cba6f7"),
+        StudioPresetToken(name: "Rose Pine", base: "dark", paper: "#1f1d2e", ground: "#191724", raised: "#26233a", fill: "#221f33", ink: "#e0def4", muted: "#908caa", line: "#34304d", selection: "#3a3154", chatBubble: "#26233a", live: "#9ccfd8", success: "#7cc49b", warning: "#c4a7e7", danger: "#eb6f92", tint: "#c4a7e7"),
+        StudioPresetToken(name: "Kanagawa", base: "dark", paper: "#1f1f28", ground: "#16161d", raised: "#2a2a37", fill: "#23232f", ink: "#dcd7ba", muted: "#9a9685", line: "#363646", selection: "#2d4f67", chatBubble: "#262634", live: "#7e9cd8", success: "#98bb6c", warning: "#957fb8", danger: "#e46876", tint: "#7e9cd8"),
+        StudioPresetToken(name: "Flexoki Paper", base: "light", paper: "#fffcf0", ground: "#f2f0e5", raised: "#e6e4d9", fill: "#f7f5eb", ink: "#100f0f", muted: "#6f6e69", line: "#dad8ce", selection: "#d9e7f5", chatBubble: "#eeece1", live: "#205ea6", success: "#247a47", warning: "#6438c7", danger: "#af3029", tint: "#205ea6"),
     ]
     static let accentSwatches: [AccentSwatchToken] = [
         AccentSwatchToken(name: "Cobalt", hex: "#6397e8"),
-        AccentSwatchToken(name: "Emerald", hex: "#67c790"),
-        AccentSwatchToken(name: "Amber", hex: "#d8a24a"),
         AccentSwatchToken(name: "Iris", hex: "#9b87f5"),
+        AccentSwatchToken(name: "Emerald", hex: "#67c790"),
+        AccentSwatchToken(name: "Cyan", hex: "#58c4dc"),
         AccentSwatchToken(name: "Coral", hex: "#e87a72"),
         AccentSwatchToken(name: "Rose", hex: "#e07aa8"),
         AccentSwatchToken(name: "Slate", hex: "#8ea0b8"),

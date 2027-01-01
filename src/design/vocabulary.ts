@@ -214,24 +214,32 @@ export const THEMES = [
     "name": "System"
   },
   {
-    "id": "apricot-press",
-    "name": "Apricot Press"
+    "id": "catppuccin",
+    "name": "Catppuccin"
   },
   {
     "id": "fern-print",
     "name": "Fern Print"
   },
   {
+    "id": "flexoki",
+    "name": "Flexoki"
+  },
+  {
     "id": "night-ferry",
     "name": "Night Ferry"
   },
   {
-    "id": "orchard-blush",
-    "name": "Orchard Blush"
+    "id": "rose-pine",
+    "name": "Rose Pine"
   },
   {
     "id": "salt-air",
     "name": "Salt Air"
+  },
+  {
+    "id": "tokyo-night",
+    "name": "Tokyo Night"
   },
   {
     "id": "violet-index",

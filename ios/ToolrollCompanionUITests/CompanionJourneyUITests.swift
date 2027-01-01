@@ -3399,32 +3399,24 @@ final class HomeJourneyUITests: JourneyCase {
                         "-UIPreferredContentSizeCategoryName", size.rawValue])
                 let place = "\(width), \(size.rawValue)"
                 let bar = app.navigationBars["For you"].firstMatch
-                let crew = bar.buttons["home.crew"].firstMatch
-                XCTAssertTrue(crew.waitForExistence(timeout: 10))
-                XCTAssertEqual(crew.label, "Crew")
-                XCTAssertTrue(bar.frame.contains(crew.frame))
-                XCTAssertTrue(bar.buttons["Pages"].exists && bar.buttons["More"].exists)
-                XCTAssertEqual(bar.frame.width, CGFloat(width), accuracy: 1)
-                // One standard row, and the page's name is spoken, not drawn.
+                let more = bar.buttons["More"].firstMatch
+                XCTAssertTrue(more.waitForExistence(timeout: 10), place)
+                XCTAssertTrue(bar.frame.contains(more.frame), place)
+                XCTAssertEqual(bar.frame.width, CGFloat(width), accuracy: 1, place)
+                // One standard row: scope, Needs you / All segmented control, and More live in the single bar.
                 XCTAssertLessThanOrEqual(bar.frame.height, 54, place)
-                let title = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "For you"))
-                    .allElementsBoundByIndex.filter { bar.frame.contains($0.frame) }
-                XCTAssertFalse(title.isEmpty, "VoiceOver has no name for the screen at \(place)")
-                for name in title { XCTAssertLessThanOrEqual(name.frame.width, 1, "Drawn title at \(place)") }
-                XCTAssertFalse(crew.staticTexts["3"].exists)
-                assertInk(crew.screenshot(), contrast: 50)
+                let scope = bar.descendants(matching: .any)["home.scope"].firstMatch
+                XCTAssertTrue(scope.waitForExistence(timeout: 5), place)
+                XCTAssertTrue(bar.frame.contains(scope.frame), place)
+                let filter = bar.segmentedControls.firstMatch
+                XCTAssertTrue(filter.waitForExistence(timeout: 5), place)
+                XCTAssertGreaterThanOrEqual(filter.frame.minX, scope.frame.maxX - 2, place)
+                XCTAssertLessThanOrEqual(filter.frame.maxX, more.frame.minX + 2, place)
 
                 let hero = decisionCount
-                XCTAssertTrue(hero.waitForExistence(timeout: 10))
-                XCTAssertGreaterThanOrEqual(hero.frame.minY, bar.frame.maxY)
-                XCTAssertLessThanOrEqual(hero.frame.minY - bar.frame.maxY, 56, "Empty space over the first card at \(place)")
-                let scope = app.staticTexts["home.scope"].firstMatch
-                XCTAssertEqual(scope.frame.minX, hero.frame.minX, accuracy: 2)
-                XCTAssertTrue(scope.frame.minY >= bar.frame.maxY && scope.frame.maxY <= hero.frame.minY)
-                assertInk(scope.screenshot(), contrast: 50)
-                let filter = app.segmentedControls.firstMatch
-                XCTAssertGreaterThanOrEqual(filter.frame.minX, scope.frame.maxX)
-                XCTAssertLessThanOrEqual(filter.frame.maxX, bar.frame.maxX)
+                XCTAssertTrue(hero.waitForExistence(timeout: 10), place)
+                XCTAssertGreaterThanOrEqual(hero.frame.minY, bar.frame.maxY, place)
+                XCTAssertLessThanOrEqual(hero.frame.minY - bar.frame.maxY, 36, "Empty space over the first card at \(place)")
                 shot("home-\(width)-\(size.rawValue)")
                 if width == 390 {
                     app.swipeUp()

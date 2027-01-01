@@ -865,14 +865,29 @@ public struct HelperShelfView: View {
         Image(systemName: "chevron.up").font(DesignTokens.typeFootnote).rotationEffect(.degrees(expanded ? 180 : 0))
     }
 
+    @ViewBuilder
     private func mark(_ status: WatchActivity.Status) -> some View {
-        let symbol = switch status {
-        case .working: "ellipsis.circle.fill"
-        case .failed: "exclamationmark.triangle.fill"
-        case .finished: "checkmark.circle"
-        case .stopped: "stop.circle"
+        switch status {
+        case .working:
+            ActiveWorkRing(size: 14, lineWidth: 1.6, color: DesignTokens.statusWorking)
+                .frame(width: 20)
+                .accessibilityLabel(Text(verbatim: status.rawValue))
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(DesignTokens.statusFailed)
+                .frame(width: 20)
+                .accessibilityLabel(Text(verbatim: status.rawValue))
+        case .finished:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(DesignTokens.statusDone)
+                .frame(width: 20)
+                .accessibilityLabel(Text(verbatim: status.rawValue))
+        case .stopped:
+            Image(systemName: "stop.circle")
+                .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                .frame(width: 20)
+                .accessibilityLabel(Text(verbatim: status.rawValue))
         }
-        return Image(systemName: symbol).frame(width: 20).accessibilityLabel(Text(verbatim: status.rawValue))
     }
 
     private func row(_ helper: HelperShelf.Helper) -> some View {
@@ -909,7 +924,14 @@ public struct HelperShelfView: View {
                             Text(verbatim: author).font(.caption.weight(.semibold))
                         }
                         Text(verbatim: item.text).foregroundStyle(DesignTokens.textPrimary)
-                        if !item.lines.isEmpty { Text(verbatim: item.lines.joined(separator: "\n")).font(DesignTokens.typeMono) }
+                        if !item.lines.isEmpty {
+                            Text(verbatim: item.lines.joined(separator: "\n"))
+                                .font(DesignTokens.typeMono)
+                                .foregroundStyle(DesignTokens.textPrimary)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(DesignTokens.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+                        }
                     }
                 }
                 .accessibilityElement(children: .combine)

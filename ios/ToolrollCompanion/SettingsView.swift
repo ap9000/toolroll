@@ -248,7 +248,7 @@ struct SettingsView: View {
     }
 
     private var closeButton: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
+        ToolbarItem(placement: .topBarTrailing) {
             Button("Close Settings", systemImage: Vocabulary.Symbols.close) { dismiss() }
                 .accessibilityIdentifier("settings.close")
                 .labelStyle(.iconOnly)

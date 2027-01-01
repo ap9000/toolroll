@@ -23,6 +23,13 @@ extension WorkbenchStore {
         return KeyboardShortcut(KeyEquivalent(Character(key)), modifiers: custom.isEmpty ? .command : [.control, .command])
     }
 
+    func shortcutDisplay(_ command: CommandKey) -> String {
+        let custom = alternative(command)
+        if !custom.isEmpty { return "⌃⌘\(custom)" }
+        let key = command.definition.key
+        return "⌘\(key.count == 1 ? key.uppercased() : key)"
+    }
+
     func changeShortcut(_ command: CommandKey, to key: String) -> String? {
         var values = bindings
         if !key.isEmpty, let other = CommandKey.allCases.first(where: { $0 != command && values[$0.rawValue] == key }) {
@@ -55,8 +62,15 @@ struct KeyboardSettings: View {
 
     private static let coreShortcuts: [(title: String, shortcut: String)] = [
         ("Command palette", "⌘K"),
+        ("New Lead conversation", "⇧⌘N"),
+        ("Toggle diff inspector", "⌥⌘D"),
+        ("Toggle side chat", "⌘L"),
+        ("Toggle session info", "⌥⌘I"),
+        ("Shared browser", "⇧⌘B"),
+        ("Zen focus", "⌘\\"),
         ("Activity", "⌘."),
         ("Primary action", "⌘↵"),
+        ("Stop generation", "⎋"),
         ("Settings", "⌘,"),
         ("Roadmap board or list", "V"),
         ("Roadmap comment", "⇧C"),

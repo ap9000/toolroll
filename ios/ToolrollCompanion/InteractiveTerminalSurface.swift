@@ -93,6 +93,15 @@ final class TerminalSurfaceController {
         view?.accessoryBar.clearModifiers()
     }
 
+    func sendQuickSequence(_ sequence: String) {
+        guard let view, view.isWritable, !isFinding, !reviewing else { return }
+        if !view.isFirstResponder {
+            _ = view.becomeFirstResponder()
+            resumeEvents()
+        }
+        view.emitExplicitInput(sequence)
+    }
+
     func applyFontPointSize(_ pointSize: Int) {
         let ghosttyPoints = Float(Double(pointSize) * InteractiveTerminalSurface.ghosttyIOSDpiScale)
         view?.clearFittedHostSize()
@@ -491,7 +500,11 @@ final class TerminalSurfaceController {
         if paste.requiresReview {
             frozenPaste = (paste, gate.permit, modes.pasteRevision)
             pendingPastePreview = paste.text
-        } else { send(paste.payload, paste: true) }
+        } else if store == nil {
+            view.emitExplicitInput(paste.payload)
+        } else {
+            send(paste.payload, paste: true)
+        }
     }
 
     func cancelPaste() {
@@ -855,6 +868,12 @@ final class InteractiveGhosttyView: UITerminalView,
         bar.onSendSequence = { [weak self] seq in
             self?.emitExplicitInput(seq)
         }
+        bar.onCopy = { [weak self] in
+            self?.copyFromAccessoryBar() ?? false
+        }
+        bar.onPaste = { [weak self] in
+            self?.surfaceController?.requestPasteFromClipboard()
+        }
         bar.onModifiersChanged = { [weak self] ctrl, alt in
             self?.surfaceController?.ctrlArmed = ctrl
             self?.surfaceController?.altArmed = alt
@@ -1040,7 +1059,7 @@ final class InteractiveGhosttyView: UITerminalView,
         super.pressesEnded(presses, with: event)
     }
 
-    private func emitExplicitInput(_ encoded: String) {
+    func emitExplicitInput(_ encoded: String) {
         guard acceptsKey, surfaceController?.gate.composing == false else { return }
         onExplicitKey?(encoded)
     }
@@ -1057,6 +1076,32 @@ final class InteractiveGhosttyView: UITerminalView,
             usesInlineTextSelection = true
         }
         _ = performBindingAction("clear_selection")
+    }
+
+    func copyFromAccessoryBar() -> Bool {
+        if hasSelectedText {
+            let copied = copySelectedTextToPasteboard()
+            if copied {
+                UIAccessibility.post(notification: .announcement, argument: "Copied selection")
+            }
+            return copied
+        }
+        guard let raw = session.readViewportText() else {
+            UIAccessibility.post(notification: .announcement, argument: "Nothing to copy")
+            return false
+        }
+        let cleaned = raw
+            .components(separatedBy: .newlines)
+            .map { $0.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression) }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .newlines)
+        guard !cleaned.isEmpty else {
+            UIAccessibility.post(notification: .announcement, argument: "Nothing to copy")
+            return false
+        }
+        UIPasteboard.general.string = cleaned
+        UIAccessibility.post(notification: .announcement, argument: "Copied terminal output")
+        return true
     }
 
     override func copySelectedTextToPasteboard() -> Bool {
@@ -1540,6 +1585,11 @@ final class InteractiveGhosttyView: UITerminalView,
 final class TerminalAccessoryBarView: UIInputView {
     enum KeyID: Int, CaseIterable {
         case esc, tab, ctrl, alt, left, down, up, right
+        // Rex-style quick dev keys on the swipeable second page of the accessory bar.
+        case ctrlC, ctrlD, ctrlZ, ctrlL, slash, dash, underscore, pipe, tilde, enter
+
+        static let primaryKeys: [KeyID] = [.esc, .tab, .ctrl, .alt, .left, .down, .up, .right]
+        static let quickKeys: [KeyID] = [.ctrlC, .ctrlD, .ctrlZ, .ctrlL, .slash, .dash, .underscore, .pipe, .tilde, .enter]
 
         var isModifier: Bool { self == .ctrl || self == .alt }
         var isArrow: Bool { self == .left || self == .down || self == .up || self == .right }
@@ -1550,6 +1600,16 @@ final class TerminalAccessoryBarView: UIInputView {
             case .tab: return "Tab"
             case .ctrl: return "Ctrl"
             case .alt: return "Alt"
+            case .ctrlC: return "^C"
+            case .ctrlD: return "^D"
+            case .ctrlZ: return "^Z"
+            case .ctrlL: return "^L"
+            case .slash: return "/"
+            case .dash: return "-"
+            case .underscore: return "_"
+            case .pipe: return "|"
+            case .tilde: return "~"
+            case .enter: return "↵"
             default: return nil
             }
         }
@@ -1574,6 +1634,16 @@ final class TerminalAccessoryBarView: UIInputView {
             case .down: return "Down arrow"
             case .up: return "Up arrow"
             case .right: return "Right arrow"
+            case .ctrlC: return "Control C, interrupt"
+            case .ctrlD: return "Control D, end of input"
+            case .ctrlZ: return "Control Z, suspend"
+            case .ctrlL: return "Control L, clear"
+            case .slash: return "Slash"
+            case .dash: return "Hyphen"
+            case .underscore: return "Underscore"
+            case .pipe: return "Pipe"
+            case .tilde: return "Tilde"
+            case .enter: return "Return"
             }
         }
 
@@ -1587,12 +1657,40 @@ final class TerminalAccessoryBarView: UIInputView {
             case .down: return "terminal.key.down"
             case .up: return "terminal.key.up"
             case .right: return "terminal.key.right"
+            case .ctrlC: return "terminal.key.ctrlC"
+            case .ctrlD: return "terminal.key.ctrlD"
+            case .ctrlZ: return "terminal.key.ctrlZ"
+            case .ctrlL: return "terminal.key.ctrlL"
+            case .slash: return "terminal.key.slash"
+            case .dash: return "terminal.key.dash"
+            case .underscore: return "terminal.key.underscore"
+            case .pipe: return "terminal.key.pipe"
+            case .tilde: return "terminal.key.tilde"
+            case .enter: return "terminal.key.enter"
+            }
+        }
+
+        var quickSequence: String? {
+            switch self {
+            case .ctrlC: return "\u{03}"
+            case .ctrlD: return "\u{04}"
+            case .ctrlZ: return "\u{1a}"
+            case .ctrlL: return "\u{0c}"
+            case .slash: return "/"
+            case .dash: return "-"
+            case .underscore: return "_"
+            case .pipe: return "|"
+            case .tilde: return "~"
+            case .enter: return "\r"
+            default: return nil
             }
         }
     }
 
     var applicationCursor: () -> Bool = { false }
     var onSendSequence: ((String) -> Void)?
+    var onCopy: (() -> Bool)?
+    var onPaste: (() -> Void)?
     var onModifiersChanged: ((Bool, Bool) -> Void)?
     var onLayout: (() -> Void)?
 
@@ -1608,11 +1706,19 @@ final class TerminalAccessoryBarView: UIInputView {
     private var repeatingArrow: KeyID?
     private var repeatStartTimer: Timer?
     private var repeatTickTimer: Timer?
+    private var copyFeedbackTask: Task<Void, Never>?
 
     private let topHairline = UIView()
     private let scrollView = UIScrollView()
+    private let toggleDivider = UIView()
+    private let copyButton = UIButton(type: .system)
+    private let pasteButton = UIButton(type: .system)
+    private let quickToggleButton = UIButton(type: .system)
+    private var showingQuickKeys = false
+    private var quickPageOriginX: CGFloat = 0
     private var buttons: [KeyID: AccessoryKeyButton] = [:]
     private let selectionHaptic = UISelectionFeedbackGenerator()
+    private let feedbackHaptic = UINotificationFeedbackGenerator()
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 44), inputViewStyle: .keyboard)
@@ -1625,8 +1731,33 @@ final class TerminalAccessoryBarView: UIInputView {
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.bounces = true
-        scrollView.delaysContentTouches = false
+        scrollView.delaysContentTouches = true
         addSubview(scrollView)
+
+        toggleDivider.backgroundColor = .separator
+        addSubview(toggleDivider)
+
+        let clipboardCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        copyButton.tintColor = .label
+        copyButton.setImage(UIImage(systemName: "doc.on.doc", withConfiguration: clipboardCfg), for: .normal)
+        copyButton.accessibilityLabel = "Copy"
+        copyButton.accessibilityHint = "Copies selected text, or visible terminal output"
+        copyButton.accessibilityIdentifier = "terminal.key.copy"
+        copyButton.addTarget(self, action: #selector(handleCopyTap), for: .touchUpInside)
+        addSubview(copyButton)
+
+        pasteButton.tintColor = .label
+        pasteButton.setImage(UIImage(systemName: "clipboard", withConfiguration: clipboardCfg), for: .normal)
+        pasteButton.accessibilityLabel = "Paste"
+        pasteButton.accessibilityIdentifier = "terminal.key.paste"
+        pasteButton.addTarget(self, action: #selector(handlePasteTap), for: .touchUpInside)
+        addSubview(pasteButton)
+
+        quickToggleButton.tintColor = .label
+        quickToggleButton.accessibilityIdentifier = "terminal.key.more"
+        quickToggleButton.addTarget(self, action: #selector(toggleQuickKeys), for: .touchUpInside)
+        addSubview(quickToggleButton)
+        updateToggleAppearance()
 
         for key in KeyID.allCases {
             let btn = AccessoryKeyButton(key: key)
@@ -1637,6 +1768,7 @@ final class TerminalAccessoryBarView: UIInputView {
             scrollView.addSubview(btn)
         }
         selectionHaptic.prepare()
+        feedbackHaptic.prepare()
     }
 
     @available(*, unavailable)
@@ -1658,59 +1790,136 @@ final class TerminalAccessoryBarView: UIInputView {
         let rightSafe = safeAreaInsets.right
         let safeWidth = max(0, bounds.width - leftSafe - rightSafe)
         let height = bounds.height
-        scrollView.frame = CGRect(x: leftSafe, y: 0, width: safeWidth, height: height)
-
         let isLandscape = traitCollection.verticalSizeClass == .compact || bounds.width > 500
-        let ordered = KeyID.allCases.compactMap { buttons[$0] }
-        let minContentWidths = ordered.map { max(44, ceil($0.minimumContentWidth + 12)) }
-        let maxRequiredCell = minContentWidths.max() ?? 44
+
+        // Pinned Rex-style utility cluster on the trailing edge: Copy, Paste, and quick-keys toggle.
+        let copyWidth: CGFloat = isLandscape ? 44 : 36
+        let pasteWidth: CGFloat = isLandscape ? 44 : 36
+        let toggleWidth: CGFloat = isLandscape ? 44 : 32
+        let utilityWidth = copyWidth + pasteWidth + toggleWidth
+        let viewportWidth = max(0, safeWidth - utilityWidth)
+
+        scrollView.frame = CGRect(x: leftSafe, y: 0, width: viewportWidth, height: height)
+        toggleDivider.frame = CGRect(x: leftSafe + viewportWidth, y: 8, width: hairlineHeight, height: max(0, height - 16))
+        copyButton.frame = CGRect(x: leftSafe + viewportWidth, y: 0, width: copyWidth, height: height)
+        pasteButton.frame = CGRect(x: leftSafe + viewportWidth + copyWidth, y: 0, width: pasteWidth, height: height)
+        quickToggleButton.frame = CGRect(x: leftSafe + viewportWidth + copyWidth + pasteWidth, y: 0, width: toggleWidth, height: height)
+
+        let ordered = KeyID.primaryKeys.compactMap { buttons[$0] }
+        let quickOrdered = KeyID.quickKeys.compactMap { buttons[$0] }
+        let compactPortrait = !isLandscape && viewportWidth < 330
+        let minContentWidths = ordered.map { btn -> CGFloat in
+            if btn.key.isArrow {
+                return compactPortrait ? 31 : 36
+            }
+            return max(compactPortrait ? 33 : 40, ceil(btn.minimumContentWidth + (compactPortrait ? 7 : 10)))
+        }
+        let maxRequiredCell = minContentWidths.max() ?? 40
+
+        var nextPageX: CGFloat = viewportWidth
 
         if isLandscape {
             // Landscape (design.md §3C): two groups of four aligned toward each thumb, 56 pt per key when space permits.
             let margin: CGFloat = 8
             let preferredKeyWidth: CGFloat = 56
-            let keyWidth = max(maxRequiredCell, min(preferredKeyWidth, floor((safeWidth - margin * 2 - 24) / 8)))
+            let keyWidth = max(maxRequiredCell, min(preferredKeyWidth, floor((viewportWidth - margin * 2 - 24) / 8)))
             let groupWidth = keyWidth * 4
-            if groupWidth * 2 + margin * 2 <= safeWidth {
-                scrollView.isScrollEnabled = false
-                scrollView.contentSize = CGSize(width: safeWidth, height: height)
+            if groupWidth * 2 + margin * 2 <= viewportWidth {
                 for i in 0..<4 {
                     ordered[i].frame = CGRect(x: margin + CGFloat(i) * keyWidth, y: 0, width: keyWidth, height: height)
                 }
-                let trailingStart = safeWidth - margin - groupWidth
+                let trailingStart = viewportWidth - margin - groupWidth
                 for i in 0..<4 {
                     ordered[4 + i].frame = CGRect(x: trailingStart + CGFloat(i) * keyWidth, y: 0, width: keyWidth, height: height)
                 }
-                onLayout?()
-                return
+                nextPageX = viewportWidth
+            } else {
+                var x: CGFloat = 4
+                for (index, btn) in ordered.enumerated() {
+                    let w = max(44, minContentWidths[index])
+                    btn.frame = CGRect(x: x, y: 0, width: w, height: height)
+                    x += w
+                }
+                nextPageX = x + 8
+            }
+        } else {
+            // Portrait: fit all 8 primary keys cleanly beside Copy/Paste/More, distributing spare width proportionally.
+            let totalMin = minContentWidths.reduce(0, +)
+            if totalMin <= viewportWidth {
+                let extraPerKey = (viewportWidth - totalMin) / CGFloat(max(1, ordered.count))
+                var x: CGFloat = 0
+                for (index, btn) in ordered.enumerated() {
+                    let w = minContentWidths[index] + extraPerKey
+                    btn.frame = CGRect(x: x, y: 0, width: w, height: height)
+                    x += w
+                }
+                nextPageX = viewportWidth
+            } else {
+                var x: CGFloat = 4
+                for (index, btn) in ordered.enumerated() {
+                    let w = max(36, minContentWidths[index])
+                    btn.frame = CGRect(x: x, y: 0, width: w, height: height)
+                    x += w
+                }
+                nextPageX = x + 8
             }
         }
 
-        // Portrait (design.md §3C):
-        // At 402 pt with 8 pt end margins -> 48.25 pt per key.
-        // At 375 pt -> 44.875 pt per key.
-        // Reduce margins to zero down to 352 pt.
-        // Below 352 pt or when labels outgrow a cell -> horizontal scrolling row sized to contents.
-        let margin = max(0, min(8, (safeWidth - 352) / 2))
-        let equalWidth = (safeWidth - margin * 2) / 8
-        if safeWidth >= 352 && equalWidth >= maxRequiredCell {
-            scrollView.isScrollEnabled = false
-            scrollView.contentSize = CGSize(width: safeWidth, height: height)
-            for (index, btn) in ordered.enumerated() {
-                let x = margin + CGFloat(index) * equalWidth
-                btn.frame = CGRect(x: x, y: 0, width: equalWidth, height: height)
-            }
-        } else {
-            scrollView.isScrollEnabled = true
-            var x: CGFloat = 4
-            for (index, btn) in ordered.enumerated() {
-                let w = max(44, minContentWidths[index])
-                btn.frame = CGRect(x: x, y: 0, width: w, height: height)
-                x += w
-            }
-            scrollView.contentSize = CGSize(width: x + 4, height: height)
+        quickPageOriginX = nextPageX
+        // Lay out Rex quick-keys right after the primary 8 keys on page 2.
+        var quickX = nextPageX + 4
+        for btn in quickOrdered {
+            let w = max(44, ceil(btn.minimumContentWidth + 16))
+            btn.frame = CGRect(x: quickX, y: 0, width: w, height: height)
+            quickX += w
+        }
+        scrollView.isScrollEnabled = showingQuickKeys || nextPageX > viewportWidth
+        scrollView.contentSize = CGSize(width: quickX + 4, height: height)
+        if showingQuickKeys && scrollView.contentOffset.x < nextPageX - 1 {
+            scrollView.setContentOffset(CGPoint(x: nextPageX, y: 0), animated: false)
         }
         onLayout?()
+    }
+
+    @objc private func handleCopyTap() {
+        let copied = onCopy?() ?? false
+        guard copied else {
+            feedbackHaptic.notificationOccurred(.warning)
+            return
+        }
+        feedbackHaptic.notificationOccurred(.success)
+        let checkCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        copyButton.setImage(UIImage(systemName: "checkmark", withConfiguration: checkCfg), for: .normal)
+        copyButton.tintColor = tintColor ?? .systemBlue
+        copyFeedbackTask?.cancel()
+        copyFeedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1100))
+            guard !Task.isCancelled, let self else { return }
+            let cfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+            self.copyButton.setImage(UIImage(systemName: "doc.on.doc", withConfiguration: cfg), for: .normal)
+            self.copyButton.tintColor = .label
+        }
+    }
+
+    @objc private func handlePasteTap() {
+        selectionHaptic.selectionChanged()
+        onPaste?()
+    }
+
+    @objc private func toggleQuickKeys() {
+        showingQuickKeys.toggle()
+        updateToggleAppearance()
+        let targetX: CGFloat = showingQuickKeys ? quickPageOriginX : 0
+        scrollView.isScrollEnabled = showingQuickKeys || quickPageOriginX > scrollView.bounds.width
+        scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: !UIAccessibility.isReduceMotionEnabled)
+        selectionHaptic.selectionChanged()
+    }
+
+    private func updateToggleAppearance() {
+        let cfg = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        let symbol = showingQuickKeys ? "chevron.left.2" : "chevron.right.2"
+        quickToggleButton.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
+        quickToggleButton.accessibilityLabel = showingQuickKeys ? "Primary terminal keys" : "More terminal keys"
     }
 
     // MARK: - Modifier State
@@ -1764,7 +1973,8 @@ final class TerminalAccessoryBarView: UIInputView {
     private func wireButton(_ button: AccessoryKeyButton, for key: KeyID) {
         if key.isModifier {
             button.addTarget(self, action: #selector(modifierTouchDown(_:)), for: .touchDown)
-            button.addTarget(self, action: #selector(modifierTouchUp(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            button.addTarget(self, action: #selector(modifierTouchUpInside(_:)), for: .touchUpInside)
+            button.addTarget(self, action: #selector(modifierTouchCancel(_:)), for: [.touchUpOutside, .touchCancel])
         } else if key.isArrow {
             button.addTarget(self, action: #selector(arrowTouchDown(_:)), for: .touchDown)
             button.addTarget(self, action: #selector(arrowTouchEnd(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
@@ -1787,7 +1997,7 @@ final class TerminalAccessoryBarView: UIInputView {
         syncModifierAppearance()
     }
 
-    @objc private func modifierTouchUp(_ sender: AccessoryKeyButton) {
+    @objc private func modifierTouchUpInside(_ sender: AccessoryKeyButton) {
         let now = ProcessInfo.processInfo.systemUptime
         if sender.key == .ctrl, ctrlHeld {
             let elapsed = now - ctrlTouchDownAt
@@ -1813,6 +2023,17 @@ final class TerminalAccessoryBarView: UIInputView {
         syncModifierAppearance()
     }
 
+    @objc private func modifierTouchCancel(_ sender: AccessoryKeyButton) {
+        if sender.key == .ctrl {
+            ctrlHeld = false
+            ctrlUsedInChord = false
+        } else if sender.key == .alt {
+            altHeld = false
+            altUsedInChord = false
+        }
+        syncModifierAppearance()
+    }
+
     @objc private func actionKeyTap(_ sender: AccessoryKeyButton) {
         let mods = consumeModifiersForNextKey()
         let prefix = mods.alt ? "\u{1b}" : ""
@@ -1822,7 +2043,10 @@ final class TerminalAccessoryBarView: UIInputView {
         case .tab:
             onSendSequence?(prefix + "\t")
         default:
-            break
+            if let quick = sender.key.quickSequence {
+                selectionHaptic.selectionChanged()
+                onSendSequence?(quick)
+            }
         }
     }
 

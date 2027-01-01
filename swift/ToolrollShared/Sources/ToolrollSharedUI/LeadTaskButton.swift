@@ -47,7 +47,11 @@ private struct LeadTaskButton: View {
                         HStack(spacing: DesignTokens.spaceSm) {
                             Text(verbatim: item.title).fontWeight(.medium).fixedSize()
                             Spacer(minLength: 0)
-                            outcome.fixedSize().frame(minWidth: outcomeWidth, alignment: .leading)
+                            outcome.fixedSize().frame(minWidth: outcomeWidth, alignment: .trailing)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DesignTokens.textSecondaryOpaque)
+                                .accessibilityHidden(true)
                         }
                         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
                             Text(verbatim: item.title).fontWeight(.medium).lineLimit(env.dynamicTypeSize.isAccessibilitySize ? nil : 3)
@@ -77,18 +81,31 @@ private struct LeadTaskButton: View {
 
     @ScaledMetric(relativeTo: .footnote) private var outcomeWidth: CGFloat = 72
 
+    private var outcomeColor: Color {
+        switch item.headline {
+        case "Failed": DesignTokens.textFailed
+        case "Done": DesignTokens.textDone
+        case "Needs you", "Ready", "Ready for review": DesignTokens.textNeeds
+        case "Building", "Planning", "Running", "Working": DesignTokens.textWorking
+        default: DesignTokens.textSecondaryOpaque
+        }
+    }
+
     private var outcome: some View {
         HStack(spacing: DesignTokens.spaceXs) {
             switch item.headline {
-            case "Failed": StatusGlyph(.failed, animate: false, size: 14)
-            case "Done": StatusGlyph(.done, animate: false, size: 14)
-            case "Stopped": Image(systemName: "stop.circle")
+            case "Failed": StatusGlyph(.failed, animate: false, size: 13)
+            case "Done": StatusGlyph(.done, animate: false, size: 13)
+            case "Stopped": Image(systemName: "stop.circle").font(.caption)
             default: EmptyView()
             }
             Text(verbatim: item.headline)
         }
-        .font(DesignTokens.typeFootnote.weight(.semibold))
-        .foregroundStyle(DesignTokens.textSecondaryOpaque)
+        .font(DesignTokens.typeCaption.weight(.semibold))
+        .foregroundStyle(outcomeColor)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(env.toolrollThemeColors.surfaceRaised, in: Capsule())
     }
 
     private var details: some View {

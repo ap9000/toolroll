@@ -998,6 +998,7 @@ private struct TaskChatFiles: View {
     let deletions: Int
     let files: [ConversationFile]
     let open: (() -> Void)?
+    @Environment(\.toolrollThemeColors) private var colors
 
     var body: some View {
         if let open {
@@ -1008,36 +1009,74 @@ private struct TaskChatFiles: View {
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(count == 1 ? "1 file" : "\(count) files").font(.subheadline.weight(.semibold))
-                Spacer()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colors.tint)
+                    .accessibilityHidden(true)
+                Text(count == 1 ? "1 file changed" : "\(count) files changed")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
                 counts(additions, deletions)
-            }
-            ForEach(Array(files.enumerated()), id: \.offset) { _, file in
-                HStack(spacing: 7) {
-                    FileTypeIcon(path: file.path, size: 13)
-                    Text(verbatim: file.path).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    // A picture or another binary file has no counts.
-                    if let added = file.additions, let removed = file.deletions { counts(added, removed) }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(colors.surfaceRaised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(ToolrollTheme.border, lineWidth: 0.5))
+                if open != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ToolrollTheme.subtle)
+                        .accessibilityHidden(true)
                 }
-                .font(.footnote)
             }
-            if count > files.count {
-                Text("\(count - files.count) more").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+            if !files.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(files.enumerated()), id: \.offset) { index, file in
+                        HStack(spacing: 8) {
+                            FileTypeIcon(path: file.path, size: 14)
+                            Text(verbatim: file.path)
+                                .font(.footnote.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            // A picture or another binary file has no counts.
+                            if let added = file.additions, let removed = file.deletions { counts(added, removed) }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        if index + 1 < files.count || count > files.count {
+                            Rectangle()
+                                .fill(ToolrollTheme.border)
+                                .frame(height: 0.5)
+                                .padding(.leading, 34)
+                        }
+                    }
+                    if count > files.count {
+                        Text("\(count - files.count) more")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                    }
+                }
+                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+                )
             }
         }
         .foregroundStyle(ToolrollTheme.ink)
-        .padding(16)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 16)
+        .card(radius: 18)
         .accessibilityElement(children: .combine)
     }
 
     private func counts(_ added: Int, _ removed: Int) -> some View {
-        (Text("+\(added)").foregroundColor(ToolrollTheme.success) + Text(" ") + Text("−\(removed)").foregroundColor(ToolrollTheme.danger))
-            .font(.footnote.monospacedDigit())
+        (Text("+\(added)").foregroundColor(DesignTokens.diffAdded) + Text(" ") + Text("−\(removed)").foregroundColor(DesignTokens.diffRemoved))
+            .font(.footnote.weight(.medium).monospacedDigit())
             .fixedSize()
             .accessibilityLabel("\(added) added, \(removed) removed")
     }

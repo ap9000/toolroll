@@ -32,6 +32,7 @@ public struct MainWorkbenchView: View {
                 NavigationSplitView(columnVisibility: sidebarVisibility) {
                     InboxSidebarView(store: store, showsInsetCard: Self.sidebarNeedsInsetCard)
                         .navigationSplitViewColumnWidth(min: 244, ideal: 280, max: 360)
+                        .toolbar(removing: .sidebarToggle)
                 } detail: {
                     workspace
                 }
@@ -359,13 +360,32 @@ public struct MainWorkbenchView: View {
         .navigationSubtitle(breadcrumbProject ?? (store.activeProfile.isDemo ? "Demo workspace" : ""))
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
-                if WorkspaceThemeEngine.shared.config.isSidebarOnRight {
-                    Button("Show or Hide Sidebar (⌘B)", systemImage: "sidebar.right") { store.isSidebarVisible.toggle() }
+                let isRight = WorkspaceThemeEngine.shared.config.isSidebarOnRight
+                Button {
+                    store.isSidebarVisible.toggle()
+                } label: {
+                    Image(systemName: isRight ? "sidebar.right" : "sidebar.left")
+                        .toolrollTooltip("Toggle Sidebar", shortcut: store.shortcutDisplay(.sidebar))
                 }
-                Button("Back (⌘[)", systemImage: "chevron.left") { Task { await store.goBack() } }
-                    .disabled(!store.canGoBack)
-                Button("Forward (⌘])", systemImage: "chevron.right") { Task { await store.goForward() } }
-                    .disabled(!store.canGoForward)
+                .accessibilityLabel("Toggle Sidebar")
+
+                Button {
+                    Task { await store.goBack() }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .toolrollTooltip("Back", shortcut: store.shortcutDisplay(.back))
+                }
+                .disabled(!store.canGoBack)
+                .accessibilityLabel("Back")
+
+                Button {
+                    Task { await store.goForward() }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .toolrollTooltip("Forward", shortcut: store.shortcutDisplay(.forward))
+                }
+                .disabled(!store.canGoForward)
+                .accessibilityLabel("Forward")
             }
             ToolbarItemGroup {
                 if store.workspaceMode == .workbench, store.isShowingWorkHome, store.showLeadConversation {
@@ -375,34 +395,66 @@ public struct MainWorkbenchView: View {
                     chatTopBarLeading(chat)
                     chatTopBarTrailing(chat)
                 }
-                Button("Shared Browser (⌘⇧B)", systemImage: "globe") {
+                Button {
                     if store.isInspectorVisible && store.inspectorTab == .browser {
                         store.isInspectorVisible = false
                     } else {
                         store.openDockedBrowser()
                     }
+                } label: {
+                    Image(systemName: "globe")
+                        .toolrollTooltip("Shared Browser", shortcut: "⇧⌘B")
                 }
-                Button("Activity", systemImage: "waveform.path.ecg") { store.isActivityOpen.toggle() }
-                    .help("Activity (⌘.)")
-                    .popover(isPresented: $store.isActivityOpen, arrowEdge: .bottom) {
-                        ActivityPopover(store: store)
-                    }
-                Button("Notifications", systemImage: store.notificationBellBadgeCount > 0 ? "bell.badge" : "bell") {
+                .accessibilityLabel("Shared Browser")
+
+                Button {
+                    store.isActivityOpen.toggle()
+                } label: {
+                    Image(systemName: "waveform.path.ecg")
+                        .toolrollTooltip("Activity", shortcut: "⌘.")
+                }
+                .accessibilityLabel("Activity")
+                .popover(isPresented: $store.isActivityOpen, arrowEdge: .bottom) {
+                    ActivityPopover(store: store)
+                }
+
+                Button {
                     store.isNotificationBellOpen.toggle()
+                } label: {
+                    Image(systemName: store.notificationBellBadgeCount > 0 ? "bell.badge" : "bell")
+                        .toolrollTooltip("Notifications")
                 }
+                .accessibilityLabel("Notifications")
                 .accessibilityValue("\(store.notificationBellBadgeCount)")
                 .popover(isPresented: $store.isNotificationBellOpen, arrowEdge: .bottom) {
                     NotificationBellPopover(store: store)
                 }
-                Button("Command Palette (⌘K)", systemImage: "magnifyingglass") { store.isCommandPaletteOpen.toggle() }
-                Button("Show or Hide Terminal", systemImage: "rectangle.bottomthird.inset.filled") {
-                    store.toggleBottomTerminal()
+
+                Button {
+                    store.isCommandPaletteOpen.toggle()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .toolrollTooltip("Command Palette", shortcut: "⌘K")
                 }
+                .accessibilityLabel("Command Palette")
+
+                Button {
+                    store.toggleBottomTerminal()
+                } label: {
+                    Image(systemName: "rectangle.bottomthird.inset.filled")
+                        .toolrollTooltip("Toggle Terminal", shortcut: store.shortcutDisplay(.drawer))
+                }
+                .accessibilityLabel(store.isBottomTerminalOpen ? "Hide Terminal" : "Show Terminal")
                 .accessibilityValue(store.isBottomTerminalOpen ? "Showing" : "Hidden")
-                .help(store.isBottomTerminalOpen ? "Hide Terminal Drawer" : "Open Terminal in Current Directory")
-                Button("Show or Hide Inspector", systemImage: "sidebar.right") { store.isInspectorVisible.toggle() }
-                    .accessibilityValue(store.isInspectorVisible ? "Showing" : "Hidden")
-                    .help(diffBadge.map { "Changes: \($0)" } ?? "Show or Hide Inspector")
+
+                Button {
+                    store.isInspectorVisible.toggle()
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .toolrollTooltip(diffBadge.map { "Changes (\($0))" } ?? "Toggle Inspector", shortcut: store.shortcutDisplay(.inspector))
+                }
+                .accessibilityLabel("Toggle Inspector")
+                .accessibilityValue(store.isInspectorVisible ? "Showing" : "Hidden")
             }
         }
     }
@@ -559,7 +611,7 @@ public struct MainWorkbenchView: View {
                 } label: {
                     Label("\(diff.changedFiles.count) changed", systemImage: "doc.text.magnifyingglass")
                 }
-                .help("Inspect working tree diff in \(thread.projectName)")
+                .toolrollTooltip("Inspect Changes", shortcut: "⌥⌘D")
             }
 
             Button {
@@ -569,7 +621,7 @@ public struct MainWorkbenchView: View {
             }
             .keyboardShortcut(.return, modifiers: [.command])
             .disabled(thread.id.hasPrefix("pending-") || store.runningChatThreadIds.contains(thread.id) || thread.running)
-            .help("Ship changes from this chat (⌘⏎)")
+            .toolrollTooltip("Ship Changes", shortcut: "⌘⏎")
 
             Menu {
                 if let rules = thread.guardrails, rules.governed, rules.canPause {

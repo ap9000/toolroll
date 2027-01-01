@@ -381,7 +381,8 @@ private struct ReplyHeader: View {
     }
 }
 
-/// The Lead's question, in the same card a task's question uses. Once answered, only its words stay.
+/// The Lead's question in the transcript. While open, its interactive choices dock above the composer
+/// in `QuestionDockTray` so they stay pinned within thumb reach while scrolling context above.
 private struct ChatAskCard: View {
     let ask: ChatAsk
     let leadName: String
@@ -389,35 +390,24 @@ private struct ChatAskCard: View {
     let answer: (String) -> Void
 
     var body: some View {
-        if ask.open {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    AgentFace(agent: leadName, status: .asking, size: 44)
-                    Text("\(leadName) needs your answer").font(.headline)
-                }
-                Text(verbatim: ask.question).font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                QuestionAnswers(ask.options.enumerated().map {
-                    let parsed = InlineOptionText.parse($0.element)
-                    return .init(String($0.offset), parsed.label, "", recommended: parsed.recommended, irreversible: false)
-                }, direct: true) { id in
-                    if let index = Int(id), ask.options.indices.contains(index) { answer(ask.options[index]) }
-                }
-                .id(ask.turn)
-                .disabled(!enabled)
-                Text("Or type your own answer below.").font(.subheadline).foregroundStyle(Color.primary.opacity(0.74))
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusComposerPhone))
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("chat.question")
-        } else {
+        VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: ask.question)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
+            if ask.open && enabled {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(DesignTokens.statusNeeds)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text("Choose an option below or reply directly.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+            }
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -660,27 +650,37 @@ private struct CodeBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                if let language {
-                    Text(language)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(ToolrollTheme.terminalMuted)
-                }
-                Spacer()
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.terminalMuted)
+                    .accessibilityHidden(true)
+                Text(language?.isEmpty == false ? language! : "Code")
+                    .font(.caption.monospaced().weight(.medium))
+                    .foregroundStyle(ToolrollTheme.terminalMuted)
+                Spacer(minLength: 8)
                 Button {
                     UIPasteboard.general.string = code
                     copied += 1
                 } label: {
                     Label(copied > 0 ? "Copied" : "Copy", systemImage: copied > 0 ? "checkmark" : "doc.on.doc")
-                        .font(.caption.weight(.medium))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(ToolrollTheme.terminalInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(ToolrollTheme.terminalInk.opacity(0.08), in: Capsule())
                         .frame(minHeight: 32)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Copy code")
             }
             .padding(.horizontal, 12)
-            .padding(.top, 4)
+            .padding(.vertical, 6)
+            .background(ToolrollTheme.terminalInk.opacity(0.05))
+            Rectangle()
+                .fill(ToolrollTheme.terminalInk.opacity(0.12))
+                .frame(height: 0.5)
             Group {
                 // At accessibility sizes code wraps instead of scrolling sideways.
                 if dynamicTypeSize.isAccessibilitySize {
@@ -690,9 +690,13 @@ private struct CodeBlock: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 12)
+            .padding(.vertical, 11)
         }
-        .terminalCard(radius: 10)
+        .terminalCard(radius: 12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
+        )
         .sensoryFeedback(.success, trigger: copied)
     }
 

@@ -12,19 +12,13 @@ struct TaskPlanView: View {
 
     var body: some View {
         let plan = review
-        VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
-            if cardTitle == nil {
-                DecisionRecommendationBanner(
-                    DecisionRecommendation.forPlanApproval(
-                        plan: plan,
-                        isDoneTask: cards.task.state == "done"
-                    ),
-                    compact: true
-                )
-            }
-            HomePlanTerms(version: terms.key, plan: plan, cardTitle: cardTitle,
-                          taskPage: cardTitle == nil ? overview(plan) : nil)
-        }
+        HomePlanTerms(version: terms.key, plan: plan, cardTitle: cardTitle,
+                      taskPage: cardTitle == nil ? overview(plan) : nil)
+    }
+
+    static func planRecommendation(terms: ApprovalTerms, cards: StepCards) -> ToolrollSharedUI.DecisionRecommendation {
+        let plan = TaskPlanView(terms: terms, cards: cards).review
+        return ToolrollSharedUI.DecisionRecommendation.forPlanApproval(plan: plan, isDoneTask: cards.task.state == "done")
     }
 
     private func overview(_ plan: PlanReview) -> TaskPlanOverview {

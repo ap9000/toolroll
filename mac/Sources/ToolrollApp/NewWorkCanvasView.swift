@@ -593,11 +593,6 @@ public struct NewWorkCanvasView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                if !compact {
-                    Text("⌘3")
-                        .font(.system(size: 10))
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
             }
             .padding(.horizontal, 12)
             .frame(height: 32)
@@ -606,7 +601,7 @@ public struct NewWorkCanvasView: View {
         .buttonStyle(.plain)
         .toolrollGlassCapsule(interactive: true)
         .fixedSize()
-        .help("Inspect live screens, tweak elements, and pin UI tasks for \(activeProjectLabel)")
+        .toolrollTooltip("Visual Canvas")
     }
 
     private func terminalEntryMenu(compact: Bool) -> some View {
@@ -648,7 +643,7 @@ public struct NewWorkCanvasView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 if !compact {
-                    Text("⌘L")
+                    Text(store.shortcutDisplay(.chat))
                         .font(.system(size: 10))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
@@ -660,7 +655,7 @@ public struct NewWorkCanvasView: View {
         .buttonStyle(.plain)
         .toolrollGlassCapsule(interactive: true)
         .fixedSize()
-        .help("Open Lead conversation (⌘L)")
+        .toolrollTooltip("Open Lead", shortcut: store.shortcutDisplay(.chat))
     }
 
     private var newWorkSlashMatches: [SlashCommandItem] {
