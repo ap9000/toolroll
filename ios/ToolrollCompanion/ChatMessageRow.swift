@@ -1,4 +1,5 @@
 import os
+import SafariServices
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
@@ -242,6 +243,9 @@ struct ChatMessageRow: View, Equatable {
     @ViewBuilder private func answer(_ message: PhoneChatMessage, bodyText: String) -> some View {
         if !bodyText.isEmpty {
             ReplyText(text: bodyText, messageId: textKey, streaming: streaming, spacedParagraphs: message.work != nil)
+        }
+        if !streaming && !message.truncated && bodyText.contains("](https://") {
+            ReplySources(text: bodyText).id(bodyText)
         }
         if message.truncated {
             Text("This reply is too long to show here in full.")
@@ -1194,4 +1198,52 @@ private struct SelectTextViewer: View {
             }
         }
     }
+}
+
+private struct ReplySources: View {
+    let text: String
+    @State private var sources: [ChatSource] = []
+    @State private var selected: ChatSource?
+
+    var body: some View {
+        Group {
+            if !sources.isEmpty {
+                DisclosureGroup("Sources (\(sources.count))") {
+                    ForEach(sources) { source in
+                        Button { selected = source } label: {
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: source.host).font(.subheadline.bold())
+                                    Text(verbatim: source.id).font(.caption)
+                                        .foregroundStyle(ToolrollTheme.muted)
+                                        .lineLimit(2).truncationMode(.middle)
+                                }
+                                Spacer()
+                                Image(systemName: "safari")
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Open in Safari")
+                    }
+                }
+                .font(.subheadline)
+                .frame(minHeight: 44)
+            } else {
+                Color.clear.frame(height: 0)
+            }
+        }
+        .task {
+            let result = await Task.detached(priority: .utility) { [text] in ChatSource.sources(in: text) }.value
+            if !Task.isCancelled { sources = result }
+        }
+        .sheet(item: $selected) { source in SourceBrowser(url: source.url) }
+    }
+}
+
+private struct SourceBrowser: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
