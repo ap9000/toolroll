@@ -108,6 +108,7 @@ export function unattestedWords(binary: string, installed: string, range: Attest
   const toolEntry = Object.entries(RUNTIME_TOOLS).find(([, tool]) => tool.command === binary);
   if (toolEntry === undefined) return head;
   const [toolId, tool] = toolEntry;
+  if (!tool.pkg) return `${head} — install a supported release with the Antigravity installer. Run \`toolroll models check\` to verify it.`;
   const floor = parsePlain(range.floor);
   const target = floor === null ? range.floor : `${floor[0]}.${floor[1]}`;
   return `${head} — \`toolroll models update ${toolId}\` only moves to the newest release and cannot downgrade; install a supported version with \`npm install -g ${tool.pkg}@${target}\``;

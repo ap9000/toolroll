@@ -231,7 +231,7 @@ describe("c3: status and the security notification", () => {
       expect(notifySecurityRelease(store, release("0.7.1", true), "0.6.0", "brew upgrade ap9000/toolroll/toolroll", at(3_600_000))).toBe(0);
       expect(sent()).toEqual(operators.map(recipient => ({
         dedupe_key: `release:security:0.7.1:${recipient}`, kind: "security-release", recipient,
-        subject: "Toolroll 0.7.1 is a security release", link: "/settings/system#updates", push_class: "attention",
+        subject: "Toolroll 0.7.1 is a security release", link: "/settings/updates", push_class: "attention",
       })));
       // A later security release is a new message; an ordinary or an older one sends none.
       expect(notifySecurityRelease(store, release("0.7.2", true), "0.6.0", "npm install -g toolroll@latest", at(1))).toBe(operators.length);

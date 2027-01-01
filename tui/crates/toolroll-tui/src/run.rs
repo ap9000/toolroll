@@ -257,7 +257,12 @@ impl Loop {
                         }
                         // A healthy workspace says nothing about the selected run's connection.
                         if workspace
-                            && !matches!(signal, LiveSignal::Change(_) | LiveSignal::Gone(_))
+                            && !matches!(
+                                signal,
+                                LiveSignal::Change(_)
+                                    | LiveSignal::Gone(_)
+                                    | LiveSignal::UpdateChanged(_)
+                            )
                         {
                             continue;
                         }
@@ -309,6 +314,11 @@ impl Loop {
                     if let Ok(snapshot) = p_client.presence().await {
                         let _ = p_tx.send(Msg::Presence(snapshot));
                     }
+                }));
+            }
+            Effect::ServiceUpdate { check } => {
+                drop(tokio::spawn(async move {
+                    let _ = tx.send(Msg::ServiceUpdate(client.service_update(check).await));
                 }));
             }
             Effect::FetchAgents => {

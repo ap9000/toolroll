@@ -41,6 +41,28 @@ impl App {
                 vec![]
             }
             Msg::Work(Ok(rows)) => self.got_work(rows),
+            Msg::ServiceUpdate(read) => {
+                match read {
+                    Ok(s) => {
+                        let page = if s.state == "idle" {
+                            ""
+                        } else {
+                            " Review in Settings → Updates."
+                        };
+                        self.say(
+                            Tone::Said,
+                            format!("{}. {}{}", s.primary, s.secondary, page),
+                        );
+                        self.service_update = Some(s);
+                    }
+                    Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),
+                    Err(error) => {
+                        self.service_update = None;
+                        self.say(Tone::Refused, format!("Update status unavailable. {error}"));
+                    }
+                }
+                vec![]
+            }
             Msg::Agents(read) => {
                 self.fetching_agents = false;
                 match read {
@@ -1404,6 +1426,10 @@ impl App {
 
     pub(super) fn signal(&mut self, signal: LiveSignal) -> Vec<Effect> {
         match signal {
+            LiveSignal::UpdateChanged(status) if self.remote_badge.is_none() => {
+                self.service_update = Some(status);
+                vec![]
+            }
             LiveSignal::Up => {
                 self.live_up = true;
                 vec![]

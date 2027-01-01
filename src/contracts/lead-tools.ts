@@ -295,6 +295,8 @@ export const LEAD_TOOL_INPUTS = {
     effort: dcEffort.nullable().optional(),
     title: z.string().min(1).max(160).optional(),
   }),
+  get_update_status: z.strictObject({}),
+  propose_update: z.strictObject({}),
   get_usage_limits: z.strictObject({}),
   get_recent_updates: z.strictObject({
     repo: repoId.optional(),
@@ -597,6 +599,8 @@ export const LEAD_TOOL_OUTPUTS = {
   get_direct_chat: z.looseObject({ chat: str, title: str, provider: str, model: str, running: z.boolean(), turns: list }),
   get_direct_chat_diff: z.looseObject({ chat: str, title: str, branch: str, running: z.boolean(), changedFiles: z.array(str), dirty: z.boolean(), canShip: z.boolean(), canAutoMerge: z.boolean(), recommendedMode: str }),
   manage_direct_chat: z.looseObject({ chat: str, operation: str, said: str }),
+  get_update_status: z.looseObject({ state: str, primary: str, current: str }),
+  propose_update: z.looseObject({ card: int, label: str, action: str }),
   get_usage_limits: z.looseObject({ summary: nullable(str), windows: list, budgets: list }),
   get_recent_updates: z.looseObject({ since: str, headline: str, tasksReady: list, tasksCompleted: list, tasksFailed: list, directChatsUpdated: list, openDecisions: list }),
   get_attachment: z.looseObject({ file: str, name: str, type: str, offset: int, total: int, text: str, nextOffset: nullable(int), notice: str }),

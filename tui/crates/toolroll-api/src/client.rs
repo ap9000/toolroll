@@ -442,10 +442,20 @@ pub fn check_hello(hello: &Hello) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct ServiceUpdate {
+    pub version: u32,
+    pub id: Option<String>,
+    pub state: String,
+    pub primary: String,
+    pub secondary: String,
+}
+
 /// A `/live` signal: a room changed, a Lead turn streamed a snapshot, the stream asked to be reopened, or a room is gone.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)] // short-lived, one per stream event; boxing the turn would only add an allocation
 pub enum LiveSignal {
+    UpdateChanged(ServiceUpdate),
     Change(String),
     Turn {
         room: String,
@@ -710,6 +720,30 @@ impl Client {
                 "The answer for {what} isn't what this version expects."
             ))
         })
+    }
+
+    pub async fn service_update(&self, check: bool) -> Result<ServiceUpdate, ApiError> {
+        self.local_creds()?;
+        let read = if check {
+            #[derive(serde::Deserialize)]
+            struct Reply {
+                ok: bool,
+                message: String,
+                status: ServiceUpdate,
+            }
+            let (code, text) = self
+                .post_json_raw("/engine/update/check", "{}".into(), 25)
+                .await?;
+            let reply: Reply = serde_json::from_str(&text)
+                .map_err(|_| ApiError::Refused("Update checks are unavailable.".into()))?;
+            if code != 200 || !reply.ok {
+                return Err(ApiError::Refused(reply.message));
+            }
+            reply.status
+        } else {
+            self.get("/engine/update", "Toolroll update status").await?
+        };
+        versioned(read, |s| s.version)
     }
 
     pub async fn hello(&self) -> Result<Hello, ApiError> {
@@ -2384,6 +2418,14 @@ fn signal_of(ev: &SseEvent) -> Option<LiveSignal> {
     let parsed = || serde_json::from_str::<serde_json::Value>(&ev.data).ok();
     let room = || parsed().and_then(|v| v["room"].as_str().map(str::to_owned));
     match ev.event.as_str() {
+        "update.changed" => {
+            let mut envelope = parsed()?;
+            if envelope["event"] != "update.changed" {
+                return None;
+            }
+            let status: ServiceUpdate = serde_json::from_value(envelope["status"].take()).ok()?;
+            (status.version == API_VERSION).then_some(LiveSignal::UpdateChanged(status))
+        }
         "change" => room().map(LiveSignal::Change),
         "turn" => {
             let v = parsed()?;
@@ -2821,6 +2863,21 @@ mod tests {
     fn encodes_reserved_characters() {
         assert_eq!(encode("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
         assert_eq!(encode("t-1_x.y~"), "t-1_x.y~");
+    }
+
+    #[test]
+    fn parses_live_update_only_with_matching_envelope_and_version() {
+        let mut ev = SseEvent {
+            event: "update.changed".into(),
+            data: r#"{"event":"update.changed","status":{"version":1,"state":"scheduled","primary":"Scheduled","secondary":"","id":"a"}}"#.into(),
+        };
+        assert!(
+            matches!(signal_of(&ev), Some(LiveSignal::UpdateChanged(s)) if s.id.as_deref() == Some("a"))
+        );
+        ev.data = ev.data.replace(":1,", ":2,");
+        assert!(signal_of(&ev).is_none());
+        ev.data = "{}".into();
+        assert!(signal_of(&ev).is_none());
     }
 
     #[test]
