@@ -10,6 +10,7 @@ public struct AddProjectSheet: View {
     enum Step {
         case menu
         case newRepo
+        case github
         case cloneUrl
     }
 
@@ -18,6 +19,9 @@ public struct AddProjectSheet: View {
         case cloneUrl
     }
 
+    @State private var reviewSession: UUID?
+    @State private var review: ToolrollClient.PrivateRepoReview?
+    @State private var password = ""
     @State private var step: Step = .menu
     @State private var repoName: String = ""
     @State private var cloneUrl: String = ""
@@ -39,6 +43,8 @@ public struct AddProjectSheet: View {
             HStack {
                 if step != .menu {
                     Button {
+                        review = nil
+                        password = ""
                         step = .menu
                         errorText = nil
                     } label: {
@@ -98,9 +104,11 @@ public struct AddProjectSheet: View {
                         focusedField = .cloneUrl
                     }
 
-                    if !store.activeProfile.isDemo {
-                        Button("Create a private GitHub repository in browser…") {
-                            store.openInBrowser(path: "/projects#new-private")
+                    if store.isLocalSession && !store.activeProfile.isDemo {
+                        optionRow(icon: "lock", title: "New private GitHub repository", subtitle: "Create and open it on this Mac") {
+                            repoName = ""
+                            step = .github
+                            focusedField = .repoName
                         }
                     }
 
@@ -195,6 +203,30 @@ public struct AddProjectSheet: View {
                     }
                 }
 
+            case .github:
+                VStack(alignment: .leading, spacing: 12) {
+                    if let review {
+                        Text(verbatim: review.nameWithOwner).font(DesignTokens.typeHeadline)
+                        Text(verbatim: review.target).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Text("Private on GitHub. Added without build permissions.")
+                        if review.passwordRequired {
+                            SecureField("Toolroll password", text: $password).toolrollField().disabled(isWorking)
+                        }
+                    } else {
+                        field("Repository name", text: $repoName, placeholder: "my-project", focus: .repoName) {
+                            if review == nil { github() }
+                        }
+                    }
+                    if let errorText { Text(errorText).fixedSize(horizontal: false, vertical: true) }
+                    HStack {
+                        if isWorking { ProgressView().controlSize(.small) }
+                        Spacer()
+                        Button(review == nil ? "Review" : "Create and open") { github() }
+                            .buttonStyle(KitButtonStyle(.primary))
+                            .disabled(isWorking || repoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                      (review?.passwordRequired == true && password.isEmpty))
+                    }
+                }
             case .cloneUrl:
                 VStack(alignment: .leading, spacing: 10) {
                     field("Repository URL or owner/repo", text: $cloneUrl, placeholder: "https://github.com/org/repo.git", focus: .cloneUrl) {
@@ -229,6 +261,13 @@ public struct AddProjectSheet: View {
         .onAppear {
             store.refreshLocalDiscovery()
         }
+        .onChange(of: store.pageSessionID) { _, _ in
+            guard step == .github else { return }
+            review = nil
+            reviewSession = nil
+            password = ""
+            closeSheet()
+        }
         .onDisappear {
             workTask?.cancel()
             workTask = nil
@@ -248,6 +287,7 @@ public struct AddProjectSheet: View {
         switch step {
         case .menu: return "Add project"
         case .newRepo: return "New Git project"
+        case .github: return "New private GitHub repository"
         case .cloneUrl: return "Clone repository"
         }
     }
@@ -328,6 +368,38 @@ public struct AddProjectSheet: View {
         let name = repoName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isWorking, !name.isEmpty else { return }
         prepareRepository(name: name)
+    }
+
+    private func github() {
+        guard !isWorking, let client = store.client else { return }
+        let session = store.pageSessionID
+        isWorking = true
+        errorText = nil
+        workTask = Task { [sender = store.sender, review, password, repoName] in
+            defer { isWorking = false }
+            do {
+                guard !Task.isCancelled, store.still(sender) != nil, store.client === client,
+                      store.pageSessionID == session, review == nil || reviewSession == session else { return }
+                if let review {
+                    self.password = ""
+                    try await client.createPrivateRepository(review, password: password)
+                    guard !Task.isCancelled, store.still(sender) != nil, store.client === client, store.pageSessionID == session else { return }
+                    workTask = nil
+                    dismiss()
+                    await store.finishLocalProjectAdd(folderName: (review.target as NSString).lastPathComponent,
+                        folderPath: review.target, reply: "Created " + review.nameWithOwner, from: sender)
+                } else {
+                    let result = try await client.reviewPrivateRepository(name: repoName)
+                    guard !Task.isCancelled, store.still(sender) != nil, store.client === client, store.pageSessionID == session else { return }
+                    self.reviewSession = session
+                    self.review = result
+                }
+            } catch {
+                guard !Task.isCancelled, store.still(sender) != nil, store.client === client, store.pageSessionID == session else { return }
+                self.review = nil
+                errorText = (review.map { "Check GitHub for " + $0.nameWithOwner + " before retrying. " } ?? "") + error.localizedDescription
+            }
+        }
     }
 
     private func cloneGitRepository() {

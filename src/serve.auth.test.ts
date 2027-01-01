@@ -905,6 +905,7 @@ case "$*" in
   *mutation*)
     echo "$*" >> "${log}"
     case "$*" in
+      *name=native-app*) echo '{"data":{"createRepository":{"repository":{"nameWithOwner":"ap9000/native-app","isPrivate":true,"owner":{"id":"U_1"}}}}}'; exit 0 ;;
       *name=uncloned*) echo '{"data":{"createRepository":{"repository":{"nameWithOwner":"ap9000/uncloned","isPrivate":true,"owner":{"id":"U_1"}}}}}'; exit 0 ;;
     esac
     echo '{"data":{"createRepository":{"repository":{"nameWithOwner":"ap9000/booking","isPrivate":true,"owner":{"id":"U_1"}}}}}' ;;
@@ -950,6 +951,15 @@ esac
       const failed = await confirmNew(/name="nonce" value="([0-9a-f]{32})"/.exec(remote)![1]!);
       expect(await failed.text()).toContain("Created ap9000/uncloned on GitHub");
       expect(store.listProjects().some(one => one.path.endsWith("/uncloned"))).toBe(false);
+      const native = async (step: string, fields: Record<string,string>) => fetch(url("/projects/onboard-" + step + "?format=json"), {
+        method: "POST", redirect: "manual", headers: {cookie, origin: base, accept: "application/json", "x-toolroll-act":"in-place", "x-toolroll-client":"terminal"},
+        body: new URLSearchParams({csrf, "create-private":"1", ...fields}),
+      });
+      const review = await (await native("preview", {repo:"native-app",root:"0"})).json() as {nonce:string};
+      expect(review).toMatchObject({nameWithOwner:"ap9000/native-app", target:join(root,"native-app"), passwordRequired:true});
+      const approval = {nonce:review.nonce, token:approverToken};
+      expect(await (await native("confirm", approval)).json()).toEqual({added:join(root,"native-app")});
+      expect((await native("confirm", approval)).status).toBe(400);
     } finally { vi.unstubAllEnvs(); }
 
   });

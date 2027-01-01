@@ -170,7 +170,11 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     const ownWorkspace = (create = false) => ctx.who.via === "cookie" && who.canEdit && runtime.leadPrincipal(ctx.who)?.allProjects
       ? personalPages(store, who.person, create) : null;
     const personal = fields.project && !filter.threadId && !filter.taskId && fields.repo === undefined ? ownWorkspace() : null;
-    const own = personal && personal.id === fields.project ? personal : null;
+    // Only the signed-in owner's directory accepts this alias. Detail, history
+    // and mutation requests still bind to the account-specific project ID.
+    const ownList = !write && fields.project === "personal" && ctx.route.id === "engine.canvas.pages.list" && ctx.url.searchParams.size === 1;
+    const own = personal && (personal.id === fields.project || ownList) ? personal : null;
+    if (fields.project === "personal" && !own) return missing();
     if (own && (app || (browsing && !historyRequest(fields)) || live || !["list","read","create","update"].includes(actionOf(ctx.route.id) ?? "") ||
         (write && (!body.draftScope || body.threadIds || body.taskIds || body.chosenOption !== undefined || body.genre || body.undo)))) return missing();
     const found = own ? {repo: own.path, project: {id:own.id, name:own.name}} : locate(who, fields, filter);
@@ -259,7 +263,11 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
 
     const action = actionOf(ctx.route.id);
     if (action === "list" || action === "create") {
-      if (!write) return json(200, { ok: true, ...exposed, ...rights, ...listPages(project, filter) });
+      if (!write) {
+        const listing = listPages(project, filter);
+        if (own && (!reader(ctx, true)?.canEdit || ownWorkspace()?.id !== own.id)) return missing();
+        return json(200, { ok: true, ...exposed, ...rights, ...listing });
+      }
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });
       const made = save(body["slug"], got.input, true);

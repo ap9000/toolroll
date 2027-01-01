@@ -115,6 +115,10 @@ describe("Pages HTTP API", () => {
     expect((await save("/brief",{expectedDigest,body:"Revised fees"})).status).toBe(200);
     expect((await save("/brief",{expectedDigest,body:"Outdated"})).status).toBe(409);
     expect((await list()).items).toContainEqual(expect.objectContaining({title:"Booking brief",snippet:"Revised fees"}));
+    const native = await w.send(api + "?project=personal", cookie);
+    expect(JSON.parse(native.body)).toMatchObject({ project: {id:project}, pages:[{slug:"brief"}] });
+    expect(native.body).not.toContain("personal-pages-");
+    expect((await w.send(api + "/brief?project=personal", cookie)).status).toBe(404);
     const current = JSON.parse((await w.send(api + "/brief?project=" + project,cookie)).body).page;
     const history = async (ref:string, digest = current.digest) => JSON.parse((await w.send(api +
       "/brief?project=" + project + "&digest=" + digest + "&history=" + ref,cookie)).body);

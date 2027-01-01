@@ -5,13 +5,15 @@ import ToolrollSharedUI
 
 struct CanvasPageLibrary: View {
     let store: WorkbenchStore
-    let repo: String
+    let repo: String?
+    @State private var personal = false
     @State private var pages = CanvasPageSession()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.controlActiveState) private var active
 
     var body: some View {
-        let source = CanvasPageSession.Source(scope: .repo(repo), client: store.activeProfile.isDemo ? nil : store.client)
+        let scope: CanvasPageScope = personal ? .project("personal") : (repo.map(CanvasPageScope.repo) ?? .project("personal"))
+        let source = CanvasPageSession.Source(scope: scope, client: store.activeProfile.isDemo ? nil : store.client)
         Group {
             if pages.open && pages.source == source {
                 CanvasPagePane(store: store, pages: pages, hasComposer: false)
@@ -34,7 +36,15 @@ struct CanvasPageLibrary: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(ToolrollPalette.ink)
 
-                        if let list = pages.list {
+                        if store.isLocalSession, repo != nil {
+                            Picker("Pages", selection: $personal) {
+                                Text("Project").tag(false)
+                                Text("Personal").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .fixedSize()
+                        } else if let list = pages.list {
                             Text(verbatim: list.project.name)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(ToolrollPalette.muted)

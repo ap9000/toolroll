@@ -1010,6 +1010,11 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       large: isLargeRepo({ ...previewed.preview, diskUsageKib }),
       mintedAt: clock().getTime(),
     });
+    if (createOwnerId && ctx.url.searchParams.get("format") === "json") {
+      return respond(response, 200, "application/json", JSON.stringify({
+        nonce, nameWithOwner: previewed.preview.nameWithOwner, target, passwordRequired: who.authority === "full",
+      }));
+    }
     return projectsScreen(response, who, null, 200, "/", "link");
   }
 
@@ -1105,6 +1110,9 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     who.session.project = admitted;
     who.session.projectRevision += 1;
     sessions.persist(who.session);
+    if (record.createOwnerId && ctx.url.searchParams.get("format") === "json") {
+      return respond(response, 200, "application/json", JSON.stringify({ added: admitted }));
+    }
     if (await offerQuickCheck(ctx, joined, "/projects")) return;
     return projectsScreen(
       response,
@@ -1156,6 +1164,10 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     problemAt: ProblemAt = null,
     typed = "",
   ): Promise<void> {
+    if (status >= 400 && problem && response.req?.url?.startsWith("/projects/onboard-") &&
+        new URL(response.req.url, "http://localhost").searchParams.get("format") === "json") {
+      return respond(response, status, "application/json", JSON.stringify({ message: problem }));
+    }
     const now = clock();
     const { recent, candidates } = visibleProjects();
     const open = who.via === "cookie" ? who.session.project : null;

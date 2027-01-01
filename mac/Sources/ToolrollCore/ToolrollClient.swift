@@ -1513,6 +1513,29 @@ public actor ToolrollClient {
         )
     }
 
+    public struct PrivateRepoReview: Decodable, Sendable {
+        public let nonce, nameWithOwner, target: String
+        public let passwordRequired: Bool
+    }
+
+    private func githubForm<T: Decodable>(_ step: String, fields: [(String, String)], as type: T.Type) async throws -> T {
+        guard case .localSession(let local) = transport else { throw ToolrollClientError.unauthenticated }
+        let form = [("csrf", local.csrf), ("create-private", "1")] + fields
+        let request = try makeRequest(path: "/projects/onboard-\(step)?format=json", method: "POST",
+                                      body: Data(Self.formEncoded(form).utf8), contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: type, allowRedirects: false, fields: form)
+    }
+
+    public func reviewPrivateRepository(name: String) async throws -> PrivateRepoReview {
+        try await githubForm("preview", fields: [("repo", name), ("root", "0")], as: PrivateRepoReview.self)
+    }
+
+    public func createPrivateRepository(_ review: PrivateRepoReview, password: String) async throws {
+        struct Result: Decodable { let added: String }
+        let result = try await githubForm("confirm", fields: [("nonce", review.nonce), ("token", password)], as: Result.self)
+        guard result.added == review.target else { throw ToolrollClientError.refused("Check Projects before trying again.") }
+    }
+
     public func openLocalProject(path folderPath: String) async throws -> String {
         return try await sendFormAct(
             path: "/projects/open",

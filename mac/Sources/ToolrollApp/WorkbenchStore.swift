@@ -4589,7 +4589,7 @@ public final class WorkbenchStore {
         }
     }
 
-    private func finishLocalProjectAdd(folderName: String, folderPath: String, reply: String, from sender: Sender) async {
+    func finishLocalProjectAdd(folderName: String, folderPath: String, reply: String, from sender: Sender) async {
         guard let sender = still(sender), let client = sender.client else { return }
         let shouldReturnToLead = returnToLeadAfterProjectAdd || (isShowingWorkHome && preferredOrchestrationMode == "lead")
         let resumePrompt = sender.chats.pendingLeadResumePrompt
