@@ -3800,3 +3800,65 @@ extension ToolrollClient {
         return status
     }
 }
+
+extension ToolrollClient {
+    public struct PhoneCode: Decodable, Sendable {
+        public let payload: String
+        public let setup: Bool
+    }
+
+    public struct PhoneProgress: Decodable, Sendable {
+        public let pairSessionId, status: String
+        public let confirmCode, deviceName: String?
+        public let macMove: Bool?
+    }
+
+    private func phoneRequest(_ path: String, session expected: ClientTransport,
+                              form: [(String, String)]? = nil) async throws -> Data {
+        guard case .localSession(let local) = expected, transport == expected else {
+            throw ToolrollClientError.unauthenticated
+        }
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(local.origin)
+        let fields = [("csrf", local.csrf)] + (form ?? [])
+        var request = try makeRequest(path: "/settings/phone/" + path, method: form == nil ? "GET" : "POST",
+                                      body: form == nil ? nil : Data(Self.formEncoded(fields).utf8),
+                                      contentType: "application/x-www-form-urlencoded",
+                                      accept: path == "pair" ? "application/vnd.toolroll.pair+json" : "application/json")
+        request.setValue(nil, forHTTPHeaderField: "x-toolroll-act")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await formResponse(request, fields: fields, delegate: NoRedirectSessionDelegate.shared)
+        guard transport == expected, let http = response as? HTTPURLResponse,
+              LocalConsoleConnector.matchesOrigin(http.url, expected: base) else { throw ToolrollClientError.unauthenticated }
+        if path == "confirm" || path == "cancel" {
+            guard http.statusCode == 303, http.value(forHTTPHeaderField: "Location") == "/settings/phone#phone-pair" else {
+                throw ToolrollClientError.refused("Pairing stopped. Check Devices before trying again.")
+            }
+        } else if http.statusCode != 200 {
+            if path == "pair", http.statusCode == 403, http.mimeType == "text/html" {
+                throw ToolrollClientError.passwordRequired("Check your Toolroll password and try again.")
+            }
+            throw ToolrollClientError.refused(http.statusCode == 403 ? "Sign in to Toolroll on this Mac first." :
+                "Check that phone access is on, then try again.")
+        }
+        return data
+    }
+
+    public func phoneCode(password: String, session: ClientTransport) async throws -> PhoneCode {
+        let data = try await phoneRequest("pair", session: session, form: [("password", password)])
+        return try decoder.decode(PhoneCode.self, from: data)
+    }
+
+    public func phoneProgress(id: String, session: ClientTransport) async throws -> PhoneProgress {
+        guard id.wholeMatch(of: /[A-Za-z0-9_-]{1,128}/) != nil else { throw ToolrollClientError.unauthenticated }
+        let data = try await phoneRequest("pairings/" + id, session: session)
+        let state = try decoder.decode(PhoneProgress.self, from: data)
+        guard state.pairSessionId == id else { throw ToolrollClientError.unauthenticated }
+        return state
+    }
+
+    public func finishPhonePairing(id: String, session: ClientTransport, confirm: Bool, setup: Bool) async throws {
+        var form = [("pairing", id)]
+        if confirm && setup { form.append(("setup", "1")) }
+        _ = try await phoneRequest(confirm ? "confirm" : "cancel", session: session, form: form)
+    }
+}

@@ -1,6 +1,7 @@
 /**
  * Guard paths, launch gates and coding permission profiles for `agent-thread`.
  */
+import { withCliLaunch } from "../cli-launch.js";
 import { tempEnv } from "../temp-env.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -249,7 +250,7 @@ export type FlexibleThreadSpawned = { ok: true; pid: number; launchId: string; l
 export async function flexibleThreadSpawn(store: Store, input: FlexibleThreadSpawnInput, file: string, args: readonly string[], platform: NodeJS.Platform = process.platform, seams: FlexibleThreadSpawnSeams = {}): Promise<FlexibleThreadSpawned | FlexibleThreadRefusal> {
   if (!flexibleAvailable(store)) return refuse("not-available");
   if (!FLEXIBLE_THREAD_ID.test(input.id)) return refuse("thread-unknown");
-  return withThreadLock(input.id, () => spawnLocked(store, input, file, args, platform, seams));
+  return withCliLaunch(store.databaseFile(), input.launch.provider, () => withThreadLock(input.id, () => spawnLocked(store, input, file, args, platform, seams)));
 }
 
 async function spawnLocked(store: Store, input: FlexibleThreadSpawnInput, file: string, args: readonly string[], platform: NodeJS.Platform, seams: FlexibleThreadSpawnSeams): Promise<FlexibleThreadSpawned | FlexibleThreadRefusal> {

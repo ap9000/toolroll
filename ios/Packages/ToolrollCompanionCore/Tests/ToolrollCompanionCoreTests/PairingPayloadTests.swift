@@ -222,3 +222,33 @@ func plausibleExpiryParses(expiresAtMs: Double) throws {
     #expect(qr.expiresAtMs == expiresAtMs)
     #expect(!PairingPayloadError.expired.userMessage.isEmpty)
 }
+
+@Test("Pair links carry a single live v2 code in a local fragment")
+func pairingLink() throws {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let expires = now.timeIntervalSince1970 * 1000 + 300_000
+    let json = PairingFixtures.json { $0["expiresAtMs"] = expires }
+    let fragment = CompanionRelayAuth.base64UrlEncode(Data(json.utf8))
+    let link = PairingQRPayload.linkPrefix + fragment
+    let expected = try PairingQRPayload.parse(json, now: now)
+    #expect(try PairingQRPayload.parseLink(link, now: now) == expected)
+    #expect(try PairingQRPayload.parse(link, now: now) == expected)
+    #expect(throws: PairingPayloadError.expired) {
+        try PairingQRPayload.parseLink(link, now: now.addingTimeInterval(300))
+    }
+    for invalid in ["http://toolroll.dev/pair#", "https://toolroll.dev.evil/pair#", "https://user@toolroll.dev/pair#",
+                    "https://toolroll.dev/pair/?#", "https://toolroll.dev/pair?", "https://toolroll.dev/pair?x=1#",
+                    "https://toolroll.dev/pair##", "https://toolroll.dev/pair#%"] {
+        #expect(throws: PairingPayloadError.self) { try PairingQRPayload.parseLink(invalid + fragment, now: now) }
+    }
+    for value in ["", fragment + "=", fragment + "#", String(repeating: "a", count: 8192),
+                  CompanionRelayAuth.base64UrlEncode(Data(PairingFixtures.json().utf8)),
+                  CompanionRelayAuth.base64UrlEncode(Data(PairingFixtures.json {
+                      $0["expiresAtMs"] = expires
+                      $0["pairPsk"] = "bad"
+                  }.utf8))] {
+        #expect(throws: PairingPayloadError.self) {
+            try PairingQRPayload.parseLink(PairingQRPayload.linkPrefix + value, now: now)
+        }
+    }
+}

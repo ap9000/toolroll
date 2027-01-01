@@ -470,6 +470,10 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     const who = browserCaller(ctx.who);
     const body = readForm(ctx.posted, CONSOLE_FORMS.phonePair);
     if (body.getAll("password").length > 1) return render(ctx.response, 400, who, { problem: "Submit one value for each field." });
+    const native = ctx.request.headers?.accept === "application/vnd.toolroll.pair+json";
+    if (native && (who.authority !== "full" || !deps.terminalSettings?.runtime.fromThisComputer(ctx.request))) {
+      return respond(ctx.response, 403, "application/json", JSON.stringify({ error: "Sign in on this Mac first." }));
+    }
     // Pairing grants access and always requires the owner's password.
     if (!passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
     const service = deps.access.service();
@@ -480,6 +484,10 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     openPairings.set(binding, { id: started.qr.pairSessionId, service });
     const qrPayload = JSON.stringify(started.qr);
     const activePasskeys = listPasskeys(store, who.name).filter(k => k.revokedAt === null);
+    if (native) {
+      ctx.response.setHeader("Cache-Control", "no-store");
+      return respond(ctx.response, 200, "application/json", JSON.stringify({ payload: qrPayload, setup: activePasskeys.length === 0 }));
+    }
     return runtime.sendScreen(
       ctx.response,
       200,

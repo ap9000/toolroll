@@ -1,3 +1,4 @@
+import { captureClaudeStatusLine } from "./claude-statusline-quota.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -261,7 +262,8 @@ export async function refreshSubscriptions(
   databaseFile: string | null,
   options: { geminiOnly?: boolean; forceClaude?: boolean; forceGemini?: boolean; skipCodex?: boolean; now?: Date; readers?: SubscriptionReaders;
     /** The limits loop's demand, asked right before each provider starts: false starts nothing (plan-limits-demand.ts). */
-    stillWanted?: () => boolean } = {},
+    stillWanted?: () => boolean;
+    statusLine?: { payload: unknown; currentSession: () => boolean } } = {},
 ): Promise<SubscriptionRefreshResult> {
   const readers = options.readers ?? {};
   const gate = <T>(read: () => Promise<T>, otherwise: () => Promise<T>): Promise<T> => options.stillWanted?.() === false ? otherwise() : read();
@@ -269,7 +271,7 @@ export async function refreshSubscriptions(
   // Automatic Gemini discovery must never start a Claude turn or contact other providers.
   const others = options.geminiOnly !== true;
   const shouldCodex = others && options.skipCodex !== true && billingOf("codex") === "subscription";
-  const shouldClaude = others && (options.forceClaude === true || claudeNeedsRefresh(store, now));
+  const shouldClaude = others && !options.statusLine && (options.forceClaude === true || claudeNeedsRefresh(store, now));
   const shouldGemini = options.forceGemini === true || geminiNeedsRefresh(databaseFile, now);
   const readGemini = shouldGemini && options.stillWanted?.() !== false;
   const shouldOpenRouter = others && openRouterNeedsRefresh(store, databaseFile, readers.openrouterKeys ?? (() => savedOpenRouterKeys()), now);
@@ -311,5 +313,7 @@ export async function refreshSubscriptions(
     }
   }
 
-  return { claude, codex, gemini, openrouter: openrouter?.reading ?? null, refreshedAt: now.toISOString() };
+  const passive = others && options.statusLine
+    ? captureClaudeStatusLine(store, options.statusLine.payload, now, options.statusLine.currentSession) : null;
+  return { claude: passive ?? claude, codex, gemini, openrouter: openrouter?.reading ?? null, refreshedAt: now.toISOString() };
 }

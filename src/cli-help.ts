@@ -349,6 +349,9 @@ export const MODELS_HELP = `toolroll models: the models each agent can run, and 
   toolroll models check                       fetch the model lists and check CLI versions now
   toolroll models update claude|codex|gemini  update one CLI while no work is running
   toolroll models watch on|off                the check every 6 hours, and its messages
+  toolroll models watch <tool> [off|remind]    read or set Claude or Codex update reminders
+  toolroll models watch <tool> auto-when-idle <version> <sha256>
+                                               approve one staged native Mac update after 24 hours
   toolroll models results [--repo <path>]     which model built each finished task
   toolroll models suggestions [--repo <path>] cheaper models a project's results suggest
   toolroll models accept|dismiss|try <id> --repo <path>
