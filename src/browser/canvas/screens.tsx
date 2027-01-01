@@ -38,17 +38,37 @@ async function task(id: string, signal: AbortSignal): Promise<Picture[]> {
   return shots.filter(({ src }) => /^\/r\/[1-9]\d*\/evidence\/[1-9]\d*$/.test(src) && src.startsWith("/r/" + result.run + "/"));
 }
 
+function Compare({ images, failed }: { images: Picture[]; failed: () => void }) {
+  const [pair, choose] = useState<[number, number]>([0, 1]);
+  return <div className="cv-images cv-compare">{pair.map((index, side) => {
+    const image = images[index]!;
+    return <div key={side}>
+      <select aria-label={side ? "Second screen" : "First screen"} value={index} onChange={event => {
+        const next = Number(event.currentTarget.value);
+        choose(side ? [pair[0], next] : [next, pair[1]]);
+      }}>
+        {images.map(({ src, label }, i) =>
+          <option key={src} value={i} disabled={i === pair[1 - side]}>{i + 1}. {label || "Screenshot"}</option>)}
+      </select>
+      <a key={image.src} href={image.src} target="_blank" rel="noopener noreferrer" className="k-link">
+        <img src={image.src} alt={image.label || "Open screenshot"} onError={failed} />
+      </a>
+    </div>;
+  })}</div>;
+}
+
 function Pictures({ detail }: { detail: PageRead }) {
   const [images, set] = useState<Picture[]>([]);
   const [failed, fail] = useState(false);
   const [loading, load] = useState(true);
+  const [comparing, compare] = useState(false);
   const [retry, refresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController(), { signal } = controller;
     const end = () => { controller.abort(); set([]); load(false); fail(true); };
     window.addEventListener(draftsEnded, end);
     const sources = detail.returns.filter(r => r.visible && r.kind === "task").map(r => r.id);
-    set([]); fail(false); load(true);
+    compare(false); set([]); fail(false); load(true);
     void (async () => {
       const pictures = new Map<string, Picture>();
       for (const id of [...sources, null]) {
@@ -64,11 +84,13 @@ function Pictures({ detail }: { detail: PageRead }) {
     return () => { controller.abort(); window.removeEventListener(draftsEnded, end); };
   }, [detail, retry]);
   return <>
+    {images.length > 1 && <KButton label={comparing ? "Show all" : "Compare screens"} onClick={() => compare(!comparing)} />}
+    {comparing && images.length > 1 ? <Compare images={images} failed={() => fail(true)} /> :
     <div className="cv-images">{images.map(({ src, label }) =>
       <a key={retry + src} href={src} target="_blank" rel="noopener noreferrer" className="k-link">
         <img src={src} alt="" loading="lazy" onError={e => { e.currentTarget.hidden = true; fail(true); }} />
         {label || "Open screenshot"}
-      </a>)}</div>
+      </a>)}</div>}
     {loading ? <p role="status">Loading screens…</p> : failed ?
       <p role="status">Some screens are unavailable. <KButton label="Try again" onClick={() => refresh(n => n + 1)} /></p> :
       !images.length && <p role="status">No saved screens.</p>}
@@ -79,6 +101,6 @@ export default function Screens({ detail }: { detail: PageRead }) {
   const [open, toggle] = useState(false);
   return <details className="cv-screens" onToggle={e => toggle(e.currentTarget.open)}>
     <summary>Screens</summary>
-    {open && <Pictures detail={detail} />}
+    {open && <Pictures key={JSON.stringify([detail.project.id, detail.page.slug, detail.page.digest, detail.returns])} detail={detail} />}
   </details>;
 }

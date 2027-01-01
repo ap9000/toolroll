@@ -255,3 +255,8 @@
 .cv-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 16px; }
 .cv-images a { min-height: 44px; overflow-wrap: anywhere; }
 .cv-images img { width: 100%; height: 160px; object-fit: contain; margin-bottom: 8px; }
+
+.cv-compare { margin-top: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.cv-compare > div { min-width: 0; }
+.cv-compare select { width: 100%; min-height: 44px; color: var(--tr-text-primary); background: var(--tr-surface-field); border-radius: var(--tr-radius-md); }
+.cv-compare img { display: block; margin-top: 8px; height: auto; max-height: 65vh; object-position: top; }
