@@ -1602,7 +1602,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     handle: ctx => ({ ok: true, body: { repos: ctx.who.repos.map((_, index) => ({ repo: `r${index + 1}` })) } }),
   },
   get_project_tools: {
-    description: "List this project's MCP servers, sign-in services, common tools and local servers. For connectBySigningIn give the project-specific connect link, never tool_add. Name the list_repos project when reporting connections. For others use propose_action tool_add/tool_remove. Set secrets only on Tools.",
+    description: "Read a project's tools (the MCP servers its builds get, and only those), the services that connect by signing in, the common tools list and servers found on this computer. A service in connectBySigningIn (Stripe, Notion, Linear, Sentry, Jira…) connects in one click: the person signs in on the service's own page, so give them its connect link (for this repo; another project has its own) and never propose tool_add for it. When saying a service is connected, name the project it is connected to (its list_repos name). Add/remove others with propose_action tool_add/tool_remove; secrets are set only on the Tools page.",
     handle: (ctx, args) => {
       const repo = repoPathOf(ctx.who, args["repo"]);
       if (repo === null) return { ok: false, message: "Choose a project from list_repos." };

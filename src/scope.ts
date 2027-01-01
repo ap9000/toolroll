@@ -1581,7 +1581,7 @@ export function fileAndSealUnderMode(
 }
 
 /** Release approval is separate from starting checks or filing a task. */
-export const RELEASE_PASSKEY_REQUIRED = "Review this release on a paired iPhone or confirm it with your passkey in the console.";
+export const RELEASE_PASSKEY_REQUIRED = "Open the release card to review and approve this release.";
 
 export function approve(
   store: Store,
