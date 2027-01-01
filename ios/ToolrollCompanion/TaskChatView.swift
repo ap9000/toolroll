@@ -844,7 +844,7 @@ struct TaskChatView: View {
     // MARK: Steps
 
     private func steps(_ group: TaskChatSteps) -> some View {
-        TaskStepsDisclosureRow(group: group, compactTouch: true)
+        TaskStepsDisclosureRow(group: group, compactTouch: true, expandedIDs: $open)
     }
 
     private func fold<Detail: View>(_ id: String, others: [String] = [], words: String, symbol: String, duration: String? = nil, failed: Int = 0,

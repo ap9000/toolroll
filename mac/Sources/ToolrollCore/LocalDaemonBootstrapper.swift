@@ -241,7 +241,7 @@ public enum LocalDaemonBootstrapper {
     ) -> (executable: String, arguments: [String])? {
         var upArgs = ["up", "--laptop", "--no-open"]
         if existingDatabase {
-            upArgs.append(contentsOf: ["--db", databasePath, "--port", "4180"])
+            upArgs.append(contentsOf: ["--db", databasePath])
         }
         switch plan {
         case .bundledScript(let nodePath, let cliPath):
@@ -261,140 +261,212 @@ public enum LocalDaemonBootstrapper {
         timeoutSeconds: Double = 10.0,
         session: URLSession = .shared
     ) async -> LocalDaemonBootstrapResult {
+        await LocalDaemonStartCoordinator.shared.startAndConnect(
+            allowNpxFallback: allowNpxFallback,
+            allowLocalCLIFallback: allowLocalCLIFallback,
+            timeoutSeconds: timeoutSeconds,
+            session: session
+        )
+    }
+
+    public static func terminateTrackedChild() async {
+        await LocalDaemonStartCoordinator.shared.terminateTrackedChild()
+    }
+
+    static func performStartAndConnect(
+        allowNpxFallback: Bool,
+        allowLocalCLIFallback: Bool,
+        timeoutSeconds: Double,
+        session: URLSession,
+        existingChild: Process?,
+        existingLogPath: String?
+    ) async -> (result: LocalDaemonBootstrapResult, trackedChild: Process?, trackedLogPath: String?) {
         if let existing = await LocalConsoleConnector.discoverAndConnect(session: session) {
-            return LocalDaemonBootstrapResult(
-                connected: true,
-                credentials: existing,
-                process: nil,
-                message: "Connected to Local Toolroll at \(existing.origin)."
+            let liveChild = existingChild?.isRunning == true ? existingChild : nil
+            return (
+                LocalDaemonBootstrapResult(
+                    connected: true,
+                    credentials: existing,
+                    process: liveChild,
+                    message: "Connected to Local Toolroll at \(existing.origin).",
+                    logPath: existingLogPath
+                ),
+                liveChild,
+                liveChild != nil ? existingLogPath : nil
             )
         }
         if let protected = await LocalConsoleConnector.discoverPasswordProtectedConsoleAsync() {
-            return LocalDaemonBootstrapResult(
-                connected: false,
-                credentials: nil,
-                passwordProtected: protected,
-                process: nil,
-                message: "Sign in to Local Toolroll at \(protected.origin)."
+            let liveChild = existingChild?.isRunning == true ? existingChild : nil
+            return (
+                LocalDaemonBootstrapResult(
+                    connected: false,
+                    credentials: nil,
+                    passwordProtected: protected,
+                    process: liveChild,
+                    message: "Sign in to Local Toolroll at \(protected.origin).",
+                    logPath: existingLogPath
+                ),
+                liveChild,
+                liveChild != nil ? existingLogPath : nil
             )
         }
 
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let env = ProcessInfo.processInfo.environment
-        let resolvedPlan = resolvePlan(home: home, bundleResourcePath: Bundle.main.resourcePath, env: env)
-        let plan: LocalDaemonLaunchPlan
-        if !resolvedPlan.supportsSilentAutoStart,
-           allowLocalCLIFallback,
-           let localBin = locateToolrollBinary(home: home, env: env)
-        {
-            plan = .cliBinary(path: localBin)
+        let proc: Process
+        let logURL: URL
+        if let existingChild, existingChild.isRunning {
+            proc = existingChild
+            logURL = existingLogPath.map { URL(fileURLWithPath: $0) } ?? daemonLogURL()
         } else {
-            plan = resolvedPlan
-        }
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            let env = ProcessInfo.processInfo.environment
+            let resolvedPlan = resolvePlan(home: home, bundleResourcePath: Bundle.main.resourcePath, env: env)
+            let plan: LocalDaemonLaunchPlan
+            if !resolvedPlan.supportsSilentAutoStart,
+               allowLocalCLIFallback,
+               let localBin = locateToolrollBinary(home: home, env: env)
+            {
+                plan = .cliBinary(path: localBin)
+            } else {
+                plan = resolvedPlan
+            }
 
-        if case .missingRuntime(let installCmd) = plan {
-            return LocalDaemonBootstrapResult(
-                connected: false,
-                credentials: nil,
-                process: nil,
-                message: "Install the Toolroll CLI once to run locally on this Mac.",
-                installCommand: installCmd
-            )
-        }
+            if case .missingRuntime(let installCmd) = plan {
+                return (
+                    LocalDaemonBootstrapResult(
+                        connected: false,
+                        credentials: nil,
+                        process: nil,
+                        message: "Install the Toolroll CLI once to run locally on this Mac.",
+                        installCommand: installCmd
+                    ),
+                    nil,
+                    nil
+                )
+            }
 
-        if case .npxFallback = plan, !allowNpxFallback {
-            return LocalDaemonBootstrapResult(
-                connected: false,
-                credentials: nil,
-                process: nil,
-                message: "Toolroll CLI isn't installed yet. Click Start Local Engine or install with Homebrew.",
-                installCommand: recommendedInstallCommand
-            )
-        }
+            if case .npxFallback = plan, !allowNpxFallback {
+                return (
+                    LocalDaemonBootstrapResult(
+                        connected: false,
+                        credentials: nil,
+                        process: nil,
+                        message: "Toolroll CLI isn't installed yet. Click Start Local Engine or install with Homebrew.",
+                        installCommand: recommendedInstallCommand
+                    ),
+                    nil,
+                    nil
+                )
+            }
 
-        let dbPath = defaultDatabasePath(home: home, env: env)
-        let dbExists = FileManager.default.fileExists(atPath: dbPath)
-        guard let spec = launchSpec(for: plan, databasePath: dbPath, existingDatabase: dbExists) else {
-            return LocalDaemonBootstrapResult(
-                connected: false,
-                credentials: nil,
-                process: nil,
-                message: "Install the Toolroll CLI once to run locally on this Mac.",
-                installCommand: recommendedInstallCommand
-            )
-        }
+            let dbPath = defaultDatabasePath(home: home, env: env)
+            let dbExists = FileManager.default.fileExists(atPath: dbPath)
+            guard let spec = launchSpec(for: plan, databasePath: dbPath, existingDatabase: dbExists) else {
+                return (
+                    LocalDaemonBootstrapResult(
+                        connected: false,
+                        credentials: nil,
+                        process: nil,
+                        message: "Install the Toolroll CLI once to run locally on this Mac.",
+                        installCommand: recommendedInstallCommand
+                    ),
+                    nil,
+                    nil
+                )
+            }
 
-        let logURL = daemonLogURL(home: home)
-        let logHandle = openLogHandle(at: logURL)
-        defer { try? logHandle?.close() }
+            logURL = daemonLogURL(home: home)
+            let logHandle = openLogHandle(at: logURL)
+            defer { try? logHandle?.close() }
 
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: spec.executable)
-        proc.arguments = spec.arguments
-        var procEnv = env
-        procEnv.removeValue(forKey: "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
-        procEnv.removeValue(forKey: "AGY_ACP_FORCE_FILE_STORAGE")
-        procEnv.removeValue(forKey: "AGY_ACP_FORCE_FILE_TOKEN_STORAGE")
-        procEnv["TOOLROLL_USE_PROCESS_PATH"] = "1"
-        procEnv["PATH"] = enrichedPATH(base: env["PATH"], home: home)
-        proc.environment = procEnv
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = logHandle ?? FileHandle.nullDevice
-        proc.standardError = logHandle ?? FileHandle.nullDevice
+            let launched = Process()
+            launched.executableURL = URL(fileURLWithPath: spec.executable)
+            launched.arguments = spec.arguments
+            var procEnv = env
+            procEnv.removeValue(forKey: "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+            procEnv.removeValue(forKey: "AGY_ACP_FORCE_FILE_STORAGE")
+            procEnv.removeValue(forKey: "AGY_ACP_FORCE_FILE_TOKEN_STORAGE")
+            procEnv["TOOLROLL_USE_PROCESS_PATH"] = "1"
+            procEnv["PATH"] = enrichedPATH(base: env["PATH"], home: home)
+            launched.environment = procEnv
+            launched.standardInput = FileHandle.nullDevice
+            launched.standardOutput = logHandle ?? FileHandle.nullDevice
+            launched.standardError = logHandle ?? FileHandle.nullDevice
 
-        do {
-            try proc.run()
-        } catch {
-            return LocalDaemonBootstrapResult(
-                connected: false,
-                credentials: nil,
-                process: nil,
-                message: "Could not start local engine: \(error.localizedDescription)",
-                logPath: logURL.path
-            )
+            do {
+                try launched.run()
+            } catch {
+                return (
+                    LocalDaemonBootstrapResult(
+                        connected: false,
+                        credentials: nil,
+                        process: nil,
+                        message: "Could not start local engine: \(error.localizedDescription)",
+                        logPath: logURL.path
+                    ),
+                    nil,
+                    nil
+                )
+            }
+            proc = launched
         }
 
         let deadline = Date().addingTimeInterval(max(2.0, timeoutSeconds))
         while Date() < deadline {
             try? await Task.sleep(nanoseconds: 350_000_000)
             if let creds = await LocalConsoleConnector.discoverAndConnect(session: session) {
-                return LocalDaemonBootstrapResult(
-                    connected: true,
-                    credentials: creds,
-                    process: proc,
-                    message: "Connected to Local Toolroll at \(creds.origin).",
-                    logPath: logURL.path
+                return (
+                    LocalDaemonBootstrapResult(
+                        connected: true,
+                        credentials: creds,
+                        process: proc,
+                        message: "Connected to Local Toolroll at \(creds.origin).",
+                        logPath: logURL.path
+                    ),
+                    proc,
+                    logURL.path
                 )
             }
             if let protected = await LocalConsoleConnector.discoverPasswordProtectedConsoleAsync() {
-                return LocalDaemonBootstrapResult(
-                    connected: false,
-                    credentials: nil,
-                    passwordProtected: protected,
-                    process: proc,
-                    message: "Sign in to Local Toolroll at \(protected.origin).",
-                    logPath: logURL.path
+                return (
+                    LocalDaemonBootstrapResult(
+                        connected: false,
+                        credentials: nil,
+                        passwordProtected: protected,
+                        process: proc,
+                        message: "Sign in to Local Toolroll at \(protected.origin).",
+                        logPath: logURL.path
+                    ),
+                    proc,
+                    logURL.path
                 )
             }
             if !proc.isRunning {
                 let tail = readLogTail(at: logURL)
                 let suffix = tail.isEmpty ? "exit \(proc.terminationStatus)" : tail
-                return LocalDaemonBootstrapResult(
-                    connected: false,
-                    credentials: nil,
-                    process: nil,
-                    message: "Local engine stopped during startup: \(suffix)",
-                    logPath: logURL.path
+                return (
+                    LocalDaemonBootstrapResult(
+                        connected: false,
+                        credentials: nil,
+                        process: nil,
+                        message: "Local engine stopped during startup: \(suffix)",
+                        logPath: logURL.path
+                    ),
+                    nil,
+                    nil
                 )
             }
         }
 
-        return LocalDaemonBootstrapResult(
-            connected: false,
-            credentials: nil,
-            process: proc,
-            message: "Local engine is still starting… click Rescan in a moment.",
-            logPath: logURL.path
+        return (
+            LocalDaemonBootstrapResult(
+                connected: false,
+                credentials: nil,
+                process: proc,
+                message: "Local engine is still starting… click Rescan in a moment.",
+                logPath: logURL.path
+            ),
+            proc,
+            logURL.path
         )
     }
 
@@ -492,5 +564,83 @@ public enum LocalDaemonBootstrapper {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         return lines.suffix(2).joined(separator: " — ")
+    }
+}
+
+public actor LocalDaemonStartCoordinator {
+    public typealias StartRunner = @Sendable (
+        Bool,
+        Bool,
+        Double,
+        URLSession,
+        Process?,
+        String?
+    ) async -> (result: LocalDaemonBootstrapResult, trackedChild: Process?, trackedLogPath: String?)
+
+    public static let shared = LocalDaemonStartCoordinator(runner: LocalDaemonBootstrapper.performStartAndConnect)
+
+    private let runner: StartRunner
+    private var inFlightTask: Task<LocalDaemonBootstrapResult, Never>?
+    private var trackedChild: Process?
+    private var trackedLogPath: String?
+
+    public init(runner: @escaping StartRunner) {
+        self.runner = runner
+    }
+
+    public func startAndConnect(
+        allowNpxFallback: Bool = false,
+        allowLocalCLIFallback: Bool = true,
+        timeoutSeconds: Double = 10.0,
+        session: URLSession = .shared
+    ) async -> LocalDaemonBootstrapResult {
+        if let existing = inFlightTask {
+            return await existing.value
+        }
+        let existingChild = trackedChild?.isRunning == true ? trackedChild : nil
+        let existingLog = existingChild != nil ? trackedLogPath : nil
+        let run = runner
+        let task = Task<LocalDaemonBootstrapResult, Never> {
+            let outcome = await run(
+                allowNpxFallback,
+                allowLocalCLIFallback,
+                timeoutSeconds,
+                session,
+                existingChild,
+                existingLog
+            )
+            self.recordOutcome(child: outcome.trackedChild, logPath: outcome.trackedLogPath)
+            return outcome.result
+        }
+        inFlightTask = task
+        let result = await task.value
+        inFlightTask = nil
+        return result
+    }
+
+    private func recordOutcome(child: Process?, logPath: String?) {
+        if let child, child.isRunning {
+            trackedChild = child
+            trackedLogPath = logPath
+        } else {
+            trackedChild = nil
+            trackedLogPath = nil
+        }
+    }
+
+    public func terminateTrackedChild() async {
+        if let inFlightTask {
+            _ = await inFlightTask.value
+        }
+        guard let child = trackedChild else { return }
+        if child.isRunning {
+            child.terminate()
+            for _ in 0..<20 {
+                if !child.isRunning { break }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        trackedChild = nil
+        trackedLogPath = nil
     }
 }

@@ -459,13 +459,21 @@ test("saved custom Pi and attested Antigravity efforts agree before and after lo
   }
 });
 
-test("Gemini models route exclusively to Antigravity (agy) and never to legacy Gemini CLI", () => {
+test("Gemini models route exclusively to Antigravity (agy) and migrate legacy saved Gemini CLI build/repair selections", () => {
+  const now = new Date("2026-12-31T00:00:00Z");
+  store.setPhaseConfig(INSTALLATION_SCOPE, "build", "gemini", "gemini-4-neon", "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "gemini", "gemini-4-neon", "alex", now);
   const geminiModels = stepModels(store, INSTALLATION_SCOPE).filter(one => one.agent === "Gemini");
   const id = chatModels(store).find(one => one.provider === "gemini")!.id;
   expect(geminiModels.filter(one => one.id === id)).toMatchObject([
     { provider: "antigravity", steps: ["build", "repair"] },
   ]);
   expect(geminiModels.some(one => one.provider === "gemini")).toBe(false);
+  const rows = stepRows(store, INSTALLATION_SCOPE).steps;
+  expect(rows.find(one => one.key === "build")?.effective).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  expect(rows.find(one => one.key === "plan")?.effective).toBeNull();
+  store.clearPhaseConfig(INSTALLATION_SCOPE, "build");
+  store.clearPhaseConfig(INSTALLATION_SCOPE, "plan");
 });
 
 test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports free-text model fallback, and moves repair-strong with build", async () => {

@@ -1,12 +1,44 @@
+import Observation
 import SwiftUI
 import ToolrollShared
+
+@MainActor
+@Observable
+public final class StepFoldState {
+    public var openIDs: Set<String> = []
+
+    public init(openIDs: Set<String> = []) {
+        self.openIDs = openIDs
+    }
+
+    public func isExpanded(_ group: TaskChatSteps) -> Bool {
+        openIDs.contains(group.id) || group.steps.contains { openIDs.contains($0.id) }
+    }
+
+    public func toggle(_ group: TaskChatSteps) {
+        if isExpanded(group) {
+            openIDs.subtract(group.steps.map(\.id) + [group.id])
+        } else {
+            openIDs.insert(group.id)
+            if let last = group.steps.last {
+                openIDs.insert(last.id)
+            }
+        }
+    }
+}
 
 public struct TaskStepsDisclosureRow: View {
     private let group: TaskChatSteps
     private let compactTouch: Bool
-    @State private var isExpanded: Bool
+    private let foldState: StepFoldState?
+    private let expandedIDs: Binding<Set<String>>?
+    @State private var localExpanded: Bool
     @State private var expandedRawSteps = Set<String>()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .footnote) private var headerIconSide: CGFloat = 16
+    @ScaledMetric(relativeTo: .footnote) private var stepIconWidth: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption) private var fileIconSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption) private var previewIconSize: CGFloat = 11
     #if os(macOS)
     @Environment(\.toolrollThemeColors) private var themeColors
     @Environment(\.toolrollThemedSurfaces) private var themed
@@ -16,30 +48,67 @@ public struct TaskStepsDisclosureRow: View {
     public init(
         group: TaskChatSteps,
         compactTouch: Bool = false,
-        initiallyExpanded: Bool = false
+        initiallyExpanded: Bool = false,
+        foldState: StepFoldState? = nil,
+        expandedIDs: Binding<Set<String>>? = nil
     ) {
         self.group = group
         self.compactTouch = compactTouch
-        self._isExpanded = State(initialValue: initiallyExpanded)
+        self.foldState = foldState
+        self.expandedIDs = expandedIDs
+        self._localExpanded = State(initialValue: initiallyExpanded)
+    }
+
+    private var isExpanded: Bool {
+        if let foldState {
+            return foldState.isExpanded(group)
+        }
+        if let expandedIDs {
+            let set = expandedIDs.wrappedValue
+            return set.contains(group.id) || group.steps.contains { set.contains($0.id) }
+        }
+        return localExpanded
+    }
+
+    private func toggleExpanded() {
+        let perform = {
+            if let foldState {
+                foldState.toggle(group)
+            } else if let expandedIDs {
+                var set = expandedIDs.wrappedValue
+                let shown = set.contains(group.id) || group.steps.contains { set.contains($0.id) }
+                if shown {
+                    set.subtract(group.steps.map(\.id) + [group.id])
+                } else {
+                    set.insert(group.id)
+                    if let last = group.steps.last {
+                        set.insert(last.id)
+                    }
+                }
+                expandedIDs.wrappedValue = set
+            } else {
+                localExpanded.toggle()
+            }
+        }
+        if reduceMotion {
+            perform()
+        } else {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                perform()
+            }
+        }
     }
 
     public var body: some View {
-        let presented = group.presented(now: .distantPast)
-        let singleSimple = presented.items.count == 1
-            && presented.sharedWhy == nil
-            && presented.items[0].why == nil
-            && presented.items[0].rawCommand == nil
-            && presented.items[0].files.count <= 1
-            && presented.items[0].kind != .delegate
-
+        let header = group.collapsedHeader(now: .distantPast)
         VStack(alignment: .leading, spacing: 6) {
-            if singleSimple, let only = presented.items.first {
+            if header.isSingleSimple, let only = header.singleItem {
                 stepRow(only, isStandalone: true)
                     .frame(minHeight: compactTouch ? DesignTokens.targetTouch : DesignTokens.targetDesktop)
             } else {
-                headerButton(presented)
+                headerButton(header)
                 if isExpanded {
-                    expandedBody(presented)
+                    expandedBody(group.presented(now: .distantPast))
                         .transition(.opacity)
                 }
             }
@@ -47,39 +116,31 @@ public struct TaskStepsDisclosureRow: View {
         .font(DesignTokens.typeCallout)
     }
 
-    private func headerButton(_ presented: PresentedStepGroup) -> some View {
-        Button {
-            if reduceMotion {
-                isExpanded.toggle()
-            } else {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    isExpanded.toggle()
-                }
-            }
-        } label: {
+    private func headerButton(_ header: PresentedStepHeader) -> some View {
+        Button(action: toggleExpanded) {
             HStack(spacing: 8) {
-                if presented.working {
+                if header.working {
                     ProgressView()
                         .controlSize(.mini)
-                        .frame(width: 16, height: 16)
+                        .frame(width: headerIconSide, height: headerIconSide)
                 } else {
-                    Image(systemName: presented.headerSymbol)
-                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: header.headerSymbol)
+                        .font(DesignTokens.typeFootnote.weight(.medium))
                         .foregroundStyle(secondaryColor)
-                        .frame(width: 16, height: 16)
+                        .frame(width: headerIconSide, height: headerIconSide)
                         .accessibilityHidden(true)
                 }
 
-                Text(verbatim: presented.headerTitle)
-                    .font(.system(size: compactTouch ? 13.5 : 12.5, weight: .medium))
+                Text(verbatim: header.headerTitle)
+                    .font(DesignTokens.typeFootnote.weight(.medium))
                     .foregroundStyle(isExpanded ? primaryColor : secondaryColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                if !isExpanded && !presented.previewFiles.isEmpty {
+                if !isExpanded && !header.previewFiles.isEmpty {
                     HStack(spacing: 3) {
-                        ForEach(presented.previewFiles) { file in
-                            FileTypeIcon(path: file.path, size: 11)
+                        ForEach(header.previewFiles) { file in
+                            FileTypeIcon(path: file.path, size: previewIconSize)
                         }
                     }
                     .padding(.horizontal, 6)
@@ -87,9 +148,9 @@ public struct TaskStepsDisclosureRow: View {
                     .background(chipFill, in: Capsule())
                 }
 
-                if presented.failedCount > 0 {
-                    Text("\(presented.failedCount) failed")
-                        .font(.system(size: 11, weight: .medium))
+                if header.failedCount > 0 {
+                    Text("\(header.failedCount) failed")
+                        .font(DesignTokens.typeCaption.weight(.medium))
                         .foregroundStyle(DesignTokens.statusFailed)
                         .fixedSize()
                 }
@@ -99,7 +160,7 @@ public struct TaskStepsDisclosureRow: View {
                 groupDurationView
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(DesignTokens.typeCaption.weight(.semibold))
                     .foregroundStyle(mutedColor)
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .accessibilityHidden(true)
@@ -113,10 +174,10 @@ public struct TaskStepsDisclosureRow: View {
     }
 
     private func expandedBody(_ presented: PresentedStepGroup) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        LazyVStack(alignment: .leading, spacing: 8) {
             if let sharedWhy = presented.sharedWhy {
                 Text(verbatim: sharedWhy)
-                    .font(.system(size: compactTouch ? 12.5 : 11.5))
+                    .font(DesignTokens.typeCaption)
                     .foregroundStyle(mutedColor)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -128,7 +189,7 @@ public struct TaskStepsDisclosureRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 20)
         .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1)
+            Capsule()
                 .fill(railColor)
                 .frame(width: 1.5)
                 .padding(.leading, 7)
@@ -144,19 +205,19 @@ public struct TaskStepsDisclosureRow: View {
                 if item.working {
                     ProgressView()
                         .controlSize(.mini)
-                        .frame(width: 14, height: 14)
+                        .frame(width: stepIconWidth, height: stepIconWidth)
                 } else {
                     Image(systemName: item.ok == false ? "xmark.circle.fill" : item.symbol)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(DesignTokens.typeCaption.weight(.medium))
                         .foregroundStyle(item.ok == false ? DesignTokens.statusFailed : kindTint(item.kind))
-                        .frame(width: 14, alignment: .center)
+                        .frame(width: stepIconWidth, alignment: .center)
                         .accessibilityHidden(true)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     StepChipFlowLayout(horizontalSpacing: 5, verticalSpacing: 4) {
                         Text(verbatim: item.verb)
-                            .font(.system(size: compactTouch ? 13 : 12, weight: .medium))
+                            .font(DesignTokens.typeFootnote.weight(.medium))
                             .foregroundStyle(item.ok == false ? DesignTokens.statusFailed : primaryColor)
 
                         ForEach(item.files) { file in
@@ -169,14 +230,14 @@ public struct TaskStepsDisclosureRow: View {
 
                         if let detail = item.detail, !detail.isEmpty {
                             Text(verbatim: detail)
-                                .font(.system(size: compactTouch ? 12.5 : 11.5))
+                                .font(DesignTokens.typeCaption)
                                 .foregroundStyle(secondaryColor)
                                 .lineLimit(2)
                         }
 
                         if item.ok == false {
                             Text("Failed")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(DesignTokens.typeCaption.weight(.semibold))
                                 .foregroundStyle(DesignTokens.statusFailed)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
@@ -186,14 +247,14 @@ public struct TaskStepsDisclosureRow: View {
 
                     if let why = item.why {
                         Text(verbatim: why)
-                            .font(.system(size: compactTouch ? 12 : 11.5))
+                            .font(DesignTokens.typeCaption)
                             .foregroundStyle(mutedColor)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
                     if showingRaw, let raw = item.rawCommand {
                         Text(verbatim: raw)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(DesignTokens.typeMono)
                             .foregroundStyle(secondaryColor)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
@@ -207,7 +268,7 @@ public struct TaskStepsDisclosureRow: View {
 
                 if let duration = item.duration {
                     Text(verbatim: duration)
-                        .font(.system(size: 11))
+                        .font(DesignTokens.typeCaption)
                         .monospacedDigit()
                         .foregroundStyle(mutedColor)
                         .fixedSize()
@@ -222,7 +283,7 @@ public struct TaskStepsDisclosureRow: View {
                         }
                     } label: {
                         Image(systemName: showingRaw ? "chevron.up" : "ellipsis")
-                            .font(.system(size: 10, weight: .medium))
+                            .font(DesignTokens.typeCaption.weight(.medium))
                             .foregroundStyle(mutedColor)
                             .frame(
                                 width: compactTouch ? DesignTokens.targetTouch : 20,
@@ -241,14 +302,14 @@ public struct TaskStepsDisclosureRow: View {
 
     private func fileChip(_ file: PresentedStepFile) -> some View {
         HStack(spacing: 4) {
-            FileTypeIcon(path: file.path, size: 12)
+            FileTypeIcon(path: file.path, size: fileIconSize)
             Text(verbatim: file.name)
-                .font(.system(size: compactTouch ? 12 : 11.5, weight: .medium, design: .monospaced))
+                .font(DesignTokens.typeMono.weight(.medium))
                 .foregroundStyle(primaryColor)
                 .lineLimit(1)
             if let range = file.lineRange {
                 Text(verbatim: ":\(range)")
-                    .font(.system(size: compactTouch ? 11 : 10.5, design: .monospaced))
+                    .font(DesignTokens.typeMono)
                     .foregroundStyle(mutedColor)
                     .lineLimit(1)
             }
@@ -265,7 +326,7 @@ public struct TaskStepsDisclosureRow: View {
 
     private func commandBadge(_ text: String) -> some View {
         Text(verbatim: text)
-            .font(.system(size: compactTouch ? 11.5 : 11, design: .monospaced))
+            .font(DesignTokens.typeMono)
             .foregroundStyle(secondaryColor)
             .lineLimit(1)
             .truncationMode(.tail)
@@ -284,7 +345,7 @@ public struct TaskStepsDisclosureRow: View {
             TimelineView(.periodic(from: .now, by: 1)) { time in
                 if let duration = durationText(at: time.date) {
                     Text(verbatim: duration)
-                        .font(.system(size: 11.5))
+                        .font(DesignTokens.typeCaption)
                         .monospacedDigit()
                         .foregroundStyle(mutedColor)
                         .fixedSize()
@@ -292,7 +353,7 @@ public struct TaskStepsDisclosureRow: View {
             }
         } else if let duration = durationText(at: .distantPast) {
             Text(verbatim: duration)
-                .font(.system(size: 11.5))
+                .font(DesignTokens.typeCaption)
                 .monospacedDigit()
                 .foregroundStyle(mutedColor)
                 .fixedSize()
@@ -315,17 +376,11 @@ public struct TaskStepsDisclosureRow: View {
 
     private func kindTint(_ kind: PresentedStep.Kind) -> Color {
         switch kind {
-        case .read: .blue
-        case .edit: .orange
-        case .search: .purple
-        case .git: .teal
-        case .build: .indigo
+        case .read, .lookup, .plan: DesignTokens.tintAction
+        case .edit, .delegate: DesignTokens.statusNeeds
+        case .search, .build, .git: DesignTokens.statusWorking
         case .test: DesignTokens.statusDone
-        case .command: secondaryColor
-        case .lookup: .cyan
-        case .plan: DesignTokens.tintAction
-        case .delegate: DesignTokens.statusNeeds
-        case .tool: secondaryColor
+        case .command, .tool: secondaryColor
         }
     }
 

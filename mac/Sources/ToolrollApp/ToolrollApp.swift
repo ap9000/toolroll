@@ -214,8 +214,15 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
                 return .terminateLater
             case .alertSecondButtonReturn:
                 Task { @MainActor in
-                    await store.stopAllRunningWorkAndWait()
-                    sender.reply(toApplicationShouldTerminate: true)
+                    let result = await store.stopAllRunningWorkAndWait()
+                    if !result.ok {
+                        store.notice = WorkbenchNotice(
+                            kind: .refusal,
+                            message: result.message ?? "Some work is still running. Stop it or turn on Background Service before quitting."
+                        )
+                        AutoUpdater.shared.cancelledQuit()
+                    }
+                    sender.reply(toApplicationShouldTerminate: result.ok)
                 }
                 return .terminateLater
             default:

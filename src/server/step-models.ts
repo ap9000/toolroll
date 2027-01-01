@@ -38,6 +38,15 @@ function savedLabel(store: Store, provider: string, model: string): string {
   return provider === "claude" && label === model ? prettyClaudeLabel(model) : label;
 }
 
+/** Retired Gemini CLI build/repair selections migrate to Antigravity (agy); plan/review drop the retired provider. */
+export function migrateLegacyGeminiPair(pair: Pair | null, phase: StepKey): Pair | null {
+  if (pair === null || pair.provider !== "gemini") return pair;
+  if (phase === "build" || phase === "repair") {
+    return { provider: "antigravity", model: pair.model, effort: pair.effort ?? null };
+  }
+  return null;
+}
+
 /** The picker reads only the same saved files and database facts as Threads. Detection runs elsewhere. */
 export function stepModels(store: Store, scope: string = INSTALLATION_SCOPE): StepModel[] {
   const repo = scope === INSTALLATION_SCOPE ? null : scope;
@@ -62,14 +71,13 @@ export function stepModels(store: Store, scope: string = INSTALLATION_SCOPE): St
     if (provider !== "gemini") add(provider, id, label, efforts, defaultEffort, steps);
     else add("antigravity", id, label, efforts, defaultEffort, ["build", "repair"]);
   }
-  // Keep exact saved ids, including project overrides and inherited sizes no longer advertised.
+  // Keep exact saved ids, migrating any legacy Gemini CLI build/repair selection onto Antigravity (agy).
   for (const source of repo === null ? [scope] : [scope, INSTALLATION_SCOPE]) {
     for (const slot of ALL_SLOTS) {
-      const row = rowAt(store, source, slot);
+      const row = migrateLegacyGeminiPair(rowAt(store, source, slot), slot.phase);
       if (row?.model == null) continue;
       const levels = row.provider === "antigravity" ? catalogue.find(item => item.provider === "gemini" && item.id === row.model)?.efforts : undefined;
-      add(row.provider, row.model, savedLabel(store, row.provider, row.model), levels, null,
-        row.provider === "gemini" ? [slot.phase] : steps, row.effort);
+      add(row.provider, row.model, savedLabel(store, row.provider, row.model), levels, null, steps, row.effort);
     }
   }
   return [...models.values()];
@@ -82,10 +90,11 @@ export function stepRows(store: Store, scope: string) {
   const repo = scope === INSTALLATION_SCOPE ? null : scope;
   let codex: ReturnType<typeof codexSubscriptionModels> | undefined;
   let gemini: ReturnType<typeof geminiAgyModels> | undefined;
-  function choice(pair: Pair | null): StepChoice | null {
-    if (!pair) return null;
-    const { provider, effort } = pair;
-    const model = pair.model ?? "";
+  function choice(pair: Pair | null, phase: StepKey): StepChoice | null {
+    const migrated = migrateLegacyGeminiPair(pair, phase);
+    if (!migrated) return null;
+    const { provider, effort } = migrated;
+    const model = migrated.model ?? "";
     let label = savedLabel(store, provider, model);
     const key = `${provider}|${model}`;
     const entry = provider === "codex" ? (codex ??= codexSubscriptionModels()).find(item => item.id === model)
@@ -97,8 +106,8 @@ export function stepRows(store: Store, scope: string) {
     return { provider, model, label, effort: effort ?? null };
   }
   const slots = ALL_SLOTS.map(slot => ({
-    key: slotKey(slot), own: choice(rowAt(store, scope, slot)),
-    installation: scope === INSTALLATION_SCOPE ? null : choice(rowAt(store, INSTALLATION_SCOPE, slot)),
+    key: slotKey(slot), own: choice(rowAt(store, scope, slot), slot.phase),
+    installation: scope === INSTALLATION_SCOPE ? null : choice(rowAt(store, INSTALLATION_SCOPE, slot), slot.phase),
   }));
   const rows = resolveSteps(steps.map(key => ({
     ...slots.find(slot => slot.key === key)!, key, slots: slots.filter(slot => slot.key.startsWith(key + "-")),

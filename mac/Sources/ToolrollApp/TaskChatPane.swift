@@ -35,6 +35,7 @@ struct TaskChatPane: View, Equatable {
     let proxy: ScrollViewProxy
     let decision: String?
     @State private var positions = ChatPositions()
+    @State private var foldState = StepFoldState()
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.session === rhs.session && lhs.store === rhs.store && lhs.elsewhere == rhs.elsewhere && lhs.decision == rhs.decision
@@ -212,6 +213,6 @@ struct TaskChatPane: View, Equatable {
     }
 
     private func steps(_ group: TaskChatSteps) -> some View {
-        TaskStepsDisclosureRow(group: group, compactTouch: false)
+        TaskStepsDisclosureRow(group: group, compactTouch: false, foldState: foldState)
     }
 }

@@ -914,12 +914,23 @@ public struct TaskCockpitView: View {
                 }
                 Divider()
                 if store.canArchiveTasks {
-                    Button(row.status == .running ? "Stop & Archive" : "Archive") {
-                        Task { [sender = store.sender] in await store.archiveTask(row, from: sender) }
+                    if row.status == .running {
+                        Button("Stop & Archive…", role: .destructive) {
+                            store.prepareStopAndArchive(row, from: store.sender)
+                        }
+                    } else {
+                        Button("Archive") {
+                            Task { [sender = store.sender] in await store.archiveTask(row, from: sender) }
+                        }
                     }
                 } else {
                     Button("Archive in Browser…") {
                         store.openTaskInBrowser(taskId: row.id)
+                    }
+                }
+                if row.status == .needs || row.status == .queued || row.status == .failed {
+                    Button("Cancel task…", role: .destructive) {
+                        Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
                     }
                 }
             }

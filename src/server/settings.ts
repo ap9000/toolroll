@@ -175,7 +175,7 @@ import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass
 import { checkModels,earlierModels,GEMINI_AGY_MODELS,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
-import { customStepAgents, stepModels, stepRows } from "./step-models.js";
+import { customStepAgents, migrateLegacyGeminiPair, stepModels, stepRows } from "./step-models.js";
 import { dismissReviewSuggestion, reviewSuggestion } from "./review-suggestion.js";
 import { isEffortLevel } from "../contracts/provider.js";
 import { ALL_SLOTS,STARTER_ROUTES,applyModelChoices,browserWords,checkScope,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,newerModels,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
@@ -2990,8 +2990,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       return read;
     };
     const roles: RoleView[] = SLOTS.map(slot => {
-      const own = rowAt(store, scope, slot);
-      const inherited = repo === null ? null : rowAt(store, INSTALLATION_SCOPE, slot);
+      const own = migrateLegacyGeminiPair(rowAt(store, scope, slot), slot.phase);
+      const inherited = repo === null ? null : migrateLegacyGeminiPair(rowAt(store, INSTALLATION_SCOPE, slot), slot.phase);
       const unset = repo !== null ? (inherited === null ? "Same as the installation (not set)" : `Same as the installation (${inherited.model ?? inherited.provider})`)
         : slot.phase === "repair" ? "Same as the builder" : slot.phase === "review" ? "Same as the planner"
         : slot.tier === "light" ? "Not set: small tasks use the routine builder" : slot.tier === "strong" ? "Not set: uses the routine one" : "Not set";

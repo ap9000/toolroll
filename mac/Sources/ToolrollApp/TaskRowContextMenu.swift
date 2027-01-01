@@ -72,16 +72,39 @@ struct TaskRowMenuItems: View {
         }
         Divider()
         if store.canArchiveTasks {
-            Button {
-                Task { [sender = store.sender] in await store.archiveTask(row, from: sender) }
-            } label: {
-                Label(row.status == .running ? "Stop & Archive" : "Archive", systemImage: row.status == .running ? "stop.circle" : "archivebox")
+            if row.status == .running {
+                Button(role: .destructive) {
+                    store.prepareStopAndArchive(row, from: store.sender)
+                } label: {
+                    Label("Stop & Archive…", systemImage: "stop.circle")
+                }
+            } else {
+                Button {
+                    Task { [sender = store.sender] in await store.archiveTask(row, from: sender) }
+                } label: {
+                    Label("Archive", systemImage: "archivebox")
+                }
             }
         } else {
             Button {
                 store.openTaskInBrowser(taskId: row.id)
             } label: {
                 Label("Archive in Browser…", systemImage: "archivebox")
+            }
+        }
+        if isCancellable {
+            if store.canArchiveTasks {
+                Button(role: .destructive) {
+                    Task { [sender = store.sender] in await store.prepareCancel(taskId: row.id, alsoArchive: false, from: sender) }
+                } label: {
+                    Label("Cancel Task…", systemImage: "xmark.circle")
+                }
+            } else {
+                Button {
+                    store.openTaskInBrowser(taskId: row.id)
+                } label: {
+                    Label("Cancel in Browser…", systemImage: "xmark.circle")
+                }
             }
         }
     }
@@ -227,7 +250,7 @@ struct CancelConfirmation: ViewModifier {
             titleVisibility: .visible,
             presenting: store.pendingCancel
         ) { pending in
-            Button(pending.alsoArchive ? "Cancel & Archive" : "Cancel Task", role: .destructive) {
+            Button(confirmLabel(pending), role: .destructive) {
                 Task { [sender = store.sender] in await store.confirmCancel(pending, from: sender) }
             }
             Button("Keep Task", role: .cancel) { store.pendingCancel = nil }
@@ -236,12 +259,21 @@ struct CancelConfirmation: ViewModifier {
         }
     }
 
+    private func confirmLabel(_ pending: PendingCancel) -> String {
+        if pending.stopLiveRun { return "Stop & Archive" }
+        return pending.alsoArchive ? "Cancel & Archive" : "Cancel Task"
+    }
+
     private var title: String {
         guard let pending = store.pendingCancel else { return "Cancel task?" }
+        if pending.stopLiveRun { return "Stop and archive \u{201C}\(pending.title)\u{201D}?" }
         return "Cancel \u{201C}\(pending.title)\u{201D}?"
     }
 
     private func detail(_ pending: PendingCancel) -> String {
+        if pending.stopLiveRun {
+            return "This stops the running agent and moves the task to Archive. You can restore it later."
+        }
         let run = pending.shownRun.map { " Last run #\($0)." } ?? ""
         let state = pending.state.prefix(1).uppercased() + pending.state.dropFirst()
         return "\(state).\(run) This can't be undone."

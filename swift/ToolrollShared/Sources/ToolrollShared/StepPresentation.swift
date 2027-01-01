@@ -68,6 +68,17 @@ public struct PresentedStep: Equatable, Sendable, Identifiable {
     public var symbol: String { kind.symbol }
 }
 
+public struct PresentedStepHeader: Equatable, Sendable {
+    public let id: String
+    public let headerTitle: String
+    public let headerSymbol: String
+    public let previewFiles: [PresentedStepFile]
+    public let failedCount: Int
+    public let working: Bool
+    public let isSingleSimple: Bool
+    public let singleItem: PresentedStep?
+}
+
 public struct PresentedStepGroup: Equatable, Sendable {
     public let id: String
     public let headerTitle: String
@@ -79,8 +90,105 @@ public struct PresentedStepGroup: Equatable, Sendable {
     public let working: Bool
 }
 
+private final class StepPresentationCache: @unchecked Sendable {
+    static let shared = StepPresentationCache()
+    private let lock = NSLock()
+    private var groups: [String: PresentedStepGroup] = [:]
+    private var order: [String] = []
+    private let capacity = 256
+
+    func group(for key: String, build: () -> PresentedStepGroup) -> PresentedStepGroup {
+        lock.lock()
+        if let hit = groups[key] {
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+
+        let built = build()
+        lock.lock()
+        if groups[key] == nil {
+            if order.count >= capacity, let evicted = order.first {
+                order.removeFirst()
+                groups.removeValue(forKey: evicted)
+            }
+            groups[key] = built
+            order.append(key)
+        }
+        lock.unlock()
+        return built
+    }
+}
+
 public extension TaskChatSteps {
+    private var presentationCacheKey: String {
+        let last = steps.last
+        return "\(id)|\(steps.count)|\(failed)|\(working)|\(last?.id ?? "")|\(last?.endedAt ?? "")|\(last?.ok.map(String.init) ?? "")|\(last?.target?.count ?? 0)"
+    }
+
+    func collapsedHeader(now: Date = .distantPast) -> PresentedStepHeader {
+        if steps.count == 1, let only = steps.first {
+            let trimmedWhy = only.why?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let item = StepCommandParser.present(only, why: trimmedWhy?.isEmpty == true ? nil : trimmedWhy, now: now)
+            let simple = item.why == nil && item.rawCommand == nil && item.files.count <= 1 && item.kind != .delegate
+            return PresentedStepHeader(
+                id: id,
+                headerTitle: StepCommandParser.groupSummary(items: [item], fallback: words),
+                headerSymbol: StepCommandParser.groupSymbol(items: [item], fallback: symbol),
+                previewFiles: Array(item.files.prefix(3)),
+                failedCount: failed,
+                working: working,
+                isSingleSimple: simple,
+                singleItem: simple ? item : nil
+            )
+        }
+
+        if steps.count > 24 {
+            var seen = Set<String>()
+            var previewFiles: [PresentedStepFile] = []
+            for step in steps.prefix(6) {
+                let item = StepCommandParser.present(step, why: nil, now: .distantPast)
+                for file in item.files where seen.insert(file.path).inserted {
+                    previewFiles.append(file)
+                    if previewFiles.count >= 3 { break }
+                }
+                if previewFiles.count >= 3 { break }
+            }
+            return PresentedStepHeader(
+                id: id,
+                headerTitle: words,
+                headerSymbol: symbol,
+                previewFiles: previewFiles,
+                failedCount: failed,
+                working: working,
+                isSingleSimple: false,
+                singleItem: nil
+            )
+        }
+
+        let group = presented(now: now)
+        return PresentedStepHeader(
+            id: group.id,
+            headerTitle: group.headerTitle,
+            headerSymbol: group.headerSymbol,
+            previewFiles: group.previewFiles,
+            failedCount: group.failedCount,
+            working: group.working,
+            isSingleSimple: false,
+            singleItem: nil
+        )
+    }
+
     func presented(now: Date = .distantPast) -> PresentedStepGroup {
+        if !working {
+            return StepPresentationCache.shared.group(for: presentationCacheKey) {
+                buildPresented(now: .distantPast)
+            }
+        }
+        return buildPresented(now: now)
+    }
+
+    private func buildPresented(now: Date) -> PresentedStepGroup {
         let normalizedWhys = steps.map { step -> String? in
             let trimmed = step.why?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? nil : trimmed
@@ -733,7 +841,7 @@ enum StepCommandParser {
             case .edit:
                 parts.append(editFiles.count == 1 ? "edited 1 file" : "edited \(editFiles.count) files")
             case .search:
-                parts.append(searches == 1 ? "searched" : "searched \(searches) times")
+                parts.append(searches == 1 ? "searched once" : "searched \(searches) times")
             case .build:
                 parts.append(builds == 1 ? "built" : "ran \(builds) builds")
             case .test:

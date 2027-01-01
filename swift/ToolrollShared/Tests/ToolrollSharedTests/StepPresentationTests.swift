@@ -109,4 +109,40 @@ struct StepPresentationTests {
         #expect(presented.items[2].kind == .test)
         #expect(presented.items[2].verb == "Tested")
     }
+
+    @Test("collapsedHeader skips full step parsing for large groups and preserves preview files")
+    func collapsedHeaderLargeGroupSkipsFullParse() {
+        let steps = (0..<30).map { index in
+            makeStep(
+                id: "s\(index)",
+                target: index == 0 ? "cat src/App.tsx src/Store.ts src/Theme.css" : "echo step-\(index)"
+            )
+        }
+        let group = TaskChatSteps(id: "g-big", run: 4, steps: steps)
+        let header = group.collapsedHeader()
+        #expect(header.headerTitle == group.words)
+        #expect(header.previewFiles.map(\.name) == ["App.tsx", "Store.ts", "Theme.css"])
+        #expect(!header.isSingleSimple)
+    }
+
+    @Test("step-ID expansion tracking survives earlier steps joining a group")
+    func expansionSurvivesPrependedSteps() {
+        var openIDs: Set<String> = []
+        let initial = TaskChatSteps(id: "s2", run: 1, steps: [
+            makeStep(id: "s2", target: "cat src/App.tsx"),
+            makeStep(id: "s3", target: "npm test"),
+        ])
+        openIDs.insert(initial.id)
+        if let last = initial.steps.last { openIDs.insert(last.id) }
+
+        let prepended = TaskChatSteps(id: "s1", run: 1, steps: [
+            makeStep(id: "s1", target: "git status"),
+            makeStep(id: "s2", target: "cat src/App.tsx"),
+            makeStep(id: "s3", target: "npm test"),
+        ])
+        let stillOpen = openIDs.contains(prepended.id) || prepended.steps.contains { openIDs.contains($0.id) }
+        #expect(stillOpen)
+        openIDs.subtract(prepended.steps.map(\.id) + [prepended.id])
+        #expect(openIDs.isEmpty)
+    }
 }

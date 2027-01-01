@@ -179,4 +179,133 @@ struct RichStepsAndLibraryTests {
         try render(emptyLibrary, width: 640, height: 460, scheme: .dark, file: "library-dark.png")
         try render(emptyLibrary, width: 640, height: 460, scheme: .light, file: "library-light.png")
     }
+
+    @Test("Reopen auto-start backs off exponentially and caps silent retries")
+    func reopenAutoStartBackoff() {
+        let store = WorkbenchStore(demoMode: false)
+        let t0 = Date(timeIntervalSince1970: 1_900_000_000)
+        #expect(store.canSilentAutoStartOnReopen(now: t0))
+        store.recordSilentAutoStartFailure(now: t0)
+        #expect(!store.canSilentAutoStartOnReopen(now: t0.addingTimeInterval(4)))
+        #expect(store.canSilentAutoStartOnReopen(now: t0.addingTimeInterval(5)))
+        store.recordSilentAutoStartFailure(now: t0.addingTimeInterval(5))
+        #expect(!store.canSilentAutoStartOnReopen(now: t0.addingTimeInterval(14)))
+        #expect(store.canSilentAutoStartOnReopen(now: t0.addingTimeInterval(15)))
+        for step in 2..<5 {
+            store.recordSilentAutoStartFailure(now: t0.addingTimeInterval(Double(step * 60)))
+        }
+        #expect(!store.canSilentAutoStartOnReopen(now: t0.addingTimeInterval(10_000)))
+    }
+
+    @Test("Background-service handoff and first-password reconnect use discovery only")
+    func backgroundServiceHandoffUsesDiscoveryOnly() throws {
+        let fileURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/ToolrollApp/WorkbenchStore.swift")
+        let source = try String(contentsOf: fileURL, encoding: .utf8)
+        let bgStart = try #require(source.range(of: "public func setBackgroundServiceEnabled("))
+        let bgSlice = String(source[bgStart.lowerBound...].prefix(2200))
+        #expect(bgSlice.contains("connectToLocalConsoleIfAvailable(silent: true, autoStart: false)"))
+        #expect(bgSlice.contains("LocalDaemonBootstrapper.terminateTrackedChild()"))
+        let pwStart = try #require(source.range(of: "public func setFirstPassword("))
+        let pwSlice = String(source[pwStart.lowerBound...].prefix(1800))
+        #expect(pwSlice.contains("connectToLocalConsoleIfAvailable(silent: true, autoStart: false)"))
+    }
+
+    @Test("Quitting with running tasks reports stop errors and succeeds once stopped")
+    func quitWithRunningTasksReportsErrorsAndSuccess() async throws {
+        let failingStore = WorkbenchStore(demoMode: false)
+        failingStore.isLocalSession = true
+        failingStore.workRowsResponse = WorkRowsResponse(rows: [
+            WorkRow(id: "t-live", title: "Polish visuals", status: .running, word: "Building")
+        ])
+        #expect(failingStore.runningTaskCount == 1)
+        #expect(failingStore.hasActiveLocalWork)
+        let disconnectedResult = await failingStore.stopAllRunningWorkAndWait()
+        #expect(!disconnectedResult.ok)
+        #expect(disconnectedResult.message?.isEmpty == false)
+
+        final class QuitStopStub: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var shouldFailStop = false
+            nonisolated(unsafe) static var stopped = false
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                guard let url = request.url else { return }
+                let path = url.path
+                let status: Int
+                let body: String
+                if path == "/t/t-live/steps" {
+                    status = 200
+                    body = #"{"version":1,"task":{"id":"t-live","title":"Polish visuals","state":"running"},"liveRun":7,"cards":[]}"#
+                } else if path == "/t/t-live/stop" {
+                    if Self.shouldFailStop {
+                        status = 500
+                        body = #"{"error":"agent busy"}"#
+                    } else {
+                        Self.stopped = true
+                        status = 200
+                        body = #"{"ok":true,"said":"Stopped."}"#
+                    }
+                } else if path == "/work/rows" {
+                    status = 200
+                    body = Self.stopped
+                        ? #"{"rows":[]}"#
+                        : #"{"rows":[{"id":"t-live","title":"Polish visuals","status":"running","word":"Building"}]}"#
+                } else {
+                    status = 200
+                    body = #"{"ok":true}"#
+                }
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [QuitStopStub.self]
+        let stubClient = ToolrollClient(
+            localSession: LocalSessionCredentials(
+                origin: "http://127.0.0.1:4180",
+                account: "alex",
+                cookieHeader: "tr_s=test",
+                csrf: "csrf",
+                key: "key",
+                epoch: "epoch",
+                databasePath: "/tmp/test.db",
+                passwordSet: false
+            ),
+            session: URLSession(configuration: config)
+        )
+
+        let store = WorkbenchStore(demoMode: false)
+        store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:4180", account: "alex", token: "", label: "Local", isDemo: false)
+        store.isLocalSession = true
+        store.client = stubClient
+        let runningRow = WorkRow(id: "t-live", title: "Polish visuals", status: .running, word: "Building")
+        store.workRowsResponse = WorkRowsResponse(rows: [runningRow])
+
+        store.prepareStopAndArchive(runningRow, from: store.sender)
+        #expect(store.pendingCancel?.taskId == "t-live")
+        #expect(store.pendingCancel?.stopLiveRun == true)
+        #expect(store.pendingCancel?.alsoArchive == true)
+
+        QuitStopStub.shouldFailStop = false
+        QuitStopStub.stopped = false
+        let stoppedResult = await store.stopAllRunningWorkAndWait()
+        #expect(stoppedResult.ok)
+        #expect(store.runningTaskCount == 0)
+    }
 }

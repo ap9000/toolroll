@@ -40,9 +40,27 @@ extension WorkbenchStore {
         }
     }
 
+    func prepareStopAndArchive(_ row: WorkRow, from sender: Sender) {
+        guard still(sender) != nil, canStartArchive() else { return }
+        pendingCancel = PendingCancel(
+            taskId: row.id,
+            title: row.title,
+            state: "running",
+            shownRun: nil,
+            alsoArchive: true,
+            stopLiveRun: true
+        )
+    }
+
     func confirmCancel(_ pending: PendingCancel, from sender: Sender) async {
         guard let sender = still(sender) else { return }
         pendingCancel = nil
+        if pending.stopLiveRun {
+            let row = workRowsResponse.rows.first(where: { $0.id == pending.taskId })
+                ?? WorkRow(id: pending.taskId, title: pending.title, status: .running, word: "Running")
+            await archiveTask(row, from: sender)
+            return
+        }
         guard let client = sender.client else { return }
         busyLabel = "Cancelling task…"
         defer { busyLabel = nil }
@@ -201,7 +219,7 @@ extension WorkbenchStore {
         case .restoreAll(let taskIds): await restoreTasks(taskIds, from: sender)
         case .signIn:
             if isLocalSession {
-                if await connectToLocalConsoleIfAvailable(silent: false) {
+                if await connectToLocalConsoleIfAvailable(silent: false, autoStart: true) {
                     return
                 }
                 if pendingLocalConsole != nil || passwordSet == true {
