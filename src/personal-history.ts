@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, linkSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, readSync, linkSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_PAGE_BYTES, type PageHistory, type PageHistoryRequest, type PageVersion } from "./contracts/canvas-page.js";
 import { pageFileStands, pageHeader, parsePage, type PageRecord } from "./pages.js";
@@ -30,18 +30,50 @@ function previous(root: string, slug: string, digest: string) {
   } finally { closeSync(fd); }
 }
 
+// At most 32 predecessors per Page (about 8 MiB at the Page size limit).
+// Read only the fixed-size digest pointers while holding the Page lock.
+const retained = 32;
+function prune(root: string, slug: string, child: string) {
+  const seen = new Set<string>();
+  for (let count = 0; !seen.has(child); count++) {
+    seen.add(child);
+    const path = edge(root, slug, child);
+    let fd: number;
+    try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    const pointer = Buffer.alloc(65);
+    try {
+      if (!fstatSync(fd).isFile() || readSync(fd, pointer) !== 65 || !/^[a-f0-9]{64}\n$/.test(pointer.toString())) throw Error("Invalid revision");
+    } finally { closeSync(fd); }
+    if (count >= retained) unlinkSync(path);
+    child = pointer.toString("utf8", 0, 64);
+  }
+}
+
 export function savePersonalVersion(root: string) {
   return (before: PageRecord, after: PageRecord) => {
-    if (before.digest !== after.digest) {
-      const path = edge(root, before.slug, after.digest);
-      const existing = previous(root, before.slug, after.digest);
-      if (existing && existing.digest !== before.digest) throw Error("Conflicting revision");
-      if (!existing) {
-        const temp = path + "." + randomBytes(12).toString("hex");
-        writeFileSync(temp, before.digest + "\n" + pageHeader(before) + before.body, {flag:"wx", mode:0o600});
-        try { linkSync(temp, path); } finally { unlinkSync(temp); }
-      }
+    const path = edge(root, before.slug, after.digest);
+    const existing = previous(root, before.slug, after.digest);
+    if (existing && existing.digest !== before.digest) throw Error("Conflicting revision");
+    if (!existing) {
+      const temp = path + "." + randomBytes(12).toString("hex");
+      const fd = openSync(temp, "wx", 0o600);
+      try {
+        writeFileSync(fd, before.digest + "\n" + pageHeader(before) + before.body);
+        fsyncSync(fd);
+        linkSync(temp, path);
+      } finally { closeSync(fd); unlinkSync(temp); }
     }
+    return (published: boolean) => {
+      if (!published) {
+        if (!existing) unlinkSync(path);
+        return;
+      }
+      prune(root, before.slug, after.digest);
+    };
   };
 }
 
@@ -62,8 +94,7 @@ export function personalHistoryReader() {
     const scope = JSON.stringify([root,slug,digest,reader]);
     const saved = refs.get(history);
     if (history !== "list" && saved?.scope !== scope) return {state:"expired"};
-    if (saved?.seen) refs.delete(history);
-    const seen = saved?.seen ?? new Set([digest]);
+    const seen = new Set(saved?.seen ?? [digest]);
     let child = saved?.child ?? digest, count = saved?.count ?? 0;
     const entries: PageVersion[] = [];
     try {

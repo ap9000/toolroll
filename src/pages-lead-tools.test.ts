@@ -479,6 +479,7 @@ test("a personal research Page survives a new Lead chat without enrolling a proj
     store.failLiveLeadTurnsFor("alex","stopped",now);
     expect(executeLeadTool(context,"page_read",target).ok).toBe(false);
     store.closeLeadThreadsFor("alex",now);
+    store.saveApprover("alex", "rotated", new Date(now.getTime() + 1000));
     const next = start("alex").context;
     expect(executeLeadTool(next,"page_read",target)).toMatchObject({ok:true,body:{page:{body:create.body}}});
     const other = start("other");

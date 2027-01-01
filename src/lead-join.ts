@@ -652,7 +652,8 @@ export function stoppedPartsHistoryText(parts: readonly LeadWorkPart[], fallback
   // Reserve space for the newest findings, then restore their original order.
   const kept: string[] = [];
   let left = budget;
-  for (const line of lines.reverse()) {
+  for (const raw of lines.reverse()) {
+    const line = "> " + raw.replace(/\r\n?|[\n\u2028\u2029]/g, "\n> ");
     const bytes = Buffer.byteLength(line);
     if (bytes <= left) {
       kept.push(line);

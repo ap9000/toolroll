@@ -1248,7 +1248,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   let activeController: AbortController | null = null;
   /** Stop also ends a tool still running for this turn (a web search, a page read). */
   const turnStop = new AbortController();
-  const work = createLeadWorkLog({ asked: message }, handoff?.carriedWorkSeed);
+  const work = createLeadWorkLog({ asked: message, structured: true }, handoff?.carriedWorkSeed);
   const joinMeta: RunningTurnJoinMeta = {
     turnId,
     generation: started.generation,
@@ -1977,7 +1977,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       await closeLiveSubSession();
       const carriedWorkSeed = work.exportBeforeCurrentStep();
       const carriedWorkCheckpoint = carriedWorkSeed.entries.length > 0 && !input.automatic
-        ? JSON.stringify(createLeadWorkLog({ asked: message }, carriedWorkSeed).checkpoint(Math.max(0, clock().getTime() - turnStartedAt)))
+        ? JSON.stringify(createLeadWorkLog({ asked: message, structured: true }, carriedWorkSeed).checkpoint(Math.max(0, clock().getTime() - turnStartedAt)))
         : null;
       const carriedStepsCompleted = Math.max(0, steps - 1);
       return await runLeadTurnOnce(input, {

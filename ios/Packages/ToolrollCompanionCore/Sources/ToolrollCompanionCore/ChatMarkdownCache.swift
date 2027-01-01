@@ -335,8 +335,10 @@ public struct ChatSource: Identifiable, Sendable {
                 components.scheme = "https"
                 components.host = host
                 components.port = nil
+                components.fragment = nil
                 guard let canonical = components.url, seen.insert(canonical.absoluteString).inserted else { continue }
                 results.append(Self(url: url, host: host))
+                if results.count == 32 { return results }
             }
         }
         return results

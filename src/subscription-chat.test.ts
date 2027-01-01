@@ -393,7 +393,7 @@ describe("lead parity: every harness gets the same host tools and none of its ow
   });
 
   test("gemini-subscription requires agy, never falls back to the retired gemini CLI, and cleans up its scratch dir", async () => {
-    const before = new Set(readdirSync(tmpdir()).filter(name => name.startsWith("so-lead-")));
+    const before = new Set(readdirSync(tmpdir()).filter(name => name.startsWith("standing-orders-mate-")));
     let called = false;
     const result = await performSubscriptionLeadRequest(request("gemini-subscription"), async () => {
       called = true;
@@ -401,7 +401,7 @@ describe("lead parity: every harness gets the same host tools and none of its ow
     }, () => null);
     expect(called).toBe(false);
     expect(result).toEqual({ ok: false, problem: "not-found" });
-    const leaked = readdirSync(tmpdir()).filter(name => name.startsWith("so-lead-") && !before.has(name));
+    const leaked = readdirSync(tmpdir()).filter(name => name.startsWith("standing-orders-mate-") && !before.has(name));
     expect(leaked).toEqual([]);
   });
 });

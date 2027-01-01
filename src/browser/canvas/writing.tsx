@@ -212,7 +212,8 @@ export function Writing({owner,project,original,cancel,saved}: {
       if (response.status === 409) {
         const reason = await response.json().then(value => value?.error, () => null);
         if (reason !== "stale" && reason !== "exists") {
-          say(reason === "pages-folder" ? "Check the project’s Pages folder and try again." :
+          say(reason === "history" ? "Couldn’t save version history. Your draft is still here. Check storage and try again." :
+            reason === "pages-folder" ? "Check the project’s Pages folder and try again." :
             reason === "different-edit" ? "Copy your text and reopen the page to check what was saved." :
             "Copy your text, reconnect to Toolroll, then save again.");
           return;

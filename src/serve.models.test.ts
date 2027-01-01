@@ -25,7 +25,7 @@ import { openStore, type Store } from "./store.js";
 import { addApprover, approve, approvalOf, authenticateApprover, freshFacts, propose, type FreshFacts } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
-import { INSTALLATION_SCOPE, resolveRouteCandidates } from "./agentconfig.js";
+import { INSTALLATION_SCOPE, resolvePhaseAgent, resolveRouteCandidates } from "./agentconfig.js";
 import { applyModelChoices, HAIKU, OPUS, starterChange, previewModelChange, SONNET } from "./model-choices.js";
 import { legOf, recommendRoute, routeFromJson, routeProblems } from "./phase-routing.js";
 import { approveSetup, previewSetup } from "./control-setup.js";
@@ -463,6 +463,7 @@ test("Gemini models route exclusively to Antigravity (agy) and migrate legacy sa
   const now = new Date("2026-12-31T00:00:00Z");
   store.setPhaseConfig(INSTALLATION_SCOPE, "build", "gemini", "gemini-4-neon", "alex", now);
   store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "gemini", "gemini-4-neon", "alex", now);
+  expect(resolvePhaseAgent(store, "build", null, {})).toMatchObject({ok:true, spec:{provider:"antigravity",model:"gemini-4-neon"}});
   const geminiModels = stepModels(store, INSTALLATION_SCOPE).filter(one => one.agent === "Gemini");
   const id = chatModels(store).find(one => one.provider === "gemini")!.id;
   expect(geminiModels.filter(one => one.id === id)).toMatchObject([

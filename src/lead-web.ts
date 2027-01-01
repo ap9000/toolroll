@@ -21,6 +21,7 @@ import {
 import {
   readWebPage,
   searchWeb,
+  selectWebSearchers,
   validatePublicHttpsUrl,
   validateSearchQuestion,
   WEB_ACCESS_REVOKED_MESSAGE,
@@ -208,7 +209,11 @@ export async function runLeadWebTool(
     // Validate input and re-prove standing even for a hit. A replacement turn generation starts fresh.
     const cache = deps.completedSearches;
     const key = JSON.stringify([ctx.who.name, ctx.who.ceilingDigest, ctx.thread, ctx.turn, expectedTurnGeneration, checked.question]);
-    const prior = cache?.get(key);
+    const hit = cache?.get(key);
+    const prior = hit && selectWebSearchers(ctx.store, {
+      now: ctx.now, ...(deps.search?.locate ? { locate: deps.search.locate } : {}),
+    }).eligible.includes(hit.searcher) ? hit : undefined;
+    if (hit && !prior) cache?.delete(key);
     const found = prior ?? await searchWeb(
       ctx.store,
       {
@@ -225,7 +230,10 @@ export async function runLeadWebTool(
       return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE };
     }
     if (!found.ok) return { ok: false, message: found.message };
-    if (cache && !prior && !found.partial && !found.timedOut && !found.truncated) cache.set(key, found);
+    if (cache && !prior && !found.partial && !found.timedOut && !found.truncated) {
+      if (cache.size >= 8) cache.delete(cache.keys().next().value!);
+      cache.set(key, found);
+    }
     return {
       ok: true,
       body: {

@@ -18,7 +18,12 @@ export function libraryList(actor: LibraryActor, query: LibraryQuery, now: Date)
   if (personal) {
     choices.push([personal.id, personal.name]);
     if ((!query.project || query.project === personal.id) && (!query.kind || query.kind === "page" || query.kind === "deck")) {
-      for (const page of personalDirectory(personal.path, words)) {
+      const pages = personalDirectory(personal.path, words);
+      if (personalLibrary(actor)?.id !== personal.id) {
+        choices.pop();
+        pages.length = 0;
+      }
+      for (const page of pages) {
         const kind = page.genre === "deck" ? "deck" : "page";
         const state = page.status === "archived" ? "archived" : "active";
         if ((query.kind && kind !== query.kind) || (query.state && state !== query.state) ||

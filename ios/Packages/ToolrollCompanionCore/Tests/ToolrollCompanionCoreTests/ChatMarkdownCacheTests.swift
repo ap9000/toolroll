@@ -21,6 +21,8 @@ func cacheLookupAndLinkStripping() async {
     [app](toolroll://open) [local](https://printer.local) [http](http://other.example)
     `[code](https://example.org)`
     """)
+    #expect(ChatSource.sources(in: "[one](https://docs.example/a#1) [two](https://docs.example/a#2)").count == 1)
+    #expect(ChatSource.sources(in: (1...40).map { "[page](https://docs.example/\($0))" }.joined(separator: " ")).count == 32)
     #expect(ChatSource.sources(in: "[sample](<HTTPS://Docs.example/a>)").first?.host == "docs.example")
     #expect(citations.map(\.host) == ["evil.example", "evil.example"])
     #expect(citations.map(\.id) == ["https://evil.example", "https://evil.example/report"])

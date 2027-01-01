@@ -365,7 +365,8 @@ export function personalDirectory(project: string, words: string[]) {
     if (f.genre === "app") return [];
     if (terms.length) {
       const text = (slug + "\n" + f.title + "\n" + body).toLowerCase();
-      if (!terms.every(term => text.includes(term))) return [];
+      const tokens = text.match(/[\p{L}\p{N}]+/gu) ?? [];
+      if (!terms.every(term => tokens.some(token => token.startsWith(term)))) return [];
     }
     return [{slug, title:f.title, status:f.status, updatedAt:f.updated_at, genre:f.genre,
       actor:f.updated_by, preview:plainPreview(body, 200)}];
@@ -391,7 +392,7 @@ export function pageOptions(body: string, genre?: string): PageOption[] {
 export type PageWrite = {
   textOnly?: boolean;
   allowed?: () => boolean;
-  prepareVersion?: (before: PageRecord, after: PageRecord) => void;
+  prepareVersion?: (before: PageRecord, after: PageRecord) => (published: boolean) => void;
   prepare?: (before: PageRecord, after: PageRecord) => () => void;
   section?: { change: SectionChange; header: string };
   published?: (before: PageRecord | null, after: PageRecord) => void;
@@ -470,13 +471,21 @@ function writeAtomic(dir: string, slug: string, text: string, input: PageWrite, 
         const unchanged = () => { const now = pageFile(dir, slug)?.parsed; return now?.ok === true && now.page.digest === previous.digest; };
         // Checked before Undo is recorded too: a refused save must not use it up.
         if (!unchanged()) return stale();
-        try { input.prepareVersion?.(previous, parsed.page); }
+        let finish: ((published: boolean) => void) | undefined;
+        try { finish = input.prepareVersion?.(previous, parsed.page); }
         catch { return fail(409, "history", "Couldn’t save the previous version. Your changes haven’t been saved."); }
-        const commit = input.prepare?.(previous, parsed.page);
-        if (input.allowed && !input.allowed()) return denied();
-        if (!unchanged()) return stale();
-        renameSync(tmp, path);
-        commit?.();
+        let published = false;
+        try {
+          const commit = input.prepare?.(previous, parsed.page);
+          if (input.allowed && !input.allowed()) return denied();
+          if (!unchanged()) return stale();
+          renameSync(tmp, path);
+          published = true;
+          commit?.();
+        } finally {
+          // Cleanup must never turn an already published save into a failed one.
+          try { finish?.(published); } catch { /* The next save retries pruning. */ }
+        }
       }
       return parsed;
     };

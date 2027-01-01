@@ -84,9 +84,13 @@ const GH_ENV = {
  */
 function runGhTree(
   args: readonly string[],
-  options: { cwd?: string; timeoutMs: number },
+  options: { cwd?: string; timeoutMs: number; signal?: AbortSignal | undefined },
 ): Promise<GhTreeResult> {
   return new Promise(resolve => {
+    if (options.signal?.aborted) {
+      resolve({ code: 130, stdout: "", stderr: "Cancelled", timedOut: false, notFound: false, treeGone: true });
+      return;
+    }
     if (process.platform === "win32") {
       resolve({ code: 1, stdout: "", stderr: "onboarding is not supported on Windows yet", timedOut: false, notFound: true, treeGone: true });
       return;
@@ -112,8 +116,7 @@ function runGhTree(
     let stderr = "";
     let timedOut = false;
     let notFound = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const terminate = () => {
       if (pid !== undefined) {
         try {
           process.kill(-pid, "SIGKILL");
@@ -121,7 +124,9 @@ function runGhTree(
           // group already gone
         }
       }
-    }, options.timeoutMs);
+    };
+    const timer = setTimeout(() => { timedOut = true; terminate(); }, options.timeoutMs);
+    options.signal?.addEventListener("abort", terminate, { once: true });
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
       if (stdout.length < 256 * 1024) stdout += chunk;
@@ -141,6 +146,7 @@ function runGhTree(
     });
     child.on("close", code => {
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", terminate);
       // Tree death, proven by the group answering ESRCH — on every path.
       const settle = (treeGone: boolean): void =>
         resolve({ code: notFound ? 127 : timedOut ? 124 : (code ?? 1), stdout, stderr, timedOut, notFound, treeGone });
@@ -298,6 +304,7 @@ export async function cloneGithubRepo(
   nameWithOwner: string,
   root: string,
   gitVerify: (cwd: string) => Promise<{ code: number; stdout: string }>,
+  signal?: AbortSignal,
 ): Promise<CloneOutcome> {
   const shape = parseGithubRepo(nameWithOwner);
   if (!shape.ok) return { ok: false, reason: "clone-failed", message: shape.problem };
@@ -328,7 +335,7 @@ export async function cloneGithubRepo(
 
   const answer = await runGhTree(
     ["repo", "clone", `github.com/${nameWithOwner}`, target, "--", "--no-tags", "--no-recurse-submodules"],
-    { timeoutMs: 10 * 60_000 },
+    { timeoutMs: 10 * 60_000, signal },
   );
   const cleanOwn = (): boolean => {
     if (!answer.treeGone || quarantined(target)) return false; // doubt: touch nothing (finding 21)
@@ -370,8 +377,8 @@ export async function cloneGithubRepo(
 
 // A personal repository only. The mutation pins the immutable viewer ID even if
 // the CLI account changes between the read and the write.
-async function githubData(query: string, ...fields: string[]) {
-  const result = await runGhTree(["api", "--hostname", "github.com", "graphql", "-f", "query=" + query, ...fields], { timeoutMs: 30_000 });
+async function githubData(signal: AbortSignal | undefined, query: string, ...fields: string[]) {
+  const result = await runGhTree(["api", "--hostname", "github.com", "graphql", "-f", "query=" + query, ...fields], { timeoutMs: 30_000, signal });
   if (result.code !== 0 || !result.treeGone || result.timedOut) return null;
   try {
     const answer = JSON.parse(result.stdout);
@@ -379,16 +386,17 @@ async function githubData(query: string, ...fields: string[]) {
   } catch { return null; }
 }
 
-export async function personalGithubOwner(owner: string): Promise<string | null> {
-  const viewer = (await githubData("query { viewer { login id } }"))?.viewer;
-  return viewer?.login === owner && typeof viewer.id === "string" && /^[a-zA-Z0-9_=-]{1,128}$/.test(viewer.id) ? viewer.id : null;
+export async function personalGithubOwner(signal?: AbortSignal): Promise<{login:string; id:string} | null> {
+  const viewer = (await githubData(signal, "query { viewer { login id } }"))?.viewer;
+  return typeof viewer?.login === "string" && parseGithubRepo(viewer.login + "/project").ok && typeof viewer.id === "string" && /^[a-zA-Z0-9_=-]{1,128}$/.test(viewer.id) ? {login:viewer.login, id:viewer.id} : null;
 }
 
-export async function createPrivateGithubRepo(fullName: string, ownerId: string, stillApproved: () => boolean) {
+export async function createPrivateGithubRepo(fullName: string, ownerId: string, stillApproved: () => boolean, signal?: AbortSignal) {
   const shape = parseGithubRepo(fullName);
-  if (!ownerId || !shape.ok || /\.git$/i.test(shape.name) || fullName !== shape.owner + "/" + shape.name ||
-      await personalGithubOwner(shape.owner) !== ownerId || !stillApproved()) return "refused";
-  const data = await githubData(
+  if (!ownerId || !shape.ok || /\.git$/i.test(shape.name) || fullName !== shape.owner + "/" + shape.name) return "refused";
+  const account = await personalGithubOwner(signal);
+  if (account?.id !== ownerId || account.login !== shape.owner || !stillApproved()) return "refused";
+  const data = await githubData(signal,
     "mutation($owner:ID!, $name:String!){createRepository(input:{ownerId:$owner,name:$name,visibility:PRIVATE}){repository{nameWithOwner isPrivate owner{id}}}}",
     "-f", "owner=" + ownerId, "-f", "name=" + shape.name,
   );

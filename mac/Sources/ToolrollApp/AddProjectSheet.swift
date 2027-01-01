@@ -98,6 +98,12 @@ public struct AddProjectSheet: View {
                         focusedField = .cloneUrl
                     }
 
+                    if !store.activeProfile.isDemo {
+                        Button("Create a private GitHub repository in browser…") {
+                            store.openInBrowser(path: "/projects#new-private")
+                        }
+                    }
+
                     if !store.unconnectedGitRepos.isEmpty {
                         HairlineDivider()
                             .padding(.vertical, 6)

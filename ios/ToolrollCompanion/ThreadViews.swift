@@ -498,14 +498,14 @@ struct ThreadsView: View {
         var sections: ThreadSections
         var directFallbacks: [String: (summary: DirectChatSummary, turboPending: Bool)] = [:]
         var taskFallbacks: [String: WorkRow] = [:]
-        var childSubagentsByRootTask: [String: Int] = [:]
-        var childSubagentsByParentRun: [Int: Int] = [:]
+        var childSubagentsByRootTask: [String: Set<String>] = [:]
+        var childSubagentsByParentRun: [Int: Set<String>] = [:]
         var openTerminalByTask: [String: String] = [:]
 
         func childSubagentCount(for taskId: String, runId: Int?) -> Int {
-            let byRoot = childSubagentsByRootTask[taskId] ?? 0
-            let byRun = runId.flatMap { childSubagentsByParentRun[$0] } ?? 0
-            return max(byRoot, byRun)
+            let byRoot = childSubagentsByRootTask[taskId] ?? []
+            let byRun = runId.flatMap { childSubagentsByParentRun[$0] } ?? []
+            return byRoot.union(byRun).count
         }
     }
 
@@ -513,14 +513,14 @@ struct ThreadsView: View {
         var out = GroupedThreads(sections: ThreadSections(query: query, project: showArchived ? nil : app.workProject?.name))
         for tile in app.liveFleetTiles {
             if let parentRun = tile.parentRun {
-                out.childSubagentsByParentRun[parentRun, default: 0] += 1
+                out.childSubagentsByParentRun[parentRun, default: []].insert(tile.id)
             }
             if let rootId = tile.rootId, tile.taskId != rootId {
-                out.childSubagentsByRootTask[rootId, default: 0] += 1
+                out.childSubagentsByRootTask[rootId, default: []].insert(tile.id)
             }
         }
         if app.supportsPhoneTerminals {
-            for session in app.phoneTerminals.sessions where !session.connectionState.isEnded {
+            for session in app.phoneTerminals.sessions.sorted(by: { $0.startedAt > $1.startedAt }) where !session.connectionState.isEnded {
                 if let taskID = session.taskID, out.openTerminalByTask[taskID] == nil {
                     out.openTerminalByTask[taskID] = session.id
                 }

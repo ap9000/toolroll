@@ -65,7 +65,7 @@ function CloneReview({ review }: { review: BrowserProjectCloneReview }) {
     ]} />
     <KSlots
       status={<h2>{review.createPrivate ? "Create private repository" : "Clone " + review.nameWithOwner}</h2>}
-      text={review.createPrivate ? <>Create an empty private repository on your personal account, then clone and add it without build permissions.</> : <>Review before anything is downloaded. Clones into <span className="k-mono">{review.shortTarget}</span> and adds it as a project. Large-file (LFS) objects aren’t downloaded.</>}
+      text={review.createPrivate ? <>Toolroll will clone this empty private repository and add it without build permissions.</> : <>Review before anything is downloaded. Clones into <span className="k-mono">{review.shortTarget}</span> and adds it as a project. Large-file (LFS) objects aren’t downloaded.</>}
       acts={<PostForm action="/projects/onboard-confirm" className="k-approve" data-approval-kind="step-up">
         <input type="hidden" name="nonce" value={review.nonce} />
         {review.createPrivate && <input type="hidden" name="create-private" value="1" />}
@@ -81,16 +81,17 @@ function CloneReview({ review }: { review: BrowserProjectCloneReview }) {
 
 function AddWays({ add, returnTo }: { add: BrowserProjectsView["add"]; returnTo: string }) {
   const { github, local } = add;
+  const [creating, setCreating] = useState(() => github?.canCreate === true && typeof window !== "undefined" && window.location.hash === "#new-private");
   return <div className="k-sec">
     {github !== null && <section className="k-sec" aria-labelledby="add-gh">
       <h3 id="add-gh">From GitHub</h3>
       {!github.enabled ? <KNote>{github.why}</KNote> : <>
         <KActs><KLinkButton sm href="/projects/github" label="Choose a GitHub repository" /></KActs>
         <PostForm action="/projects/onboard-preview" className="k-sec">
-          <KField label="Repository name or link" error={github.linkProblem}>
-            {({ id, describedBy, invalid }) => <KInput id={id} name="repo" placeholder="owner/name or https://github.com/owner/name" autoComplete="off" spellCheck={false} aria-describedby={describedBy} aria-invalid={invalid || undefined} />}
+          {github.canCreate && <div className="k-checks"><label><input type="checkbox" name="create-private" value="1" checked={creating} onChange={event => setCreating(event.currentTarget.checked)} />Create a private repository</label></div>}
+          <KField label={creating ? "New repository name" : "Repository name or link"} error={github.linkProblem}>
+            {({ id, describedBy, invalid }) => <KInput id={id} name="repo" placeholder={creating ? "my-project" : "owner/name or GitHub URL"} autoComplete="off" spellCheck={false} aria-describedby={describedBy} aria-invalid={invalid || undefined} />}
           </KField>
-          {github.canCreate && <div className="k-checks"><label><input type="checkbox" name="create-private" value="1" />Create a new private repository under my GitHub username</label></div>}
           {github.roots.length > 1 ? <KField label="Clone into">
             {({ id }) => <KSelect wide id={id} name="root" items={github.roots.map(one => [one.value, one.label])} />}
           </KField> : <input type="hidden" name="root" value="0" />}
@@ -131,7 +132,7 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
   const open = (event: { currentTarget: HTMLElement }) => { setTrigger(event.currentTarget); setAdding(true); };
   // A refused GitHub link comes back with the drawer open and the reason next to its field.
   useEffect(() => {
-    if (!view.add.openOnLoad) return;
+    if (!view.add.openOnLoad && window.location.hash !== "#new-private") return;
     setTrigger(header.current?.querySelector("button") ?? null);
     setAdding(true);
   }, [view.add.openOnLoad]);

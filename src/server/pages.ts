@@ -953,24 +953,32 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     if (store.isDemo()) return refuse(response, who, 403, "the sandbox never clones");
     if (process.platform === "win32") return refuse(response, who, 403, "adding from GitHub is not supported on Windows yet");
     if (ceiling.roots.length === 0) return projectsScreen(response, who, "cloning from GitHub needs a projects folder to clone into, and this Toolroll has none", 400, "/", "link");
-    const shape = parseGithubRepo(body.get("repo") ?? "");
+    const creating = body.get("create-private") === "1";
+    if (creating && (!store.isInstanceOperator(who.name) || who.role !== "approver")) return refuse(response, who, 403, "Only an operator can create a repository.");
+    const connection = new AbortController();
+    response.once("close", () => connection.abort());
+    if (response.destroyed) connection.abort();
+    const input = (body.get("repo") ?? "").trim();
+    const shorthand = creating && !input.includes("/");
+    const shape = parseGithubRepo(shorthand ? "user/" + input : input);
     if (!shape.ok) return projectsScreen(response, who, shape.problem, 400, "/", "link");
+    const account = creating ? await personalGithubOwner(connection.signal) : null;
+    if (creating && !account) return projectsScreen(response, who, "Check your GitHub sign-in and try again.", 400, "/", "link");
+    if (shorthand && account) shape.owner = account.login;
     // Roots by INDEX (finding 13) — a posted path is never accepted.
     const rootIndex = Number(body.get("root") ?? "0");
     const rootRaw = Number.isInteger(rootIndex) ? ceiling.roots[rootIndex] : undefined;
     if (rootRaw === undefined) return projectsScreen(response, who, "pick one of the configured roots", 400, "/", "link");
     const root = await identities.resolveNow(rootRaw);
     if (root === null || root === "no-answer") return projectsScreen(response, who, "that projects root does not resolve right now", 400, "/", "link");
-    const creating = body.get("create-private") === "1";
-    if (creating && (!store.isInstanceOperator(who.name) || who.role !== "approver")) return refuse(response, who, 403, "Only an operator can create a repository.");
     if (creating && /\.git$/i.test(shape.name)) return projectsScreen(response, who, "Give the new repository a name without .git.", 400, "/", "link");
     if (creating) {
       try {
         if (lstatSync(join(root, shape.name), { throwIfNoEntry: false })) return projectsScreen(response, who, "That folder already exists. Choose a different name or folder.", 409, "/", "link");
       } catch { return projectsScreen(response, who, "Check access to the project folder.", 400, "/", "link"); }
     }
-    const createOwnerId = creating ? await personalGithubOwner(shape.owner) : null;
-    if (creating && !createOwnerId) return projectsScreen(response, who, "Couldn’t verify the owner. Check GitHub CLI sign-in, the exact username and your connection.", 400, "/", "link");
+    const createOwnerId = account?.id;
+    if (account && account.login !== shape.owner) return projectsScreen(response, who, "Use your signed-in GitHub username or enter just the repository name.", 400, "/", "link");
     const previewed = createOwnerId ? { ok: true as const, preview: {
       nameWithOwner: shape.owner + "/" + shape.name, visibility: "private", diskUsageKib: 0, description: "",
     } } : await (options.ghPreview ?? previewGithubRepo)(shape.owner, shape.name);
@@ -1046,40 +1054,53 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     if (root === null || root === "no-answer") return projectsScreen(response, who, "that projects root does not resolve right now", 400, "/", "clone");
     if (dirname(record.target) !== root) return projectsScreen(response, who, "the configured roots changed — preview again", 400, "/", "clone");
 
+    const connection = new AbortController();
+    response.once("close", () => connection.abort());
+    if (response.destroyed) connection.abort();
+    const created = record.createOwnerId ? "Created " + record.nameWithOwner + " on GitHub. " : "";
     if (record.createOwnerId) {
       if (body.get("create-private") !== "1") return refuse(response, who, 403, "Review repository creation again.");
-      const approved = () => lookupSession(cookieId, false) === live && store.isInstanceOperator(who.name) &&
+      const approved = () => !connection.signal.aborted && lookupSession(cookieId, false) === live && store.isInstanceOperator(who.name) &&
         store.accountOf(who.name)?.generation === live.generation && live.role === "approver" &&
         identities.generation() === decidedOn && clock().getTime() - record.mintedAt < 10 * 60_000;
-      const result = await createPrivateGithubRepo(record.nameWithOwner, record.createOwnerId, () => {
-        try { return approved() && !lstatSync(record.target, { throwIfNoEntry: false }); } catch { return false; }
+      const recordCreation = (outcome: string) => store.recordAction({
+        at: clock().toISOString(), actor: who.name, repo: null, taskId: null, runId: null,
+        action: "create private GitHub repository", outcome, source: "access", detail: record.nameWithOwner,
       });
+      const result = await createPrivateGithubRepo(record.nameWithOwner, record.createOwnerId, () => {
+        try {
+          if (!approved() || lstatSync(record.target, { throwIfNoEntry: false })) return false;
+          recordCreation("requested");
+          return true;
+        } catch { return false; }
+      }, connection.signal);
+      if (result !== "refused") recordCreation(result);
       if (result === "refused") return projectsScreen(response, who, "Check the account and destination folder, then review again. Nothing was created.", 409, "/", "link");
       if (result !== "created" || !approved()) return projectsScreen(response, who, "Check GitHub for " + record.nameWithOwner + ". If it exists, choose it from the repository list to connect it.", 409, "/", "remote");
     }
     const cloned = await (options.ghClone ?? cloneGithubRepo)(record.nameWithOwner, root, async (cwd: string) => {
       const answer = await execRun("git", ["rev-parse", "--show-toplevel"], { cwd, timeoutMs: 15_000 });
       return { code: answer.code, stdout: answer.stdout };
-    });
+    }, connection.signal);
     if (!cloned.ok) return projectsScreen(response, who, record.createOwnerId ? "Created " + record.nameWithOwner + " on GitHub. Choose it from existing repositories to reconnect. " + cloned.message : cloned.message, 400, "/", record.createOwnerId ? "remote" : "clone");
     // The clone answer is BOUND to the record's exact target (verification
     // finding 2): whatever produced it — the real primitive or a test
     // hook — an answer naming any other path never enrolls or opens.
     if (cloned.target !== record.target) {
-      return projectsScreen(response, who, "the clone answered with a different path than the preview promised — refused; nothing was enrolled", 400, "/", "clone");
+      return projectsScreen(response, who, created + "the clone answered with a different path than the preview promised — refused; nothing was enrolled", 400, "/", "clone");
     }
     // authorizedProject AFTER the repository exists (finding 20).
     const clonedAt = await identities.resolveNow(cloned.target);
     const admitted = typeof clonedAt === "string" && clonedAt !== "no-answer" && (await authorizedProject(liveCeiling(), clonedAt)) ? clonedAt : null;
     if (admitted === null) {
-      return projectsScreen(response, who, `the clone landed at ${cloned.target} but did not prove under the ceiling — it was left in place; enroll it by hand`, 400, "/", "clone");
+      return projectsScreen(response, who, created + `the clone landed at ${cloned.target} but did not prove under the ceiling — it was left in place; enroll it by hand`, 400, "/", "clone");
     }
-    const stillAllowed = (repo: string): boolean => identities.generation() === decidedOn && visible(repo);
+    const stillAllowed = (repo: string): boolean => !connection.signal.aborted && identities.generation() === decidedOn && visible(repo);
     const joined = await admitProject(store, { registryFile: options.registryPath ?? null, path: admitted, actor: { label: who.name, origin: "console" }, now, stillAllowed, resolveFolder: identities.resolveNow });
     if (!joined.ok) {
-      return projectsScreen(response, who, `${cloned.target} is cloned but not added — ${joined.message}`, joined.reason === "moved" ? 409 : 400, "/", "clone");
+      return projectsScreen(response, who, created + `${cloned.target} is cloned but not added — ${joined.message}`, joined.reason === "moved" ? 409 : 400, "/", "clone");
     }
-    if (!stillAllowed(joined.repo)) return projectsScreen(response, who, `${cloned.target} is cloned but wasn't opened — a project folder changed while it was being checked; try again`, 409, "/", "clone");
+    if (!stillAllowed(joined.repo)) return projectsScreen(response, who, created + `${cloned.target} is cloned but wasn't opened — a project folder changed while it was being checked; try again`, 409, "/", "clone");
     deletedRepos.delete(admitted);
     who.session.project = admitted;
     who.session.projectRevision += 1;

@@ -1176,6 +1176,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       ],
     });
     const cleaned = stoppedTurnHistoryText(workWithSecret);
+    const crashed = stoppedTurnHistoryText(JSON.stringify({ v: 1, ms: 400,
+      parts: [{ kind: "say", id: "s1", text: "Checked.\nNext line." }] }), undefined, "crashed");
+    expect(crashed).toContain("> Said: Checked.\n> Next line.");
     expect(cleaned).not.toContain(fakeSecret);
     expect(cleaned).toContain("Checked the repo.");
     expect(cleaned).toContain("Step: Read task t-1 (open)");

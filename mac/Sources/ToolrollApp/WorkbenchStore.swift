@@ -6214,16 +6214,8 @@ public final class WorkbenchStore {
             }
             let previousLive = stepCards?.liveRun
             stepCards = steps
-            if drawerVisible && selectedChatThreadId == nil && selectedTaskId == taskId && canUseTaskBuildTerminal(taskId) {
-                let changedTask = drawerTaskId != taskId
-                drawerTaskId = taskId
+            if drawerTaskId == taskId, drawerTerminalId == nil {
                 drawerTerminalId = reusableDrawerTaskTerminalId(for: taskId)
-                if changedTask || drawerTerminalId == nil {
-                    if drawerTerminalId == nil { isPreparingDrawerTerminal = canPrepareDrawerTerminal }
-                    Task { await ensureDrawerTerminalForCurrentContext() }
-                }
-            } else if drawerTaskId == taskId {
-                drawerTerminalId = taskTerminalId(taskId)
             }
             activeLiveRun = steps.liveRun
             let allRunIds = Set(steps.cards.flatMap(\.runs) + [steps.liveRun, steps.review?.run].compactMap { $0 })
@@ -7179,6 +7171,7 @@ public final class WorkbenchStore {
     }
 
     private func reusableDrawerProjectTerminalId(for targetPath: String?) -> String? {
+        guard targetPath != nil || activeProfile.isDemo else { return nil }
         let excluded = canvasTerminalIds.union(terminalStore.paneOwnedTerminalIds)
         if let currentId = drawerSessionId,
            !excluded.contains(currentId),
@@ -7282,7 +7275,8 @@ public final class WorkbenchStore {
         if let path = registeredTerminalProjectPath(for: activeProject ?? selectedProject) {
             return path
         }
-        return terminalProjects(matching: nil).first
+        let choices = terminalProjects(matching: nil)
+        return choices.count == 1 ? choices.first : nil
     }
 
     var currentTerminalContextProjectName: String? {
@@ -7382,7 +7376,10 @@ public final class WorkbenchStore {
 
     func openProjectTerminalInDrawer(project: String? = nil) {
         drawerTaskId = nil
-        let targetPath = registeredTerminalProjectPath(for: project) ?? currentTerminalContextProjectPath
+        guard let targetPath = project == nil ? currentTerminalContextProjectPath : registeredTerminalProjectPath(for: project) else {
+            notice = WorkbenchNotice(kind: .info, message: "Choose a connected project to open a terminal.")
+            return
+        }
         let existing = reusableDrawerProjectTerminalId(for: targetPath)
         showTerminalDrawer(id: existing, task: nil)
         if let existing {
@@ -7395,9 +7392,8 @@ public final class WorkbenchStore {
         Task {
             defer { isPreparingDrawerTerminal = false }
             guard drawerVisible, !isSetupOpen else { return }
-            let resolved = targetPath ?? currentTerminalContextProjectPath
-            guard let resolved, supportsProjectTerminals || activeProfile.isDemo else { return }
-            await startTerminalForCurrentContext(program: "shell", projectOverride: resolved, threadKey: "drawer")
+            guard supportsProjectTerminals || activeProfile.isDemo else { return }
+            await startTerminalForCurrentContext(program: "shell", projectOverride: targetPath, threadKey: "drawer")
         }
     }
 

@@ -93,15 +93,15 @@ public struct PresentedStepGroup: Equatable, Sendable {
 private final class StepPresentationCache: @unchecked Sendable {
     static let shared = StepPresentationCache()
     private let lock = NSLock()
-    private var groups: [String: PresentedStepGroup] = [:]
+    private var groups: [String: (TaskChatSteps, PresentedStepGroup)] = [:]
     private var order: [String] = []
     private let capacity = 256
 
-    func group(for key: String, build: () -> PresentedStepGroup) -> PresentedStepGroup {
+    func group(for key: String, source: TaskChatSteps, build: () -> PresentedStepGroup) -> PresentedStepGroup {
         lock.lock()
-        if let hit = groups[key] {
+        if let hit = groups[key], hit.0 == source {
             lock.unlock()
-            return hit
+            return hit.1
         }
         lock.unlock()
 
@@ -112,19 +112,15 @@ private final class StepPresentationCache: @unchecked Sendable {
                 order.removeFirst()
                 groups.removeValue(forKey: evicted)
             }
-            groups[key] = built
             order.append(key)
         }
+        groups[key] = (source, built)
         lock.unlock()
         return built
     }
 }
 
 public extension TaskChatSteps {
-    private var presentationCacheKey: String {
-        let last = steps.last
-        return "\(id)|\(steps.count)|\(failed)|\(working)|\(last?.id ?? "")|\(last?.endedAt ?? "")|\(last?.ok.map(String.init) ?? "")|\(last?.target?.count ?? 0)"
-    }
 
     func collapsedHeader(now: Date = .distantPast) -> PresentedStepHeader {
         if steps.count == 1, let only = steps.first {
@@ -181,7 +177,7 @@ public extension TaskChatSteps {
 
     func presented(now: Date = .distantPast) -> PresentedStepGroup {
         if !working {
-            return StepPresentationCache.shared.group(for: presentationCacheKey) {
+            return StepPresentationCache.shared.group(for: id, source: self) {
                 buildPresented(now: .distantPast)
             }
         }

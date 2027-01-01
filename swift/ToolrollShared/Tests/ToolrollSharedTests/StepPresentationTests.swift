@@ -41,7 +41,10 @@ struct StepPresentationTests {
             ]
         )
 
+        let other = TaskChatSteps(id: group.id, run: 1, steps: [makeStep(id: "s1", target: group.steps[0].target, why: "Other workspace")])
+        _ = other.presented()
         let presented = group.presented()
+        #expect(presented.items.first?.why != "Other workspace")
         #expect(presented.items.count == 1)
         let item = presented.items[0]
         #expect(item.kind == .read)

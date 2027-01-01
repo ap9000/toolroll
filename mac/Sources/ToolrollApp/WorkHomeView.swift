@@ -933,6 +933,7 @@ struct WorkHomeView: View {
             .toolrollHoverSurface(cornerRadius: DesignTokens.Radius.small)
         }
         .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
         .help(submitLabel)
         .accessibilityLabel("Send to")
         .accessibilityValue(submitLabel)

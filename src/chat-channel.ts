@@ -1016,7 +1016,7 @@ export const CHAT_ACTION_PARITY: Record<
   propose_update: {
     support: "handoff",
     how: "Review update opens Settings → Updates. The card makes no changes.",
-    gap: "Incomplete phone action. Confirm the update or rollback in the signed-in console.",
+    gap: "Update or rollback still needs confirmation in Settings → Updates.",
   },
   get_usage_limits: {
     support: "direct",

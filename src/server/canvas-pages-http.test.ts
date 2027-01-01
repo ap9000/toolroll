@@ -129,6 +129,19 @@ describe("Pages HTTP API", () => {
     expect(repeated.digest).not.toBe(current.digest);
     expect((await history("list", repeated.digest)).entries.map((row:{commit:string}) => row.commit))
       .toEqual([restored.digest,current.digest,expectedDigest]);
+    let digest = repeated.digest;
+    for (let i = 0; i < 31; i++) {
+      const revision = await save("/brief",{expectedDigest:digest,body:"Revised fees " + i});
+      expect(revision.status).toBe(200);
+      digest = JSON.parse(revision.body).page.digest;
+    }
+    const first = await history("list", digest);
+    expect(first.entries).toHaveLength(20);
+    const rest = await history(first.next, digest);
+    expect(rest.state, JSON.stringify(rest).slice(0,100)).toBe("list");
+    expect(first.entries.length + rest.entries.length).toBe(32);
+    expect((await history(first.next, digest)).entries.map((row:{commit:string}) => row.commit))
+      .toEqual(rest.entries.map((row:{commit:string}) => row.commit));
     } finally { vi.useRealTimers(); }
     const opened = await w.send("/library?page=brief&project=" + project,cookie);
     expect(opened.status).toBe(200);

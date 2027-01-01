@@ -720,6 +720,7 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
   const fakeClone = async (nameWithOwner: string, intoRoot: string) => {
     const { execSync } = await import("node:child_process");
     const name = nameWithOwner.split("/")[1] as string;
+    if (name === "uncloned") return { ok: false as const, reason: "clone-failed" as const, message: "Offline" };
     const target = join(intoRoot, name);
     mkdirSync(target);
     execSync("git init -q", { cwd: target });
@@ -903,6 +904,9 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
 case "$*" in
   *mutation*)
     echo "$*" >> "${log}"
+    case "$*" in
+      *name=uncloned*) echo '{"data":{"createRepository":{"repository":{"nameWithOwner":"ap9000/uncloned","isPrivate":true,"owner":{"id":"U_1"}}}}}'; exit 0 ;;
+    esac
     echo '{"data":{"createRepository":{"repository":{"nameWithOwner":"ap9000/booking","isPrivate":true,"owner":{"id":"U_1"}}}}}' ;;
   *) echo '{"data":{"viewer":{"login":"ap9000","id":"${id}"}}}' ;;
 esac
@@ -942,6 +946,10 @@ esac
       expect(warning).toContain("Check GitHub for ap9000/different");
       expect(warning).not.toContain("Nothing changed.");
       expect(existsSync(join(root, "different"))).toBe(false);
+      const remote = await (await preview("uncloned")).text();
+      const failed = await confirmNew(/name="nonce" value="([0-9a-f]{32})"/.exec(remote)![1]!);
+      expect(await failed.text()).toContain("Created ap9000/uncloned on GitHub");
+      expect(store.listProjects().some(one => one.path.endsWith("/uncloned"))).toBe(false);
     } finally { vi.unstubAllEnvs(); }
 
   });
@@ -1078,6 +1086,7 @@ describe("the viewer role (v29, L2): reads everything, acts on nothing", () => {
       ["/t/t-v/scope", { goal: "sneak a scope in" }],
       ["/t/t-v/steer", { note: "sneak a note in" }],
       ["/tasks/add", { title: "sneak a task in" }],
+      ["/projects/onboard-preview", { repo: "ap9000/booking", root: "0", "create-private": "1" }],
     ] as const) {
       const refused = await fetch(url(path), {
         method: "POST",

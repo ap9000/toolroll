@@ -13,7 +13,9 @@ export function personalPages(store: Store, person: string, create = false) {
   const id = createHash("sha256").update(JSON.stringify(["personal-pages", store.workspaceIdentity().id, person, account["added_at"]])).digest("hex");
   try {
     const path = join(dirname(realpathSync(database)), "personal-pages-" + id);
-    if (store.listProjects().some(p => path === p.path || path.startsWith(p.path + sep) || p.path.startsWith(path + sep))) return null;
+    const key = (value: string) => (process.platform === "linux" ? value : value.normalize("NFD").toLowerCase()) + (value.endsWith(sep) ? "" : sep);
+    const home = key(path);
+    if (store.listProjects().some(p => home.startsWith(key(p.path)) || key(p.path).startsWith(home))) return null;
     let stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat && create) {
       mkdirSync(path, { mode: 0o700 });
