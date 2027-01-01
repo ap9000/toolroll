@@ -311,12 +311,9 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("More")
         tap("Running")
         openTask("Harden webhook delivery")
-        tap("task.stages")
-        waitFor("The project's checks run on the result")
-        tap("Hide stages")
-        waitGone("The project's checks run on the result")
-        // The task's own card opens its output.
-        let live = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Building, '")).firstMatch
+        waitFor("Claude is building with Claude Sonnet")
+        // The task's own live notice card opens Live output.
+        let live = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Worker offline, ' OR label BEGINSWITH 'Building, '")).firstMatch
         XCTAssertTrue(live.wait(for: \.isHittable, toEqual: true, timeout: 20))
         live.tap()
         // This run's worker is offline and wrote nothing, so there's no Output to choose.
