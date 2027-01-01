@@ -81,7 +81,7 @@ function CloneReview({ review }: { review: BrowserProjectCloneReview }) {
 
 function AddWays({ add, returnTo }: { add: BrowserProjectsView["add"]; returnTo: string }) {
   const { github, local } = add;
-  const [creating, setCreating] = useState(() => github?.canCreate === true && typeof window !== "undefined" && window.location.hash === "#new-private");
+  const [creating, setCreating] = useState(() => github?.enabled === true && github.canCreate === true && typeof window !== "undefined" && window.location.hash === "#new-private");
   return <div className="k-sec">
     {github !== null && <section className="k-sec" aria-labelledby="add-gh">
       <h3 id="add-gh">From GitHub</h3>
