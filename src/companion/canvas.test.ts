@@ -17,7 +17,9 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { gitIn } from "../../test/warm-pool.js";
 import { PAGE_APP_CSP, PAGE_APP_FALLBACK } from "../contracts/canvas-page.js";
-import { createPage, pageProjectId, readPage } from "../pages.js";
+import { personalPages } from "../personal-pages.js";
+import { savePersonalVersion } from "../personal-history.js";
+import { createPage, updatePage, pageProjectId, readPage } from "../pages.js";
 import { leadClaim } from "../lead-voice.js";
 import { attachReadExecutor, ReadExecutor } from "../read-executor.js";
 import { libraryIdentity } from "../library/access.js";
@@ -47,9 +49,9 @@ async function refusal(work: () => unknown): Promise<{ code: string; message: st
 
 beforeEach(() => {
   resetCanvasCachesForTest();
-  store = openStore(":memory:");
-  loadOrCreateCompanionHostKeys(store.handle);
   evidenceRoot = mkdtempSync(join(tmpdir(), "so-canvas-ev-"));
+  store = openStore(join(evidenceRoot, "canvas.db"));
+  loadOrCreateCompanionHostKeys(store.handle);
   mine = canvasWorld();
   hidden = canvasWorld();
   // Both worlds' captures live in one home, as on a real Mac.
@@ -105,6 +107,24 @@ describe("the Canvas reads, as the phone's account", () => {
       pages: [{ project, slug: "plan", title: "Shop", status: "draft" }], truncated: false });
     for (const text of [mine.repo, "Internal notes", "Other", idOf(hidden.repo)]) expect(JSON.stringify(result)).not.toContain(text);
     expect(await list(owner)).toMatchObject({ pages: [{ title: "Other" }, { title: "Shop" }] });
+    const own = personalPages(store, owner.accountName, true)!;
+    const input = { actor: owner.accountName, rationale: "Research", now: T0, title: "Bookings", body: "Private notes" };
+    const first = createPage(own.path, "bookings", input);
+    if (!first.ok) throw Error(first.message);
+    const saved = updatePage(own.path, "bookings", { ...input, body: "Revised notes", expectedDigest: first.page.digest,
+      prepareVersion: savePersonalVersion(own.path) });
+    if (!saved.ok) throw Error(saved.message);
+    const target = { project: own.id, slug: "bookings" };
+    const directory = JSON.stringify(await list(owner));
+    expect(directory).toContain("Bookings");
+    expect(directory).not.toContain("Revised notes");
+    expect(directory).not.toContain(own.path);
+    expect(JSON.stringify(await list(principal))).not.toContain("Bookings");
+    const history = { ...target, history: "list", digest: saved.page.digest };
+    await expect(call("canvas.page.read", target)).rejects.toMatchObject({ code: "not_found" });
+    await expect(call("canvas.page.read", history)).rejects.toMatchObject({ code: "not_found" });
+    expect(await reads.canvas!.call(owner, "canvas.page.read", target)).toMatchObject({ canEdit: false, page: { body: "Revised notes" } });
+    expect(await reads.canvas!.call(owner, "canvas.page.read", history)).toMatchObject({ state: "list", entries: [{ commit: first.page.digest }] });
     await expect(call("canvas.pages.list", { recent: true, canvas: idOf(hidden.repo) })).rejects.toMatchObject({ code: "invalid_params" });
     store.handle.prepare("UPDATE approver SET role='viewer' WHERE name=?").run(principal.accountName);
     expect(JSON.stringify(await list(principal))).not.toContain("draftScope");

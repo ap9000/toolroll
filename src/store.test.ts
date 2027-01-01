@@ -1519,12 +1519,15 @@ describe("phase configuration", () => {
 
   const T0 = new Date("2026-08-26T18:00:00.000Z");
 
-  test("a fresh database files and reads gemini rows outright", () => {
+  test("legacy Gemini rows retain their original provider while build defaults use Antigravity", () => {
     const store = openStore(":memory:");
     store.setPhaseConfig("installation", "build", "gemini", "gemini-2.5-flash", "alex", T0);
     store.setPhaseConfig("installation", "plan", "gemini", "gemini-2.5-flash", "alex", T0);
     store.setPhaseConfig("installation", "review", "gemini", "gemini-2.5-flash", "alex", T0);
-    expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "gemini", model: "gemini-2.5-flash" });
+    expect(store.handle.prepare("SELECT provider, model FROM phase_config WHERE scope = ? AND phase = ?").get("installation", "build"))
+      .toMatchObject({ provider: "gemini", model: "gemini-2.5-flash" });
+    expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "antigravity", model: "gemini-2.5-flash" });
+    for (const phase of ["plan", "review"]) expect(store.phaseConfig("installation", phase)?.provider).toBe("gemini");
     store.close();
   });
 });

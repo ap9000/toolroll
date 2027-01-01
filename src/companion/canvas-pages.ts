@@ -1,3 +1,5 @@
+import { personalPages } from "../personal-pages.js";
+import { personalHistoryReader } from "../personal-history.js";
 import { replyPageIds, replyPages, undoReplyPage } from "../lead-pages.js";
 import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
 import { libraryIdentity } from "../library/access.js";
@@ -27,6 +29,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
   canvasRepo?: (phone: Phone, id: unknown) => string) {
   const { store, clock } = runtime;
   const history = historyReader();
+  const privateHistory = personalHistoryReader();
   const gate = deviceActors(runtime, { sameWorkspace: true });
   const writes = new ActLimits(WORK_LIMITS);
   const receipts = deviceReceipts(store, clock, gate.admit, {
@@ -38,6 +41,13 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
   return async (phone: Phone, method: string, params: Record<string, unknown>, signal?: AbortSignal) => {
     gate.admit(phone);
     const person = phone.accountName;
+    // A personal Page is never a project, attachment, source of live data or
+    // executable app. Resolve its owner from the paired session on every read.
+    const personal = () => {
+      gate.admit(phone);
+      if (!store.isInstanceOperator(person) || !gate.approver(phone, "Sign in again.").allProjects) return null;
+      return personalPages(store, person);
+    };
     const visible = () => store.listProjects().filter(p => gate.canSee(phone, p.path));
     const canEdit = () => !store.isDemo() && store.accountOf(person)?.role === "approver";
     const rights = (repo: string) => canEdit() && libraryIdentity(repo) ? { canEdit: true, draftScope: pages.pageDraftScope(store, person) } : { canEdit: false };
@@ -90,12 +100,17 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
           return [{ path, id, name: (chat?.name ?? name).slice(0, 200), chat: chat?.id,
             draftScope: draftScope && libraryIdentity(path) === id ? draftScope : undefined }];
         });
-        const listing = pages.recentPages(sources);
+        const own = personal();
+        const listing = pages.recentPages(own ? [own, ...sources] : sources);
         gate.admit(phone);
         const projects = sources.map(({ path, ...project }) => {
           if (!gate.canSee(phone, path) || !projectRowKnown(store, path) || pages.pageProjectId(path) !== project.id) return missing();
           return project;
         });
+        if (own && listing.pages.some(page => page.project === own.id)) {
+          if (personal()?.path !== own.path) return missing();
+          projects.unshift({ id: own.id, name: own.name, chat: undefined, draftScope: undefined });
+        }
         return { projects, pages: listing.pages, truncated: listing.truncated || rows.length > limit || projects.length !== allowed.length };
       }
       if (params["replies"] !== undefined) {
@@ -139,6 +154,22 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       return refuse("invalid_params", "Check the page address.");
     }
     if (!/^[a-f0-9]{64}$/.test(id)) return missing();
+    const own = !write && !app && !live && !citing ? personal() : null;
+    if (own && id === own.id) {
+      if (params["base"] !== undefined) return missing();
+      const project = { id, name: own.name };
+      const page = read(own.path, slug);
+      if (page.frontmatter.genre === "app") return missing();
+      if (browsing) {
+        if (!historyRequest(params)) return refuse("invalid_params", "Check the page history request.");
+        const reader = JSON.stringify([person, phone.deviceId, phone.workspaceId, phone.recoveryGeneration]);
+        const result = privateHistory(own.path, slug, params, reader);
+        if (personal()?.path !== own.path) return missing();
+        return result;
+      }
+      if (personal()?.path !== own.path || !pages.pageFileStands(own.path, slug, page.digest)) return missing();
+      return { ok: true, project, canEdit: false, page, options: [], returns: [], links: [], backlinks: [] };
+    }
     const identity = write ? libraryIdentity : pages.pageProjectId;
     const record = visible().find(p => identity(p.path) === id);
     if (!record) return missing();
