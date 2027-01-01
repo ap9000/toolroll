@@ -471,9 +471,10 @@ test("a personal research Page survives a new Lead chat without enrolling a proj
     const made = executeLeadTool(context,"page_create",create);
     expect(made,JSON.stringify(made)).toMatchObject({ok:true});
     expect(store.listProjects()).toHaveLength(0);
-    const listed = libraryList(library,{q:"appearances"},now);
+    const listed = libraryList(library,{q:"fees athlete",state:"active"},now);
     expect(listed.items).toHaveLength(1);
     const id = listed.items[0]!.personal!.id;
+    expect(made).toMatchObject({body:{href:"/library?project="+id+"&page=bookings"}});
     expect(libraryPage(library,id,"bookings",now)?.detail).toMatchObject({type:"page",repo:"personal",page:{body:create.body}});
     store.failLiveLeadTurnsFor("alex","stopped",now);
     expect(executeLeadTool(context,"page_read",target).ok).toBe(false);

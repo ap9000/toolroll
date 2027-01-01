@@ -523,12 +523,13 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   /** Why sending is off right now (plain words), or null. Phone chat is membership chat, as a paired chat app's is. */
   function sendProblem(who: VerifiedApprover, scope: LeadThreadScope): { problem: string; recovery?: string } | null {
     if (store.isDemo()) return deps.demoLead?.() == null ? { problem: "Chat is unavailable in this demo.", recovery: "demo" } : null;
-    if (!who.repos.length) return chatRecovery("empty", "No projects are available.", who.allProjects);
+    const personal = scope.kind === "lead" && who.allProjects;
+    if (!who.repos.length && !personal) return chatRecovery("empty", "No projects are available.", who.allProjects);
     const repo = scope.kind === "project" ? scope.key : null;
     const config = leadConfigFor(store, repo);
     if (config === null) return chatRecovery("unconfigured", "Choose a Lead model to start chatting.", who.allProjects);
     if (isDirectChatProvider(config.provider)) return chatRecovery("unconfigured", "Phone chat needs a membership model.", who.allProjects);
-    const enabled = runtime.chatEnablement(repo);
+    const enabled = runtime.chatEnablement(repo, () => personal);
     return enabled.ok ? null : chatRecovery(enabled.code, enabled.why, who.allProjects);
   }
 

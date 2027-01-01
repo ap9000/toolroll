@@ -2047,13 +2047,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
 
   /** Every condition re-proved per request — the render and the POST each
    * ask again; nothing is cached into authority. */
-  function chatEnablement(project: string | null = null): ChatEnablement {
+  function chatEnablement(project: string | null = null, personal?: () => boolean): ChatEnablement {
     if (pageReaderOf(store).isDemo()) return { ok: false, code: "demo", why: "Chat is unavailable in this demo." };
     if (unscopedMode) return { ok: false, code: "unscoped", why: "Chat needs a project." };
     if (options.currentRepos === undefined && unresolvedRepos().length > 0) {
       return { ok: false, code: "unresolved", why: "A project folder is unavailable. Check its location on your Mac." };
     }
-    if (managedRepos().length === 0) return { ok: false, code: "empty", why: "No projects are available." };
+    // An intentionally empty installation may start personal research. A
+    // previously enrolled but missing project is still an availability error.
+    if (!managedRepos().length && (project !== null || !personal?.() || store.listProjects().length > 0))
+      return { ok: false, code: "empty", why: "No projects are available." };
     const config = leadConfigFor(store, project);
     if (config === null) return { ok: false, code: "unconfigured", why: "Choose a Lead model to start chatting." };
     if (isSubscriptionChatProvider(config.provider)) {
@@ -2516,7 +2519,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               }${liveModeTerms.permissionDefault === "escalated" ? " — FULL permissions by default" : ""}${liveModeTerms.publication === "automerge" ? " — merges fire themselves on green" : ""}`,
             },
           }),
-      ...(!restricted() && !unscopedMode && managedRepos().length > 0 ? { chat: true } : {}),
+      ...(!restricted() && !unscopedMode && (managedRepos().length > 0 || (actor !== undefined && store.isInstanceOperator(actor) && !store.listProjects().length)) ? { chat: true } : {}),
       // Live terminals: offered to an installation-wide operator (the routes prove it again).
       ...(actor !== undefined && !store.isDemo() && store.isInstanceOperator(actor) ? { code: true } : {}),
       ...(scope === undefined ? {} : { scope }),

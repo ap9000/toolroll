@@ -131,7 +131,7 @@ export function createChatHandlers(
     const { url, response, now } = ctx;
     const who = browserCaller(ctx.who);
     const chatProject = url.searchParams.get("task") ? null : chatProjectOf(url.searchParams.getAll("project").filter(one => one !== ""));
-    const enabled = chatEnablement(chatProject);
+    const enabled = chatEnablement(chatProject, () => who.via === "cookie" && leadPrincipal(who)?.allProjects === true);
     const found = enabled.ok ? store.activeLeadSession(who.name, enabled.credentialKey) : null;
     const principal = leadPrincipal(who);
     // Quiet page visits: a membership conversation not started yet is still a page to keep current (its task's
@@ -311,7 +311,7 @@ export function createChatHandlers(
       });
     }
     const repos = managedRepos();
-    const enabled = chatEnablement(chatProject);
+    const enabled = chatEnablement(chatProject, () => who.via === "cookie" && leadPrincipal(who)?.allProjects === true);
     const pending = store.liveChatTurnFor(who.name);
     // The mate (mate arc §5): while a mate session is live, /chat IS the
     // thread — the same rows the CLI reads. Without one, fleet chat as
@@ -762,7 +762,7 @@ export function createChatHandlers(
     const body = readForm(posted, CONSOLE_FORMS.leadMint);
     if (who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
     const back = safeChatReturn(body.get("return"));
-    const enabled = chatEnablement();
+    const enabled = chatEnablement(null, () => leadPrincipal(who)?.allProjects === true);
     if (!enabled.ok) return redirect(response, chatReturnWithSaid(back, enabled.why));
     // The one password ceremony of a conversation (§1): it restates the
     // terms — this spend ceiling, over these projects — and mints the
@@ -1186,7 +1186,7 @@ export function createChatHandlers(
       return said(400, "Choose Build, Plan only or Just answer, then send again. Your draft is saved.");
     }
     const modeContext = modeValue === null ? "" : ` ${TASK_COMPOSER_MODES[modeValue as TaskComposerMode]}`;
-    const enabled = chatEnablement(chatProject);
+    const enabled = chatEnablement(chatProject, () => who.via === "cookie" && leadPrincipal(who)?.allProjects === true);
     if (!enabled.ok) return said(409, enabled.why);
     // A live mate session: the message is a mate turn — no password, the
     // session's ceremony already covered it (§1); the engine refuses on

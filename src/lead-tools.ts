@@ -1049,7 +1049,7 @@ function leadCanvas(ctx: LeadToolContext, id: string, screen?: string, query?: s
   }, screen === undefined ? "canvas_list_screens" : "canvas_read_pins", screen === undefined ? { repo } : { repo, screen });
 }
 
-const PAGE_REPO_REFUSAL: LeadToolResult = { ok: false, message: "repo must be one of the ids from list_repos (or be left out when you have exactly one project)" };
+const PAGE_REPO_REFUSAL: LeadToolResult = { ok: false, message: "Use a project ID from list_repos. In private Lead chat, use personal for text Pages without task or thread attachments." };
 
 /** The project a Page tool works in: the named repo id, or the only project the lead may see. */
 function ownPages(ctx: LeadToolContext, create = false) {
@@ -1140,7 +1140,9 @@ const sectionTooLarge = { ok: false as const, message: "This section is too larg
 /** A Page's A/B/C options and the threads and tasks the reader returns to from it. */
 function pageDetail(ctx: LeadToolContext, project: string, page: Parameters<typeof pageReturns>[2]) {
   const includeUnscoped = ctx.store.accountOf(ctx.who.name)?.projects === null;
-  return { notice: pageNotice, page, options: pageOptions(page.body, page.frontmatter.genre), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
+  const personal = ctx.who.repos.includes(project) ? null : ownPages(ctx);
+  const href = personal && personal.path === project ? "/library?" + new URLSearchParams({project:personal.id, page:page.slug}) : null;
+  return { ...(href ? {href} : {}), notice: pageNotice, page, options: pageOptions(page.body, page.frontmatter.genre), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
 }
 
 function agentChoiceProblem(store: Store, repo: string, role: "builder" | "reviewer", problem: string): string {
@@ -3456,7 +3458,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_create: {
-    description: "Create a Page (32 KB). Pre-project research: repo personal, open Library → Personal. Apps: offline HTML with inline scripts/styles, no links, forms, external files or live data. Label mock data. Replace via page_write. Use page_edit on long text. Slides: ## headings, Present. Screens on design/spec/user-journey. For projects attach via thread_id or task_id. Live tracker: roadmap without body. Revise in place. More → Save HTML or PDF. Give rationale. Never paste paths.",
+    description: "Create a Page (32 KB). Research before setup: repo personal. Link returned href. Apps: offline HTML with inline scripts/styles, no links, forms, external files or live data. Label mock data. Replace via page_write. Use page_edit on long text. Slides: ## headings, Present. Screens on design/spec/user-journey. For projects attach via thread_id or task_id. Live tracker: roadmap without body. Revise in place. More → Save HTML or PDF. Give rationale. Never paste paths.",
     handle: (ctx, args) => {
       if (args.repo === "personal" && (args.thread_id || args.task_id || args.genre === "app" || args.genre === "roadmap")) return PAGE_REPO_REFUSAL;
       const project = pageProjectOf(ctx, args.repo, true);
@@ -3466,7 +3468,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           "## Roadmap", "[[roadmap:board=global view=list]]", "## Project decisions", "[[live:memory limit=5]]"].join("\n\n"),
       } : {};
       const made = createPage(project, args.slug, { ...tracker, ...pageFields(args), ...pageWriter(ctx, project, args.rationale) });
-      return made.ok ? { ok: true, body: { ...pageDetail(ctx, project, made.page), said: args.repo === "personal" ? "Saved privately in Library → Personal. No project was connected." : `Created page ${made.page.slug}.` } } : { ok: false, message: made.message };
+      return made.ok ? { ok: true, body: { ...pageDetail(ctx, project, made.page), said: args.repo === "personal" ? "Saved in Library → Personal. Include the returned href as a Markdown link." : `Created page ${made.page.slug}.` } } : { ok: false, message: made.message };
     },
   },
   page_edit: {

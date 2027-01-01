@@ -357,6 +357,21 @@ export function readPageApp(repo: string, slug: string, digest: string): PageApp
   return { digest, htmlBase64: Buffer.from(pageSource(read.page)).toString("base64"), csp: PAGE_APP_CSP };
 }
 
+/** One bounded, stat-validated pass for the account's own Library. Do not
+ * send Page bodies or model-generated option lists to the directory. */
+export function personalDirectory(project: string, words: string[]) {
+  const terms = words.map(word => word.toLowerCase());
+  return allPages(project).flatMap(({slug, frontmatter:f, body}) => {
+    if (f.genre === "app") return [];
+    if (terms.length) {
+      const text = (slug + "\n" + f.title + "\n" + body).toLowerCase();
+      if (!terms.every(term => text.includes(term))) return [];
+    }
+    return [{slug, title:f.title, status:f.status, updatedAt:f.updated_at, genre:f.genre,
+      actor:f.updated_by, preview:plainPreview(body, 200)}];
+  });
+}
+
 function allPages(project: string): PageRecord[] {
   const out: PageRecord[] = [];
   for (const { entry } of scanPages(project)) if (entry?.parsed.ok) out.push(entry.parsed.page);
