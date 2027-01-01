@@ -1792,10 +1792,11 @@ final class TerminalAccessoryBarView: UIInputView {
         let height = bounds.height
         let isLandscape = traitCollection.verticalSizeClass == .compact || bounds.width > 500
 
-        // Pinned Rex-style utility cluster on the trailing edge: Copy, Paste, and quick-keys toggle.
-        let copyWidth: CGFloat = isLandscape ? 44 : 36
-        let pasteWidth: CGFloat = isLandscape ? 44 : 36
-        let toggleWidth: CGFloat = isLandscape ? 44 : 32
+        // Pinned Rex-style utility cluster on the trailing edge: Copy, Paste, and quick-keys toggle (44 pt touch targets).
+        let utilityButtonWidth: CGFloat = 44
+        let copyWidth = utilityButtonWidth
+        let pasteWidth = utilityButtonWidth
+        let toggleWidth = utilityButtonWidth
         let utilityWidth = copyWidth + pasteWidth + toggleWidth
         let viewportWidth = max(0, safeWidth - utilityWidth)
 
@@ -1807,14 +1808,10 @@ final class TerminalAccessoryBarView: UIInputView {
 
         let ordered = KeyID.primaryKeys.compactMap { buttons[$0] }
         let quickOrdered = KeyID.quickKeys.compactMap { buttons[$0] }
-        let compactPortrait = !isLandscape && viewportWidth < 330
         let minContentWidths = ordered.map { btn -> CGFloat in
-            if btn.key.isArrow {
-                return compactPortrait ? 31 : 36
-            }
-            return max(compactPortrait ? 33 : 40, ceil(btn.minimumContentWidth + (compactPortrait ? 7 : 10)))
+            max(44, ceil(btn.minimumContentWidth + 12))
         }
-        let maxRequiredCell = minContentWidths.max() ?? 40
+        let maxRequiredCell = minContentWidths.max() ?? 44
 
         var nextPageX: CGFloat = viewportWidth
 
@@ -1843,7 +1840,7 @@ final class TerminalAccessoryBarView: UIInputView {
                 nextPageX = x + 8
             }
         } else {
-            // Portrait: fit all 8 primary keys cleanly beside Copy/Paste/More, distributing spare width proportionally.
+            // Portrait: keep every primary key at >= 44 pt and scroll horizontally when narrower than the full row.
             let totalMin = minContentWidths.reduce(0, +)
             if totalMin <= viewportWidth {
                 let extraPerKey = (viewportWidth - totalMin) / CGFloat(max(1, ordered.count))
@@ -1857,7 +1854,7 @@ final class TerminalAccessoryBarView: UIInputView {
             } else {
                 var x: CGFloat = 4
                 for (index, btn) in ordered.enumerated() {
-                    let w = max(36, minContentWidths[index])
+                    let w = max(44, minContentWidths[index])
                     btn.frame = CGRect(x: x, y: 0, width: w, height: height)
                     x += w
                 }
@@ -1890,7 +1887,7 @@ final class TerminalAccessoryBarView: UIInputView {
         feedbackHaptic.notificationOccurred(.success)
         let checkCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
         copyButton.setImage(UIImage(systemName: "checkmark", withConfiguration: checkCfg), for: .normal)
-        copyButton.tintColor = tintColor ?? .systemBlue
+        copyButton.tintColor = UIColor(DesignTokens.tintAction)
         copyFeedbackTask?.cancel()
         copyFeedbackTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(1100))

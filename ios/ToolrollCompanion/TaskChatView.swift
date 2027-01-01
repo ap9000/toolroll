@@ -1060,9 +1060,9 @@ private struct TaskChatFiles: View {
                             .padding(.vertical, 7)
                     }
                 }
-                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
                         .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
                 )
             }
@@ -1070,7 +1070,7 @@ private struct TaskChatFiles: View {
         .foregroundStyle(ToolrollTheme.ink)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 18)
+        .card(radius: DesignTokens.Radius.card)
         .accessibilityElement(children: .combine)
     }
 

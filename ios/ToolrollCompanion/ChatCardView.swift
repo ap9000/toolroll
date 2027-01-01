@@ -40,7 +40,7 @@ struct ChatCardView: View {
             if let view = card.card {
                 LeadInformationView(card: view) { onDestination(card.target(for: $0)) }
                     .padding(view.activity == nil ? 14 : 18)
-                    .card(radius: 22)
+                    .card(radius: DesignTokens.Radius.card)
             } else if card.data {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: title).font(.headline)
@@ -49,15 +49,15 @@ struct ChatCardView: View {
                         .foregroundStyle(card.lines.isEmpty ? ToolrollTheme.muted : ToolrollTheme.ink)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
                                 .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
                         )
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .card(radius: 22)
+                .card(radius: DesignTokens.Radius.card)
             } else if card.kind == "control", pending, !card.truncated, let destination = card.destination {
                 Button { onDestination(destination) } label: {
                     HStack {
@@ -341,6 +341,7 @@ struct ChatTaskList: View {
     private var inlineQuestionItem: (LeadTaskMention, Int?)? {
         guard cards.count == 1,
               let item = cards.first,
+              !appState.demoDoneTasks.contains(item.task),
               item.needsAttention(in: newest),
               case .question(let decisionID) = item.destination,
               appState.supportsWorkV2 else { return nil }
@@ -403,7 +404,7 @@ private struct InlineTaskQuestionCard: View {
 
     var body: some View {
         Group {
-            if let answeredLabel {
+            if let answeredLabel, question != nil {
                 Button(action: openTask) {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
@@ -558,9 +559,9 @@ private struct InlineTaskQuestionCard: View {
                             }
                         }
                     }
-                    .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
                             .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
                     )
 
@@ -583,9 +584,9 @@ private struct InlineTaskQuestionCard: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .frame(minHeight: 38)
-                        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
                                 .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
                         )
                         .disabled(disabled)
@@ -666,6 +667,7 @@ private struct InlineTaskQuestionCard: View {
             if ok {
                 answeredLabel = option.label
                 note = ""
+                await appState.leadChat.refresh()
             } else {
                 errorText = "Couldn’t save your answer. Try again."
             }

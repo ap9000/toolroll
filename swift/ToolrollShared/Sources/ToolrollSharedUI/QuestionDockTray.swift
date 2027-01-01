@@ -73,12 +73,13 @@ public struct QuestionDockTray: View {
     }
 
     private var trayShape: UnevenRoundedRectangle {
-        let bottom: CGFloat = dockedToComposer ? 0 : 18
+        let top = DesignTokens.Radius.field
+        let bottom: CGFloat = dockedToComposer ? 0 : top
         return UnevenRoundedRectangle(
-            topLeadingRadius: 18,
+            topLeadingRadius: top,
             bottomLeadingRadius: bottom,
             bottomTrailingRadius: bottom,
-            topTrailingRadius: 18,
+            topTrailingRadius: top,
             style: .continuous
         )
     }

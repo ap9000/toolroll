@@ -498,10 +498,34 @@ struct ThreadsView: View {
         var sections: ThreadSections
         var directFallbacks: [String: (summary: DirectChatSummary, turboPending: Bool)] = [:]
         var taskFallbacks: [String: WorkRow] = [:]
+        var childSubagentsByRootTask: [String: Int] = [:]
+        var childSubagentsByParentRun: [Int: Int] = [:]
+        var openTerminalByTask: [String: String] = [:]
+
+        func childSubagentCount(for taskId: String, runId: Int?) -> Int {
+            let byRoot = childSubagentsByRootTask[taskId] ?? 0
+            let byRun = runId.flatMap { childSubagentsByParentRun[$0] } ?? 0
+            return max(byRoot, byRun)
+        }
     }
 
     private var groupedThreads: GroupedThreads {
         var out = GroupedThreads(sections: ThreadSections(query: query, project: showArchived ? nil : app.workProject?.name))
+        for tile in app.liveFleetTiles {
+            if let parentRun = tile.parentRun {
+                out.childSubagentsByParentRun[parentRun, default: 0] += 1
+            }
+            if let rootId = tile.rootId, tile.taskId != rootId {
+                out.childSubagentsByRootTask[rootId, default: 0] += 1
+            }
+        }
+        if app.supportsPhoneTerminals {
+            for session in app.phoneTerminals.sessions where !session.connectionState.isEnded {
+                if let taskID = session.taskID, out.openTerminalByTask[taskID] == nil {
+                    out.openTerminalByTask[taskID] = session.id
+                }
+            }
+        }
         let asking = Set(page.value?.otherNeeds.compactMap(\.turboThread) ?? [])
         for entry in chat.directLayoutList ?? [] {
             let item = query.isEmpty ? entry : chat.directItemBox(entry.id).summary ?? entry
@@ -533,19 +557,6 @@ struct ThreadsView: View {
     private var openTerminalsCount: Int {
         guard app.supportsPhoneTerminals else { return 0 }
         return app.phoneTerminals.sessions.filter { !$0.connectionState.isEnded }.count
-    }
-
-    private func childSubagentCount(for taskId: String, runId: Int?) -> Int {
-        guard !app.liveFleetTiles.isEmpty else { return 0 }
-        return app.liveFleetTiles.filter { tile in
-            if let runId, tile.parentRun == runId { return true }
-            return tile.rootId == taskId && tile.taskId != taskId
-        }.count
-    }
-
-    private func hasOpenTerminal(for taskId: String) -> Bool {
-        guard app.supportsPhoneTerminals else { return false }
-        return app.phoneTerminals.sessions(forTask: taskId).contains { !$0.connectionState.isEnded }
     }
 
     private func expanded(_ bucket: ThreadBucket) -> Bool {
@@ -643,7 +654,7 @@ struct ThreadsView: View {
                 Section {
                     if expanded(bucket) {
                         ForEach(rows) { card in
-                            threadRow(card, taskFallbacks: grouped.taskFallbacks, directFallbacks: grouped.directFallbacks)
+                            threadRow(card, grouped: grouped)
                                 .listRowInsets(rowCardInsets)
                                 .themedRowSurface()
                         }
@@ -948,10 +959,9 @@ struct ThreadsView: View {
 
     @ViewBuilder private func threadRow(
         _ card: ThreadCard,
-        taskFallbacks: [String: WorkRow],
-        directFallbacks: [String: (summary: DirectChatSummary, turboPending: Bool)]
+        grouped: GroupedThreads
     ) -> some View {
-        let rowContent = threadCardView(card, taskFallbacks: taskFallbacks, directFallbacks: directFallbacks, selecting: phone ? selection.active : false)
+        let rowContent = threadCardView(card, grouped: grouped, selecting: phone ? selection.active : false)
         if phone {
             let id: String = switch card.id {
             case .task(let task): "task:" + task
@@ -961,7 +971,7 @@ struct ThreadsView: View {
             case .task(let task): app.usesDemoData || app.taskBox(task).canArchive
             case .direct: card.status.canArchiveChat
             }
-            let archiveTarget = target(card, taskFallbacks: taskFallbacks)?.item(demo: app.usesDemoData)
+            let archiveTarget = target(card, taskFallbacks: grouped.taskFallbacks)?.item(demo: app.usesDemoData)
             rowContent
                 .accessibilityIdentifier(id)
                 .modifier(HoldToSelect(app: app, enabled: eligible && !selection.active) { selection.enter(id) })
@@ -978,7 +988,7 @@ struct ThreadsView: View {
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                     if !selection.active && !app.isOffline {
-                        leadingSwipeAction(for: card)
+                        leadingSwipeAction(for: card, grouped: grouped)
                     }
                 }
         } else {
@@ -986,12 +996,12 @@ struct ThreadsView: View {
         }
     }
 
-    @ViewBuilder private func leadingSwipeAction(for card: ThreadCard) -> some View {
+    @ViewBuilder private func leadingSwipeAction(for card: ThreadCard, grouped: GroupedThreads) -> some View {
         switch card.id {
         case .task(let taskId):
             let tile = app.taskBox(taskId).liveTile
             let runId = card.runId ?? tile?.runId
-            let subCount = max(card.subagentCount, childSubagentCount(for: taskId, runId: runId))
+            let subCount = max(card.subagentCount, grouped.childSubagentCount(for: taskId, runId: runId))
             if let runId, runId > 0, subCount > 0 {
                 Button("Subagents", systemImage: "person.2.fill") {
                     subagentsTarget = SubagentsTarget(
@@ -1008,10 +1018,9 @@ struct ThreadsView: View {
                     watchingTarget = .init(taskId: taskId, run: runId, title: card.title)
                 }
                 .tint(DesignTokens.statusWorking)
-            } else if hasOpenTerminal(for: taskId),
-                      let session = app.phoneTerminals.sessions(forTask: taskId).first(where: { !$0.connectionState.isEnded }) {
+            } else if let sessionId = grouped.openTerminalByTask[taskId] {
                 Button("Terminal", systemImage: "terminal") {
-                    chat.threadPath.append(.route(.terminalSession(id: session.id, direction: .fullWidth)))
+                    chat.threadPath.append(.route(.terminalSession(id: sessionId, direction: .fullWidth)))
                 }
                 .tint(appearance.tint)
             }
@@ -1029,18 +1038,17 @@ struct ThreadsView: View {
 
     @ViewBuilder private func threadCardView(
         _ card: ThreadCard,
-        taskFallbacks: [String: WorkRow],
-        directFallbacks: [String: (summary: DirectChatSummary, turboPending: Bool)],
+        grouped: GroupedThreads,
         selecting: Bool
     ) -> some View {
         switch card.id {
         case .task(let taskId):
-            let extraSubagents = childSubagentCount(for: taskId, runId: card.runId)
-            let hasTerm = hasOpenTerminal(for: taskId)
+            let extraSubagents = grouped.childSubagentCount(for: taskId, runId: card.runId)
+            let hasTerm = grouped.openTerminalByTask[taskId] != nil
             LiveTaskThreadRow(
                 app: app,
                 taskBox: app.taskBox(taskId),
-                fallbackRow: taskFallbacks[taskId],
+                fallbackRow: grouped.taskFallbacks[taskId],
                 fallbackCard: card,
                 selecting: selecting,
                 extraSubagents: extraSubagents,
@@ -1057,7 +1065,7 @@ struct ThreadsView: View {
                 open: { open(card) }
             )
         case .direct(let directId):
-            if let entry = directFallbacks[directId] {
+            if let entry = grouped.directFallbacks[directId] {
                 LiveDirectThreadRow(
                     box: chat.directItemBox(directId),
                     fallback: entry.summary,

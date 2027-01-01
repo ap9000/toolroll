@@ -999,6 +999,7 @@ struct TaskDetailView: View {
         else if lastPlan != nil { Text("Plan updated").font(.subheadline.weight(.semibold)) }
         TaskPlanView(terms: terms, cards: cards, changed: changedLabels(terms),
                      age: row?.age, request: planRequest?.text)
+        planRecommendationBanner(terms: terms, cards: cards)
         if let decision = terms.decision, !pinDecisionActions {
             decisionActions(decision: decision, terms: terms, cards: cards)
         }
@@ -1164,7 +1165,7 @@ struct TaskDetailView: View {
             .foregroundStyle(ToolrollTheme.dangerInk)
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ToolrollTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(ToolrollTheme.dangerSoft, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.field, style: .continuous))
         } else if let passed, cards.review?.run == nil {
             PassedChecksLabel(text: passed)
         }
@@ -1179,6 +1180,7 @@ struct TaskDetailView: View {
             .card()
             .accessibilityElement(children: .contain).accessibilityIdentifier("result.changed")
         }
+        resultRecommendationBanner(cards)
         if cards.review != nil || cards.resultAsk != nil {
             ResultEvidenceSection(appState: appState, task: taskId, run: cards.review?.run ?? cards.resultAsk?.run, latestRun: cards.latestRun, passedSummary: passed,
                                   failureSaid: cards.review?.checksFailed == true) { resultEvidence = $0 }
@@ -1915,19 +1917,38 @@ struct TaskDetailView: View {
     // MARK: Dock
 
     @ViewBuilder
+    private func planRecommendationBanner(terms: ApprovalTerms, cards: StepCards) -> some View {
+        let rec = TaskPlanView.planRecommendation(terms: terms, cards: cards)
+        if rec.tone != .positive || !rec.rationale.isEmpty {
+            DecisionRecommendationBanner(rec, compact: true)
+        }
+    }
+
+    @ViewBuilder
+    private func resultRecommendationBanner(_ cards: StepCards) -> some View {
+        if cards.review != nil || cards.resultAsk != nil {
+            let handoff = appState.result(taskId).value?.handoff
+            let rec = DecisionRecommendation.forResultReview(
+                blockers: cards.review?.accept?.blockers ?? [],
+                checksFailed: cards.review?.checksFailed == true,
+                risks: handoff?.risks ?? [],
+                notDone: handoff?.notDone ?? [],
+                summary: writtenConclusion ?? whatChanged(cards) ?? "",
+                diffFileCount: diff.value?.files.count ?? 0,
+                canSendBack: revisionTarget(cards) != nil
+            )
+            DecisionRecommendationBanner(rec, compact: true)
+        }
+    }
+
+    @ViewBuilder
     private func dock(proxy: ScrollViewProxy) -> some View {
         if hasDecisionCard, next == .approvePlan {
             if pinDecisionActions, !isDemoDone, let cards = steps.value,
                let terms = cards.waitingTerms, let decision = terms.decision {
-                let rec = TaskPlanView.planRecommendation(terms: terms, cards: cards)
-                VStack(spacing: 8) {
-                    if rec.tone != .positive || !rec.rationale.isEmpty {
-                        DecisionRecommendationBanner(rec, compact: true)
-                    }
-                    decisionActions(decision: decision, terms: terms, cards: cards)
-                }
-                .pageGutter()
-                .padding(.vertical, 8)
+                decisionActions(decision: decision, terms: terms, cards: cards)
+                    .pageGutter()
+                    .padding(.vertical, 8)
             }
         } else if waitingForAnswer && !appState.isOffline && (notice == nil || sendingAnswer) {
             if pinLiveAnswer, let ask = liveAsk, let cards = steps.value {
@@ -1950,19 +1971,6 @@ struct TaskDetailView: View {
                     if let cards = steps.value { unblockDock(cards) }
                     else if recoveryLink != nil { recoveryAction }
                 case .reviewChanges:
-                    if let cards = steps.value, cards.review != nil || cards.resultAsk != nil {
-                        let handoff = appState.result(taskId).value?.handoff
-                        let rec = DecisionRecommendation.forResultReview(
-                            blockers: cards.review?.accept?.blockers ?? [],
-                            checksFailed: cards.review?.checksFailed == true,
-                            risks: handoff?.risks ?? [],
-                            notDone: handoff?.notDone ?? [],
-                            summary: writtenConclusion ?? whatChanged(cards) ?? "",
-                            diffFileCount: diff.value?.files.count ?? 0,
-                            canSendBack: revisionTarget(cards) != nil
-                        )
-                        DecisionRecommendationBanner(rec, compact: true)
-                    }
                     reviewDock(proxy: proxy)
                 case .viewChanges:
                     if let finishOffer { finishDock(finishOffer) }
@@ -2264,9 +2272,9 @@ struct TaskDetailView: View {
                         }
                     }
                 }
-                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.field, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.field, style: .continuous)
                         .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
                 )
 
@@ -2283,9 +2291,9 @@ struct TaskDetailView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
                     .frame(minHeight: 40)
-                    .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.field, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.field, style: .continuous)
                             .strokeBorder(ToolrollTheme.border, lineWidth: 0.5)
                     )
                     .accessibilityIdentifier("question.note")
@@ -4148,6 +4156,9 @@ private struct TaskNavBarChrome: ViewModifier {
         if #available(iOS 26.0, *) {
             content
                 .navigationSubtitle(Text(verbatim: subtitle))
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    SessionIndicatorBar()
+                }
         } else {
             content
                 .toolbarBackground(ToolrollTheme.paper, for: .navigationBar)

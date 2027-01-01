@@ -302,7 +302,7 @@ struct SubagentsInspectorSheet: View {
     // MARK: - Child Fleet Runs
 
     private var childRunsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        LazyVStack(alignment: .leading, spacing: 8) {
             SectionLabel("Spawned runs")
             ForEach(childFleetTiles) { child in
                 Button {
