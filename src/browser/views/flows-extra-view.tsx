@@ -164,14 +164,14 @@ export function FlowImportView({ view }: { view: BrowserFlowImportView }) {
     <div className="fl-page" data-kit-page="">
       <KPhoneHeader title={`Import ${view.fileName}`} back="/flows" />
       <KDoc>
-        <KDocHeader title={`Import ${view.fileName}`} back={["/flows", "Workflows"]} meta={`Preview for ${view.projectName}`} same />
+        <KDocHeader title={`Import ${view.fileName}`} back={["/flows", "Workflows"]} meta={`Into ${view.projectName}. Nothing is made until you import it.`} same />
         {view.problem !== null && <KNotice>{view.problem}</KNotice>}
         {view.plan !== null && (
           <>
             {view.plan.about !== null && <KNote>{view.plan.about}</KNote>}
             <section className="k-sec">
               <h3>Steps</h3>
-              <KInfoLine>Review each instruction from the file before importing.</KInfoLine>
+              <KInfoLine>Its instructions come from the file, not from you. Review each step.</KInfoLine>
               {view.plan.steps.length > 0 && <ul className="fl-terms">{view.plan.steps.map((s, i) => <li key={i}>{s}</li>)}</ul>}
             </section>
             {view.plan.triggers.length > 0 && (

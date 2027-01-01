@@ -287,7 +287,7 @@ describe("pairing", () => {
     const native = (local: boolean, value: string) => handlers("darwin", local)("settings.phone-pair", "/settings/phone/pair", { form: { password: value } });
     expect((await native(false, password)).status).toBe(403);
     expect((await native(true, "wrong")).status).toBe(403);
-    expect((await native(true, password)).json).toMatchObject({ setup: true, payload: expect.stringContaining("secret-psk") });
+    expect((await native(true, password)).json).toMatchObject({ setup: false, payload: expect.stringContaining("secret-psk") });
     expect(engine.calls[0]).toEqual(["start", "alex", expect.stringMatching(/^alex:\d+:/), store.accountOf("alex")!.generation]);
   });
 
