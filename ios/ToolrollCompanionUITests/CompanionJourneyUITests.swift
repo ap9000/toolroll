@@ -3405,11 +3405,16 @@ final class HomeJourneyUITests: JourneyCase {
                 XCTAssertEqual(bar.frame.width, CGFloat(width), accuracy: 1, place)
                 // One standard row: scope, Needs you / All segmented control, and More live in the single bar.
                 XCTAssertLessThanOrEqual(bar.frame.height, 54, place)
+                let title = bar.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "For you"))
+                    .allElementsBoundByIndex
+                XCTAssertFalse(title.isEmpty, "VoiceOver has no name for the screen at \(place)")
                 let scope = bar.descendants(matching: .any)["home.scope"].firstMatch
                 XCTAssertTrue(scope.waitForExistence(timeout: 5), place)
                 XCTAssertTrue(bar.frame.contains(scope.frame), place)
+                assertInk(scope.screenshot(), contrast: 50)
                 let filter = bar.segmentedControls.firstMatch
                 XCTAssertTrue(filter.waitForExistence(timeout: 5), place)
+                assertInk(filter.screenshot(), contrast: 50)
                 XCTAssertGreaterThanOrEqual(filter.frame.minX, scope.frame.maxX - 2, place)
                 XCTAssertLessThanOrEqual(filter.frame.maxX, more.frame.minX + 2, place)
 
@@ -3417,6 +3422,11 @@ final class HomeJourneyUITests: JourneyCase {
                 XCTAssertTrue(hero.waitForExistence(timeout: 10), place)
                 XCTAssertGreaterThanOrEqual(hero.frame.minY, bar.frame.maxY, place)
                 XCTAssertLessThanOrEqual(hero.frame.minY - bar.frame.maxY, 36, "Empty space over the first card at \(place)")
+                if width == 390 && size == .large {
+                    more.tap()
+                    XCTAssertTrue(app.buttons["Pages"].firstMatch.waitForExistence(timeout: 5), "Pages missing from More menu at \(place)")
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
+                }
                 shot("home-\(width)-\(size.rawValue)")
                 if width == 390 {
                     app.swipeUp()

@@ -19,6 +19,10 @@ test("v223 gains one independent appearance per account without changing existin
     expect(db.prepare("SELECT advanced FROM view_preference").get()?.["advanced"]).toBe(1);
     db.exec("INSERT INTO appearance_preference VALUES ('alex','retired','dark','classic','theme')");
     expect(savedAppearance({ handle: db } as unknown as Store, "alex")).toEqual({ ...defaults, scheme: "dark", interface: "classic" });
+    db.exec("INSERT INTO appearance_preference VALUES ('apricot','apricot-press','dark','glass','theme')");
+    expect(savedAppearance({ handle: db } as unknown as Store, "apricot")).toEqual({ theme: "flexoki", scheme: "dark", interface: "glass", accent: "theme" });
+    db.exec("INSERT INTO appearance_preference VALUES ('orchard','orchard-blush','light','classic','auto')");
+    expect(savedAppearance({ handle: db } as unknown as Store, "orchard")).toEqual({ theme: "rose-pine", scheme: "light", interface: "classic", accent: "auto" });
     expect(parseAppearance({ ...defaults, theme: "__proto__" })).toBeNull();
   } finally { db.close(); }
 });

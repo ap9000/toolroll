@@ -476,6 +476,34 @@ struct SessionIndicator: View {
     }
 }
 
+/// Pinned slim strip for screens using native iOS 26 navigationTitle/navigationSubtitle where the bar
+/// has no custom `.principal` slot, disappearing automatically the moment the session locks or expires.
+struct SessionIndicatorBar: View {
+    @Environment(CompanionAppState.self) private var app
+
+    var body: some View {
+        if let until = app.approvalsUnlockedUntil(now: .now) {
+            TimelineView(SessionTicks(until: until)) { tick in
+                if tick.date < until {
+                    HStack(spacing: DesignTokens.spaceSm) {
+                        SessionMenu(until: until, now: tick.date)
+                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, DesignTokens.phoneGutter)
+                    .padding(.vertical, DesignTokens.spaceXs)
+                    .background(ToolrollTheme.paper)
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .fill(ToolrollTheme.border)
+                            .frame(height: 0.5)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct SessionMenu: View {
     @Environment(CompanionAppState.self) private var app
     let until: Date

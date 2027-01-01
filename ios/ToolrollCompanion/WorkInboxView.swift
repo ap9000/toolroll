@@ -127,9 +127,9 @@ struct WorkInboxView: View {
             Menu {
                 titleMenuItems
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 2) {
                     Text(verbatim: shortTitle)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(DesignTokens.textPrimary)
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
@@ -137,6 +137,7 @@ struct WorkInboxView: View {
                         .foregroundStyle(DesignTokens.textSecondaryOpaque)
                         .accessibilityHidden(true)
                 }
+                .dynamicTypeSize(...DynamicTypeSize.large)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel([headerTitle, headerSubtitle].compactMap { $0 }.joined(separator: ", "))
@@ -278,6 +279,9 @@ struct WorkInboxView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .softTopScrollEdge(toolbarBackdrop: false)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                SessionIndicatorBar()
+            }
             .composerBar(softEdge: true) {
                 VStack(spacing: 0) {
                     DecisionUndoBar(desk: appState.decisions)

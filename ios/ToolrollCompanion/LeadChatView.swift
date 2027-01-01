@@ -1730,9 +1730,20 @@ private struct LeadComposerDock: View {
         } else if chat.send(setup: nil, crew: box.crew) { crew.sentToCrew() }
     }
 
+    private static func defaultOptionID(for ask: ChatAsk) -> String? {
+        guard !ask.options.isEmpty else { return nil }
+        if let recIndex = ask.options.firstIndex(where: { InlineOptionText.parse($0).recommended }) {
+            return String(recIndex)
+        }
+        return "0"
+    }
+
     private func leadQuestionTray(_ ask: ChatAsk) -> some View {
         let name = chat.chat?.leadName ?? "Lead"
-        let options = ask.options.enumerated().map { QuestionDockTray.Option(String($0.offset), label: $0.element) }
+        let options = ask.options.enumerated().map { index, raw in
+            let parsed = InlineOptionText.parse(raw)
+            return QuestionDockTray.Option(String(index), label: parsed.label, recommended: parsed.recommended)
+        }
         return QuestionDockTray(
             id: "\(chat.thread.key)#\(ask.turn)",
             header: "\(name) asks",
@@ -1758,7 +1769,9 @@ private struct LeadComposerDock: View {
                 if chat.appliedPageThread == chat.thread {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
-                let activeAsk = chat.activeAsk
+                let activeAsk = box.agent == nil ? chat.activeAsk : nil
+                let hasDraftContent = !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.attachments.isEmpty
+                let canSubmitDockSelection = activeAsk != nil && selectedAskOption != nil && !hasDraftContent
                 let foldShelfForQuestion = activeAsk != nil && questionExpanded
                 if chat.thread.taskId == nil && (appState.supportsModels || appState.isDemoMode) {
                     PhoneShelfRow(app: appState, project: leadProject, pairing: appState.chatScope,
@@ -1780,7 +1793,7 @@ private struct LeadComposerDock: View {
                     }
                     ChatComposer(
                         text: $chat.draft,
-                        canSend: chat.canSendNow && (activeAsk != nil || box.sends),
+                        canSend: chat.canSendNow && (canSubmitDockSelection || box.sends),
                         placeholder: activeAsk != nil ? "Or type your own answer…" : (box.placeholder ?? (chat.thread == .lead ? "Message Lead" : "Ask about this task")),
                         attachments: chat.attachments,
                         canAttach: chat.canAttach,
@@ -1798,7 +1811,7 @@ private struct LeadComposerDock: View {
                         setupThread: chat.thread.key,
                         everyone: box.crew != nil && crew.choice == nil && crew.reach.count == 1 ? { crew.choose(.lead) } : nil,
                         onSetup: box.agent == nil && box.crew == nil && box.sends ? { if chat.send(setup: $0) { crew.sentToCrew() } } : nil,
-                        canSubmitSelection: activeAsk != nil && selectedAskOption != nil,
+                        canSubmitSelection: canSubmitDockSelection,
                         selectionSendLabel: activeAsk != nil ? "Confirm" : nil,
                         onSend: {
                             let typed = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1821,7 +1834,7 @@ private struct LeadComposerDock: View {
                 .onChange(of: activeAsk?.turn, initial: true) { _, turn in
                     if let ask = activeAsk, turn != nil {
                         questionExpanded = true
-                        selectedAskOption = ask.options.isEmpty ? nil : "0"
+                        selectedAskOption = Self.defaultOptionID(for: ask)
                         if appState.shelfSelection.expanded { appState.shelfSelection.expanded = false }
                     } else {
                         selectedAskOption = nil

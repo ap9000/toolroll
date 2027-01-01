@@ -71,7 +71,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         }
         XCTAssertTrue(app.navigationBars["Threads"].waitForExistence(timeout: 10), "\(theme) \(mode): Threads nav bar missing")
         let needsHeading = app.staticTexts["Needs you"].firstMatch
-        _ = needsHeading.waitForExistence(timeout: 10)
+        XCTAssertTrue(needsHeading.waitForExistence(timeout: 10), "\(theme) \(mode): Needs you section missing on Threads")
         shot("\(theme)-threads-\(mode)")
 
         // Lead tab (messages + composer band)

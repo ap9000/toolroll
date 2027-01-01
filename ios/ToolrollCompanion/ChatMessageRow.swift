@@ -263,7 +263,8 @@ struct ChatMessageRow: View, Equatable {
             }
         }
         if let ask = message.ask {
-            ChatAskCard(ask: ask, leadName: leadName, enabled: canAnswer(ask)) { onAnswer(ask, $0) }
+            let isDockedAsk = lead?.activeAsk?.turn == ask.turn
+            ChatAskCard(ask: ask, leadName: leadName, enabled: canAnswer(ask), isDockedAsk: isDockedAsk) { onAnswer(ask, $0) }
         }
     }
 
@@ -381,33 +382,61 @@ private struct ReplyHeader: View {
     }
 }
 
-/// The Lead's question in the transcript. While open, its interactive choices dock above the composer
-/// in `QuestionDockTray` so they stay pinned within thumb reach while scrolling context above.
+/// The Lead's question in the transcript. The latest open question docks above the composer in
+/// `QuestionDockTray`; any older open question still renders its options inline so it never points
+/// to a dock belonging to a newer question.
 private struct ChatAskCard: View {
     let ask: ChatAsk
     let leadName: String
     let enabled: Bool
+    let isDockedAsk: Bool
     let answer: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: ask.question)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(ToolrollTheme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            if ask.open && enabled {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(DesignTokens.statusNeeds)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text("Choose an option below or reply directly.")
-                        .font(.footnote)
-                        .foregroundStyle(ToolrollTheme.muted)
+        if ask.open && !isDockedAsk {
+            VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+                HStack(spacing: DesignTokens.spaceSm) {
+                    AgentFace(agent: leadName, status: .asking, size: 36)
+                    Text("\(leadName) needs your answer").font(DesignTokens.typeHeadline)
+                }
+                Text(verbatim: ask.question)
+                    .font(DesignTokens.typeBody.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                QuestionAnswers(ask.options.enumerated().map {
+                    let parsed = InlineOptionText.parse($0.element)
+                    return .init(String($0.offset), parsed.label, "", recommended: parsed.recommended, irreversible: false)
+                }, direct: true) { id in
+                    if let index = Int(id), ask.options.indices.contains(index) { answer(ask.options[index]) }
+                }
+                .id(ask.turn)
+                .disabled(!enabled)
+            }
+            .padding(DesignTokens.spaceLg)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+            .accessibilityElement(children: .contain)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: ask.question)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if ask.open && enabled && isDockedAsk {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(DesignTokens.statusNeeds)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text("Choose an option below or reply directly.")
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
                 }
             }
+            .accessibilityElement(children: .combine)
         }
-        .accessibilityElement(children: .combine)
     }
 }
 

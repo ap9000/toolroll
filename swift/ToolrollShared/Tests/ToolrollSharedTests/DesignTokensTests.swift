@@ -256,6 +256,14 @@ import AppKit
     #expect(AppearancePicker.nextThemeIndex(current: 6, count: 7, columns: 3, move: .right) == 0)
 }
 
+@Test func retiredThemeMigration() {
+    #expect(AppearancePreference.resolvedTheme("apricot-press") == .flexoki)
+    #expect(AppearancePreference.resolvedTheme("orchard-blush") == .rosePine)
+    #expect(AppearancePreference.resolvedTheme("unknown-retired") == .system)
+    #expect(AppearancePreference.legacy(theme: "apricot-press", glass: true).theme == "flexoki")
+    #expect(AppearancePreference.legacy(theme: "orchard-blush", glass: false).theme == "rose-pine")
+}
+
 #if os(iOS)
 import UIKit
 

@@ -503,7 +503,7 @@ final class SmokeUITests: XCTestCase {
         app.launch(on: "For you")
         let session = app.buttons["session.indicator"].firstMatch
         XCTAssertTrue(session.waitForExistence(timeout: 10))
-        let place = app.staticTexts["home.scope"].firstMatch
+        let place = app.staticTexts["home.scope"].exists ? app.staticTexts["home.scope"].firstMatch : app.tabBars.buttons["For you"].firstMatch
         let opened = Date()
         while Date().timeIntervalSince(opened) < 75 {
             place.tap()
@@ -512,6 +512,29 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(session.waitForNonExistence(timeout: 75), "The session stayed open with no touches")
         place.tap()
         XCTAssertFalse(session.waitForExistence(timeout: 3), "A touch opened a locked session")
+    }
+
+    func testPhoneTaskDetailUnlockedSessionIndicator() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--screen", "unlocked"]
+        app.launch(on: "For you")
+        let homeSession = app.buttons["session.indicator"].firstMatch
+        XCTAssertTrue(homeSession.waitForExistence(timeout: 10), "For you must show unlocked approvals indicator")
+        let card = app.buttons["decision.card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.tap()
+        let approve = app.buttons["task.approve"].firstMatch
+        XCTAssertTrue(approve.waitForExistence(timeout: 15))
+        let detailSession = app.buttons["session.indicator"].firstMatch
+        XCTAssertTrue(detailSession.waitForExistence(timeout: 10), "Task detail must show unlocked approvals indicator")
+        keep(app, "task-detail-session-unlocked")
+        detailSession.tap()
+        let lock = app.buttons["Lock now"].firstMatch
+        XCTAssertTrue(lock.waitForExistence(timeout: 5))
+        lock.tap()
+        XCTAssertTrue(detailSession.waitForNonExistence(timeout: 5), "Lock now must lock approvals from task detail")
     }
 
     func testPhoneTerminalAccessAndEmptyStates() {
@@ -1116,10 +1139,19 @@ final class SmokeUITests: XCTestCase {
                     let inlineSubmit = app.buttons["question.submit"].firstMatch
                     XCTAssertTrue(inlineSubmit.waitForExistence(timeout: 10))
                     XCTAssertTrue(app.staticTexts["Should refunds round each item or the whole order?"].firstMatch.exists)
+                    if large {
+                        // At accessibility sizes, the inline submit control must be reachable above the live shelf.
+                        if !inlineSubmit.isHittable { app.swipeUp() }
+                        XCTAssertTrue(inlineSubmit.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                        let shelf = app.buttons["shelf.summary"].firstMatch
+                        if shelf.exists {
+                            XCTAssertLessThanOrEqual(inlineSubmit.frame.maxY, shelf.frame.minY + 4)
+                        }
+                    }
                     if sample == "repeat" {
                         inlineSubmit.tap()
                         XCTAssertTrue(inlineSubmit.waitForNonExistence(timeout: 10))
-                        XCTAssertTrue(app.staticTexts["Answered: Whole order"].firstMatch.waitForExistence(timeout: 10))
+                        XCTAssertTrue(button.wait(for: \.label, toEqual: "Apply the checkout rounding rule to refunds on orders paid with more than one gift card, Building", timeout: 10))
                     } else {
                         // Tapping the card header still opens the full task page with the docked QuestionDockTray.
                         if !button.isHittable { app.swipeDown() }
@@ -1668,5 +1700,50 @@ final class NeedWalkTests: JourneyCase {
                 if !missing { XCTAssertTrue(button.isEnabled && button.isHittable, name) }
             }
         }
+    }
+
+    func testSubagentsInspectorAndTerminalAccessoryBar() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone only") }
+        launch(["--demo"])
+        XCTAssertTrue(app.tabBars.buttons["Threads"].waitForExistence(timeout: 20))
+        app.tabBars.buttons["Threads"].tap()
+        XCTAssertTrue(app.navigationBars["Threads"].waitForExistence(timeout: 10))
+
+        // Open Subagents inspector directly from Threads and verify spawned helpers + dismiss.
+        let subagentsPill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Inspect ")).firstMatch
+        XCTAssertTrue(subagentsPill.waitForExistence(timeout: 10), "Subagents pill missing on Threads")
+        subagentsPill.tap()
+        XCTAssertTrue(app.buttons["subagents.watchRun"].waitForExistence(timeout: 10), "Subagents inspector never opened")
+        XCTAssertTrue(app.buttons["subagents.openThread"].exists)
+        shot("subagents-inspector")
+        app.navigationBars.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["subagents.watchRun"].waitForNonExistence(timeout: 5))
+
+        // Open a read-only demo terminal: verify watch mode keeps keyboard closed,
+        // then take control and verify >= 44 pt Copy, Paste, and quick-keys accessory targets.
+        launch(["--demo", "--screen", "terminal:watch"])
+        waitFor("Another device has control.", timeout: 15)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "Read-only terminal must not present keyboard")
+        shot("terminal-readonly-watch")
+
+        // Take control in demo mode and verify 44 pt accessory utility targets + quick-key toggle.
+        tap("Take control")
+        let confirm = app.buttons["terminal.takeControl.confirm"].firstMatch
+        if confirm.waitForExistence(timeout: 5) { confirm.tap() }
+        let copyKey = app.buttons["terminal.key.copy"].firstMatch
+        if !copyKey.waitForExistence(timeout: 10) {
+            app.descendants(matching: .any)["terminal.surface"].firstMatch.tap()
+        }
+        XCTAssertTrue(copyKey.waitForExistence(timeout: 10), "Copy accessory key missing")
+        let pasteKey = app.buttons["terminal.key.paste"].firstMatch
+        let moreKey = app.buttons["terminal.key.more"].firstMatch
+        XCTAssertTrue(pasteKey.exists && moreKey.exists)
+        XCTAssertGreaterThanOrEqual(copyKey.frame.width, 43.5)
+        XCTAssertGreaterThanOrEqual(copyKey.frame.height, 43.5)
+        XCTAssertGreaterThanOrEqual(pasteKey.frame.width, 43.5)
+        XCTAssertGreaterThanOrEqual(moreKey.frame.width, 43.5)
+        shot("terminal-accessory-bar")
+        moreKey.tap()
+        copyKey.tap()
     }
 }
