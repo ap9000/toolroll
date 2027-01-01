@@ -221,5 +221,11 @@ export function installShortcuts(user = ""): () => void {
     const act = single.get(event.key);
     if (act !== undefined && run(act)) event.preventDefault();
   }, { signal: stop.signal });
-  return () => { clearPending(); stop.abort(); closeHelp?.(); };
+  document.documentElement.setAttribute("data-shortcuts-ready", "");
+  return () => {
+    document.documentElement.removeAttribute("data-shortcuts-ready");
+    clearPending();
+    stop.abort();
+    closeHelp?.();
+  };
 }
