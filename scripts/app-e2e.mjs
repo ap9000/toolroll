@@ -3564,7 +3564,7 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
   const { loadThemes, derivedChrome } = await import("./design-tokens.mjs");
   const files = readdirSync(new URL("../design/themes/", import.meta.url)).filter(file => file.endsWith(".json"));
   const themes = loadThemes().filter(one => one.id !== "system");
-  if (files.length !== 6 || themes.length !== 6) throw new Error(`expected the 6 themes in design/themes, found ${files.length} files and ${themes.length} themes`);
+  if (files.length !== 8 || themes.length !== 8) throw new Error(`expected the 8 themes in design/themes, found ${files.length} files and ${themes.length} themes`);
   await watchHydration(page);
   await page.goto(`${base}/settings/general#appearance`);
   await untilHydrated(page);
