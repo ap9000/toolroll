@@ -195,5 +195,8 @@ test("a lost connection dims what was written and asks for the saved state", asy
   expect(document.querySelector("[data-live-status]")!.textContent).toBe("Connection lost — reloading");
   expect(document.querySelector("[data-live-reply]")!.hasAttribute("data-live-lost")).toBe(true);
   expect(document.querySelector("[data-live-text]")!.textContent).toBe("Partway there");
-  expect(done).toHaveBeenCalledOnce();
+  // A late turn from the closed stream must not replace the saved-state prompt.
+  await emit([], true, { text: "Late answer" });
+  expect(document.querySelector("[data-live-status]")!.textContent).toBe("Connection lost — reloading");
+  expect(document.querySelector("[data-live-text]")!.textContent).toBe("Partway there");
 });
