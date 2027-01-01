@@ -119,7 +119,7 @@ const cardSpec = z.strictObject({ root: z.string().max(40), elements: z.object({
 
 const pageDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const LEAD_TOOL_INPUTS = {
-  get_brief: z.strictObject({ repo: repoId.optional() }),
+  get_brief: z.strictObject({ repo: repoId.optional(), morning: z.boolean().optional() }),
   get_project_activity: z.strictObject({ repo: repoId, offset: offset.optional() }),
   get_project_context: z.strictObject({ repo: repoId, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),
   canvas_list_screens: z.strictObject({ repo: repoId }),
@@ -182,7 +182,9 @@ export const LEAD_TOOL_INPUTS = {
   get_flaky_tests: z.strictObject({ repo: repoId, timingsOnly: z.boolean().optional(), row: text("knowledgeReference").optional() }),
   get_task_conversation: z.strictObject({ task: taskRef, limit: z.int().min(1).max(30).optional() }),
   commit_to: z.strictObject({
-    what: text("promise").min(3), when: z.enum(["task", "run", "check", "time"]), task: taskRef.optional(), run: id.optional(),
+    what: text("promise").min(3), when: z.enum(["task", "run", "check", "time", "github-pr", "linear-issue"]),
+    repo: repoId.optional(), number: id.optional(), event: z.enum(["merged", "closed", "review_comment"]).optional(),
+    identifier: z.string().max(64).optional(), state: z.string().max(80).optional(), task: taskRef.optional(), run: id.optional(),
     states: z.array(enumOf(TASK_STATES)).min(1).max(6).optional(), outcome: z.enum(RUN_OUTCOMES).optional(),
     result: z.enum(CHECK_RESULTS).optional(), at: z.string().optional(), checkAfter: z.string().optional(),
   }),

@@ -50,6 +50,7 @@ const githubRunSchema = z.object({
   /** Read by tidy's CI observations (task-tidy.md): which run, why it ran, and whose repository its commit is in. */
   id: loose(z.number()),
   event: text,
+  actor: loose(z.object({ login: text })),
   head_repository: loose(z.object({ full_name: text })),
 }).catch({});
 
