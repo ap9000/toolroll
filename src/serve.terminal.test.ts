@@ -236,17 +236,18 @@ describe.skipIf(spawn === null || process.platform === "win32")("live terminals 
     const alexCookie = await login("alex", token);
     const id = await start(alexCookie);
 
+    const futureExpiry = new Date(Date.now() + 86_400_000).toISOString();
     const actTok = mintApiToken();
     store.createApiToken({
       id: actTok.id, account: "alex", name: "remote-act", secretHash: actTok.hash,
       access: "act", purpose: "api", by: "alex", projects: [repo],
-      expiresAt: new Date("2027-01-01T00:00:00Z").toISOString(),
+      expiresAt: futureExpiry,
     }, T0);
     const readTok = mintApiToken();
     store.createApiToken({
       id: readTok.id, account: "alex", name: "remote-read", secretHash: readTok.hash,
       access: "read", purpose: "api", by: "alex", projects: [repo],
-      expiresAt: new Date("2027-01-01T00:00:00Z").toISOString(),
+      expiresAt: futureExpiry,
     }, T0);
     const identity = store.workspaceIdentity();
 
