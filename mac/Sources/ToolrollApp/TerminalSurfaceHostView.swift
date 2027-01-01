@@ -319,7 +319,17 @@ final class TerminalContainerNSView: NSView {
         view.translatesAutoresizingMaskIntoConstraints = true
         view.autoresizingMask = []
         inset = .zero
+        hasSizedMountedView = false
+        resizePending = false
+        nextResize = .now()
         mountedView = view
+        let initialFrame = bounds.insetBy(dx: inset.width, dy: inset.height)
+        if initialFrame.width > 1, initialFrame.height > 1 {
+            view.frame = initialFrame
+            hasSizedMountedView = true
+        } else {
+            view.frame = .zero
+        }
         addSubview(view)
         needsLayout = true
         if autoFocus {
@@ -328,6 +338,7 @@ final class TerminalContainerNSView: NSView {
     }
 
     private var inset = CGSize.zero
+    private var hasSizedMountedView = false
     private var resizePending = false
     private var nextResize = DispatchTime.now()
     override var isFlipped: Bool { true }
@@ -343,7 +354,7 @@ final class TerminalContainerNSView: NSView {
         guard let view = mountedView, view.superview === self, !resizePending else { return }
         let frame = bounds.insetBy(dx: inset.width, dy: inset.height)
         guard frame.width > 1, frame.height > 1, view.frame != frame else { return }
-        if view.frame.width > 0, DispatchTime.now() < nextResize {
+        if hasSizedMountedView, view.frame.width > 0, DispatchTime.now() < nextResize {
             resizePending = true
             DispatchQueue.main.asyncAfter(deadline: nextResize) { [weak self] in
                 self?.resizePending = false
@@ -352,6 +363,7 @@ final class TerminalContainerNSView: NSView {
             return
         }
         view.frame = frame
+        hasSizedMountedView = true
         nextResize = .now() + .milliseconds(32)
     }
 
