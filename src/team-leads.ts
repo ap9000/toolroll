@@ -10,7 +10,9 @@ import { pinRequests, orderedPins, personalPin, type PinRequest } from './crew/p
 import { ceilingDigestOf, verifyApproverStanding } from './principal.js';
 import { normalizeProjectAccess, projectAccessAllows, readProjectAccess } from './project-access.js';
 import { tokenProjects } from './api-tokens.js';
-import { avatarShapes, avatarColors, avatarAccessories, type LeadProfile, type LeadPin, teamScopeAllows, type TeamActor, type TeamConversation, type TeamLead, type TeamMessage, type TeamRequest, type TeamResponse, type TeamRole, type TeamSnapshot } from './team-contract.js';
+import { LEAD_STARTER_PRESETS, avatarShapes, avatarColors, avatarAccessories, type LeadProfile, type LeadPin, teamScopeAllows, type TeamActor, type TeamConversation, type TeamLead, type TeamMessage, type TeamRequest, type TeamResponse, type TeamRole, type TeamSnapshot } from './team-contract.js';
+
+export { LEAD_STARTER_PRESETS };
 
 export type TeamAccess = { conversation: TeamConversation; lead: TeamLead; role: TeamRole };
 export type TeamClaim = {
@@ -44,6 +46,12 @@ function profileOf(row: Row, current?: TeamLead): LeadProfile {
   };
 }
 function leadSettings(actor: TeamActor, args: Record<string, unknown>, current?: TeamLead) {
+  if (args.preset !== undefined) {
+    const starter = LEAD_STARTER_PRESETS.find(item => item.name === args.preset);
+    if (!starter || current) refuse("invalid", "Choose a starter when creating a Lead.");
+    args = { name: starter.name, instructions: starter.instructions, domain_summary: starter.domainSummary,
+      avatar_shape: starter.face.shape, avatar_color: starter.face.color, avatar_accessory: starter.face.accessory, ...args };
+  }
   const name = args.name === undefined ? current?.name : args.name;
   const instructions = args.instructions === undefined ? current?.instructions ?? "" : args.instructions;
   if ((actor.principal || actor.via === "bearer") &&

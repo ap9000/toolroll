@@ -15,7 +15,9 @@ import { executeLeadTool, type LeadToolContext } from "./lead-tools.js";
 import { runLeadFollowPass } from "./lead-follow.js";
 import { leadContext } from "./lead-context.js";
 import { changeKnowledge, knowledgeView } from "./project-knowledge.js";
-import { getCommitment, openCommitments, promiseChannelOf } from "./lead-commitments.js";
+import { flowFromSteps } from "./flows.js";
+import { addFlowTriggerTo, runFlowTriggers, saveLinearKey } from "./flow-triggers.js";
+import { buildMorningBrief, cancelCommitment, getCommitment, openCommitments, promiseChannelOf } from "./lead-commitments.js";
 import { bridgePass, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, type TelegramTransport } from "./telegram.js";
 import { prepareSharedAction } from "./chat-actions.js";
 import { TELEGRAM_SKIPPED_OTHER_CHAT } from "./store.js";
@@ -80,6 +82,101 @@ describe("the lead keeps its promises and remembers corrections", () => {
     return store.startRun({ taskRef: store.refFor("built-in", id).id, leaseId: "l", runner: "b1", branch: "b", worktree: "/w",
       route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now: t0 });
   }
+
+  test("PR waits require a fresh team comment and stop on cancellation, expiry or two failed reads", async () => {
+    store.upsertProject(repo, "shop", t0, { remoteUrl: "git@github.com:acme/shop.git" });
+    const watch = (number: number) => {
+      turn(t0, ctx => {
+        expect(executeLeadTool(ctx, "commit_to", { what: "Watch another project", repo: "r2", when: "github-pr", event: "merged", number })).toMatchObject({ ok: false });
+        call(ctx, "commit_to", { what: "Tell you about the review", repo: "r1", when: "github-pr", event: "review_comment", number });
+      });
+      return openCommitments(store, who.name).at(-1)!;
+    };
+    const first = watch(7);
+    let reads = 0;
+    const poll = (minute: number, data: () => unknown) => runFlowTriggers(store, repo, at(minute), { dir: root, fetch, gh: async () => {
+      reads++;
+      return { code: 0, stdout: JSON.stringify(data()), stderr: "", timedOut: false, notFound: false };
+    } });
+    const comment = { pull_request_url: "https://api.github.com/repos/acme/shop/pulls/7", user: { login: "amy" },
+      author_association: "MEMBER", created_at: at(1).toISOString(), body: "Do not echo this." };
+    await poll(1, () => [{ ...comment, author_association: "NONE" }, { ...comment, created_at: t0.toISOString() },
+      { ...comment, pull_request_url: comment.pull_request_url + "1" }]);
+    await pass(at(2));
+    expect(said()).toEqual([]);
+    await poll(3, () => [comment]);
+    await poll(6, () => [comment]);
+    expect(said()).toHaveLength(1);
+    expect(said()[0]).not.toContain(comment.body);
+    expect(getCommitment(store, first.id)?.state).toBe("done");
+    const failed = watch(8);
+    for (const minute of [7, 10, 13]) await poll(minute, () => null);
+    expect(reads).toBe(4);
+    expect(getCommitment(store, failed.id)).toMatchObject({ state: "cancelled", outcome: expect.stringContaining("two attempts") });
+    const cancelled = watch(7);
+    await poll(15, () => { cancelCommitment(store, who.name, cancelled.id, who.name, "Stop", at(15)); return [comment]; });
+    const rebound = watch(10);
+    await poll(20, () => {
+      store.handle.prepare("UPDATE project SET remote_url=? WHERE path=?").run("git@github.com:other/shop.git", repo);
+      return [{ ...comment, pull_request_url: "https://api.github.com/repos/acme/shop/pulls/10" }];
+    });
+    expect(getCommitment(store, rebound.id)?.state).toBe("cancelled");
+    const expired = watch(9);
+    await poll(7 * 1440, () => [comment]);
+    await pass(at(7 * 1440));
+    expect(getCommitment(store, expired.id)?.state).toBe("expired");
+    expect(reads).toBe(6);
+    expect(said()).toHaveLength(1);
+  });
+
+  test("Linear waits are bound to an issue already received in this project and ignore comments", async () => {
+    const flow = store.createFlow({ repo, name: "Issues", definitionJson: JSON.stringify(flowFromSteps([{ title: "Inbox", kind: "inbox" }], null)), by: who.name }, t0);
+    const made = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "linear", team: "ENG" }, who.name, t0, root);
+    if (!made.ok) throw Error(made.message);
+    expect(saveLinearKey(root, "lin_api_" + "a".repeat(40))).toMatchObject({ ok: true });
+    const issue = { identifier: "ENG-7", title: "Fix totals", state: { name: "Open" }, team: { key: "ENG" }, updatedAt: at(1).toISOString() };
+    const poll = (minute: number, state: string) => runFlowTriggers(store, repo, at(minute), { dir: root, gh: async () => { throw Error("Unexpected GitHub read"); },
+      fetch: async (_url, args) => Response.json({ data: JSON.parse(String(args?.body)).variables.id
+        ? { issue: { ...issue, state: { name: state }, comments: [{ body: "Done" }] } } : { issues: { nodes: [issue] } } }) });
+    expect(await poll(1, "Open")).toMatchObject({ added: 1 });
+    turn(at(2), ctx => {
+      const input = { what: "Tell you when the issue is done", repo: "r1", when: "linear-issue", state: "Done" };
+      expect(executeLeadTool(ctx, "commit_to", { ...input, identifier: "ENG-8" })).toMatchObject({ ok: false });
+      call(ctx, "commit_to", { ...input, identifier: "ENG-7" });
+    });
+    await poll(3, "Open");
+    expect(said()).toEqual([]);
+    await poll(6, "Done");
+    await poll(9, "Done");
+    expect(said()).toEqual([expect.stringContaining("ENG-7 reached Done")]);
+  });
+
+  test("morning brief is scoped, read-only and caps each project's decisions, stale results and PRs at three", () => {
+    const ready = builtRun("ready");
+    store.finishRun(ready, { outcome: "built", now: t0 });
+    store.handle.prepare("UPDATE task SET state='done' WHERE id='ready'").run();
+    const publish = (id: string, number: number, state: string) => {
+      const run = builtRun(id);
+      store.handle.prepare(`INSERT INTO publication(run,task_ref,github_repo,remote,base,head,head_sha,body_hash,draft,state,pr_number,created_at,updated_at,last_check_state)
+        VALUES(?,?,'acme/shop','origin','main',?,'abc','h',0,'opened',?,'t','t',?)`).run(run, store.refFor("built-in", id).id, id, number, state);
+    };
+    publish("release", 4, "passing");
+    publish("fix", 5, "failing");
+    publish("hidden", 6, "failing");
+    store.handle.prepare("UPDATE task_ref SET repo='/other' WHERE external_id='hidden'").run();
+    const brief = (minute: number) => buildMorningBrief(store, who, at(minute))[0]!.cards;
+    expect(brief(1).map(c => c.kind)).toEqual(["failing-check", "open-pr"]);
+    expect(brief(4 * 1440).map(c => c.kind)).toEqual(["failing-check", "ready", "open-pr"]);
+    store.saveDecision({ run: builtRun("question"), urgency: "blocking", recap: "Choice", question: "Which region?", options: [], recommendation: "West" }, t0);
+    const changes = () => store.handle.prepare("SELECT total_changes() AS n").get()!.n;
+    const before = changes();
+    expect(brief(4 * 1440).map(c => c.kind)).toEqual(["decision", "failing-check", "ready"]);
+    expect(changes()).toBe(before);
+    turn(at(4 * 1440), ctx => {
+      expect(call(ctx, "get_brief", { morning: true })).toMatchObject({ readOnly: true, projects: [{ repo: "r1",
+        cards: [{ kind: "decision" }, { kind: "failing-check", pr: 5 }, { kind: "ready" }] }] });
+    });
+  });
 
   test("c1: a promise records what, its condition, check time, channel and expiry, and is reported once when met", async () => {
     const run = builtRun("login");

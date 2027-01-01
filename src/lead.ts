@@ -785,7 +785,12 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const outside = input.queueContext?.imported === undefined ? undefined : importedRequest.safeParse(input.queueContext.imported);
   if (outside?.success === false) return refuse("invalid-request");
   const imported = outside?.data;
-  const dynamic = !input.automatic && !input.updateTasks && !sharedThread && (imported !== undefined || chatRequest !== null || needsWorkflow(setup, message) || redraft !== null || replan !== null
+  // Named Leads may draft new work in the admitted conversation. Never pull a person's
+  // private workflow, previous draft or imported request into a team conversation.
+  const freshTeamDraft = sharedThread && input.queuedMessageId !== undefined && imported === undefined
+    && !chatRequest && !redraft && !replan && store.handle.prepare(`SELECT 1 FROM team_message
+      WHERE message=? AND status='running' AND request_id NOT LIKE 'team-update:%'`).get(input.queuedMessageId) !== undefined;
+  const dynamic = !input.automatic && !input.updateTasks && (!sharedThread || freshTeamDraft) && (imported !== undefined || chatRequest !== null || needsWorkflow(setup, message) || redraft !== null || replan !== null
     || /^(?:please )?(?:(?:draft|use|make|create|plan|start) (?:me )?(?:a )?)?dynamic workflow\b/i.test(message)
     || !setup && /^- \[global\] use dynamic workflows\b/im.test(standingDirections) && /\bthen\b|\bin parallel\b|\n(?:[-*]|\d+\.) /i.test(message));
   const quickOn = !dynamic && leadQuickAnswersOn(store);

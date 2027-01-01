@@ -370,6 +370,17 @@ const zoneRef = { zone: z.string().max(TEXT_LIMITS.flowRef).optional() };
 /** v126: who signs a webhook's deliveries (webhook-signing.ts); `none` is the secret address alone. */
 export const WEBHOOK_SENDERS = ["none", "standard", "github-style", "sentry", "vercel"] as const;
 const webhookSender = z.enum(WEBHOOK_SENDERS);
+const githubWatch = z.enum(["issues", "pulls", "checks", "review_requested", "review_comment", "pr_conflicted",
+  "ci_failed", "pr_merged", "security_alert", "deploy_finished"]);
+const login = z.string().max(64).regex(/^@?[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/);
+const logins = z.union([login, z.array(login).min(1).max(20)]);
+// A login list only narrows team access. The literal "anyone" is the existing explicit opt-in.
+const githubFrom = z.union([z.enum(["team", "anyone"]), logins]);
+const githubFilters = {
+  exceptFrom: logins.optional(),
+  textContains: short("triggerSubject").regex(/\S/).optional(),
+  subject: short("triggerSubject").regex(/\S/).optional(),
+};
 const delivery = z.enum(["poll", "webhook"]);
 /** A trigger's settings as they are given: the console, `toolroll flows trigger add`, a flow file, a template, the lead. */
 const TRIGGER_INPUTS = {
@@ -379,8 +390,8 @@ const TRIGGER_INPUTS = {
     script: scriptName.optional(), secrets: z.union([z.array(secretName).max(SECRETS_MAX), z.string().max(TEXT_LIMITS.triggerSecrets)]).optional(), ...zoneRef,
   }),
   github: z.strictObject({
-    kind: z.literal("github"), repo: short("triggerGithubRepo").optional(), watch: z.enum(["issues", "pulls", "checks"]).optional(), label: short("triggerLabel").optional(),
-    branch: short("triggerBranch").optional(), from: z.enum(["team", "anyone"]).optional(), delivery: delivery.optional(), ...zoneRef,
+    kind: z.literal("github"), repo: short("triggerGithubRepo").optional(), watch: githubWatch.optional(), label: short("triggerLabel").optional(),
+    branch: short("triggerBranch").optional(), ...githubFilters, from: githubFrom.optional(), delivery: delivery.optional(), ...zoneRef,
   }),
   linear: z.strictObject({ kind: z.literal("linear"), team: short("triggerTeam").optional(), state: short("triggerState").optional(), label: short("triggerLabel").optional(), delivery: delivery.optional(), ...zoneRef }),
   flow: z.strictObject({ kind: z.literal("flow"), flow: z.int().min(1), when: z.string().max(TEXT_LIMITS.flowRef).optional(), ...zoneRef }),
@@ -436,7 +447,7 @@ export const triggerConfigSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("button"), label: z.string().min(1).max(TEXT_LIMITS.triggerButton), questions: z.array(z.string().min(1).max(TEXT_LIMITS.triggerQuestion)).min(1).max(6), ...ZONE_OR_NULL }),
   /** `script`: run this project script on the schedule and make a card of each item it prints, instead of one card titled `title`. */
   z.strictObject({ kind: z.literal("schedule"), schedule: z.string().min(1), title: z.string().min(1).max(TEXT_LIMITS.triggerTitle), description: z.string().max(TEXT_LIMITS.triggerDescription).nullable(), ...ZONE_OR_NULL, script: scriptName.optional(), secrets: z.array(secretName).min(1).max(SECRETS_MAX).optional(), order: standingOrderSchema.optional() }),
-  z.strictObject({ kind: z.literal("github"), repo: z.string().min(1).max(TEXT_LIMITS.triggerGithubRepo), watch: z.enum(["issues", "pulls", "checks"]), label: z.string().max(TEXT_LIMITS.triggerLabel).nullable(), branch: z.string().max(TEXT_LIMITS.triggerBranch).nullable(), from: z.enum(["team", "anyone"]), delivery, ...ZONE_OR_NULL }),
+  z.strictObject({ kind: z.literal("github"), repo: z.string().min(1).max(TEXT_LIMITS.triggerGithubRepo), watch: githubWatch, label: z.string().max(TEXT_LIMITS.triggerLabel).nullable(), branch: z.string().max(TEXT_LIMITS.triggerBranch).nullable(), ...githubFilters, from: githubFrom, delivery, ...ZONE_OR_NULL }),
   z.strictObject({ kind: z.literal("linear"), team: z.string().max(TEXT_LIMITS.triggerTeam).nullable(), state: z.string().max(TEXT_LIMITS.triggerState).nullable(), label: z.string().max(TEXT_LIMITS.triggerLabel).nullable(), delivery, ...ZONE_OR_NULL }),
   z.strictObject({ kind: z.literal("flow"), flow: z.int().min(1), when: zoneId, ...ZONE_OR_NULL }),
   /** v126: a webhook saved before its sender was chosen reads unsigned, with no scope and no identity or link field. */
