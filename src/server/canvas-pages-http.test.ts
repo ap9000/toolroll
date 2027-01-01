@@ -67,6 +67,32 @@ describe("Pages HTTP API", () => {
   const worlds: World[] = [];
   afterEach(async () => { while (worlds.length > 0) await worlds.pop()!.close(); });
 
+  test("Personal Pages open in Library, save once with the same draft, and reject stale revisions", async () => {
+    const w = await openWorld(); worlds.push(w);
+    const cookie = {cookie:w.cookie};
+    const list = async () => JSON.parse((await w.send("/engine/library/items?kind=page",cookie)).body);
+    const {draftScope, projects} = await list();
+    const project = projects.find(([,name]:string[]) => name === "Personal")?.[0];
+    expect(project).toBeTruthy();
+    const api = "/engine/canvas/pages";
+    const save = (path:string, extra:object) => w.send(api + path,{...cookie,"x-csrf-token":w.csrf,"content-type":"application/json"},
+      "POST",JSON.stringify({project,draftScope,title:"Booking brief",body:"Open questions",rationale:"Research",...extra}));
+    const creation = {slug:"brief",idempotencyKey:"22345678-1234-1234-1234-123456789abc"};
+    const made = await save("",creation);
+    expect(made.status,made.body.slice(0,120)).toBe(201);
+    const expectedDigest = JSON.parse(made.body).page.digest;
+    expect((await save("",creation)).status).toBe(201);
+    expect((await save("/brief",{expectedDigest,body:"Revised fees"})).status).toBe(200);
+    expect((await save("/brief",{expectedDigest,body:"Outdated"})).status).toBe(409);
+    expect((await list()).items).toContainEqual(expect.objectContaining({title:"Booking brief",snippet:"Revised fees"}));
+    const opened = await w.send("/library?page=brief&project=" + project,cookie);
+    expect(opened.status).toBe(200);
+    expect(opened.body).toContain("Revised fees");
+    expect(opened.body).not.toContain("personal-pages-");
+    expect((await w.send("/canvas/brief?project=" + project,cookie)).status).toBe(302);
+    expect((await w.send(api+"/brief?project="+project,{authorization:"Bearer "+w.token})).status).not.toBe(200);
+  });
+
   test.each(["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"])("large edits and bounded requests at %s", async base => {
     const w = await openWorld(); worlds.push(w);
     const send = (path: string, fields: object) => w.send(base + path,

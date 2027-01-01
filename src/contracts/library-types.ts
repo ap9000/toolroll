@@ -15,6 +15,7 @@ export type LibraryQuery = {
   offset?: number;
 };
 export interface LibraryRow {
+  personal?: { id: string; slug: string };
   id: string;
   kind: LibraryKind;
   title: string;
