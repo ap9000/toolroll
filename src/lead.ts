@@ -446,7 +446,8 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
       i++;
     }
     const turn = turnOf(turnId);
-    const isStopped = turn?.state === "failed" && turn.failureReason === "stopped";
+    const interrupted = turn?.state === "failed" && (turn.failureReason === "stopped" || turn.failureReason === "timeout" || turn.failureReason === "crashed")
+      ? turn.failureReason : null;
     const assistantRows = group.filter(row => row.role === "assistant");
     const finalAsst = assistantRows.at(-1);
     const parsedWork = finalAsst?.work !== undefined ? readLeadWork(finalAsst.work) : null;
@@ -459,7 +460,9 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
         if (row.role === "operator") {
           expanded.push({ role: "operator", text: formatOperator(row.text, row.id, turnId, messageSender(row.activity)) });
         } else {
-          const text = isStopped && row.work !== undefined ? stoppedTurnHistoryText(row.work, row.text) : row.text;
+          const text = !interrupted || row.work === undefined ? row.text
+            : row === finalAsst && parsedWork ? stoppedPartsHistoryText(parsedWork.parts, row.text, interrupted)
+            : stoppedTurnHistoryText(row.work, row.text, interrupted);
           expanded.push({ role: "assistant", text, calls: [] });
         }
       }
@@ -495,12 +498,12 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
         expanded.push({ role: "operator", text: formatOperator(text, part.message, turnId, sender) });
         trailingStoppedParts = [];
         lastWasAnswerPart = false;
-      } else if (isStopped) {
+      } else if (interrupted) {
         trailingStoppedParts.push(part);
       }
     }
-    const finalText = isStopped && trailingStoppedParts.length > 0
-      ? stoppedPartsHistoryText(trailingStoppedParts, finalAsst.text)
+    const finalText = interrupted && trailingStoppedParts.length > 0
+      ? stoppedPartsHistoryText(trailingStoppedParts, finalAsst.text, interrupted)
       : finalAsst.text;
     if (lastWasAnswerPart) {
       if (finalText !== lastAnswerText && finalText !== "") {

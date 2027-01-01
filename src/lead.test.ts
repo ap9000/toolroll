@@ -2550,6 +2550,10 @@ describe("the lead's turn", () => {
       expect(store.listLeadProposals(t.id)).toMatchObject([{ turn: turnId, kind: "hold", state: "pending" }]);
       expect(store.raw().prepare("SELECT state, failure_reason FROM chat_turn WHERE mate_turn = ? ORDER BY id").all(turnId).map(row => [row["state"], row["failure_reason"]]))
         .toEqual([["answered", null], ["failed", "timeout"]]);
+      const recovered = JSON.stringify(historyFor(store, t.id));
+      expect(recovered).toContain("earlier answer timed out");
+      expect(recovered).toContain("Holding it.");
+      expect(recovered).toContain(leadTimeoutNotice(true));
       // The provider answers long after: nothing it says is saved or acted on.
       finishLate!(replied("Done, all held."));
       await vi.advanceTimersByTimeAsync(0);

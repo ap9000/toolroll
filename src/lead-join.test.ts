@@ -1198,6 +1198,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     const bounded = stoppedTurnHistoryText(hugeWork);
     expect(Buffer.byteLength(bounded, "utf8")).toBeLessThanOrEqual(STOPPED_HISTORY_CAP_BYTES);
     expect(bounded).toContain(LEAD_STOPPED_NOTICE);
+    expect(bounded).toContain("Finding 24:");
+    expect(bounded.indexOf("Finding 23:")).toBeLessThan(bounded.indexOf("Finding 24:"));
+    const emoji = stoppedTurnHistoryText(JSON.stringify({ v: 1, ms: 400,
+      parts: [{ kind: "say", id: "s1", text: "📝".repeat(800) }] }), "Interrupted", "crashed");
+    expect(emoji).toContain("📝");
+    expect(emoji.isWellFormed()).toBe(true);
+    expect(Buffer.byteLength(emoji)).toBeLessThanOrEqual(STOPPED_HISTORY_CAP_BYTES);
   });
 
   test("cancelFallenJoinedPhoneWork ends a live turn whose joined phone message lost standing", () => {
