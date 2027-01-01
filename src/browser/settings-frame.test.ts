@@ -33,8 +33,8 @@ function rows(markup: string): string[] {
 }
 
 test("a sensitive page keeps the same slots: project names as text, no live counts, no forms but sign-out", () => {
-  const ordinary = renderToStaticMarkup(createElement(Rail, { workspace: live, states: live.projectStates ?? null, current: "/r/shop" }));
-  const quiet = renderToStaticMarkup(createElement(Rail, { workspace: sensitive, states: null, current: "/r/shop" }));
+  const ordinary = renderToStaticMarkup(createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace: live, states: live.projectStates ?? null, current: "/r/shop" }));
+  const quiet = renderToStaticMarkup(createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace: sensitive, states: null, current: "/r/shop" }));
   expect(rows(quiet)).toEqual(rows(ordinary));
   expect(quiet).toMatch(/data-live="true" data-sidebar-slot="projects"/);
   expect(quiet).toContain(">shop<");
@@ -50,7 +50,7 @@ test("the rail names the open project; a page about another project names that o
   expect(currentProjectOf(workspace({ path: "/settings/tools?repo=%2Fr%2Fops" }))?.name).toBe("ops");
   expect(currentProjectOf(workspace({ openProject: null }))).toBeUndefined();
   expect(currentProjectOf(workspace({ openProject: "/r/gone" }))).toBeUndefined();
-  expect(renderToStaticMarkup(createElement(Rail, { workspace: sensitive, states: null, current: "/r/shop" }))).toMatch(/aria-current="true" title="shop"/);
+  expect(renderToStaticMarkup(createElement(Rail, { loadPins: () => import("./pinned-leads.js"), workspace: sensitive, states: null, current: "/r/shop" }))).toMatch(/aria-current="true" title="shop"/);
 });
 
 test("the page owns its scope, including an explicit all-projects view", () => {
