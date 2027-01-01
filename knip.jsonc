@@ -6,77 +6,82 @@
   // that also appears in a string or a non-TypeScript file (a registry, a script reading a built dist, a JSON
   // fixture), one the attack suite names, one that shares a statement with a used export, and relay/.
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": [
-    "src/bin.ts",
-    // Spawned as `dist/<name>.js` child processes, or loaded by path from an installed dist by the deploy scripts.
-    "src/*-child.ts",
-    "src/*-main.ts",
-    "src/coding-update.ts",
-    "src/coding-workspace.ts",
-    // Imported by name from a built dist (`load(dist, "store.js")`, `import "../dist/scope.js"` in a spawned script)
-    // by the canaries, upgrade and deploy checks and the tests' child processes: every export is a public surface.
-    "src/{api-tokens,assignment,claim,cli,containment,controller-service,daemon,decision,deploy-lock,evidence,exec}.ts",
-    "src/{names,nightly-github,phase-routing,principal,project-learning,proof,proposal,protected-storage-look}.ts",
-    "src/{provider-home,restart-certification,runner,sandbox-launch,scope,serve,store-baseline,store}.ts",
-    "src/{sweep-quarantine,tamper-scan,task-control,team-leads,tool-launcher,toolroll-update,update-gate}.ts",
-    "src/{update-primitives,verification-evidence,worktree}.ts",
-    "src/contracts/engine-api.ts",
-    // esbuild inputs (scripts/browser-build.mjs).
-    "src/browser/app.tsx",
-    "src/browser/terminal-app.tsx",
-    // Fixture programs that tests and scripts spawn by path.
-    "src/fixtures/*.mjs",
-    "scripts/fixtures/*.mjs",
-    "test/fixtures/**/*.mjs",
-    "test/release-reporter.ts",
-    "test/perf/speed-world.ts",
-    // Settings-journey step files and flow check scripts, imported by name.
-    "scripts/settings-journey/*.mjs",
-    "scripts/flows/*.mjs",
-    // Scripts run by path from tests, other scripts, the iOS journeys or workflow steps (`node -r`).
-    "scripts/bench-team.mjs",
-    // The database-lock lab (manual tools, documented in each file's header): run with tsx by hand.
-    "scripts/db-lock-lab/harness.ts",
-    "scripts/db-lock-lab/roles.ts",
-    "scripts/db-lock-lab/console-passes.ts",
-    "scripts/db-lock-lab/worker-passes.ts",
-    "scripts/db-lock-lab/fixture.ts",
-    "scripts/benchmark-workspace.ts",
-    "scripts/ci-candidate-probe.cjs",
-    "scripts/ci-no-skips.mjs",
-    "scripts/companion-e2e-mac.mjs",
-    "scripts/companion-e2e-macs.mjs",
-    "scripts/container-smoke.mjs",
-    "scripts/deploy-browser.mjs",
-    "scripts/first-result-e2e.mjs",
-    "scripts/flow-file-schema.ts",
-    "scripts/gen-client-models.mjs",
-    "scripts/lead-answer-eval.mjs",
-    "scripts/lead-compare-eval.mjs",
-    "scripts/ready-worker.mjs", // ready.mjs sends its text to each machine
-    "scripts/scope-replay.ts",
-    "scripts/tamper-measure.mjs",
-    // Manual tools documented in DESIGN.md and docs/.
-    "scripts/brand-icons.mjs",
-    "scripts/benchmark-team.ts",
-    "scripts/chat-stop-resume-journey.mjs",
-    "scripts/file-overlap-journey.mjs",
-    "scripts/needs-you-e2e.mjs",
-    "scripts/for-you-e2e.mjs",
-    "scripts/saved-diff-journey.mjs",
-    "scripts/worker-preflight.mjs",
-    "scripts/worker-preflight-journey.mjs",
-    "scripts/idle-fuzz.mjs",
-    "scripts/idle-fuzz.test.mjs",
-    "src/agent-thread/slash-journey.mjs",
-    "scripts/shadow-run.mjs",
-    // The relay workers (wrangler.jsonc `main`) and the reference relay's Dockerfile entry.
-    "relay/aasa/worker.ts",
-    "relay/reference/server.ts",
-    "relay/cloudflare/src/index.ts",
-    "relay/cloudflare/scripts/*.{mjs,ts}"
-  ],
-  "project": ["src/**/*.{ts,tsx,mjs}", "scripts/**/*.{mjs,mts,cjs,ts}", "test/**/*.{ts,mjs}", "relay/**/*.{ts,mjs}"],
+  "workspaces": {
+    "relay/push": { "entry": ["src/index.ts", "test/**/*.test.ts"], "project": ["src/**/*.ts", "test/**/*.ts"] },
+    ".": {
+      "entry": [
+        "src/bin.ts",
+        // Spawned as `dist/<name>.js` child processes, or loaded by path from an installed dist by the deploy scripts.
+        "src/*-child.ts",
+        "src/*-main.ts",
+        "src/coding-update.ts",
+        "src/coding-workspace.ts",
+        // Imported by name from a built dist (`load(dist, "store.js")`, `import "../dist/scope.js"` in a spawned script)
+        // by the canaries, upgrade and deploy checks and the tests' child processes: every export is a public surface.
+        "src/{api-tokens,assignment,claim,cli,containment,controller-service,daemon,decision,deploy-lock,evidence,exec}.ts",
+        "src/{names,nightly-github,phase-routing,principal,project-learning,proof,proposal,protected-storage-look}.ts",
+        "src/{provider-home,restart-certification,runner,sandbox-launch,scope,serve,store-baseline,store}.ts",
+        "src/{sweep-quarantine,tamper-scan,task-control,team-leads,tool-launcher,toolroll-update,update-gate}.ts",
+        "src/{update-primitives,verification-evidence,worktree}.ts",
+        "src/contracts/engine-api.ts",
+        // esbuild inputs (scripts/browser-build.mjs).
+        "src/browser/app.tsx",
+        "src/browser/terminal-app.tsx",
+        // Fixture programs that tests and scripts spawn by path.
+        "src/fixtures/*.mjs",
+        "scripts/fixtures/*.mjs",
+        "test/fixtures/**/*.mjs",
+        "test/release-reporter.ts",
+        "test/perf/speed-world.ts",
+        // Settings-journey step files and flow check scripts, imported by name.
+        "scripts/settings-journey/*.mjs",
+        "scripts/flows/*.mjs",
+        // Scripts run by path from tests, other scripts, the iOS journeys or workflow steps (`node -r`).
+        "scripts/bench-team.mjs",
+        // The database-lock lab (manual tools, documented in each file's header): run with tsx by hand.
+        "scripts/db-lock-lab/harness.ts",
+        "scripts/db-lock-lab/roles.ts",
+        "scripts/db-lock-lab/console-passes.ts",
+        "scripts/db-lock-lab/worker-passes.ts",
+        "scripts/db-lock-lab/fixture.ts",
+        "scripts/benchmark-workspace.ts",
+        "scripts/ci-candidate-probe.cjs",
+        "scripts/ci-no-skips.mjs",
+        "scripts/companion-e2e-mac.mjs",
+        "scripts/companion-e2e-macs.mjs",
+        "scripts/container-smoke.mjs",
+        "scripts/deploy-browser.mjs",
+        "scripts/first-result-e2e.mjs",
+        "scripts/flow-file-schema.ts",
+        "scripts/gen-client-models.mjs",
+        "scripts/lead-answer-eval.mjs",
+        "scripts/lead-compare-eval.mjs",
+        "scripts/ready-worker.mjs", // ready.mjs sends its text to each machine
+        "scripts/scope-replay.ts",
+        "scripts/tamper-measure.mjs",
+        // Manual tools documented in DESIGN.md and docs/.
+        "scripts/brand-icons.mjs",
+        "scripts/benchmark-team.ts",
+        "scripts/chat-stop-resume-journey.mjs",
+        "scripts/file-overlap-journey.mjs",
+        "scripts/needs-you-e2e.mjs",
+        "scripts/for-you-e2e.mjs",
+        "scripts/saved-diff-journey.mjs",
+        "scripts/worker-preflight.mjs",
+        "scripts/worker-preflight-journey.mjs",
+        "scripts/idle-fuzz.mjs",
+        "scripts/idle-fuzz.test.mjs",
+        "src/agent-thread/slash-journey.mjs",
+        "scripts/shadow-run.mjs",
+        // The relay workers (wrangler.jsonc `main`) and the reference relay's Dockerfile entry.
+        "relay/aasa/worker.ts",
+        "relay/reference/server.ts",
+        "relay/cloudflare/src/index.ts",
+        "relay/cloudflare/scripts/*.{mjs,ts}"
+      ],
+      "project": ["src/**/*.{ts,tsx,mjs}", "scripts/**/*.{mjs,mts,cjs,ts}", "test/**/*.{ts,mjs}", "relay/**/*.{ts,mjs}"]
+    }
+  },
   "ignore": [
     // Eval fixtures are sample projects copied into a scratch checkout for an agent to work in, not Toolroll code.
     "evals/cases/**",

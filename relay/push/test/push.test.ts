@@ -1,10 +1,12 @@
-import { createDecipheriv, generateKeyPairSync, hkdfSync, randomBytes, verify } from "node:crypto";
+import { createDecipheriv, createHash, sign, generateKeyPairSync, hkdfSync, randomBytes, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { encode as cbor } from "cbor2";
+import type { Attest } from "../src/enroll.js";
 import { afterEach, expect, test, vi } from "vitest";
 import { HostedPushSender, hostedPushConfig } from "../../../src/apns-push.js";
 import { deriveMachineId } from "../../../src/companion/noise.js";
 import { ed25519Sign, generateEd25519KeyPair } from "../../../src/companion/relay-auth.js";
-import worker from "../src/index.js";
+import worker, { createWorker } from "../src/index.js";
 import { providerToken } from "../src/apns.js";
 import { sealRoute } from "../src/auth.js";
 
@@ -158,5 +160,101 @@ test.each([[410, 410], [429, 429], [302, 503], [500, 503], [403, 503]])("APNs %i
 test("a gateway override without an origin-bound grant never selects a direct fallback", () => {
   for (const url of ["off", origin, "http://localhost", origin + "?x", "https://user@example.com"]) {
     expect(hostedPushConfig({ env: { TOOLROLL_PUSH_URL: url }, homeDir: "/nonexistent" })).toBeNull();
+  }
+});
+
+const enrollment = { ...env, APP_ATTEST_ENABLED: "true", APNS_TEAM_ID: "R2LSGQ532L" };
+const enrollUrl = origin + "/v1/ios/enroll";
+const startUrl = enrollUrl + "/challenge";
+const digest = (value: string | Buffer) => createHash("sha256").update(value).digest();
+const device = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const publicKey = device.publicKey.export({ type: "spki", format: "pem" }).toString();
+const keyId = digest(device.publicKey.export({ type: "spki", format: "der" }).subarray(-65)).toString("base64");
+const target = { relayMachinePub: route.relayMachinePub, deviceToken: token, keyId };
+const transcript = (challenge: string) => ["toolroll-push-enroll-v1", env.PUSH_HOST, "production",
+  enrollment.APNS_TEAM_ID, env.APNS_TOPIC, keyId, route.relayMachinePub, token, challenge].join("\0");
+const fixture: Attest = params => {
+  if (params.teamIdentifier !== enrollment.APNS_TEAM_ID || params.bundleIdentifier !== env.APNS_TOPIC ||
+    params.allowDevelopmentEnvironment || !digest(String(params.challenge)).equals(params.attestation)) throw Error("Bad fixture");
+  return { publicKey, keyId, environment: "production" };
+};
+
+function evidence(challenge: string, app = enrollment.APNS_TEAM_ID + "." + env.APNS_TOPIC, counter = 1, signer = device) {
+  const authenticatorData = Buffer.concat([digest(app), Buffer.from([0, 0, 0, 0, counter])]);
+  const hash = digest(transcript(challenge));
+  const nonce = digest(Buffer.concat([authenticatorData, hash]));
+  const signature = sign("sha256", nonce, signer.privateKey);
+  const assertion = Buffer.from(cbor({ signature: new Uint8Array(signature), authenticatorData: new Uint8Array(authenticatorData) })).toString("base64");
+  return { ...target, challenge, assertion, attestation: hash.toString("base64") };
+}
+
+test("App Attest enrollment, delivery and key reuse require a fresh signed challenge for the exact pairing", async () => {
+  const calls = intercept();
+  let clock = now;
+  const local = createWorker(fixture, () => clock);
+  const start = async () => {
+    const r = await local.fetch(post(target, startUrl), enrollment);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    const result = await r.json();
+    expect(result.exp).toBe(clock + 60);
+    return result.challenge;
+  };
+  const submit = (body: object, gateway = local, config = enrollment) => gateway.fetch(post(body, enrollUrl), config);
+  const challenge = await start();
+  const valid = evidence(challenge);
+  const another = await start();
+  expect(another).not.toBe(challenge);
+  for (const fields of [
+    { deviceToken: "cd".repeat(32) }, { relayMachinePub: randomBytes(32).toString("base64url") },
+    { keyId: randomBytes(32).toString("base64") }, { challenge: another }, { challenge: challenge + "=" },
+    { challenge: challenge.replace(/\..*\./, "." + "x".repeat(32) + ".") }, { attestation: "YQ==" },
+    { assertion: evidence(another).assertion }, { assertion: "YQ==" }, { assertion: valid.assertion + "=" },
+    evidence(challenge, "FAKETEAM00.dev.toolroll.ios"), evidence(challenge, "R2LSGQ532L.other.app"),
+    evidence(challenge, undefined, 0), evidence(challenge, undefined, 1, apple),
+    { exp: now + 300 }, { keyReceipt: "" }, { verifier: true },
+  ]) expect((await submit({ ...valid, ...fields })).status).toBe(403);
+  expect((await submit(valid, worker)).status).toBe(403);
+  for (const fields of [{ environment: "development" as const }, { keyId: "other" }]) {
+    expect((await submit(valid, createWorker(p => ({ ...fixture(p), ...fields })))).status).toBe(403);
+  }
+  expect((await submit(valid, local, { ...enrollment, PUSH_ROUTE_KEY: randomBytes(32).toString("base64url") })).status).toBe(403);
+  expect((await local.fetch(post(valid, enrollUrl), { ...enrollment, APNS_ENV: "sandbox" })).status).toBe(403);
+  clock = now - 1;
+  expect((await submit(valid)).status).toBe(403);
+  clock = now + 60;
+  expect((await submit(valid)).status).toBe(403);
+  clock = now;
+  const [first, second] = await Promise.all([submit(valid), submit(valid)]);
+  expect([first.status, second.status].sort()).toEqual([200, 429]);
+  const grant = await (first.ok ? first : second).json();
+  expect(grant.exp).toBe(now + 31 * 86400);
+  expect(JSON.stringify(grant)).not.toContain(token);
+  expect(calls).toHaveLength(0);
+  expect((await send("alert", Promise.resolve(grant.cap))).result.ok).toBe(true);
+  const renewal = { ...target, challenge: another, assertion: evidence(another).assertion, keyReceipt: grant.keyReceipt };
+  expect((await submit({ ...renewal, keyReceipt: "x" + grant.keyReceipt }, worker)).status).toBe(403);
+  expect((await submit({ ...renewal, assertion: valid.assertion }, worker)).status).toBe(403);
+  expect((await submit(renewal, worker)).status).toBe(200);
+});
+
+test("both enrollment paths fail closed on misconfiguration, malformed input and every rate limit", async () => {
+  const challenge = (await (await worker.fetch(post(target, startUrl), enrollment)).json()).challenge;
+  for (const url of [startUrl, enrollUrl]) {
+    const body = url === startUrl ? target : evidence(challenge);
+    for (const fields of [{ APP_ATTEST_ENABLED: undefined }, { APP_ATTEST_ENABLED: "yes" }, { APNS_TEAM_ID: "OTHERTEAM1" },
+      { APNS_TOPIC: "dev.toolroll.ios.other" }, { PUSH_ROUTE_KEY: "bad" }, { APNS_ENV: "dev" }]) {
+      expect((await worker.fetch(post(body, url), { ...enrollment, ...fields } as typeof enrollment)).status).toBe(503);
+    }
+    expect((await worker.fetch(post(body, url + "?extra"), enrollment)).status).toBe(404);
+    for (const fields of [{ deviceToken: "ab" }, { deviceToken: token.toUpperCase() }, { keyId: "aaa" },
+      { deviceToken: token + "1" }, { relayMachinePub: "A".repeat(43) }, { extra: true }]) {
+      expect((await worker.fetch(post({ ...body, ...fields }, url), enrollment)).status).toBe(403);
+    }
+    for (const name of ["RL_CLIENT", "RL_DEVICE", "RL_MACHINE"]) {
+      let bucket = "";
+      const denied = { limit: async ({ key }: { key: string }) => { bucket = key; return { success: false }; } };
+      expect((await worker.fetch(post(body, url), { ...enrollment, [name]: denied })).status).toBe(429);
+      expect(bucket).not.toContain(token);
+    }
   }
 });
