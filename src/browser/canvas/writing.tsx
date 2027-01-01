@@ -301,13 +301,6 @@ export function Writing({owner,project,original,cancel,saved}: {
           disabled={busy} value={draft.title} onChange={e => change({...draft,title:e.target.value.replace(/[\r\n]/g,"")})}
           onSelect={e => revealCaret(e.currentTarget, pane.current!)}
           onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); ref.current?.focus(); } }} />
-        <div className="cv-format" role="group" aria-label="Formatting">
-          {(["heading", "bold", "italic", "table"] as const).map(style =>
-            <button type="button" key={style} disabled={busy} onMouseDown={e => e.preventDefault()} onClick={() => format(style)}
-              aria-label={style === "table" ? "Insert table" : style === "heading" ? "Heading" : style === "bold" ? "Bold" : "Italic"}>
-              {style === "heading" ? "H2" : style === "bold" ? <strong>B</strong> : style === "italic" ? <em>I</em> : "Table"}
-            </button>)}
-        </div>
         <textarea ref={ref} rows={1}
           onKeyDown={e => {
             if (!(e.ctrlKey || e.metaKey) || e.nativeEvent.isComposing || e.altKey || e.shiftKey) return;
@@ -339,6 +332,13 @@ export function Writing({owner,project,original,cancel,saved}: {
           disabled={busy} value={draft.body} onChange={e => change({...draft,body:e.target.value})} />
       </>}
     </div></div>
+    {writing && <div className="cv-format" role="group" aria-label="Formatting">
+          {(["heading", "bold", "italic", "table"] as const).map(style =>
+            <button type="button" key={style} disabled={busy} onMouseDown={e => e.preventDefault()} onClick={() => format(style)}
+              aria-label={style === "table" ? "Insert table" : style === "heading" ? "Heading" : style === "bold" ? "Bold" : "Italic"}>
+              {style === "heading" ? "H2" : style === "bold" ? <strong>B</strong> : style === "italic" ? <em>I</em> : "Table"}
+            </button>)}
+        </div>}
   </div>;
 }
 
