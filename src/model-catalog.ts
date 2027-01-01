@@ -2,30 +2,30 @@
  * The live model and tool catalog. OpenRouter's public list (no key, nothing
  * about the person sent) names what Anthropic, OpenAI and Google currently
  * ship and what each costs; the Codex CLI's own cache names what this
- * account may run; `--version` and the npm registry say whether the
- * installed CLIs are current. Everything lands in orders.db so pickers,
- * spend pins and "new model" notices read one saved snapshot.
+ * account may run. Compare each installed CLI with its own release channel.
+ * Cache installer observations separately from orders.db's existing three tools.
  */
 import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { npmCommand, ownCommand } from "./toolroll-guard.js";
-import { personPath } from "./program-folders.js";
+import { locateProgram, personPath } from "./program-folders.js";
 import { runnerPathOf } from "./acp-inspect.js";
 import { piBuildModels } from "./pi-build.js";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Store } from "./store.js";
 import { fetchOpenRouterModels, type OpenRouterModel } from "./openrouter-models.js";
 import { localClaudeModels, localOpenCodeModels } from "./local-models.js";
 import { codexCatalog } from "./lead-effort.js";
 export { codexCatalog } from "./lead-effort.js";
+import { z } from "zod";
+import { cliTools, hasModelRequirements, runtimeModelHints, classifyCliInstall, compareVersions, maintenanceEnv, modelRequirements, packages, stableVersion, type CliInstall, type CliTool } from "./cli-freshness.js";
 import { npmLatestSchema } from "./contracts/model-catalog.js";
 import { MODEL_ID } from "./contracts/provider.js";
 import { isDirectChatProvider, isSupersededFallbackPrice, priceOf, readCappedBody } from "./converse.js";
-import { withoutLeadTokenEnv } from "./names.js";
-import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
+import type { ProviderId } from "./provider.js";
 import { activeUpdateWork } from "./update-gate.js";
 
 
@@ -34,11 +34,11 @@ export type SeenModel = {
   source: ModelSource; id: string; name: string; inputUsd: number | null; outputUsd: number | null;
   context: number | null; tools: boolean; releasedAt: string | null; firstSeenAt: string;
 };
-export type RuntimeTool = "claude" | "codex" | "gemini";
+export type RuntimeTool = CliTool;
 export type RuntimeState = {
   tool: RuntimeTool; name: string; installed: string | null; latest: string | null;
   updateCommand: string[] | null; problem: string | null; checkedAt: string; updatedAt: string | null; updatedBy: string | null;
-  behind: boolean;
+  behind: boolean; method: string; instructions: string; modelHints: string[];
 };
 export type VersionRunner = (command: string, args: string[], options: { timeoutMs: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) => Promise<{ code: number; stdout: string; stderr: string }>;
 /** `signal`: a stopping watch ends the check at once (its probes and fetches are cancelled, nothing is recorded as checked). */
@@ -48,6 +48,9 @@ export const RUNTIME_TOOLS: Record<RuntimeTool, { name: string; command: string;
   claude: { name: "Claude Code", command: "claude", pkg: "@anthropic-ai/claude-code" },
   codex: { name: "Codex", command: "codex", pkg: "@openai/codex" },
   gemini: { name: "Gemini CLI", command: "gemini", pkg: "@google/gemini-cli" },
+  agy: { name: "Antigravity", command: "agy", pkg: "" },
+  opencode: { name: "OpenCode", command: "opencode", pkg: packages.opencode[0]! },
+  pi: { name: "Pi", command: "pi", pkg: packages.pi[0]! },
 };
 const WATCH_EVERY_MS = 6 * 3_600_000;
 /** A model counts as new for two weeks after its release. */
@@ -108,7 +111,7 @@ const readRow = (row: Record<string, unknown>): SeenModel => ({
 
 /** Upsert a fetch. Returns models first seen now, except on a source's first
  * fetch (the baseline would otherwise announce every model at once). */
-export function recordCatalog(store: Store, rows: Row[], now: Date): SeenModel[] {
+export function recordCatalog(store: Store, rows: Row[], now: Date, observeOnly = false): SeenModel[] {
   const stamp = now.toISOString();
   return store.transact(() => {
     const had = new Set((store.handle.prepare("SELECT DISTINCT source FROM model_seen").all() as Record<string, unknown>[]).map(row => String(row["source"])));
@@ -126,7 +129,7 @@ export function recordCatalog(store: Store, rows: Row[], now: Date): SeenModel[]
     }
     // A model the source no longer lists stops being offered; its row stays
     // so a saved choice can still be named.
-    reconcileStaleChatPricePin(store, now);
+    if (!observeOnly) reconcileStaleChatPricePin(store, now);
     return added;
   });
 }
@@ -209,6 +212,16 @@ function newer(a: readonly number[], b: readonly number[]): boolean {
 /** Every model a provider can run, newest first, with prices. */
 export function modelOptions(store: Store, provider: ProviderId, now: Date, home = homedir(), codex?: ReturnType<typeof codexCatalog>): ModelOption[] {
   const option = (model: SeenModel): ModelOption => ({ value: model.id, name: model.name, label: `${model.name} · ${priceWords(model)}${isNewModel(model, now) ? " · New" : ""}`, isNew: isNewModel(model, now) });
+  const withRequirements = (tool: RuntimeTool, models: ModelOption[], reported: readonly string[]): ModelOption[] => {
+    if (!hasModelRequirements(tool)) return models;
+    const runtime = runtimeStates(store).find(r => r.tool === tool);
+    if (!runtime) return models;
+    return models.flatMap(model => {
+      const result = modelRequirements(tool, model.value, runtime.installed, runtime.latest, reported.includes(model.value));
+      if (result.blocked) return [];
+      return result.hint ? [{ ...model, name: model.name ?? model.label, label: model.label + " · " + result.hint }] : [model];
+    });
+  };
   if (provider === "claude") {
     // Exact ids first (Settings → Models presets write only these); the installed CLI resolves short names.
     const seen = seenModels(store, "claude").slice(0, 20);
@@ -218,16 +231,17 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
     }));
     const known = [...seen.map(option), ...builtIn, ...aliases];
     const local = localClaudeModels(home).map(one => known.find(model => model.value === one.value) ?? { ...one, isNew: false });
-    return [...local, ...known.filter(model => !local.some(one => one.value === model.value))];
+    const models = [...local, ...known.filter(model => !local.some(one => one.value === model.value))];
+    return withRequirements("claude", models, local.map(m => m.value));
   }
   if (provider === "codex") {
     const live = codex ?? codexCatalog(home);
-    return live.map(one => {
+    return withRequirements("codex", live.map(one => {
       const seen = seenModel(store, "codex", one.id);
       return seen === null ? { value: one.id, label: one.name, isNew: false } : option({ ...seen, name: one.name });
-    });
+    }), live.map(one => one.id));
   }
-  if (provider === "gemini") return seenModels(store, "gemini").slice(0, 20).map(option);
+  if (provider === "gemini") return withRequirements("gemini", seenModels(store, "gemini").slice(0, 20).map(option), []);
   // ACP agents offer the models they themselves list: for antigravity, captured `agy models` output first, else the
   // models of the last passing check on a live runner; for every other ACP agent, the models of its last passing check.
   if (isAcpProvider(provider)) {
@@ -236,17 +250,22 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
       const fromAgy = readCapturedAgyCatalog(store);
       if (fromAgy.length > 0) {
         const listed = new Set(fromAgy.map(one => one.id));
-        return [
+        return withRequirements("agy", [
           ...fromAgy.map(one => ({ value: one.id, label: one.label, isNew: false })),
           ...attested.filter(id => !listed.has(id)).map(id => ({ value: id, label: id, isNew: false })),
-        ];
+        ], [...listed]);
       }
     }
     const offered = provider === "opencode" ? [...new Set([...attested, ...localOpenCodeModels(home)])] : attested;
-    return offered.map(id => ({ value: id, label: id, isNew: false }));
+    const options = offered.map(id => ({ value: id, label: id, isNew: false }));
+    return provider === "antigravity" ? withRequirements("agy", options, offered)
+      : provider === "opencode" ? withRequirements("opencode", options, offered) : options;
   }
   // Pi: the exact provider/model ids its own settings name (pi-build.ts); any other is typed in full.
-  if (provider === "pi") return piBuildModels(home).map(id => ({ value: id, label: id, isNew: false }));
+  if (provider === "pi") {
+    const ids = piBuildModels(home);
+    return withRequirements("pi", ids.map(id => ({ value: id, label: id, isNew: false })), ids);
+  }
   return seenModels(store, "openrouter").filter(model => model.tools).sort((a, b) => a.name.localeCompare(b.name)).map(option);
 }
 
@@ -313,13 +332,10 @@ export function reconcileStaleChatPricePin(store: Store, now: Date): boolean {
 
 // ---------------------------------------------------------------- runtimes
 
-function compareVersions(a: string, b: string): number {
-  const parts = (v: string) => v.split(/[.-]/).slice(0, 3).map(part => Number.parseInt(part, 10) || 0);
-  const [x, y] = [parts(a), parts(b)];
-  for (let i = 0; i < 3; i += 1) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
-  return 0;
+function versionIn(text: string): string | null {
+  const value = /(?:^|\s)v?(\d+\.\d+\.\d+)(?=\s|$)/.exec(text.trim())?.[1];
+  return stableVersion(value) ? value : null;
 }
-const versionIn = (text: string) => /\b(\d+\.\d+\.\d+)\b/.exec(text)?.[1] ?? null;
 
 /** The seams with `signal` carried into every probe and fetch, so stopping cancels them rather than waiting them out. */
 function withStop(seams: CatalogSeams): CatalogSeams {
@@ -336,8 +352,7 @@ function withStop(seams: CatalogSeams): CatalogSeams {
 
 const defaultRunner: VersionRunner = (command, args, options) => new Promise(resolve => {
   // Neither a version nor an update needs a key.
-  const at = { env: withoutLeadTokenEnv(options.env ?? process.env) };
-  for (const name of ALL_CREDENTIAL_ENV) delete at.env[name];
+  const at = { env: maintenanceEnv(options.env?.PATH ?? personPath(), options.env?.HOME ?? homedir()) };
   let launch: ReturnType<typeof npmCommand>;
   try { launch = command === "npm" ? npmCommand(args, at) : ownCommand(command, args, at); } catch (error) { resolve({ code: 1, stdout: "", stderr: (error as Error).message }); return; }
   execFile(launch.file, launch.args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: launch.env, ...(launch.cwd === undefined ? {} : { cwd: launch.cwd }), ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
@@ -346,92 +361,165 @@ const defaultRunner: VersionRunner = (command, args, options) => new Promise(res
   });
 });
 
-function onPath(command: string, path: string): string | null {
-  for (const dir of path.split(delimiter)) {
-    if (dir === "") continue;
-    const candidate = join(dir, command);
-    try { accessSync(candidate, constants.X_OK); return realpathSync(candidate); } catch { /* next */ }
-  }
-  return null;
-}
-/** How this copy was installed decides the one safe update command. */
-function updateCommandFor(tool: RuntimeTool, resolved: string): string[] | null {
-  const pkg = RUNTIME_TOOLS[tool].pkg;
-  // Claude's own installer ends by replacing the link in ~/.local/bin, which nothing in the guard may.
-  if (resolved.includes(`/node_modules/${pkg}/`)) return ["npm", "install", "-g", `${pkg}@latest`];
-  return null;
-}
-
-async function latestVersion(pkg: string, fetcher: typeof fetch): Promise<string | null> {
+async function latestVersion(install: CliInstall, fetcher: typeof fetch): Promise<string | null> {
+  if (!install.feed) return null;
   try {
-    const response = await fetcher(`https://registry.npmjs.org/${pkg}/latest`, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(8_000) });
+    const response = await fetcher(install.feed, { credentials: "omit", redirect: "error", signal: AbortSignal.timeout(8_000) });
     if (!response.ok) { await response.body?.cancel(); return null; }
     const body = await readCappedBody(response, 2_000_000);
-    if (body === null) return null;
-    const latest = npmLatestSchema.safeParse(JSON.parse(new TextDecoder().decode(body)));
-    return latest.success ? latest.data.version : null;
+    if (!body) return null;
+    const text = new TextDecoder().decode(body).trim();
+    if (install.method === "claude-native") return stableVersion(text) ? text : null;
+    const data = JSON.parse(text);
+    const version = install.method === "npm" ? npmLatestSchema.safeParse(data).data?.version
+      : install.method === "formula" ? data.versions?.stable
+      : install.method === "codex-native" ? /^rust-v(.*)$/.exec(data.tag_name)?.[1] : data.version;
+    return stableVersion(version) ? version : null;
   } catch { return null; }
 }
 
-function readRuntime(row: Record<string, unknown>): RuntimeState {
+// The database has a closed three-tool enum. Keep installer details and extra observations
+// in a bounded, per-database cache. Only the database may record an actionable npm target.
+const observation = z.object({
+  tool: z.enum(cliTools), installed: z.string().refine(stableVersion).nullable(), latest: z.string().refine(stableVersion).nullable(),
+  checkedAt: z.iso.datetime(), method: z.string().max(30), instructions: z.string().max(400), problem: z.string().max(200).nullable(),
+  modelHints: z.array(z.string().max(300)).max(100),
+});
+type Observation = z.infer<typeof observation>;
+const observations = z.array(observation).max(cliTools.length);
+const cache = new WeakMap<Store, Observation[]>();
+const extraTool = (tool: RuntimeTool) => tool === "agy" || tool === "opencode" || tool === "pi";
+const cacheFile = (file: string) => join(dirname(file), ".toolroll-run", basename(file) + ".cli-versions.json");
+function readObservations(store: Store): Observation[] {
+  const file = store.databaseFile();
+  if (file) {
+    try {
+      const path = cacheFile(file);
+      const info = lstatSync(path);
+      if (info.isFile() && info.size < 64_000) return observations.parse(JSON.parse(readFileSync(path, "utf8")));
+    } catch { /* Cold cache or unavailable storage. */ }
+  }
+  return cache.get(store) ?? [];
+}
+function saveObservations(store: Store, rows: Observation[]): void {
+  cache.set(store, rows);
+  const file = store.databaseFile();
+  if (!file) return;
+  const path = cacheFile(file), tmp = path + "." + randomBytes(8).toString("hex");
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(tmp, JSON.stringify(rows), { flag: "wx", mode: 0o600 });
+    renameSync(tmp, path);
+  } catch { /* In-memory only on a read-only volume. */ }
+}
+
+function readRuntime(row: Record<string, unknown>, saved: Observation[]): RuntimeState {
   const tool = row["tool"] as RuntimeTool;
-  const installed = row["installed"] == null ? null : String(row["installed"]);
-  const latest = row["latest"] == null ? null : String(row["latest"]);
-  let command: string[] | null = null;
-  try { command = row["update_command"] == null ? null : JSON.parse(String(row["update_command"])) as string[]; } catch { command = null; }
+  const installed = row["installed"], latest = row["latest"];
+  const metadata = saved.find(o => o.tool === tool && o.checkedAt === row["checked_at"] && o.installed === installed && o.latest === latest);
+  const behind = stableVersion(installed) && stableVersion(latest) && compareVersions(latest, installed) > 0;
+  const updateCommand = behind && metadata?.method === "npm" ? packages[tool]
+    .map(pkg => ["npm", "install", "-g", pkg + "@" + latest])
+    .find(args => JSON.stringify(args) === row["update_command"]) ?? null : null;
   return {
-    tool, name: RUNTIME_TOOLS[tool].name, installed, latest, updateCommand: command,
+    tool, name: RUNTIME_TOOLS[tool].name, installed: stableVersion(installed) ? installed : null,
+    latest: stableVersion(latest) ? latest : null, behind, method: metadata?.method ?? "unknown",
+    instructions: metadata?.instructions ?? "Check versions again to identify this installation.",
+    modelHints: metadata?.modelHints ?? [], updateCommand,
     problem: row["problem"] == null ? null : String(row["problem"]), checkedAt: String(row["checked_at"]),
     updatedAt: row["updated_at"] == null ? null : String(row["updated_at"]), updatedBy: row["updated_by"] == null ? null : String(row["updated_by"]),
-    behind: installed !== null && latest !== null && compareVersions(latest, installed) > 0,
   };
 }
+
 export function runtimeStates(store: Store): RuntimeState[] {
-  return (store.handle.prepare("SELECT * FROM runtime_check WHERE installed IS NOT NULL ORDER BY CASE tool WHEN 'claude' THEN 0 WHEN 'codex' THEN 1 ELSE 2 END").all() as Record<string, unknown>[]).map(readRuntime);
+  const saved = readObservations(store);
+  const original = store.handle.prepare("SELECT * FROM runtime_check WHERE installed IS NOT NULL OR problem IS NOT NULL ORDER BY CASE tool WHEN 'claude' THEN 0 WHEN 'codex' THEN 1 ELSE 2 END").all();
+  const extra = saved.filter(o => extraTool(o.tool)).map(o => ({
+    ...o, name: RUNTIME_TOOLS[o.tool].name, updateCommand: null, updatedAt: null, updatedBy: null,
+    behind: !!o.latest && !!o.installed && compareVersions(o.latest, o.installed) > 0,
+  }));
+  return [...original.map(row => readRuntime(row, saved)), ...extra];
+}
+
+async function probe(tool: RuntimeTool, seams: CatalogSeams) {
+  const path = seams.path ?? personPath(), home = seams.home ?? homedir();
+  const launcher = locateProgram(tool, path);
+  if (!launcher) return null;
+  const runner = seams.runner ?? defaultRunner, options = { timeoutMs: 15_000, env: maintenanceEnv(path, home) };
+  const ran = await runner(launcher, ["--version"], options);
+  const installed = ran.code === 0 ? versionIn(ran.stdout) : null;
+  let install = classifyCliInstall(tool, launcher, installed, home);
+  if (install.method === "codex-native" && !seams.signal?.aborted) {
+    const help = await runner(launcher, ["--help"], options);
+    if (help.code === 0 && /^\s*update\s+/m.test(help.stdout)) install = classifyCliInstall(tool, launcher, installed, home, true);
+  }
+  return { installed, install };
 }
 
 async function checkRuntimes(store: Store, now: Date, seams: CatalogSeams = {}): Promise<RuntimeState[]> {
-  const runner = seams.runner ?? defaultRunner, fetcher = seams.fetcher ?? fetch, path = seams.path ?? personPath();
+  const saved: Observation[] = [];
+  const checkedAt = now.toISOString();
   for (const tool of Object.keys(RUNTIME_TOOLS) as RuntimeTool[]) {
-    if (seams.signal?.aborted === true) break;
-    const spec = RUNTIME_TOOLS[tool];
-    const resolved = onPath(spec.command, path);
-    let installed: string | null = null, problem: string | null = null;
-    if (resolved !== null) {
-      const ran = await runner(spec.command, ["--version"], { timeoutMs: 15_000 });
-      installed = ran.code === 0 ? versionIn(ran.stdout) : null;
-      if (installed === null) problem = `${spec.name} did not report its version.`;
+    if (seams.signal?.aborted) return [];
+    const found = await probe(tool, seams);
+    const installed = found?.installed ?? null, install = found?.install;
+    const latest = install ? await latestVersion(install, seams.fetcher ?? fetch) : null;
+    if (seams.signal?.aborted) return [];
+    const name = RUNTIME_TOOLS[tool].name;
+    const problem = !install ? null : installed === null ? `${name} did not report its version.`
+      : install.feed && !latest ? "Couldn’t check the latest version." : null;
+    const method = install?.method ?? "unknown", instructions = install?.instructions ?? "";
+    if (install) {
+      const reported = tool === "claude" ? localClaudeModels(seams.home ?? homedir()).map(m => m.value) : [];
+      saved.push({ tool, checkedAt, installed, latest, method, instructions, problem, modelHints: runtimeModelHints(tool, installed, latest, reported) });
     }
-    const latest = resolved === null ? null : await latestVersion(spec.pkg, fetcher);
-    if (resolved !== null && latest === null && problem === null) problem = "The latest version could not be checked.";
+    if (extraTool(tool)) continue;
+    const command = install?.command && install.pkg && installed && latest && compareVersions(latest, installed) > 0
+      ? ["npm", "install", "-g", install.pkg + "@" + latest] : null;
     store.handle.prepare(
       `INSERT INTO runtime_check (tool, installed, latest, update_command, problem, checked_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(tool) DO UPDATE SET installed = excluded.installed, latest = COALESCE(excluded.latest, runtime_check.latest),
+       ON CONFLICT(tool) DO UPDATE SET installed = excluded.installed, latest = excluded.latest,
          update_command = excluded.update_command, problem = excluded.problem, checked_at = excluded.checked_at`,
-    ).run(tool, installed, latest, resolved === null ? null : JSON.stringify(updateCommandFor(tool, resolved)), problem, now.toISOString());
+    ).run(tool, installed, latest, command ? JSON.stringify(command) : null, problem, checkedAt);
   }
+  saveObservations(store, saved);
   return runtimeStates(store);
 }
 
-/** Update one CLI, only while nothing is running, then read its version again. */
-export async function updateRuntime(store: Store, tool: RuntimeTool, by: string, now: Date, seams: CatalogSeams = {}): Promise<{ ok: boolean; message: string }> {
+/** Only the existing npm adapter can install a pinned release. The native launchers and
+ * manager-owned packages stay manual until a guard can replace their exact files. */
+export async function updateRuntime(store: Store, tool: RuntimeTool, by: string, now: Date, given: CatalogSeams = {}): Promise<{ ok: boolean; message: string }> {
+  const seams = withStop(given);
   const state = runtimeStates(store).find(one => one.tool === tool);
-  if (state === undefined) return { ok: false, message: `${RUNTIME_TOOLS[tool].name} is not installed on this computer.` };
-  if (state.updateCommand === null) return { ok: false, message: tool === "claude" ? "Toolroll can’t update this Claude Code. Run claude update in a terminal." : `${state.name} was installed in a way Toolroll cannot update. Update it the way you installed it.` };
-  const work = activeUpdateWork(store.handle);
-  const busy = Object.values(work).reduce((sum, n) => sum + n, 0);
+  if (!state) return { ok: false, message: "Check installed CLI versions first." };
+  const runner = seams.runner ?? defaultRunner, path = seams.path ?? personPath(), home = seams.home ?? homedir();
+  const env = maintenanceEnv(path, home);
+  const before = await probe(tool, seams);
+  const changed = { ok: false, message: "The installation changed. Check versions again." };
+  if (!before || before.installed !== state.installed) return changed;
+  const { install } = before;
+  if (!install.pkg || !install.command || extraTool(tool)) return { ok: false, message: [install.instructions, ...state.modelHints].join(" ") };
+  if (!state.behind || !stableVersion(state.latest)) return { ok: false, message: "No newer version verified. Check versions again." };
+  const target = install.pkg + "@" + state.latest;
+  if (state.updateCommand?.at(-1) !== target) return changed;
+  const prefix = await runner("npm", ["prefix", "-g"], { timeoutMs: 15_000, env });
+  if (prefix.code !== 0 || prefix.stdout.trim() !== dirname(dirname(install.launcher))) return { ok: false, message: "The current npm prefix does not own this installation." };
+  const current = classifyCliInstall(tool, install.launcher, before.installed, home);
+  if (current.real !== install.real || !current.writable || current.pkg !== install.pkg || seams.signal?.aborted) return changed;
+  const busy = Object.values(activeUpdateWork(store.handle)).reduce((sum, n) => sum + n, 0);
   if (busy > 0) return { ok: false, message: `Work is running (${busy} item${busy === 1 ? "" : "s"}). Update ${state.name} when it finishes.` };
-  const runner = seams.runner ?? defaultRunner;
-  const [command, ...args] = state.updateCommand;
-  const env = withoutLeadTokenEnv({ ...process.env });
-  delete env["NODE_OPTIONS"];
-  const ran = await runner(command!, args, { timeoutMs: 300_000, env });
-  const after = (await checkRuntimes(store, now, seams)).find(one => one.tool === tool);
-  if (ran.code !== 0) return { ok: false, message: `${state.name} did not update. ${(ran.stderr || ran.stdout).trim().split("\n").at(-1)?.slice(0, 200) ?? ""}`.trim() };
-  store.handle.prepare("UPDATE runtime_check SET updated_at = ?, updated_by = ? WHERE tool = ?").run(now.toISOString(), by, tool);
-  return after?.installed === state.installed
-    ? { ok: true, message: `${state.name} is already at ${after?.installed ?? state.installed}.` }
-    : { ok: true, message: `${state.name} updated to ${after?.installed ?? "the latest version"}. New work uses it; nothing running was touched.` };
+  const ran = await runner("npm", ["install", "-g", target], { timeoutMs: 300_000, env });
+  const after = await probe(tool, seams);
+  if (ran.code !== 0 || !after || after.installed !== state.latest || after.install.launcher !== install.launcher || after.install.pkg !== install.pkg) {
+    return { ok: false, message: `Couldn’t verify ${state.name} ${state.latest}. Check versions again.` };
+  }
+  store.handle.prepare("UPDATE runtime_check SET installed = ?, update_command = NULL, updated_at = ?, updated_by = ?, checked_at = ?, problem = NULL WHERE tool = ?")
+    .run(after.installed, now.toISOString(), by, now.toISOString(), tool);
+  saveObservations(store, readObservations(store).map(row => row.tool !== tool ? row : {
+    ...row, installed: after.installed, latest: state.latest, checkedAt: now.toISOString(), problem: null,
+    modelHints: runtimeModelHints(tool, after.installed, state.latest, []),
+  }));
+  return { ok: true, message: `${state.name} updated to ${after.installed}.` };
 }
 
 // ---------------------------------------------------------------- the watch
@@ -439,7 +527,7 @@ export async function updateRuntime(store: Store, tool: RuntimeTool, by: string,
 export type WatchState = { enabled: boolean; checkedAt: string | null; problem: string | null; changedBy: string | null };
 export function watchState(store: Store): WatchState {
   const row = store.handle.prepare("SELECT * FROM model_watch WHERE id = 1").get() as Record<string, unknown> | undefined;
-  return { enabled: Number(row?.["enabled"] ?? 0) === 1, checkedAt: row?.["checked_at"] == null ? null : String(row["checked_at"]),
+  return { enabled: row?.["changed_by"] == null || Number(row["enabled"]) === 1, checkedAt: row?.["checked_at"] == null ? null : String(row["checked_at"]),
     problem: row?.["problem"] == null ? null : String(row["problem"]), changedBy: row?.["changed_by"] == null ? null : String(row["changed_by"]) };
 }
 export function setWatch(store: Store, enabled: boolean, by: string, now: Date): void {
@@ -449,20 +537,20 @@ export function setWatch(store: Store, enabled: boolean, by: string, now: Date):
 
 /** One full check: the catalog, the CLIs, and a notice for each new model or
  * newly available update. Idempotent per model and per released version. */
-export async function checkModels(store: Store, now: Date, given: CatalogSeams = {}): Promise<{ ok: boolean; added: SeenModel[]; runtimes: RuntimeState[]; problem: string | null }> {
+export async function checkModels(store: Store, now: Date, given: CatalogSeams = {}, observeOnly = false): Promise<{ ok: boolean; added: SeenModel[]; runtimes: RuntimeState[]; problem: string | null }> {
   const seams = withStop(given);
   const stopped = { ok: false, added: [] as SeenModel[], runtimes: [] as RuntimeState[], problem: "the check was stopped" };
   const isStopped = (): boolean => seams.signal?.aborted === true;
   const fetched = await fetchOpenRouterModels(null, seams.fetcher ?? fetch);
   if (isStopped()) return stopped;
   let added: SeenModel[] = [];
-  if (fetched.ok) added = recordCatalog(store, catalogRows(fetched.models, codexCatalog(seams.home)), now);
+  if (fetched.ok) added = recordCatalog(store, catalogRows(fetched.models, codexCatalog(seams.home)), now, observeOnly);
   const runtimes = await checkRuntimes(store, now, seams);
   if (isStopped()) return stopped;
-  await captureAgyModels(store, seams);
+  if (!observeOnly) await captureAgyModels(store, seams);
   if (isStopped()) return stopped;
   const problem = fetched.ok ? null : fetched.problem;
-  store.handle.prepare(`INSERT INTO model_watch (id, checked_at, problem) VALUES (1, ?, ?)
+  store.handle.prepare(`INSERT INTO model_watch (id, enabled, checked_at, problem) VALUES (1, 1, ?, ?)
     ON CONFLICT(id) DO UPDATE SET checked_at = excluded.checked_at, problem = excluded.problem`).run(now.toISOString(), problem);
   for (const model of added.filter(one => one.source !== "openrouter")) {
     const maker = model.source === "claude" ? "Anthropic" : model.source === "codex" ? "OpenAI" : "Google";
@@ -472,18 +560,18 @@ export async function checkModels(store: Store, now: Date, given: CatalogSeams =
   }
   for (const runtime of runtimes.filter(one => one.behind)) {
     store.enqueueNotification({ dedupeKey: `runtime-update:${runtime.tool}:${runtime.latest}`, kind: "runtime-update",
-      subject: `${runtime.name} ${runtime.latest} is available`, body: `This computer has ${runtime.installed}. ${runtime.updateCommand === null ? "Update it the way you installed it." : "Update it in Settings → Models when no work is running."}`,
+      subject: `${runtime.name} ${runtime.latest} is available`, body: `This computer has ${runtime.installed}. ${runtime.updateCommand === null ? runtime.instructions : "Update it in Settings → Models when no work is running."}`,
       link: "/settings/models", source: { installation: true } }, now);
   }
   return { ok: fetched.ok, added, runtimes, problem };
 }
 
-/** The background pass: runs only when the person turned checks on. */
+/** The default watch records observations only. Never change pricing, configuration or installations. */
 export async function modelWatchPass(store: Store, now: Date, seams: CatalogSeams = {}): Promise<boolean> {
   const state = watchState(store);
   if (!state.enabled) return false;
   if (state.checkedAt !== null && now.getTime() - Date.parse(state.checkedAt) < WATCH_EVERY_MS) return false;
-  await checkModels(store, now, seams);
+  await checkModels(store, now, seams, true);
   return true;
 }
 
@@ -637,11 +725,11 @@ function acpAttestedModels(store: Store, provider: AcpProviderId): string[] {
 
 async function captureAgyModels(store: Store, seams: CatalogSeams): Promise<void> {
   const path = seams.path ?? runnerPathOf();
-  const agy = onPath("agy", path);
+  const agy = locateProgram("agy", path);
   if (agy === null) return;
   const runner = seams.runner ?? defaultRunner;
   try {
-    const ran = await runner(agy, ["models"], { timeoutMs: 8_000, env: withoutLeadTokenEnv(process.env) });
+    const ran = await runner(agy, ["models"], { timeoutMs: 8_000, env: maintenanceEnv(path, seams.home ?? homedir()) });
     if (ran.code !== 0) return;
     const models = parseAgyCatalog(ran.stdout);
     if (models.length > 0) recordAgyCatalog(models, store);

@@ -7,11 +7,11 @@ import { LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 const MAY_QUOTE = `ask_owner canvas_list_screens canvas_read_pins commit_to get_acceptance_evidence get_action_status get_actions get_agents get_attachment get_brief
   get_capabilities get_check_log get_code_map get_controls get_decision get_diff get_direct_chat get_direct_chat_diff get_findings get_flaky_tests
   get_flow_insights get_flows get_integrations get_models get_person get_project_activity get_project_context get_project_knowledge get_project_tools
-  get_recent_updates get_result get_result_images get_skills get_subagents get_sweep get_task get_task_conversation get_usage_limits handoff_task
+  get_recent_updates get_result get_result_images get_skills get_subagents get_sweep get_task get_task_conversation get_update_status get_usage_limits handoff_task
   list_repos list_decisions list_direct_chats list_files list_roadmap list_tasks manage_direct_chat manage_standing_directions offer_approval orchestrate_workflow
   page_attach page_create page_edit page_link page_list page_read page_write propose_action propose_agents propose_answer propose_cancel
   propose_dependency_repair propose_direct_chat propose_flow propose_hold propose_next propose_report_followups propose_reserve propose_review
-  propose_roadmap_batch propose_roadmap_reorder propose_roadmap_task propose_scope propose_start propose_subagent propose_sweep propose_sweep_cancel
+  propose_roadmap_batch propose_roadmap_reorder propose_roadmap_task propose_scope propose_start propose_subagent propose_sweep propose_sweep_cancel propose_update
   propose_task propose_unhold queue read_code read_github read_web_page recap refresh_code_map release_commitment remember report_harness_problem
   roadmap_add roadmap_schema roadmap_update search_code search_project_memory search_web shared_browser show_card show_control tidy_preview
   toolroll_view_read toolroll_view_set try_stuck_again`.split(/\s+/);

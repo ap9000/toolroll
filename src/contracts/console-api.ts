@@ -196,7 +196,7 @@ export const CONSOLE_FORMS = {
   sessions: formContract("POST /settings/sessions", ["everyone", "action", "session", "token", "name", "access", "days", "password"]),
   requestLimits: formContract("POST /settings/request-limits", ["target", "action", "read-per-minute", "act-per-minute", "per-minute", "per-day", "password"]),
   signIn: formContract("POST /settings/sign-in", ["action", "password", "issuer", "client-id", "client-secret", "label", "scopes", "groups-claim", "passwords"], { prefixes: ["group-", "role-", "projects-"] }),
-  updates: formContract("POST /settings/updates, /settings/updates/seen, /settings/updates/cancel", ["password", "version", "when"]),
+  updates: formContract("POST /settings/updates, /settings/updates/seen, /settings/updates/cancel, /settings/updates/rollback", ["password", "version", "when", "attemptId"]),
   retention: formContract("POST /settings/retention", ["password", "evidence", "checkouts", "chat", "notifications"]),
   appFolders: formContract("POST /settings/storage/deep-check", ["password"]),
   storage: formContract("POST /settings/storage, /settings/storage/clean, /settings/storage/discard", ["password", "cleanup", "idle", "low_disk_gb", "preview", "path"]),

@@ -1,7 +1,7 @@
 /** `toolroll models …`: what each CLI can run, whether the CLIs are
  * current, and the automatic check. The same saved catalog as Settings → Models. */
 import { envelopeJson } from "./envelope.js";
-import { checkModels, isNewModel, modelOptions, priceWords, RUNTIME_TOOLS, runtimeStates, seenModels, setWatch, updateRuntime, watchState, type CatalogSeams, type RuntimeTool } from "./model-catalog.js";
+import { checkModels, isNewModel, modelOptions, priceWords, RUNTIME_TOOLS, runtimeStates, seenModels, setWatch, updateRuntime, watchState, type CatalogSeams, type RuntimeState, type RuntimeTool } from "./model-catalog.js";
 import { isProviderId, PROVIDER_IDS } from "./provider.js";
 import { canonicalProject } from "./project.js";
 import { resultRecords } from "./route-results.js";
@@ -11,6 +11,13 @@ import { currentLocalOwner } from "./local-owner.js";
 import { REASON_WORDS } from "./contracts/route-results.js";
 import type { Store } from "./store.js";
 import { resolve } from "node:path";
+
+const toolNames = Object.keys(RUNTIME_TOOLS).join("|");
+function runtimeLine(one: RuntimeState): string {
+  const status = one.problem ?? (one.latest === null ? "Latest version unknown" : one.behind ? `${one.latest} available` : "Up to date");
+  const action = one.updateCommand ? "toolroll models update " + one.tool : one.behind || !one.latest ? one.instructions : null;
+  return [one.name + " " + (one.installed ?? "version unknown"), one.method, status, action, ...one.modelHints].filter(Boolean).join(" · ");
+}
 
 const flags = [
   { name: "provider", takesValue: true, meaning: `${PROVIDER_IDS.join(", ")}, for models list` },
@@ -33,7 +40,7 @@ export const MODELS_DESCRIPTORS = [
   { action: "status", synopsis: "installed CLI versions, available updates, new models and the automatic check", mutation: "none", takesQuery: false, flags },
   { action: "list", synopsis: `models a provider can run, newest first, with prices (--provider ${PROVIDER_IDS.join("|")})`, mutation: "none", takesQuery: false, flags },
   { action: "check", synopsis: "fetch the public model lists and check CLI versions now", mutation: "unkeyed", takesQuery: false, flags },
-  { action: "update", synopsis: "update one CLI while no work is running: models update claude|codex|gemini", mutation: "unkeyed", takesQuery: true, flags },
+  { action: "update", synopsis: `update a supported npm CLI or show installer instructions: models update ${toolNames}`, mutation: "unkeyed", takesQuery: true, flags },
   { action: "watch", synopsis: "turn the 6-hourly check and its messages on or off: models watch on|off", mutation: "unkeyed", takesQuery: true, flags },
   { action: "results", synopsis: "each finished task's result record: which model built it, and whether it counts", mutation: "none", takesQuery: false, flags: resultFlags },
   { action: "suggestions", synopsis: "cheaper models a project's own results suggest, and its earned rules", mutation: "none", takesQuery: false, flags: resultFlags },
@@ -54,7 +61,7 @@ export async function runModelsCommand(positional: readonly string[], options: M
   const command = `models ${action}`;
   const fail = (reason: "usage" | "unauthenticated" | "refused", message: string) => { context.write(context.json ? envelopeJson({ ok: false, command, reason, message }) : message); return reason === "usage" ? 2 : 1; };
   const ok = (result: Record<string, unknown>, lines: string[]) => { context.write(context.json ? envelopeJson({ ok: true, command, ...result }) : lines.join("\n")); return 0; };
-  if (!MODELS_DESCRIPTORS.some(one => one.action === action)) return fail("usage", "Use models status | list --provider <p> | check | update <claude|codex|gemini> | watch on|off | results | suggestions | accept <id> | dismiss <id> | turn-off <rule> | keep <rule> | try <id> | stop <trial>.");
+  if (!MODELS_DESCRIPTORS.some(one => one.action === action)) return fail("usage", "Use models status | list --provider <p> | check | update <tool> | watch on|off | results | suggestions | accept <id> | dismiss <id> | turn-off <rule> | keep <rule> | try <id> | stop <trial>.");
   // This computer's local owner (local mode, through the terminal UI) may turn a rule off and say Not now: the door
   // re-checks that its in-flight act is exactly that one.
   const local = currentLocalOwner();
@@ -68,7 +75,7 @@ export async function runModelsCommand(positional: readonly string[], options: M
     const runtimes = runtimeStates(store), watch = watchState(store);
     const fresh = (["claude", "codex", "gemini"] as const).flatMap(source => seenModels(store, source)).filter(model => isNewModel(model, now));
     return ok({ runtimes, watch, newModels: fresh }, [
-      ...(runtimes.length === 0 ? ["No CLI versions checked yet. Run: toolroll models check"] : runtimes.map(one => `${one.name} ${one.installed ?? "?"}${one.behind ? ` · ${one.latest} available${one.updateCommand === null ? "" : ` (toolroll models update ${one.tool})`}` : " · up to date"}`)),
+      ...(runtimes.length === 0 ? ["No CLI versions checked yet. Run: toolroll models check"] : runtimes.map(runtimeLine)),
       ...fresh.map(model => `New: ${model.name} · ${priceWords(model)}`),
       `Automatic checks: ${watch.enabled ? "on" : "off"} · last checked ${watch.checkedAt ?? "never"}`,
     ]);
@@ -85,12 +92,12 @@ export async function runModelsCommand(positional: readonly string[], options: M
     if (!checked.ok) return fail("refused", checked.problem ?? "The model lists could not be fetched.");
     return ok({ added: notable, runtimes: checked.runtimes }, [
       notable.length === 0 ? "No new models." : `New: ${notable.map(one => one.name).join(", ")}`,
-      ...checked.runtimes.filter(one => one.behind).map(one => `${one.name} ${one.latest} is available (you have ${one.installed}).`),
+      ...checked.runtimes.map(runtimeLine),
     ]);
   }
   if (action === "update") {
     const tool = positional[1] ?? "";
-    if (!(tool in RUNTIME_TOOLS)) return fail("usage", "Name one CLI: models update claude|codex|gemini.");
+    if (!Object.hasOwn(RUNTIME_TOOLS, tool)) return fail("usage", `Name one CLI: models update ${toolNames}.`);
     const updated = await updateRuntime(store, tool as RuntimeTool, actor, now, context.seams);
     return updated.ok ? ok({ tool, message: updated.message }, [updated.message]) : fail("refused", updated.message);
   }

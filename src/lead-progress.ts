@@ -77,6 +77,8 @@ const TOOL_LABELS: Record<string, string> = {
   list_direct_chats: "Listing Direct Chats",
   get_direct_chat: "Reading Direct Chat",
   manage_direct_chat: "Updating Direct Chat",
+  get_update_status: "Checking Toolroll’s version",
+  propose_update: "Preparing update review",
   get_usage_limits: "Checking subscription usage and budgets",
   get_recent_updates: "Catching up on what changed while you were away",
   propose_direct_chat: "Preparing Direct Chat card",

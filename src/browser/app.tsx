@@ -26,7 +26,7 @@ import { HeadlineBadge, headlineGlyph } from "./views/status-summary.js";
 import { Button as ViewButton, cn } from "./ui/index.js";
 import { updateNoticeWords } from "../update-notice.js";
 import { shortAge } from "../when.js";
-import { setLiveQuiet, useLiveRoom } from "./live.js";
+import { setLiveQuiet, updateProgress, useLiveRoom } from "./live.js";
 import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
 import { ActivityLine, useWorkspaceLive } from "./live-task.js";
@@ -909,7 +909,27 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const hidePanel = settingsFrame || kitPage || !hasWork || pageOnly && !docked && FULL_WIDTH_PAGES.has(pathname);
   const crumbs = settingsPath ? (workspace.crumbs ?? []).filter(one => one.href === null || (one.href.startsWith("/") && !one.href.startsWith("//"))) : [];
   const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
-  const update = workspace.update !== undefined && workspace.update.version !== dismissedUpdate ? workspace.update : null;
+  // Operators receive the initial snapshot on every connection, including after a restart.
+  // Never navigate or reload another page in response to an update (it may contain a draft).
+  const [progress, setProgress] = useState<ReturnType<typeof updateProgress>>(null);
+  useLiveRoom(workspace.sensitive ? null : "summary", (event, data) => {
+    if (event === "update.changed" && data["event"] === event) {
+      const next = updateProgress(data["status"]);
+      setProgress(next);
+      // Read availability through the normal workspace path to honor the operator's dismissals.
+      if (next?.state === "available" && progress && (progress.state !== "available" || progress.to !== next.to)) void controller.check();
+    }
+    if ((event === "lost" || event === "reload") && progress?.state !== "restarting") setProgress(null);
+  });
+  useEffect(() => {
+    if (progress?.state !== "restarting") return;
+    // Never hide an actual outage indefinitely if the service cannot return.
+    const timer = window.setTimeout(() => setProgress(null), Math.max(60, Math.min(180, progress.expectedRestartSeconds * 2)) * 1000);
+    return () => window.clearTimeout(timer);
+  }, [progress]);
+  const service = !workspace.sensitive && progress && !["idle", "available", "done", "cancelled"].includes(progress.state) ? progress : null;
+  const update = !workspace.sensitive && !service && workspace.update !== undefined && workspace.update.version !== dismissedUpdate &&
+    !(progress?.state === "done" && progress.to === workspace.update.version) ? workspace.update : null;
   const NODE_SQLITE_DISMISSED_KEY = "toolroll.dismissed-node-sqlite";
   const [dismissedNodeSqlite, setDismissedNodeSqlite] = useState<string | null>(null);
   useEffect(() => {
@@ -981,7 +1001,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
         : <h1>{isChat ? workspace.leadName ?? "Toolroll" : section}</h1>}
         {workspace.focus && isChat && <span className="so-focus-label" title={workspace.focus.title}>{workspace.focus.title}</span>}
       </header>}
-      {(workspace.notices.length > 0 || (workspace.signIn?.length ?? 0) > 0 || update !== null || nodeSqlite !== null || phone !== null || reconnect !== undefined || (demo !== undefined && !pageScrolls)) && <div className="so-workspace-notices">
+      {(workspace.notices.length > 0 || (workspace.signIn?.length ?? 0) > 0 || service !== null || update !== null || nodeSqlite !== null || phone !== null || reconnect !== undefined || (demo !== undefined && !pageScrolls)) && <div className="so-workspace-notices">
         {!pageScrolls && <DemoNotice demo={demo} />}
         {/* Easy-start C2: Toolroll restarted since this tab got its key: it reads, and reconnects to make changes. */}
         {reconnect !== undefined && <Alert className="so-update" data-reconnect={reconnect.kind}>
@@ -995,8 +1015,11 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
           <PostForm action={item.resumeHref}><ViewButton className="max-[761px]:h-11 max-[761px]:min-h-11" size="sm" type="submit">{item.resumeLabel}</ViewButton></PostForm>
         </Alert>)}
         {workspace.notices.map((notice, index) => <Alert key={index}>{notice}</Alert>)}
+        {service && <Alert className="so-update" data-update-state={service.state}>
+          <p>{service.primary} · <a href="/settings/updates">Details</a></p>
+        </Alert>}
         {update !== null && <Alert className="so-update" data-update={update.version}>
-          <p><span>{updateNoticeWords(update)}</span> · <a href={update.href}>What's new</a></p>
+          <p><span>{updateNoticeWords(update)}</span> · <a href="/settings/updates">Review update</a></p>
           <PostForm action={update.dismissHref} onSubmit={event => {
             // Dismissed at once; the cookie that keeps it dismissed is saved in the background.
             event.preventDefault();
@@ -1068,7 +1091,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       </div> : null}
     </aside>}
     {/* A conversation's composer already says when the browser is offline. */}
-    <LiveState quietOffline={workspace.conversation !== null} />
+    {service?.state !== "restarting" && <LiveState quietOffline={workspace.conversation !== null} />}
     {!desk && <PhoneTabs key={workspace.user} workspace={workspace} />}
     <SearchMenu workspace={workspace} />
   </div></PagePath.Provider></PresenceSeed.Provider></LocalStepUpContext.Provider></StepUpContext.Provider></FastOwnerActsContext.Provider></Passwordless.Provider></FormToken.Provider>;

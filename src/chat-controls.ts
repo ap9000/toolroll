@@ -24,6 +24,7 @@ export const CHAT_CONTROLS = {
   // Settings → Lead: the lead's name and persona, changed there by its person.
   lead: { label: "Name your lead", href: "/settings/lead" },
   integrations: { label: "Set up integrations", href: "/settings/integrations" },
+  updates: { label: "Review update", href: "/settings/updates" },
   settings: { label: "Open settings", href: "/settings" },
   phoneTerminals: { label: "Review iPhone terminal access on Mac", href: "/settings/phone#phone-devices" },
   appearance: { label: "Open Appearance", href: "/settings/general?section=appearance" },

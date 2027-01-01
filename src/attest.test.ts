@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import {
   attestProvider,
+  unattestedWords,
   attestationOf,
   resetAttestationCache,
   resolveExecutable,
@@ -90,6 +91,9 @@ describe("the probe and its cache", () => {
     expect(problem).toContain("0.57.x (0.57.0 up to, not including, 0.58.0)");
     expect(problem).toContain("toolroll models update gemini");
     expect(problem).toContain("npm install -g @google/gemini-cli@0.57");
+    const agy = unattestedWords("agy", "0.58.1", { floor: "0.57.0", ceiling: "0.58.0", fixturesAt: "0.57.0" });
+    expect(agy).toContain("Antigravity installer");
+    expect(agy).not.toContain("npm");
   });
 
   test("prerelease and malformed answers refuse as not-a-plain-release", async () => {
