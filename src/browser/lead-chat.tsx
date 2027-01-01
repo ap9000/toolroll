@@ -1,3 +1,4 @@
+import { ConsultationCards } from "./consultation-cards.js";
 /** The lead chat (/chat and the Ask panel beside a page): the thread, the live reply and the composer, in the revamp's
  * chat look (DESIGN.md "Composer"; prototype pages/setup.js chatView). Yours: a soft bubble on the right, its
  * time and Edit below it. The lead's: plain text under its mark and name, code blocks with Copy, what it proposed as
@@ -698,6 +699,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           retry={message.automatic || asked === null || readOnly ? null : () => controller.steer(asked)} />;
       }}>
         {!history?.detached && <>
+        {!readOnly && !workspace.localStepUp && chat.consultations !== undefined && <ConsultationCards thread={threadKey} task={chat.taskId} csrf={workspace.csrf} rows={chat.consultations} refresh={() => void controller.check()} />}
         {showingLive && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
         {chat.messages.map(m => m.role === "operator" && m.pageRefs && <ReplyPages key={m.id} refs={m.pageRefs} />)}
         {waitingMessages.map(message => <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} takeBack={null} onEdit={null} />)}

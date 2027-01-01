@@ -1,3 +1,4 @@
+import { ConsultationCards } from "./consultation-cards.js";
 import { avatarAccessories, avatarColors, avatarShapes, type LeadPin, type LeadProfile, type TeamLead } from "../team-contract.js";
 import { pinHref, refreshLeadPins, useLeadPins } from "./lead-pins.js";
 import { AgentFace } from "./ui/agent-face.js";
@@ -314,7 +315,7 @@ function TeamRoom({ initial, user, csrf, onSnapshot, canConfigure }: TeamChatPro
       {!conversation && snapshot.leads.length > 0 && <>{snapshot.conversations.length > 0 && <nav className="so-team-room-list" aria-label="Threads">{snapshot.conversations.map(room => <a key={room.id} href={'/chat?conversation=' + encodeURIComponent(room.id)}><strong>{room.title}</strong><span>{room.visibility === 'team' ? 'Shared' : 'Private'}</span></a>)}</nav>}{createConversation}</>}
       {!conversation && snapshot.leads.length === 0 && <>{!canCreateLead && <p>Ask someone who manages a thread to invite you.</p>}{canCreateLead && <form className="so-team-form" onSubmit={event => { void create(event, 'create-lead'); }}><label>Lead name<Input name="name" defaultValue="Lead" required maxLength={120} /></label><Projects projects={snapshot.projects} /><Appearance /><Disclosure summary="Working instructions"><Textarea name="instructions" rows={4} placeholder="What should this lead focus on?" /></Disclosure><Button className="h-11 min-h-11" type="submit" disabled={busy || !snapshot.projects.length}>Create lead</Button></form>}</>}
       <WorkflowReviews key={revoked ? "revoked" : conversation?.id}>
-      {conversation && <>{snapshot.messages.length === 0 && <div className="so-team-empty"><h3>What would you like to work on?</h3><p>{conversation.visibility === 'team' ? 'People you invite can join this thread.' : 'Only you can read this thread.'}</p></div>}
+      {conversation && <>{snapshot.messages.length === 0 && !snapshot.consultations?.length && <div className="so-team-empty"><h3>What would you like to work on?</h3><p>{conversation.visibility === 'team' ? 'People you invite can join this thread.' : 'Only you can read this thread.'}</p></div>}
       <ThreadView className="so-team-messages" items={threadItems} readMark={readMark} renderMessage={item => {
         const message = item.key.startsWith('lm:') ? byId.get(Number(item.key.slice(3))) : undefined;
         if (message === undefined) return undefined;
@@ -327,6 +328,7 @@ function TeamRoom({ initial, user, csrf, onSnapshot, canConfigure }: TeamChatPro
 
       </article>;
       }} />{snapshot.truncated && <p className="so-team-small">Showing the most recent messages.</p>}</>}
+      {conversation && !revoked && snapshot.canSend && snapshot.consultations !== undefined && <ConsultationCards thread={conversation.id} csrf={csrf} rows={snapshot.consultations} refresh={() => void refresh().catch(() => setDisconnected(true))} />}
       {proposalsAt(null)}
       </WorkflowReviews>
       <div ref={end} />

@@ -74,6 +74,7 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
   /** When each live request's password bearer last proved its password: kept only while the request is. */
   const passwordProvedAt = new WeakMap<IncomingMessage, number>();
   const teamEndpoint = (request: IncomingMessage, response: ServerResponse) => handleTeamHttp(request, response, {
+    consultations: { store, clock, repos: managedRepos },
     authenticate: request => {
       if (presentsToken(request)) {
         const principal = tokenPrincipalOf(request);

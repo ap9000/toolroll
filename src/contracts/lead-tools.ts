@@ -9,6 +9,7 @@
  * that succeeds is never refused because of one (an output schema is a record of the contract, not a gate).
  */
 
+import { consultationDraft, consultationReply } from "./lead-consultation.js";
 import { alternativeCosts, setupSignals, workflowDraft } from "./workflow-draft.js";
 import { PAGE_GENRES } from "./canvas-page.js";
 import { CANVAS_OUTPUTS } from "./canvas.js";
@@ -119,6 +120,10 @@ const cardSpec = z.strictObject({ root: z.string().max(40), elements: z.object({
 
 const pageDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const LEAD_TOOL_INPUTS = {
+  propose_consultation: consultationDraft,
+  list_consultations: z.strictObject({}),
+  read_consultation: z.strictObject({ id: z.string().regex(/^[a-f0-9-]{36}$/) }),
+  answer_consultation: consultationReply.extend({ id: z.string().regex(/^[a-f0-9-]{36}$/) }),
   get_brief: z.strictObject({ repo: repoId.optional(), morning: z.boolean().optional() }),
   get_project_activity: z.strictObject({ repo: repoId, offset: offset.optional() }),
   get_project_context: z.strictObject({ repo: repoId, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),
@@ -504,6 +509,10 @@ export const decisionOutput = z.looseObject({ repo: str, decision: int, task: st
 export const queueColumnsOutput = { columns: rows({ column: str, tasks: list }) };
 
 export const LEAD_TOOL_OUTPUTS = {
+  propose_consultation: z.looseObject({ id: str, status: str, audienceNote: str }),
+  list_consultations: z.looseObject({ consultations: list }),
+  read_consultation: z.looseObject({ id: str, status: str }),
+  answer_consultation: z.looseObject({ id: str, status: str }),
   get_brief: catchUpOutput,
   get_project_activity: z.looseObject({ asOf: str, since: str, days: int, limit: int, truncated: z.boolean(), ready: z.object({ count: int, oldestFinishedAgeMs: nullable(int), dated: int }), completed: z.looseObject({ count: int }), families: list, familiesTotal: int, familiesOffset: int, nextOffset: nullable(int), incompleteHistory: int }),
   get_project_context: repositoryContextOutput,

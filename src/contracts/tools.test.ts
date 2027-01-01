@@ -44,6 +44,8 @@ const RENAMED: Record<Surface, Record<string, { from: string; fields: Record<str
 // No historical tools are removed without a replacement today. Future removals must record their decision here.
 const REMOVED: Record<Surface, Record<string, string>> = { lead: {}, gateway: {} };
 const DESCRIPTION_CHANGES: Record<string, string> = {
+  commit_to: "Wave 2 adds GitHub PR and Linear issue events to follow-up commitments",
+  get_brief: "Wave 2 adds a morning briefing of failing checks, open PRs and stale results",
   get_skills: "0.9.134: list installed plug-ins and name their Settings controls; source text grants no tools",
   propose_action: "0.9.134: GitHub plug-in installation uses plugin_install; local folders use Settings",
   get_models: "results routing slices 2-3: also lists cheaper models a project's results suggest, its earned rules, Not now, trial offers, trials and Stop",
@@ -235,7 +237,7 @@ describe.each(TABLE)("$surface tool $tool", ({ surface, tool }) => {
     // propose_action passes unknown keys to the action's own per-operation check (as 0.9.36 did); see the handler test.
     // toolroll_view_set passes them too: its handler refuses each by name (keys above all), never drops one silently.
     const passesKeys = surface === "lead" && (tool === "propose_action" || tool === "toolroll_view_set");
-    const stripsKeys = surface === "lead" && tool !== "propose_flow" && !passesKeys;
+    const stripsKeys = surface === "lead" && tool !== "propose_flow" && !tool.includes("consultation") && !passesKeys;
     const runtimeInvalid = passesKeys ? invalid.filter(sample => sample.name !== "an unknown key") : !stripsKeys ? invalid : invalid.filter(sample =>
       sample.name !== "an unknown key" && !sample.paths.some(path => FALLBACK_FIELDS[tool]?.includes(path)));
     const loose = !stripsKeys ? [] : [

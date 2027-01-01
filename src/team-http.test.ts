@@ -1,3 +1,5 @@
+import { consultationFixture } from "../test/consultation.js";
+import { proposeConsultation } from "./lead-consultation.js";
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { handleTeamHttp, TEAM_REQUEST_BYTES, type TeamHttpOptions } from './team-http.js';
@@ -130,4 +132,35 @@ describe('shared team transport', () => {
     expect(response.headers.get('content-type') ?? '').not.toContain('text/event-stream');
     expect(execute).not.toHaveBeenCalled();
   });
+});
+
+test("consultations require a live browser account and CSRF proof and deliver only the saved request", async () => {
+  const f = consultationFixture();
+  try {
+    const { ctx, input, actor, repos, design, security } = f;
+    const row = proposeConsultation(ctx, input);
+    let live = true;
+    const { url } = await fixture({
+      authenticate: request => request.headers.cookie === "session" ? actor : null,
+      revalidate: () => live, consultations: { store: ctx.store, clock: () => ctx.now, repos: () => repos },
+    }, true);
+    const path = url + "/api/consultations";
+    const cookie = { cookie: "session" };
+    const post = (action: string, value: unknown = {}, csrf = "csrf") => fetch(path + "/" + row.id + "/" + action,
+      { method: "POST", headers: { ...cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify(value) });
+    const get = async (thread: string) => (await (await fetch(path + "?thread=" + thread, { headers: cookie })).json()).result;
+    expect((await fetch(path)).status).toBe(401);
+    expect(await get(design.thread.conversationId)).toEqual([row]);
+    expect(await get(security.thread.conversationId)).toEqual([]);
+    for (const action of ["confirm", "decline", "answer"]) expect((await post(action, {}, "wrong")).status).toBe(403);
+    live = false;
+    expect((await post("confirm")).status).toBe(403);
+    live = true;
+    expect((await post("confirm", { destination: "other" })).status).toBe(400);
+    expect((await post("confirm")).status).toBe(200);
+    expect((await post("decline")).status).toBe(409);
+    expect((await post("answer", { author: "other", summary: "OK", recommendations: [] })).status).toBe(400);
+    expect((await post("answer", { summary: "Check totals.", recommendations: [] })).status).toBe(200);
+    expect(await get(design.thread.conversationId)).toMatchObject([{ status: "answered", answer: { author: actor.name } }]);
+  } finally { f.dispose(); }
 });

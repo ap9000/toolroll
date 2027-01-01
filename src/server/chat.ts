@@ -1,3 +1,4 @@
+import { consultationCards } from "../lead-consultation.js";
 import { detachedWork, programSender } from "../remote-run.js";
 import { readSetup } from "../task-setup.js";
 import { leadCatalog, effortProblem } from "../lead-effort.js";
@@ -154,7 +155,7 @@ export function createChatHandlers(
     }
     if (chatProject === undefined) return respond(response, 200, "application/json", JSON.stringify({ session: sessionId, unavailable: true, received }));
     const rows = leadConversationRows(who, principal, focusTask, now, chatProject);
-    const version = leadChatVersion({ ...rows, focusTask });
+    const version = leadChatVersion({ ...rows, focusTask, ...consultationCards(store, principal, now, rows.thread, focusTask?.id) });
     return respond(response, 200, "application/json", JSON.stringify({
       session: sessionId,
       task: focusTask?.id ?? "",
@@ -193,7 +194,7 @@ export function createChatHandlers(
     if (who.via !== "cookie") return refuse(response, who, 403, "chat is a browser surface — it keeps your drafts in the session");
     const teamAsked = url.searchParams.get('team') === '1' || url.searchParams.has('conversation') || url.searchParams.has('lead') || url.searchParams.has('proposal');
     if (teamAsked && url.searchParams.get('private') !== '1' && !url.searchParams.has('task') && !url.searchParams.has('result') && !url.searchParams.has('project')) {
-      const reply = teamBrowserReply(await team.execute({ name: who.name, generation: who.session.generation }, {
+      const reply = teamBrowserReply(await team.execute({ name: who.name, generation: who.session.generation, via: "cookie" }, {
         operation: url.searchParams.has('conversation') ? 'show' : 'list',
         args: { ...(url.searchParams.has('conversation') ? { conversationId: url.searchParams.get('conversation') } : {}),
           ...(url.searchParams.has('lead') ? { leadId: url.searchParams.get('lead') } : {}) },
@@ -297,7 +298,7 @@ export function createChatHandlers(
         ? "That result is not available for this task. The conversation is shown without it."
         : null;
     if (roomId) {
-      const shared = await team.execute({ name: who.name, generation: who.session.generation }, { operation: 'show', args: { conversationId: roomId } });
+      const shared = await team.execute({ name: who.name, generation: who.session.generation, via: "cookie" }, { operation: 'show', args: { conversationId: roomId } });
       if (!shared.ok || !shared.snapshot?.selected) return refuse(response, who, 404, shared.message, '/chat');
       if (focusTask && !shared.snapshot.selected.projects.includes(store.lookupRef(focusTask.executionId)?.repo ?? '')) return refuse(response, who, 404, 'This task is outside the thread’s projects.', '/chat?conversation=' + encodeURIComponent(roomId));
       return sendScreen(response, 200, {
@@ -348,10 +349,12 @@ export function createChatHandlers(
         : enabled.code !== "demo" && (past !== null || principal.allProjects && store.liveLeadThreadFor(who.name, chatScopeOf(focusTask, chatProject)) !== null))) {
       {
         const said = past !== null ? null : takeLeadNote(who.session.csrf, notStarted ? null : leadSession?.id ?? null);
+        const rows = leadConversationRows(who, principal, focusTask, now, chatProject, past?.thread ?? null, past === null);
         const shown = leadScreenData(chromeFor(null, "chat", undefined, "all"), {
             session: notStarted || ceilingStale ? null : leadSession,
             approver: who.name,
-            ...leadConversationRows(who, principal, focusTask, now, chatProject, past?.thread ?? null, past === null),
+            ...rows,
+            ...(past === null && consultationCards(store, principal, now, rows.thread, focusTask?.id)),
             past: past === null ? null : { id: past.thread.id, title: past.place === null ? "Earlier conversation" : `Earlier conversation · ${past.place}`, endedAt: past.thread.closedAt ?? "",
               current: past.thread.scope.kind === "task" ? taskChatHref(past.thread.scope.key) : past.thread.scope.kind === "project" ? projectChatHref(past.thread.scope.key) : "/chat" },
             earlier: earlierLinks(who.name),
@@ -2104,6 +2107,7 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         sessionId,
         user: approver,
         version: leadChatVersion(data),
+        ...(data.consultations !== undefined && { consultations: data.consultations }),
         ...(data.blocked ? { blocked: data.blocked } : {}),
         messages: leadBrowserMessages(data, data.focusTask === null && chatProject === null ? null : returnTo, { task: data.focusTask?.id ?? null, project: chatProject }),
         pendingTurnId: data.pending?.id ?? null,

@@ -61,7 +61,9 @@ export type TeamMessage = { setup?: import("./contracts/task-setup.js").TaskSetu
 export type TeamChatAuthorization = { enabled: boolean; provider: string | null; model: string | null; dailyTurns: number; weeklyCeilingUsd: number | null; conversationCeilingUsd: number | null; termsDigest: string; waitingReason?: string };
 /** Browser cards extend the existing CLI summary; both refer to the same saved proposal. */
 export type TeamProposal = { id: number; turnId: number; title: string; state: string; href: string; card?: BrowserActionCard };
-export type TeamSnapshot = { crew?: import("./crew/conversation.js").CrewConversation; leads: TeamLead[]; conversations: TeamConversation[]; selected: TeamConversation | null; participants: TeamParticipant[]; messages: TeamMessage[]; canManage: boolean; canSend: boolean; canCreateLead?: boolean; cursor: number; truncated: boolean; projects: string[]; accounts: string[]; chatAuthorization?: TeamChatAuthorization; tasks?: WorkIndexPage; proposals?: TeamProposal[] };
+export type TeamSnapshot = {
+  consultations?: import("./contracts/lead-consultation.js").LeadConsultation[] | null;
+  crew?: import("./crew/conversation.js").CrewConversation; leads: TeamLead[]; conversations: TeamConversation[]; selected: TeamConversation | null; participants: TeamParticipant[]; messages: TeamMessage[]; canManage: boolean; canSend: boolean; canCreateLead?: boolean; cursor: number; truncated: boolean; projects: string[]; accounts: string[]; chatAuthorization?: TeamChatAuthorization; tasks?: WorkIndexPage; proposals?: TeamProposal[] };
 export const TEAM_OPERATIONS = ['pins', 'pin', 'reorder-pins', 'crew', 'list', 'show', 'create-lead', 'update-lead', 'create-conversation', 'member', 'send', 'edit', 'withdraw', 'read', 'authorize', 'follow', 'stop', 'transfer'] as const;
 export type TeamOperation = typeof TEAM_OPERATIONS[number];
 /** Whether each operation writes anything (a read receipt included). Exhaustive, so a new operation can't default to read. */

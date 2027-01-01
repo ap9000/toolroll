@@ -1470,6 +1470,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }),
       ...(input.integrations === undefined ? {} : { integrations: input.integrations }),
       ...(setup && {setup}),
+      consultationTurn: !input.automatic && !input.updateTasks && !input.queueContext?.token && !byProgram &&
+        (sharedThread ? freshTeamDraft : (personalQueued || input.person === true)),
       operatorMessage: operatorMessages.length === 0 ? null : operatorMessages.join("\n\n"),
       ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }),
       ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }),

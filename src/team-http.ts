@@ -1,3 +1,6 @@
+import { answerConsultation, confirmAndDispatchConsultation, ConsultationRefusal, declineConsultation, listConsultations } from "./lead-consultation.js";
+import { verifyApproverStanding } from "./principal.js";
+import type { Store } from "./store.js";
 import { adapterPolicy } from "./server/route-policy.js";
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { TEAM_OPERATIONS, TEAM_MUTATIONS, teamScopeAllows, type TeamActor, type TeamExecute, type TeamRequest, type TeamResponse } from './team-contract.js';
@@ -15,6 +18,7 @@ export type TeamHttpOptions = {
   revalidate: (request: IncomingMessage, actor: TeamActor) => boolean;
   authorizeMutation: (request: IncomingMessage, actor: TeamActor) => boolean;
   execute: TeamExecute;
+  consultations?: { store: Store; clock(): Date; repos(): readonly string[] };
   /** Source admission before credential verification. */
   admit?: (request: IncomingMessage) => Admission;
   /** Proved account/token admission, before reading the body or executing any operation. */
@@ -49,7 +53,9 @@ function valid(value: unknown): value is TeamRequest {
  * updates come from GET /live?room=team (server/live.ts). */
 export async function handleTeamHttp(request: IncomingMessage, response: ServerResponse, options: TeamHttpOptions): Promise<boolean> {
   const url = new URL(request.url ?? '/', 'http://standing-orders.local');
-  if (url.pathname !== '/api/team') return false;
+  const list = url.pathname === "/api/consultations";
+  const action = /^\/api\/consultations\/([a-f0-9-]{36})\/(confirm|decline|answer)$/.exec(url.pathname);
+  if (!list && !action && url.pathname !== '/api/team') return false;
   const reject = (status: number, code: string, message: string) => { send(response, status, failure(code, message)); request.resume(); return true; };
   if ([...url.searchParams.keys()].some(key => /token|password|credential|authorization/i.test(key))) return reject(400, 'credentials-in-url', 'Credentials never travel in URLs.');
   const count = request.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === 'authorization').length;
@@ -70,7 +76,10 @@ export async function handleTeamHttp(request: IncomingMessage, response: ServerR
   const policyPrincipal = () => ({ caller: request.headers.authorization ? 'bearer' as const : 'cookie' as const, capability: actor.principal?.scope ?? (actor.role === 'approver' ? 'act' as const : 'read' as const), token: actor.principal !== undefined });
   if (!adapterPolicy(policyPrincipal()).ok) return reject(403, 'read-only', 'Your token reads only. Use an act token for this.');
   const conversationId = url.searchParams.get('conversation') ?? undefined;
-  let input: TeamRequest;
+  let input: TeamRequest | undefined;
+  let payload: unknown;
+  if ((list && request.method !== "GET") || (action && request.method !== "POST"))
+    return reject(405, "method-not-allowed", list ? "Use GET." : "Use POST.");
   if (request.method === 'GET') {
     const leadId = url.searchParams.get('lead');
     if (conversationId) input = { operation: 'show', args: { conversationId } };
@@ -83,10 +92,45 @@ export async function handleTeamHttp(request: IncomingMessage, response: ServerR
     let value: unknown;
     try { value = await body(request); }
     catch (error) { return reject(error instanceof Error && error.message === 'too-large' ? 413 : 400, 'invalid-body', 'Send a valid JSON request within the message limit.'); }
-    if (!valid(value)) return reject(400, 'invalid-request', 'Choose a supported operation and its arguments.');
-    input = value;
+    if (action) payload = value;
+    else if (valid(value)) input = value;
+    else return reject(400, 'invalid-request', 'Choose a supported operation and its arguments.');
   } else return reject(405, 'method-not-allowed', 'Use GET or POST.');
-  if (!options.revalidate(request, actor)) return reject(401, 'unauthenticated', 'Sign in to continue.');
+  if (list || action) {
+    const runtime = options.consultations;
+    if (!runtime || actor.principal || actor.via !== "cookie" || request.headers.authorization ||
+        !adapterPolicy(policyPrincipal(), "act").ok) return reject(403, "access", "Sign in to Chat as an approver.");
+    if (action && action[2] !== "answer" && (!payload || typeof payload !== "object" || Array.isArray(payload) || Object.keys(payload).length))
+      return reject(400, "invalid", "Use the saved request.");
+    try {
+      const { store } = runtime;
+      const result = store.transact(() => {
+        if (!options.revalidate(request, actor)) throw new ConsultationRefusal("access", "Sign in again.");
+        const proof = verifyApproverStanding(store, actor.name, actor.generation, runtime.repos(), "personal");
+        if (!proof.ok) throw new ConsultationRefusal("access", "Sign in again.");
+        const ctx = { store, who: proof.who, now: runtime.clock() };
+        if (!action) {
+          const key = url.searchParams.get("thread");
+          if (key === null) return listConsultations(ctx);
+          const thread = /^lead:[1-9]\d*$/.test(key) ? Number(key.slice(5)) :
+            Number(store.handle.prepare("SELECT thread FROM team_conversation WHERE id=?").get(key)?.thread);
+          if (!Number.isSafeInteger(thread)) throw new ConsultationRefusal("access", "Reopen this conversation.");
+          return listConsultations({ ...ctx, thread });
+        }
+        const id = action[1]!;
+        if (action[2] === "confirm") return confirmAndDispatchConsultation(ctx, id);
+        if (action[2] === "decline") return declineConsultation(ctx, id);
+        return answerConsultation(ctx, id, payload);
+      });
+      send(response, 200, { version: 1, ok: true, code: "ok", message: "", result });
+    } catch (error) {
+      if (error instanceof ConsultationRefusal)
+        return reject(error.code === "access" ? 403 : error.code === "invalid" ? 400 : 409, error.code, error.message);
+      return reject(503, "unavailable", "Requests are unavailable. Refresh and try again.");
+    }
+    return true;
+  }
+  if (!input || !options.revalidate(request, actor)) return reject(401, 'unauthenticated', 'Sign in to continue.');
   if (!adapterPolicy(policyPrincipal(), TEAM_MUTATIONS[input.operation] ? "act" : "read").ok || !teamScopeAllows(actor, input.operation)) return reject(403, 'read-only', 'Your token reads only. Use an act token for this.');
   try {
     const result = await options.execute(actor, input);

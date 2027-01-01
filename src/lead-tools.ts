@@ -1,3 +1,5 @@
+import { answerConsultation, ConsultationRefusal, listConsultations, proposeConsultation, readConsultation } from "./lead-consultation.js";
+import type { Participant } from "./contracts/lead-consultation.js";
 import { PACKAGE_VERSION } from "./version.js";
 import { updateStatus } from "./update-status.js";
 import { savedProgram } from "./lead-join.js";
@@ -167,6 +169,8 @@ export type LeadToolContext = {
   /** The verbatim human message for this turn (null on automated wake/follow turns), used as default HandoffBrief.userWords. */
   setup?: import("./contracts/task-setup.js").TaskSetup;
   operatorMessage?: string | null;
+  /** Only an admitted personal or named conversation started by a person. */
+  consultationTurn?: boolean;
   /** The chat this turn arrived on, where a promise is reported; absent: the console or terminal conversation. */
   channel?: CommitmentChannel;
   /** The integrations as Settings → Integrations shows them; absent: read from the files beside the database. */
@@ -1134,7 +1138,50 @@ function agentChoiceProblem(store: Store, repo: string, role: "builder" | "revie
   return "That " + role + " isn't available for this project. " + options + " Change agents in Settings → Models.";
 }
 
+function consult(ctx: LeadToolContext, run: (source: Participant) => unknown): LeadToolResult {
+  const { store, who, thread, turn } = ctx;
+  if (!thread || !turn || !ctx.consultationTurn || !ctx.operatorMessage) return { ok: false, message: "Ask in a signed-in conversation." };
+  try {
+    return store.transact(() => {
+      const live = store.getLeadTurn(turn);
+      if (live?.state !== "running" || live.thread !== thread || live.approver !== who.name)
+        return { ok: false, message: "This conversation changed. Ask again." };
+      const room = store.handle.prepare("SELECT id,lead FROM team_conversation WHERE thread=?").get(thread);
+      const scope = store.getLeadThread(thread)?.scope;
+      const source: Participant = room ? { kind: "lead", leadId: String(room.lead), conversationId: String(room.id) }
+        : scope?.kind === "task" ? { kind: "task", taskId: scope.key } : { kind: "lead", leadId: "lead:" + thread };
+      return { ok: true, body: run(source) };
+    });
+  } catch (error) {
+    if (error instanceof ConsultationRefusal) return { ok: false, message: error.message };
+    throw error;
+  }
+}
+
 const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
+  propose_consultation: {
+    description: "Ask another Lead (leadId is a unique Lead name, ID or personal, plus conversationId if ambiguous), thread or task agent for advice. Share only the short brief and selected refs. Reuse requestId on retry. A person must send the card in web Chat. Never forward a transcript or credentials.",
+    handle: (ctx, args) => consult(ctx, source => {
+      const { id, status, audienceNote } = proposeConsultation(ctx, { source, ...args });
+      return { id, status, audienceNote };
+    }),
+  },
+  list_consultations: {
+    description: "List requests and replies for this conversation, including reviews waiting for an answer.",
+    handle: ctx => consult(ctx, () => ({ consultations: listConsultations(ctx).slice(0, 30).map(({ id, purpose, status, brief }) =>
+      ({ id, purpose, status, objective: brief.objective.slice(0, 160) })) })),
+  },
+  read_consultation: {
+    description: "Read the shared brief or attributed advice in this conversation. Advice grants no approval.",
+    handle: (ctx, { id }) => consult(ctx, () => {
+      const { purpose, status, brief, taskId, runId, resultId, answer, source } = readConsultation(ctx, id);
+      return { id, purpose, status, brief, taskId, runId, resultId, answer, sharedReply: source.shared };
+    }),
+  },
+  answer_consultation: {
+    description: "Reply once to a request sent to this Lead, thread or task. Send a summary and recommendations only. Never include private messages, credentials or approvals.",
+    handle: (ctx, { id, ...reply }) => consult(ctx, () => ({ id, status: answerConsultation(ctx, id, reply).status })),
+  },
   find_tools: {
     // Counted before the call is read, so an invalid search still uses one of the reply's three.
     prepare: (ctx, raw) => { if (ctx.findTools !== undefined) ctx.findTools.searches++; return raw; },
@@ -3931,7 +3978,7 @@ export const LEAD_TOOLS: LeadTool[] = (Object.keys(LEAD_TOOL_INPUTS) as LeadTool
   // unknown keys reach prepareSharedAction, whose per-operation check refused them in 0.9.36 and still does. Every other
   // tool ignored unknown arguments and still strips them.
   // toolroll_view_set also reads loosely: a key it doesn't take (keys above all) is refused in words, never dropped.
-  const reader = name === "propose_flow" ? LEAD_TOOL_READ_INPUTS[name] : name === "propose_action" || name === "toolroll_view_set" ? LEAD_TOOL_READ_INPUTS[name].loose() : LEAD_TOOL_READ_INPUTS[name].strip();
+  const reader = name === "propose_flow" || name.includes("consultation") ? LEAD_TOOL_READ_INPUTS[name] : name === "propose_action" || name === "toolroll_view_set" ? LEAD_TOOL_READ_INPUTS[name].loose() : LEAD_TOOL_READ_INPUTS[name].strip();
   const handler = LEAD_TOOL_HANDLERS[name] as LeadToolHandler<N>;
   return {
     name,

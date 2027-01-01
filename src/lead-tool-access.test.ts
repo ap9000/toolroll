@@ -39,7 +39,7 @@ const BEFORE = {
   },
   found: {
     read: "canvas_list_screens canvas_read_pins get_attachment get_code_map get_findings get_flaky_tests get_flow_insights get_flows get_integrations get_models get_person get_project_knowledge get_project_tools get_skills get_subagents get_sweep get_task_conversation",
-    act: "get_direct_chat get_direct_chat_diff get_recent_updates get_update_status get_usage_limits handoff_task list_direct_chats list_roadmap manage_direct_chat manage_standing_directions orchestrate_workflow page_attach page_create page_edit page_link page_list page_read page_write propose_direct_chat propose_flow propose_report_followups propose_roadmap_batch propose_roadmap_reorder propose_roadmap_task propose_subagent propose_sweep propose_sweep_cancel propose_update read_github read_web_page refresh_code_map release_commitment report_harness_problem roadmap_add roadmap_schema roadmap_update search_web shared_browser show_card tidy_preview toolroll_view_read toolroll_view_set try_stuck_again",
+    act: "propose_consultation list_consultations read_consultation answer_consultation get_direct_chat get_direct_chat_diff get_recent_updates get_update_status get_usage_limits handoff_task list_direct_chats list_roadmap manage_direct_chat manage_standing_directions orchestrate_workflow page_attach page_create page_edit page_link page_list page_read page_write propose_direct_chat propose_flow propose_report_followups propose_roadmap_batch propose_roadmap_reorder propose_roadmap_task propose_subagent propose_sweep propose_sweep_cancel propose_update read_github read_web_page refresh_code_map release_commitment report_harness_problem roadmap_add roadmap_schema roadmap_update search_web shared_browser show_card tidy_preview toolroll_view_read toolroll_view_set try_stuck_again",
   },
 };
 const words = (text: string) => text.split(" ");
@@ -343,7 +343,7 @@ test("only the operator can read service state or draft an update review, and pr
 
 test("all tools keep their declared access when loaded on demand", () => {
   expect([...ALL].sort()).toEqual(Object.values(BEFORE).flatMap(one => [...words(one.read), ...words(one.act)]).sort());
-  expect(ALL).toHaveLength(105);
+  expect(ALL).toHaveLength(109);
   expect([...QUICK_READ_TOOLS].sort()).toEqual([...words(BEFORE.loaded.read), ...words(BEFORE.found.read)].sort());
   // Nothing found before is loaded now, so the default set only shrank.
   const loadedBefore = [...words(BEFORE.loaded.read), ...words(BEFORE.loaded.act)];

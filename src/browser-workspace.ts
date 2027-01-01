@@ -239,6 +239,8 @@ export type BrowserActionCard = {
 };
 export type BrowserThreadExtra = Exclude<import('./contracts/engine-api.js').ChatThreadItem, { kind: 'message' }>;
 export type BrowserConversation = {
+  consultations?: import("./contracts/lead-consultation.js").LeadConsultation[] | null;
+
   blocked?: { reason: string; href?: string; label?: string };
   sessionId: number; user: string; version: string; messages: BrowserMessage[];
   pendingTurnId: number | null; requestId: string; maxChars: number;

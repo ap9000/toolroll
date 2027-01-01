@@ -765,6 +765,8 @@ export function coordinatorProposalData(proposal: CoordinatorProposal, now: Date
 }
 
 export type LeadThreadRows = {
+  consultations?: import("../contracts/lead-consultation.js").LeadConsultation[] | null;
+
   failure?: string | null;
   previous?: ReplacedThread | null;
   /** Chat v2: the lead thread the rows came from, and where this person has read to in it. */
@@ -895,6 +897,7 @@ export function leadChatVersion(rows: LeadThreadRows): string {
   const focus = rows.focusTask;
   const facts = [
     rows.messages.map(one => [one.id, one.role, one.turn, one.pageRefs]),
+    ...(rows.consultations === undefined ? [] : [rows.consultations?.map(row => [row.id, row.status])]),
     rows.queue === undefined ? null : [...rows.queue.values()].map(one => [one.message, one.status, one.revision, one.error]),
     rows.previous == null ? null : rows.previous.messages.map(one => one.id),
     rows.proposals.map(one => [one.id, one.state, one.taskHeadline, one.taskNeed, one.taskNeedTitle, one.taskCurrent, one.crew, one.sent, one.outcome === null ? null : JSON.stringify(one.outcome)]),
