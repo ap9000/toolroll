@@ -288,6 +288,12 @@ private struct MarkdownField: UIViewRepresentable {
                 pasteImage()
                 return
             }
+            if isEditable, isFirstResponder, markedTextRange == nil, selectedRange.length > 0,
+               UIPasteboard.general.numberOfItems == 1, let pasted = UIPasteboard.general.string,
+               case let .link(edit) = MarkdownComposerPlanner.planPaste(text, selectedRange, pasted) {
+                apply(edit)
+                return
+            }
             pasting = true
             defer { pasting = false }
             super.paste(sender)
@@ -306,11 +312,14 @@ private struct MarkdownField: UIViewRepresentable {
         }
         @discardableResult private func apply(_ key: MarkdownComposerPlanner.Key) -> Bool {
             guard let edit = proposed(key) else { return false }
+            apply(edit)
+            return true
+        }
+        private func apply(_ edit: MarkdownComposerPlanner.Edit) {
             let expected = (text as NSString).replacingCharacters(in: edit.range, with: edit.insert)
             selectedRange = edit.range
             if edit.insert.isEmpty { super.deleteBackward() } else { super.insertText(edit.insert) }
             if text == expected { selectedRange = edit.selection }
-            return true
         }
         override var keyCommands: [UIKeyCommand]? {
             var keys = super.keyCommands ?? []

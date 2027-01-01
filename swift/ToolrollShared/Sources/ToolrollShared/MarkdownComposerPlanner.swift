@@ -85,14 +85,54 @@ public enum MarkdownComposerPlanner {
         return (prefix, consumed, suffix)
     }
 
+    public enum Paste: Sendable {
+        case plain, snippet, link(Edit)
+    }
+
+    private static func valid(_ s: NSString, _ selection: NSRange) -> Bool {
+        let start = selection.location
+        guard start >= 0, start <= s.length, selection.length >= 0, selection.length <= s.length - start else { return false }
+        return [start, selection.upperBound].allSatisfy {
+            $0 == s.length || !UTF16.isTrailSurrogate(s.character(at: $0))
+        }
+    }
+
+    private static func inCode(_ before: String) -> Bool {
+        let lines = before.components(separatedBy: "\n")
+        let (fence, _, closed) = fenceAt(lines)
+        if !fence.isEmpty || closed { return true }
+        var width = 0
+        for run in (lines.last ?? "").matches(of: /\\.|`+/) where run.0.first == "`" {
+            if width == 0 { width = run.0.count } else if width == run.0.count { width = 0 }
+        }
+        return width != 0
+    }
+
+    public static func planPaste(_ text: String, _ selection: NSRange, _ pasted: String, isComposing: Bool = false) -> Paste {
+        let s = text as NSString
+        guard !isComposing, valid(s, selection), !inCode(s.substring(to: selection.location)) else { return .plain }
+        // Swift treats CRLF as one Character.
+        if pasted.utf16.count > 1_500 || pasted.filter({ $0 == "\r\n" || $0 == "\n" || $0 == "\r" }).count >= 12 {
+            return .snippet
+        }
+        let label = s.substring(with: selection)
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !label.contains("\n"), trimmed.firstMatch(of: #/^[a-zA-Z][a-zA-Z0-9+.-]*:///#) == nil,
+              pasted.lowercased().firstMatch(of: #/^https?://[^/\s?#]/#) != nil,
+              pasted.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters).union(CharacterSet(charactersIn: "<>\\\""))) == nil,
+              let url = URLComponents(string: pasted), url.host?.isEmpty == false, url.user == nil, url.password == nil,
+              (url.port ?? 0) <= 65535 else { return .plain }
+        let escaped = label.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+        let destination = pasted.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
+        let insert = "[\(escaped)](\(destination))"
+        return .link(Edit(range: selection, insert: insert, selection: NSRange(location: selection.location + insert.utf16.count, length: 0)))
+    }
+
     public static func plan(_ text: String, _ selection: NSRange, _ key: Key, isComposing: Bool = false) -> Edit? {
         let s = text as NSString, start = selection.location
-        guard !isComposing, start >= 0, start <= s.length, selection.length >= 0,
-              selection.length <= s.length - start else { return nil }
+        guard !isComposing, valid(s, selection) else { return nil }
         let end = selection.upperBound
-        for offset in [start, end] where offset < s.length {
-            if UTF16.isTrailSurrogate(s.character(at: offset)) { return nil }
-        }
         let from = start - s.substring(to: start).utf16.reversed().prefix { $0 != 10 }.count
         func endOfLine(_ at: Int) -> Int { at + s.substring(from: at).utf16.prefix { $0 != 10 }.count }
         let lineEnd = endOfLine(start)

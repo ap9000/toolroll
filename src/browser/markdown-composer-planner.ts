@@ -57,9 +57,53 @@ function continuation(list: Item, following: string[]) {
   return { prefix, consumed, suffix: rows.length ? "\n" + rows.join("\n") : "" };
 }
 
+function validSelection(text: string, start: number, end: number) {
+  return Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end && end <= text.length &&
+    ![start, end].some(at => /[\uD800-\uDBFF]/.test(text.charAt(at - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(at)));
+}
+
+export const LONG_PASTE_MAX_LINES = 12;
+export const LONG_PASTE_MAX_CHARS = 1_500;
+
+export function countPasteLines(text: string): number {
+  return text ? text.split(/\r\n?|\n/).length : 0;
+}
+
+export function shouldConvertPasteToChip(text: string): boolean {
+  return text.length > LONG_PASTE_MAX_CHARS || countPasteLines(text) > LONG_PASTE_MAX_LINES;
+}
+
+/** Keep paste and completions literal in fences and backtick spans. */
+export function inMarkdownCode(text: string, at: number) {
+  const before = text.slice(0, at);
+  const { fence, closed } = fenceAt(before.split("\n"));
+  if (fence || closed) return true;
+  let width = 0;
+  for (const [run] of before.slice(before.lastIndexOf("\n") + 1).matchAll(/\\.|`+/g)) {
+    if (run[0] === "`") width = !width ? run.length : width === run.length ? 0 : width;
+  }
+  return !!width;
+}
+
+/** null leaves the platform's normal paste (and undo) alone. */
+export function planMarkdownPaste(text: string, start: number, end: number, pasted: string, isComposing = false): MarkdownEdit | "snippet" | null {
+  if (isComposing || !validSelection(text, start, end) || inMarkdownCode(text, start)) return null;
+  if (shouldConvertPasteToChip(pasted)) return "snippet";
+  const label = text.slice(start, end);
+  if (!label.trim() || label.includes("\n") || /^[a-z][a-z0-9+.-]*:\/\//i.test(label.trim()) ||
+      !/^https?:\/\/[^/\s?#]/i.test(pasted) || /[\s\u0000-\u001f\u007f"<>\\]/.test(pasted)) return null;
+  try {
+    const url = new URL(pasted);
+    if (!url.hostname || url.username || url.password) return null;
+  } catch { return null; }
+  const destination = pasted.replaceAll("(", "%28").replaceAll(")", "%29");
+  const insert = "[" + label.replace(/[\\[\]]/g, "\\$&") + "](" + destination + ")";
+  const caret = start + insert.length;
+  return { from: start, to: end, insert, start: caret, end: caret };
+}
+
 export function planMarkdownEdit(text: string, start: number, end: number, key: MarkdownKey, isComposing = false): MarkdownEdit | null {
-  if (isComposing || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || end > text.length ||
-      [start, end].some(at => /[\uD800-\uDBFF]/.test(text.charAt(at - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(at)))) return null;
+  if (isComposing || !validSelection(text, start, end)) return null;
   const from = text.slice(0, start).lastIndexOf("\n") + 1;
   const to = text.indexOf("\n", start);
   const lineEnd = to < 0 ? text.length : to;
