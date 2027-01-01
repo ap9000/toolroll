@@ -491,7 +491,7 @@ export async function mergeAsPerson(
           taskId: taskRef.externalId,
           runId: input.runId,
           action: MERGE_PROVED_ACTION,
-          outcome: usesPasskeyLease(passkey) ? "passkey-fresh" : "passkey",
+          outcome: usesPasskeyLease(passkey) ? "paired-device" : "passkey",
           source: "request",
           detail: passkeyProofDetail({
             at: now,

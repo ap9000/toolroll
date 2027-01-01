@@ -180,12 +180,14 @@ describe("release.card and release.approve", () => {
     expect(done).toMatchObject({ ok: true, approved: true, task: f.taskId });
   });
 
-  test("the approvals window never stands in for the release tap", async () => {
+  test("a paired approver confirms the exact release card without a second passkey", async () => {
     const unlock = await actions.approvalChallenge(phone, { verb: "unlock" }) as { challenge: string };
     await actions.passkeyUnlock(phone, { challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, handle()) });
     expect((await challengeFor(sheetDigest())).freshApproved).toBe(false);
-    expect((await codeOf(() => actions.releaseApprove(phone, { task: f.taskId, cardDigest: sheetDigest(), useFreshSession: true, idempotencyKey: fresh() }))).code).toBe("passkey_step_up_required");
     expect(approvalOf(f.store.getScope(f.taskId)!).approved).toBe(false);
+    const request = { task: f.taskId, cardDigest: sheetDigest(), useFreshSession: true, idempotencyKey: fresh() };
+    expect(await actions.releaseApprove(phone, request)).toMatchObject({ approved: true, task: f.taskId });
+    expect(approvalOf(f.store.getScope(f.taskId)!).approved).toBe(true);
   });
 
   test("the plain approve road says how to approve a release on the phone, never that the plan changed and never to use the Mac", async () => {

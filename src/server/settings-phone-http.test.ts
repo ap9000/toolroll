@@ -119,7 +119,7 @@ describe("a phone's approvals setting (v193)", () => {
     expect((await post("/settings/phone/approvals", { cookie: s.cookie }, { csrf: s.csrf, device: "dev-ap", minutes: "45" })).status).toBe(400);
     expect(store.raw().prepare("SELECT outcome, detail FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "fixed 60 min → every time", detail: "device dev-ap · mac" }]);
     const page = await (await get("/settings/phone", { cookie: s.cookie })).text();
-    expect(page).toContain("Approvals: ask every time");
+    expect(page).not.toContain("Approvals: ask every time");
   });
 });
 

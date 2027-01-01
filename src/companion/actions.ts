@@ -634,7 +634,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           const binding = flowBindingOf(read, action, fields, params["step"]);
           const verified = verifyBoundPhoneAction(store, { accountName, repo: read.flow.repo, verb: "flow", expectedBinding: binding, proof, now: at });
           if (!verified.ok) throw new CompanionActionError("passkey_failed", verified.message);
-          store.recordAction({ at: at.toISOString(), actor: accountName, repo: read.flow.repo, taskId: read.row.primaryTask, runId: null, action: FLOW_PROVED_ACTION, outcome: proof.kind === "lease" ? "passkey-fresh" : "passkey", source: "request",
+          store.recordAction({ at: at.toISOString(), actor: accountName, repo: read.flow.repo, taskId: read.row.primaryTask, runId: null, action: FLOW_PROVED_ACTION, outcome: proof.kind === "lease" ? "paired-device" : "passkey", source: "request",
             detail: passkeyProofDetail({ at, provedAtMs: verified.provedAtMs, generation: verified.accountGeneration, digest: read.digest, verb: "flow", credentialId: verified.credentialId,
               pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }) });
           if (read.helper && fields.action === "choose") {

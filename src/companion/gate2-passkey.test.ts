@@ -719,13 +719,15 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         useFreshSession: true,
       })) as { ok: boolean; approved: boolean };
       expect(r1.approved).toBe(true);
-      expect(personApprovalOf(store, "t-win-1")).toMatchObject({ ok: true, by: "alex", method: "passkey-fresh" });
+      expect(personApprovalOf(store, "t-win-1")).toMatchObject({ ok: true, by: "alex", method: "paired-device" });
       const freshProof = store.handle
         .prepare("SELECT outcome, detail FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1")
         .get("t-win-1", APPROVAL_PROOF) as { outcome: string; detail: string };
-      expect(freshProof.outcome).toBe("passkey-fresh");
+      expect(freshProof.outcome).toBe("paired-device");
       const freshDetail = JSON.parse(freshProof.detail) as { dev: string };
       expect(freshDetail.dev).toBe(principal.deviceId);
+      expect(Object.keys(freshDetail)).not.toContain("cred");
+      expect(Object.keys(freshDetail)).not.toContain("provedAt");
       expect(proofDetailOf(freshProof.detail)).toEqual({ at: now.toISOString(), digest: store.getScope("t-win-1")!.digest });
 
       // Clean accept and publish accept both work without a per-action passkey prompt.
@@ -760,7 +762,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const accProof = store.handle
         .prepare("SELECT outcome FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1")
         .get("t-win-accept", ACCEPT_PROVED_ACTION) as { outcome: string };
-      expect(accProof.outcome).toBe("passkey-fresh");
+      expect(accProof.outcome).toBe("paired-device");
 
       // Land challenge reports freshApproved: false and sessionEligible: true.
       const landCh = (await actions.approvalChallenge(principal, { verb: "land", task: "t-win-accept" })) as { freshApproved: boolean; sessionEligible?: boolean };
@@ -777,6 +779,19 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         idempotencyKey: randomUUID(),
         useFreshSession: true,
       })).toMatchObject({ ok: true, approved: true });
+
+      // Every approval rechecks the pairing, including after workspace recovery.
+      const { digest: pending } = createTaskWithScope("t-win-stale");
+      const confirm = (deviceId: string) => actions.taskApprove({ ...principal, deviceId }, {
+        task: "t-win-stale", digest: pending, idempotencyKey: randomUUID(), useFreshSession: true,
+      });
+      await expect(confirm("unpaired")).rejects.toMatchObject({ code: "standing_revoked" });
+      const generation = store.handle.prepare("UPDATE companion_paired_device SET recovery_generation = ? WHERE device_id = ?");
+      generation.run(randomUUID(), principal.deviceId);
+      try {
+        await expect(confirm(principal.deviceId)).rejects.toMatchObject({ code: "standing_revoked" });
+        expect(store.getScope("t-win-stale")!.approvedAt).toBeNull();
+      } finally { generation.run(store.workspaceIdentity().recoveryGeneration, principal.deviceId); }
 
       // Revoking the paired device immediately refuses further approvals.
       expect(revokePairedDeviceRecord(store.handle, principal.deviceId, now)).toBe(true);
@@ -867,7 +882,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       setNow(new Date(T0.getTime() + 60_000));
       const { digest: d2 } = createTaskWithScope("t-c4-window");
       expect(await actions.taskApprove(principal, { task: "t-c4-window", digest: d2, idempotencyKey: randomUUID(), useFreshSession: true })).toMatchObject({ approved: true });
-      expect(personApprovalOf(store, "t-c4-window")).toMatchObject({ ok: true, method: "passkey-fresh" });
+      expect(personApprovalOf(store, "t-c4-window")).toMatchObject({ ok: true, method: "paired-device" });
       expect(scopeApprovedForDispatch(store, refOf("t-c4-window"), now)).toBe(true);
       for (const [task, d] of [["t-c4-live", digest], ["t-c4-window", d2]] as const) {
         const row = store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1").get(task, APPROVAL_PROOF) as { detail: string };

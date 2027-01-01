@@ -624,7 +624,7 @@ export function verifyBoundPhoneAction(store: Store, input: Omit<Parameters<type
   }
   if (!input.preview && binding.verb === "terminal") {
     store.recordAction({ at: now.toISOString(), actor: input.accountName, repo: input.repo, taskId: null, runId: null,
-      source: "request", action: "terminal " + binding.action, outcome: "passkey-fresh",
+      source: "request", action: "terminal " + binding.action, outcome: "paired-device",
       detail: passkeyProofDetail({ ...verified, at: now, generation: verified.accountGeneration, digest: binding.scopeDigest,
         verb: "terminal", pairedDeviceId: proof.deviceId }) });
   }

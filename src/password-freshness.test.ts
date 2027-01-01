@@ -768,9 +768,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/browser/chime.ts#createChime@1>see@1>window.setTimeout(_,CHIME_SETTLE_MS)@1>exclusively(_)@1": 2,
     "src/browser/live-task.tsx#ActivityLine@1": 1,
     "src/browser/team-chat.tsx#<module>": 1,
-    "src/browser/team-chat.tsx#TeamChat@1><anonymous>@14>execute(send,_).then(_)@1": 1,
-    "src/browser/team-chat.tsx#TeamChat@1>accept:useCallback(_,_)@1": 1,
-    "src/browser/team-chat.tsx#TeamChat@1>send@1": 1,
+    "src/browser/team-chat.tsx#TeamRoom@1><anonymous>@13>execute(send,_).then(_)@1": 1,
+    "src/browser/team-chat.tsx#TeamRoom@1>accept:useCallback(_,_)@1": 1,
+    "src/browser/team-chat.tsx#TeamRoom@1>send@1": 1,
     "src/browser/team-chat.tsx#restore@1": 1,
     // Reviewed UI-only stepUp.fresh read for workspace forms (mirrors flow-view.tsx StepUp / stepUpReady).
     "src/browser/ui/step-up.tsx#ReauthProof@1": 1,
@@ -1412,6 +1412,8 @@ describe("the tripwire", () => {
 
   test("every mention in the production source is the reviewed one, in the function it sits in", () => {
     const files = sources("src").map(path => ({ path, text: readFileSync(path, "utf8") }));
+    // Read historical window proofs, but never write one for a paired phone.
+    expect(files.filter(file => file.text.includes("passkey-fresh")).map(file => file.path)).toEqual(["src/person-proof.ts"]);
     const actual = places(files);
     expect(actual).toEqual(TRIPWIRE_PINS);
   });

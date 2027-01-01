@@ -1580,8 +1580,8 @@ export function fileAndSealUnderMode(
   });
 }
 
-/** Said whenever a release approval is attempted without a live, exact-action passkey tap (plan-v2 §Slice B #4). */
-export const RELEASE_PASSKEY_REQUIRED = "Approving a release requires a live passkey tap on this exact release.";
+/** Release approval is separate from starting checks or filing a task. */
+export const RELEASE_PASSKEY_REQUIRED = "Review this release on a paired iPhone or confirm it with your passkey in the console.";
 
 export function approve(
   store: Store,
@@ -1599,8 +1599,8 @@ export function approve(
    * tapping. `shown` is what a card that showed its terms whole showed: those words, and the digest kept when it was
    * made. Null when the card showed less: the seal then opens none of the walls a person's reading opens. */
   chat?: { modeDigest: string; shown: { expect: string; terms: string } | null },
-  /** A person's own WebAuthn Passkey assertion from a paired device (ADR 0005): verified and consumed atomically inside
-   * this transaction, sealed under basis "password", with structured outcome "passkey" in APPROVAL_PROOF. */
+  /** The transaction checks a paired device's standing or consumes a live WebAuthn
+   * assertion. The proof row distinguishes the two, including for release approval. */
   passkey?: PasskeyActionProof,
   binding?: PlanBinding,
 ): ApproveResult {
@@ -1625,7 +1625,7 @@ export function approve(
     let passkeyVerified: Extract<PasskeyGateResult, { ok: true }> | null = null;
     let passkeyChecked: PasskeyChecked | null = null;
     let passkeyApprovalWitness: ConsumedPasskeyApproval | undefined;
-    let authenticated: { ok: true; method: AuthMethod | "chat" | "passkey" | "passkey-fresh"; at: number } | { ok: false; reason: "no-approvers" | "not-an-approver" };
+    let authenticated: { ok: true; method: AuthMethod | "chat" | "passkey" | "paired-device"; at: number } | { ok: false; reason: "no-approvers" | "not-an-approver" };
     const fingerprint = binding && approvalFormDigest(sawDigest, binding.documentHash, binding.termsKey);
     if (passkey !== undefined) {
       // A live assertion is checked here and consumed with the seal below; an approvals window is looked up by the gate.
@@ -1640,7 +1640,7 @@ export function approve(
       }
       passkeyVerified = checked;
       if (!usesPasskeyLease(passkey)) passkeyChecked = checked as PasskeyChecked;
-      authenticated = { ok: true, method: usesPasskeyLease(passkey) ? "passkey-fresh" : "passkey", at: checked.provedAtMs };
+      authenticated = { ok: true, method: usesPasskeyLease(passkey) ? "paired-device" : "passkey", at: checked.provedAtMs };
     } else if (chat !== undefined) {
       authenticated = { ok: true, method: "chat", at: now.getTime() };
     } else {
@@ -1718,9 +1718,9 @@ export function approve(
     // A release scope's yes opens its authority record (release-once.md); say first why it can't.
     const releaseProblem = scope.releaseTerms == null ? null : releaseSealProblem(store, scope.releaseTerms);
     if (releaseProblem !== null) return { ok: false as const, reason: "policy" as const, message: releaseProblem };
-    // Plan-v2 §Slice B #4: every Toolroll release approval requires a live, exact-action passkey on every surface.
-    // Never a session standing in, a password, a remembered proof, a passkey window lease, chat, local-owner or CLI.
-    if (releaseCheckScope(scope) && authenticated.method !== "passkey" && authenticated.method !== "passkey-fresh") {
+    // A console session alone cannot approve a release. On a paired phone
+    // standing is checked above, and the release card must still match.
+    if (releaseCheckScope(scope) && authenticated.method !== "passkey" && authenticated.method !== "paired-device") {
       return { ok: false as const, reason: "policy" as const, message: RELEASE_PASSKEY_REQUIRED };
     }
     // Filed while CI still ran: nobody approves it before the plane read exact-head CI passing (round 1, finding 4).
@@ -1739,7 +1739,7 @@ export function approve(
     // typed now, a re-check now, or a remembered one — with when, the credential generation and the exact digest.
     const proved = () => store.recordAction({ at: now.toISOString(), actor: by, repo: store.lookupRef(taskId)?.repo ?? null, taskId, runId: null, action: APPROVAL_PROOF,
       outcome: authenticated.method, source: "work", detail: passkeyVerified !== null
-        ? passkeyProofDetail({ at: now, ...(authenticated.method === "passkey-fresh" ? { provedAtMs: passkeyVerified.provedAtMs } : {}), generation: passkeyVerified.accountGeneration, digest: scope.digest, verb: "approve",
+        ? passkeyProofDetail({ at: now, ...(authenticated.method === "paired-device" ? { provedAtMs: passkeyVerified.provedAtMs } : {}), generation: passkeyVerified.accountGeneration, digest: scope.digest, verb: "approve",
           credentialId: passkeyVerified.credentialId, pairedDeviceId: passkeyVerified.deviceId, be: passkeyVerified.be, bs: passkeyVerified.bs })
         : (fastStart === undefined ? approvalProofDetail : fastProofDetail(fastStart))(authenticated.at, store.accountOf(by)?.generation ?? 0, scope.digest,
           local === null ? undefined : { generation: local.localGeneration, transport: local.transport }) });

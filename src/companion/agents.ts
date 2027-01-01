@@ -12,7 +12,7 @@ import { reviewSuggestion } from "../server/review-suggestion.js";
 import type { createSettingsHandlers } from "../server/settings.js";
 import type { createAgentSignIn } from "./agent-sign-in.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
-import { verifyBoundPhoneAction, renewPasskeyLease, sessionRequested, type PasskeyActionProof } from "./passkey-gate.js";
+import { verifyBoundPhoneAction, renewPasskeyLease, type PasskeyActionProof } from "./passkey-gate.js";
 import { phoneProjects } from "./projects.js";
 import { canonicalJson, passkeyProofDetail, type RepairPreview, type RuleBinding } from "./webauthn.js";
 
@@ -225,7 +225,7 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
           else return refuse("invalid_params", "Choose a subscription for Lead.");
         }
         store.recordAction({ at: now.toISOString(), actor, repo, taskId: null, runId: null, source: "request",
-          action: `Set ${binding.role} model to ${provider === null ? "defaults" : provider + " " + model}`, outcome: sessionRequested(params) ? "passkey-fresh" : "passkey",
+          action: `Set ${binding.role} model to ${provider === null ? "defaults" : provider + " " + model}`, outcome: proof.kind === "lease" ? "paired-device" : "passkey",
           detail: passkeyProofDetail({ at: now, provedAtMs: verified.provedAtMs, generation: verified.accountGeneration, digest: sha256(JSON.stringify(binding)), verb: "policy",
             credentialId: verified.credentialId, pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }) });
         return { project: binding.project, repairFollowed: binding.repairFollowed, notice };

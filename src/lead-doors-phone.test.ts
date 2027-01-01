@@ -280,13 +280,13 @@ describe("the iPhone app's live cards (Slice 3)", () => {
     for (const mode of ["continue", "kill", ""]) expect(phoneConfirmable("steer", { task: "t-1", mode }), mode).toBe(false);
   });
 
-  test("a steer Resume card from the iPhone without unlocked approvals is refused, and the card stays pending", () => {
+  test("a paired phone cannot resume a run that is still building", () => {
     const run = building();
     const id = card("steer", { task: "t-1", taskTitle: "Tidy the footer", mode: "resume", sawRun: run, request: "req-00000001" });
     const forged = phone(id, { confirm: true });
     expect(forged).toMatchObject({ ok: false });
-    expect(phone(id)).toMatchObject({ ok: false, reason: "needs-unlock" });
     expect(store.getLeadProposal(id)?.state).toBe("pending");
+    expect(phone(id)).toMatchObject({ ok: false, reason: "stale" });
   });
 
   test("a steer Resume card from the iPhone with unlocked approvals reaches the resume itself (not refused for authority)", async () => {

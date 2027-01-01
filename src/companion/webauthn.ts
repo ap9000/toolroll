@@ -427,9 +427,7 @@ export function minutesWords(minutes: number): string {
 /**
  * Structured ADR 0005 proof detail JSON (compatible with `scope.ts:proofDetailOf`, which reads `v`, `at`, `digest`).
  * Kept well under `store.recordAction`'s 300-character detail cap at production lengths (64-hex digests, 20-character
- * device ids): `cred` is a 16-hex hash of the credential id, `dev` the paired device id. `provedAt` is present only for
- * an act carried by an approvals window (outcome `passkey-fresh`): the time of the live assertion that opened it.
- * User verification is implied (the verifier refuses UV=0).
+ * device ids). Paired actions record device standing without claiming a WebAuthn assertion.
  */
 export function passkeyProofDetail(input: {
   at: Date;
@@ -442,6 +440,10 @@ export function passkeyProofDetail(input: {
   be: boolean;
   bs: boolean;
 }): string {
+  if (input.credentialId === "paired-device") return JSON.stringify({
+    v: 1, at: input.at.toISOString(), generation: input.generation, digest: input.digest,
+    verb: input.verb, dev: input.pairedDeviceId.slice(0, 40),
+  });
   return JSON.stringify({
     v: 1,
     at: input.at.toISOString(),

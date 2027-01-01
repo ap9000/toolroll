@@ -106,7 +106,7 @@ describe("task.resume: lifting a stop from the iPhone app", () => {
     expect(await actions.taskResume(principal, { task: "t-1", runId: run, useFreshSession: true, challenge: "", idempotencyKey: crypto.randomUUID() }))
       .toMatchObject({ ok: true, resumed: true });
     expect(store.stopOf(run)).toMatchObject({ resumedVia: "phone" });
-    expect(ledger(RESUME_PROVED_ACTION)).toMatchObject([{ outcome: "passkey-fresh" }]);
+    expect(ledger(RESUME_PROVED_ACTION)).toMatchObject([{ outcome: "paired-device" }]);
   });
 
   test("an assertion for another verb (an approval) can't resume", async () => {

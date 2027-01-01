@@ -126,7 +126,7 @@ afterEach(() => {
 });
 
 describe("companion decide.deck and roadmap triage RPCs", () => {
-  test("decide.deck enforces passkey gate when locked, allows roadmap triage, and refuses viewer", async () => {
+  test("decide.deck allows paired approvers, allows roadmap triage, and refuses viewer", async () => {
     const phone = pairDevice("alex", DEVICE_ID);
     store.setApprovalRules(repo, { protectedPaths: ["src/auth/**"], protectProject: false, notRequester: false }, "alex", NOW);
     seedPlan("t-routine", "Update copy", ["src/copy.ts"]);
@@ -154,15 +154,12 @@ describe("companion decide.deck and roadmap triage RPCs", () => {
     const routineLocked = lockedDeck.cards.find(c => c.taskId === "t-routine")!;
     const protectedLocked = lockedDeck.cards.find(c => c.taskId === "t-protected")!;
     const rmCard = lockedDeck.cards.find(c => c.source === "roadmap")!;
-    expect(routineLocked.swipeAllowed).toBe(false);
-    expect(routineLocked.requiresAuth).toBe("passkey");
-    expect(routineLocked.mainChoice?.opensPrompt).toBe("passkey");
-    expect(protectedLocked.swipeAllowed).toBe(false);
-    expect(protectedLocked.requiresAuth).toBe("passkey");
-    // Only a rule of the project is a reason. A phone that is merely locked gives none.
-    expect([routineLocked.passkeyFor, protectedLocked.passkeyFor]).toEqual([undefined, "protected files"]);
+    for (const card of [routineLocked, protectedLocked]) {
+      expect(card).toMatchObject({ swipeAllowed: true, requiresAuth: "none", mainChoice: { opensPrompt: "none" } });
+      expect(card.passkeyFor).toBeUndefined();
+    }
     store.setApprovalRules(repo, { protectedPaths: [], protectProject: true, notRequester: false }, "alex", NOW);
-    expect(((await reads.decideDeck!(phone, {})) as DecideDeckRead).cards.find(c => c.taskId === "t-routine")!.passkeyFor).toBe("protected project");
+    expect(((await reads.decideDeck!(phone, {})) as DecideDeckRead).cards.find(c => c.taskId === "t-routine")!.passkeyFor).toBeUndefined();
     expect(rmCard.swipeAllowed).toBe(true);
     expect(rmCard.upChoice?.label).toBe("Turn into task");
 
@@ -249,17 +246,17 @@ describe("companion decide.deck and roadmap triage RPCs", () => {
     // The chat takes one answer at a time, so only its first waiting step is a card.
     expect(more).toEqual([]);
     expect(locked).toMatchObject({ id: `turbo:${first.id}`, title: "Allow this step?", summary: "Review totals", href: `/direct-chats/${threadId}`, provider: "claude",
-      swipeAllowed: false, blockCode: "needs-review", requiresAuth: "passkey", request: { id: first.id, digest: first.digest, hidden: false },
-      mainChoice: { actKind: "allow-step", label: "Allow once", digest: first.digest, opensPrompt: "passkey" },
+      swipeAllowed: false, blockCode: "needs-review", requiresAuth: "none", request: { id: first.id, digest: first.digest, hidden: false },
+      mainChoice: { actKind: "allow-step", label: "Allow once", digest: first.digest, opensPrompt: "none" },
       otherChoices: [{ actKind: "deny-step", digest: first.digest, swipeAllowed: false, requiresAuth: "none" }] });
     expect(JSON.parse(locked!.request!.detail)).toEqual({ tool: "Bash", input: { command: "npm run export-invoices" } });
 
     setPasskeyApprovalWindowMinutes(store, 15);
     await enrollAndUnlock(createCompanionActions({ runtime: makeRuntime(), workspaceLabel: () => "MacBook" }), phone, simulatedPasskey(), derivePasskeyUserHandle(phone.workspaceId, "alex"));
     expect(await cards()).toMatchObject([{ swipeAllowed: false, mainChoice: { swipeAllowed: false, requiresAuth: "none", opensPrompt: "none" } }]);
-    // A project that asks for a passkey every time still does.
+    // Protected steps still require opening the card.
     store.setApprovalRules(repo, { protectedPaths: ["src/auth/**"], protectProject: false, notRequester: false }, "alex", NOW);
-    expect(await cards()).toMatchObject([{ swipeAllowed: false, mainChoice: { opensPrompt: "passkey" } }]);
+    expect(await cards()).toMatchObject([{ swipeAllowed: false, mainChoice: { opensPrompt: "none" } }]);
     store.setApprovalRules(repo, { protectedPaths: [], protectProject: false, notRequester: false }, "alex", NOW);
 
     // What can't be read on a card opens the chat, and an expired step is no card.

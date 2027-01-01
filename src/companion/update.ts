@@ -6,10 +6,8 @@
  * - Standing instance operators only: device standing (`companion_paired_device`, recovery generation,
  *   account credential generation) and `store.isInstanceOperator(accountName)` are verified on every call,
  *   and re-verified inside the transaction that consumes the passkey challenge.
- * - Every mutating RPC requires a fresh, single-use `update` WebAuthn passkey assertion bound to the exact
- *   action, escalate flag, attemptId (active attempt for escalate/cancel, completed attempt for rollback,
- *   prior saved journal id for fresh start), versions, `when`, and `at`, re-checked against fresh status
- *   in one transaction. Approvals windows (leases) are unconditionally refused.
+ * - A paired operator can confirm directly. If a WebAuthn assertion is supplied,
+ *   verify it once against the exact update action and journal attempt.
  * - The bound attemptId is passed into `update-actions.ts` -> `toolroll-update.ts` and re-verified under
  *   `updateStateLock` / `worker.sqlite` lock so a TOCTOU swap after passkey consumption can never apply
  *   attempt N's approval to attempt N+1.
@@ -132,9 +130,6 @@ export function createCompanionUpdate(deps: CompanionUpdateDeps): CompanionUpdat
   }
 
   function requireLiveProof(principal: PairedDevicePrincipal, params: Record<string, unknown>): PasskeyAssertionProof {
-    if (params["useFreshSession"] === true) {
-      throw new CompanionUpdateError("passkey_required", "Toolroll updates always require a fresh passkey confirmation.");
-    }
     const challenge = params["challenge"];
     const assertion = parseAssertion(params["assertion"]);
     if (typeof challenge !== "string" || challenge.length === 0 || assertion === null) {
@@ -152,8 +147,7 @@ export function createCompanionUpdate(deps: CompanionUpdateDeps): CompanionUpdat
 
   /**
    * Re-checks standing operator authority inside a single SQLite transaction, derives the exact binding
-   * against fresh disk status (including exact attemptId), verifies and consumes the single-use `update`
-   * passkey challenge (never starting a lease), and records the proof in the action ledger.
+   * against current disk status, checks any supplied assertion and records the proof used.
    */
   function authorizeUpdate(
     principal: PairedDevicePrincipal,

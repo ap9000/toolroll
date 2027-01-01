@@ -1136,7 +1136,7 @@ export async function resolveUnresolvedLanding(
         expectedBinding: { verb: "land", taskId, planKey, into: null, undo: false } });
       if (!proof.ok) return refuse("authority", proof.message);
       store.recordAction({ at: at.toISOString(), actor: authority.who.name, repo, taskId: rootId, runId: unresolved.runId,
-        action: LAND_PROVED_ACTION, outcome: usesPasskeyLease(authority.proof) ? "passkey-fresh" : "passkey", source: "request",
+        action: LAND_PROVED_ACTION, outcome: usesPasskeyLease(authority.proof) ? "paired-device" : "passkey", source: "request",
         detail: passkeyProofDetail({ ...proof, at, generation: proof.accountGeneration, digest: planKey, verb: "land", pairedDeviceId: proof.deviceId }) });
       proved = true;
       return who;
@@ -1396,7 +1396,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
         taskId: plan.rootId,
         runId: plan.runId,
         action: LAND_PROVED_ACTION,
-        outcome: usesPasskeyLease(authority.proof) ? "passkey-fresh" : "passkey",
+        outcome: usesPasskeyLease(authority.proof) ? "paired-device" : "passkey",
         source: "request",
         detail: passkeyProofDetail({
           at,

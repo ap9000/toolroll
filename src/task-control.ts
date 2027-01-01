@@ -319,7 +319,7 @@ function resumeWithPasskey(store: Store, request: ResumeRequest & { passkey: Non
         const resumed = store.resumeRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: "phone" }, now);
         if (!resumed.ok) return resumed;
         store.recordAction({ at: now.toISOString(), actor: request.passkey.accountName, repo: ref.repo, taskId: request.taskId, runId: request.runId, action: RESUME_PROVED_ACTION,
-          outcome: "passkey-fresh", source: "request", detail: passkeyProofDetail({ at: now, provedAtMs: leased.provedAtMs, generation: leased.accountGeneration,
+          outcome: "paired-device", source: "request", detail: passkeyProofDetail({ at: now, provedAtMs: leased.provedAtMs, generation: leased.accountGeneration,
             digest: `${request.runId}@${binding.stopRequestedAt}`, verb: "resume", credentialId: leased.credentialId, pairedDeviceId: leased.deviceId, be: leased.be, bs: leased.bs }) });
         return resumed;
       }
