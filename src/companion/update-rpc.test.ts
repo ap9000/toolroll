@@ -1,8 +1,7 @@
 /**
  * Paired-device Toolroll update RPCs (`update.status.v1`, `update.start.v1`, `update.cancel.v1`, `update.rollback.v1`)
  * and exact-attempt passkey binding (triage A51):
- * - Standing instance operators only; every mutating RPC requires a fresh, single-use `update` passkey assertion.
- * - Approvals windows (leases) are unconditionally refused.
+ * - Standing instance operators only; paired operators can act directly, supplied assertions remain single-use.
  * - Every approval binds the exact attempt ID (`attemptId`) it approved — an approval for attempt N can NEVER
  *   apply to attempt N+1 (even with identical from/to/when), nor to a replayed request, nor across a TOCTOU swap
  *   between passkey verification and filesystem execution under `updateStateLock`.
@@ -218,7 +217,7 @@ function seedCompletedUpdate(f: ReturnType<typeof fixture>, id: string, fromVer:
 }
 
 describe("iPhone update RPCs and exact-attempt passkey binding (A51)", () => {
-  test("operator starts, escalates, and cancels with fresh live passkey bound to exact attempt; non-operators and leases are refused", async () => {
+  test("paired operator starts, escalates and cancels the exact attempt; non-operators are refused", async () => {
     const h = await makeHarness();
 
     // Non-operator refused on status and challenge.
@@ -232,12 +231,10 @@ describe("iPhone update RPCs and exact-attempt passkey binding (A51)", () => {
     expect(status0).toMatchObject({ state: "available", from: "0.6.0", to: "0.7.0", id: null });
     expect(status0.rollbackAttemptId ?? null).toBeNull();
 
-    // Approvals window (lease) is unconditionally refused for updates even when unlocked.
-    const unlock = await h.actions.approvalChallenge(h.op, { verb: "unlock" }) as { challenge: string };
-    await h.actions.passkeyUnlock(h.op, { challenge: unlock.challenge, assertion: h.sign(unlock.challenge) });
-    await expect(h.update.start(h.op, {
+    await expect(h.update.start(h.nonOp, {
       when: "now", version: "0.7.0", useFreshSession: true,
-    })).rejects.toMatchObject({ code: "passkey_required" });
+    })).rejects.toMatchObject({ code: "not_operator" });
+    expect(h.launched).toHaveLength(0);
 
     // Fresh start binds prior attemptId=null and starts attempt 1 (when-idle).
     const startCh = await h.actions.approvalChallenge(h.op, {
@@ -248,7 +245,7 @@ describe("iPhone update RPCs and exact-attempt passkey binding (A51)", () => {
 
     const started = await h.update.start(h.op, {
       when: "when-idle", version: "0.7.0", attemptId: null,
-      challenge: startCh.challenge, assertion: h.sign(startCh.challenge),
+      useFreshSession: true,
     });
     expect(started.ok).toBe(true);
     expect(h.launched).toHaveLength(1);

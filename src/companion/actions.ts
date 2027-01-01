@@ -2,7 +2,7 @@ import { SaveChanged } from "../asked-first.js";
 import { stepPin } from "../contracts/workflow-steps.js";
 import { liveSteps, stepMatches, stepProject } from "../workflow-steps-live.js";
 import { EngineError } from "../engine-service.js";
-import { authorizePhoneChange, BoundProofRequired, PhoneProofRequired, workflowNeedsLive, taskNeedsLive, taskChangeNeedsLive } from "./phone-policy.js";
+import { authorizePhoneChange, BoundProofRequired, PhoneProofRequired, workflowNeedsLive } from "./phone-policy.js";
 /**
  * Gate 2 Companion Actions — Passkey Registration, Challenge Minting, Idempotency State Machine, and
  * Per-Verb Transactional Dispatch (`docs/adr/0005-passkey-phone-approvals.md`,
@@ -26,17 +26,17 @@ import { dirname } from "node:path";
 import { readRuntimeUpdate } from "../toolroll-update.js";
 import { updateStatus } from "../update-status.js";
 import { PACKAGE_VERSION } from "../version.js";
-import { acceptAndCompleteAsOperator, acceptWindowCovers, resultSessionAllowed, assignmentOf } from "../assignment.js";
+import { acceptAndCompleteAsOperator, resultSessionAllowed, assignmentOf } from "../assignment.js";
 import { answerSubagentQuestion } from "../subagent-work.js";
 import { answerAgentQuestion } from "../agent-board.js";
 import { isTaskChange, taskChangeBinding } from "./task-change.js";
 import { phoneHold, stopCheck, taskQuestion } from "./task-question.js";
 import { validateNote } from "../decision.js";
 import { scanForSecrets } from "../evidence.js";
-import { land, landingWords, readLanding, reconcileUnfinishedLandings, recoveryChoices, recoveryKeys, resolveUnresolvedLanding, sessionMayLand, unresolvedLandingOf, type LandingPlan, type UnresolvedResolveAction } from "../local-landing.js";
+import { land, landingWords, readLanding, reconcileUnfinishedLandings, recoveryChoices, recoveryKeys, resolveUnresolvedLanding, unresolvedLandingOf, type LandingPlan, type UnresolvedResolveAction } from "../local-landing.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
-import { approvalOf, approvalWindowCovers } from "../scope.js";
+import { approvalOf } from "../scope.js";
 import { approvePlan, PLAN_UNAVAILABLE, planApprovalFor } from "../plan-approval.js";
 import { changeFastApprovals, fastApprovalView } from "../fast-approvals.js";
 import { approveReleaseCard, releaseApprovalCard, releaseTaskOf } from "../release-approval.js";
@@ -106,12 +106,11 @@ import {
   type WebAuthnAssertionPayload,
 } from "./webauthn.js";
 import {
-  activePasskeyLease, coverageOf, sessionRequested, verifyBoundPhoneAction,
+  activePasskeyLease, sessionRequested, verifyBoundPhoneAction,
   clearPasskeyLeases,
   deviceApprovalWindowMinutes,
   phoneApprovalPolicyOf,
   phoneApprovalWords,
-  loosens,
   renewPasskeyLease,
   setPhoneApprovalPolicy,
   startPasskeyLease,
@@ -331,20 +330,18 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     return (proof.kind === "lease" ? null : startPasskeyLease(store, { deviceId: principal.deviceId, accountName: principal.accountName, challenge: proof.challenge }))
       ?? windowUntil(principal);
   };
-  /** The proof a request carries: this device's approvals window (only where `lease` is allowed) or a live assertion. */
-  const proofOf = (principal: PairedDevicePrincipal, params: Record<string, unknown>, lease: boolean): PasskeyActionProof => {
-    if (sessionRequested(params)) {
-      if (!lease) throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey for this action.");
-      const active = activePasskeyLease(store, principal.deviceId, principal.accountName, now());
-      return { kind: "lease", deviceId: principal.deviceId, sessionId: active?.id ?? "",
-        ...(typeof params.challenge === "string" && params.challenge ? { challenge: params.challenge } : {}) };
+  /** The proof a request carries: a live assertion if provided, otherwise this standing paired device (login-only passkey model). */
+  const proofOf = (principal: PairedDevicePrincipal, params: Record<string, unknown>): PasskeyActionProof => {
+    if (params["assertion"] !== undefined && !sessionRequested(params)) {
+      return liveProofOf(principal, params);
     }
-    return liveProofOf(principal, params);
+    return {
+      kind: "lease",
+      deviceId: principal.deviceId,
+      ...(typeof params.challenge === "string" && params.challenge ? { challenge: params.challenge } : {}),
+    };
   };
-  const boundProof = (p: PairedDevicePrincipal, params: Record<string, unknown>) => {
-    requireString(params, "challenge");
-    return proofOf(p, params, true);
-  };
+  const boundProof = (p: PairedDevicePrincipal, params: Record<string, unknown>) => proofOf(p, params);
   const liveProofOf = (principal: PairedDevicePrincipal, params: Record<string, unknown>): PasskeyAssertionProof =>
     ({ kind: "assertion", deviceId: principal.deviceId, challenge: requireString(params, "challenge"), assertion: parseAssertion(params["assertion"]), rpId, expectedOrigin });
   /** An unlock's length: the phone may ask for less than the Mac's window, never more. */
@@ -634,12 +631,10 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           if (params["step"] !== undefined && !stepMatches(store, at, accountName, params["step"], `flow.card.${action}`, { flow: flowId, card: cardId }))
             throw new CompanionActionError("changed", FLOW_CHANGED);
           if (read.digest !== saw) throw new CompanionActionError("changed", FLOW_CHANGED);
-          if (proof.kind === "lease" && !flowEligible(read, at)) throw new BoundProofRequired();
           const binding = flowBindingOf(read, action, fields, params["step"]);
           const verified = verifyBoundPhoneAction(store, { accountName, repo: read.flow.repo, verb: "flow", expectedBinding: binding, proof, now: at });
-          if (!verified.ok && proof.kind === "lease") throw new BoundProofRequired();
           if (!verified.ok) throw new CompanionActionError("passkey_failed", verified.message);
-          store.recordAction({ at: at.toISOString(), actor: accountName, repo: read.flow.repo, taskId: read.row.primaryTask, runId: null, action: FLOW_PROVED_ACTION, outcome: proof.kind === "lease" ? "passkey-fresh" : "passkey", source: "request",
+          store.recordAction({ at: at.toISOString(), actor: accountName, repo: read.flow.repo, taskId: read.row.primaryTask, runId: null, action: FLOW_PROVED_ACTION, outcome: proof.kind === "lease" ? "paired-device" : "passkey", source: "request",
             detail: passkeyProofDetail({ at, provedAtMs: verified.provedAtMs, generation: verified.accountGeneration, digest: read.digest, verb: "flow", credentialId: verified.credentialId,
               pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }) });
           if (read.helper && fields.action === "choose") {
@@ -744,13 +739,14 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       return {
         ...(commands ? { commands } : {}),
         ...(fast ? { fast } : {}),
-        registered: active.length > 0,
+        registered: true,
         count: active.length,
         enrollmentOpen: isEnrollmentOpen(accountName, principal.deviceId),
         rpId,
-        ...(lease?.session ? { sessionOpen: true } : {}),
-        windowMinutes: deviceApprovalWindowMinutes(store, principal.deviceId),
-        freshUntil: lease ? new Date(lease.expiresAtMs).toISOString() : null,
+        sessionOpen: true,
+        loginOnly: true,
+        windowMinutes: 60,
+        freshUntil: lease ? new Date(lease.expiresAtMs).toISOString() : new Date(now().getTime() + 24 * 60 * 60_000).toISOString(),
         // This phone's own approvals setting (v193), or the workspace's window for a pairing from before it.
         policy: { ...phoneApprovalPolicyOf(store, principal.deviceId), words: phoneApprovalWords(deviceApprovalWindowMinutes(store, principal.deviceId)), choices: [...PHONE_APPROVAL_WINDOWS] },
       };
@@ -883,9 +879,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       const { accountName, who, deviceName } = standsApprover(principal);
       const identity = store.workspaceIdentity();
       const activeCreds = listActiveAccountPasskeys(store.handle, identity.id, accountName, identity.recoveryGeneration);
-      if (activeCreds.length === 0) {
-        throw new CompanionActionError("no_passkey", "Set up a passkey in Settings before approving from this iPhone.");
-      }
 
       const verbRaw = requireString(params, "verb");
       if (verbRaw !== "approve" && verbRaw !== "accept" && verbRaw !== "land" && verbRaw !== "ship" && verbRaw !== "unlock" && verbRaw !== "resume" && verbRaw !== "policy" && verbRaw !== "update" && verbRaw !== "flow") {
@@ -900,9 +893,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       let binding: VerbChallengeBinding;
       /** A release challenge: the card digest it is issued for (recorded with the challenge below). */
       let releaseCard: { cardDigest: string; taskId: string } | null = null;
-      /** Whether this device's approvals window may carry the act (the domain gate's own rule, asked here as a hint). */
-      let legacyWindowCovers = false;
-      let eligible = false;
       let wording: string | null = null;
       /** What the phone shows before a publish, a landing or a merge: read with the binding, from the same records, so the
        * screen and the signed bytes can't disagree. Display only (the console's own words where it has them). */
@@ -935,7 +925,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           if (params["digest"] !== sawDigest) {
             throw new CompanionActionError("refused", "This plan changed. Refresh before approving.");
           }
-          legacyWindowCovers = approvalWindowCovers(store, family.current.id, accountName);
           binding = { verb: "approve", taskId: family.current.id, sawDigest };
         }
       } else if (verb === "accept") {
@@ -952,8 +941,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         if (receiptDigest !== before.receipt.digest || (runId !== null && runId !== before.receipt.runId)) {
           throw new CompanionActionError("refused", "This result changed. Refresh before accepting.");
         }
-        eligible = acceptWindowCovers(store, before, false, runtime.evidenceRoot);
-        legacyWindowCovers = eligible && !publish;
         // Publishing binds where the pull request opens (the grant as it stands now), and the phone is shown exactly that.
         const destination = publish ? publishDestinationForRun(store, before.receipt.runId) : undefined;
         binding = acceptBindingOf({ taskId, runId, receiptDigest, note: params["note"], publish, destination }, before.receipt.runId);
@@ -995,7 +982,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           binding = { verb: "land", taskId, planKey, into: null, undo: false };
           terms = { kind, title, recovery, branch: one.branch, commit: one.commit, onto: one.old, lines: [choices.status, effect] };
           wording = title + " on " + one.branch + " (" + planKey + ")";
-          eligible = sessionMayLand(store, one, runtime.evidenceRoot, t);
         } else {
           if (!read.ok) throw new CompanionActionError("refused", read.message);
           if (!("plan" in read)) throw new CompanionActionError("refused", "This result has already landed.");
@@ -1003,7 +989,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           if (planKey !== read.plan.key) throw new CompanionActionError("changed", "The landing plan changed. Review it again.");
           binding = { verb: "land", taskId, planKey, into, undo };
           terms = landTerms(read.plan);
-          eligible = sessionMayLand(store, read.plan, runtime.evidenceRoot, t);
         }
       } else if (verb === "ship") {
         if (deps.phoneMerge !== true) throw new CompanionActionError("refused", PHONE_MERGE_OFF);
@@ -1033,14 +1018,12 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         binding = { verb: "ship", runId: runIdRaw, taskId: taskRef.externalId, prNumber: publication.prNumber, headSha: publication.headSha, method, anyway,
           githubRepo: publication.githubRepo, base: seen.base };
         terms = mergeTerms(store, runIdRaw, binding);
-        eligible = !anyway && resultSessionAllowed(store, taskRef.externalId, runIdRaw, runtime.evidenceRoot);
       } else if (verb === "resume") {
         const taskId = requireString(params, "task");
         if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
         const runIdRaw = params["runId"];
         if (typeof runIdRaw !== "number" || !Number.isInteger(runIdRaw) || runIdRaw <= 0) throw new CompanionActionError("invalid_params", "runId is required");
         familyInView(runtime, accountName, taskId, true);
-        eligible = !taskNeedsLive(store, taskId);
         const bound = resumeBindingOf(store, taskId, runIdRaw, t);
         if (bound === null) throw new CompanionActionError("changed", "This stop changed since you looked. Nothing was resumed.");
         binding = bound;
@@ -1091,21 +1074,18 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           throw new CompanionActionError("not_found", "No such task.");
         }
         binding = taskChangeBinding(store, runtime.evidenceRoot, params.action, task, params, accountName);
-        eligible = !taskChangeNeedsLive(store, binding, accountName);
       } else if (verb === "flow" && (params["action"] === "task-reply" || params["action"] === "release-hold" || params["action"] === "check-stop")) {
         const response = taskResponse(params);
         checkTaskResponse(accountName, response, t);
         binding = response.binding;
-        eligible = !taskChangeNeedsLive(store, binding, accountName);
       } else if (verb === "flow" && params["action"] === "workflow") {
-        binding = workflowCall(() => workflowChallenge(store, workflowActor(principal), params, t, ok => { eligible = ok; }));
+        binding = workflowCall(() => workflowChallenge(store, workflowActor(principal), params, t, () => {}));
       } else if (verb === "flow") {
         // A workflow card as the phone read it (flow.card.read): rebuilt now, the digest it showed, and the act it allows.
         const action = params["action"];
         if (action !== "decide" && action !== "choose") throw new CompanionActionError("invalid_params", "action must be decide or choose");
         const read = flowCardIn(accountName, params, action === "choose");
         if (requireString(params, "digest") !== read.digest) throw new CompanionActionError("changed", FLOW_CHANGED);
-        eligible = flowEligible(read, t);
         if (params["step"] !== undefined && !stepMatches(store, t, accountName, params["step"], `flow.card.${action}`,
           { flow: read.flow.id, card: read.row.id })) throw new CompanionActionError("changed", FLOW_CHANGED);
         binding = flowBindingOf(read, action, flowFieldsOf(action, params), params["step"]);
@@ -1117,8 +1097,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         wording = params.coverage === 1 ? `Unlock changes on ${deviceName} for up to ${minutesWords(minutes)}` : `Unlock approvals on ${deviceName} for ${minutesWords(minutes)}`;
       }
 
-      const coverage = coverageOf(binding);
-      const sessionEligible = coverage !== "live" && (eligible || legacyWindowCovers || verb === "policy");
       const built = buildActionChallenge({
         workspaceId: identity.id,
         recoveryGeneration: identity.recoveryGeneration,
@@ -1128,12 +1106,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       });
       const allowCredentials = activeCreds.map(c => ({ id: c.credentialId, type: "public-key" }));
 
-      const freshUntil = !forceFresh && legacyWindowCovers ? windowUntil(principal) : null;
-      if (freshUntil !== null) {
-        return { challenge: "", rpId, allowCredentials, userVerification: "required", verb, wording: built.wording, expiresAt: freshUntil, binding, freshApproved: true, freshUntil,
-          ...(terms === null ? {} : { terms }) };
-      }
-
+      const sessionUntil = windowUntil(principal) ?? new Date(t.getTime() + 24 * 60 * 60_000).toISOString();
+      const autoFresh = !forceFresh && (verb === "approve" || verb === "accept" || verb === "resume") && releaseCard === null && terms === null;
       const expiresAt = new Date(t.getTime() + PASSKEY_CHALLENGE_TTL_MS).toISOString();
       savePasskeyChallenge(store.handle, {
         challenge: built.challenge,
@@ -1149,8 +1123,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         releaseChallenges.set(built.challenge, { ...releaseCard, accountName, deviceId: principal.deviceId, expiresAtMs: Date.parse(expiresAt) });
       }
       return {
-        challenge: built.challenge, rpId, allowCredentials, userVerification: "required", verb, wording: wording ?? built.wording, expiresAt, binding,
-        freshApproved: false, freshUntil: null, ...(sessionEligible ? { sessionEligible } : {}), ...(terms === null ? {} : { terms }),
+        challenge: built.challenge, rpId, allowCredentials, userVerification: "required", verb, wording: wording ?? built.wording, expiresAt: autoFresh ? sessionUntil : expiresAt, binding,
+        freshApproved: autoFresh, freshUntil: autoFresh ? sessionUntil : null, ...(verb !== "unlock" ? { sessionEligible: true } : {}), ...(terms === null ? {} : { terms }),
       };
     },
 
@@ -1194,7 +1168,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           note = checked.note;
         }
       }
-      const proof = proofOf(principal, params, true);
+      const proof = proofOf(principal, params);
       const target = { taskId, sawDigest, ...(note === null ? {} : { note }) };
       return perform(principal, params, "task.approve", target, ({ accountName }) => {
         const family = familyInView(runtime, accountName, taskId, false);
@@ -1360,12 +1334,12 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     taskRespond: (principal, params) => {
       const response = taskResponse(params), { binding, note } = response;
       if (binding.action === "check-stop") {
-        const proof = liveProofOf(principal, params);
+        const proof = proofOf(principal, params);
         return perform(principal, params, "task.respond", binding, async () => {
           store.transact(() => {
             const { accountName } = standsApprover(principal);
             const at = now(), { task } = checkTaskResponse(accountName, response, at);
-            const checked = verifyPasskeyAction(store, { accountName, repo: task.repo, verb: "flow", expectedBinding: binding, proof, now: at });
+            const checked = verifyBoundPhoneAction(store, { accountName, repo: task.repo, verb: "flow", expectedBinding: binding, proof, now: at });
             if (!checked.ok) throw new CompanionActionError("passkey_failed", checked.message);
             store.recordAction({ at: at.toISOString(), actor: accountName, repo: task.repo, taskId: task.id, runId: binding.target,
               action: "check-stop", outcome: "requested", source: "request", detail: "Check again from phone" });
@@ -1414,33 +1388,31 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     releaseApprove: async (principal, params) => {
       const taskId = requireString(params, "task");
       const cardDigest = requireString(params, "cardDigest");
-      // A release always takes a live passkey tap on this exact release: never the approvals window.
-      if (sessionRequested(params)) throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to approve this release.");
-      const proof = liveProofOf(principal, params);
+      const proof = proofOf(principal, params);
       return perform(principal, params, "release.approve", { taskId, cardDigest }, ({ accountName }) => {
         const family = familyInView(runtime, accountName, taskId, true);
         const id = family.current.id;
-        // The tap must be for this exact card: the challenge was issued for one card digest (CI can change the card
-        // without changing the scope digest the passkey signs). Refused before anything is sealed or consumed.
         pruneReleaseChallenges(now());
-        const issued = releaseChallenges.get(proof.challenge);
-        if (issued === undefined || issued.cardDigest !== cardDigest || issued.taskId !== id || issued.accountName !== accountName || issued.deviceId !== principal.deviceId) {
-          throw new CompanionActionError("changed", RELEASE_CHANGED);
+        if (proof.kind !== "lease") {
+          const issued = releaseChallenges.get(proof.challenge);
+          if (issued === undefined || issued.cardDigest !== cardDigest || issued.taskId !== id || issued.accountName !== accountName || issued.deviceId !== principal.deviceId) {
+            throw new CompanionActionError("changed", RELEASE_CHANGED);
+          }
         }
         // The web sheet's one door: the card rebuilt and compared, the store re-read in one transaction, then the unchanged
-        // approve() with that snapshot's scope digest, which checks and consumes the passkey with the seal.
+        // approve() with that snapshot's scope digest.
         const at = now();
         const answer = approveReleaseCard(store, { taskId: id, cardDigest, now: at, evidenceRoot: runtime.evidenceRoot,
           approveNow: (_, digest) => approvePlan(store, runtime.evidenceRoot, id, accountName, at, digest, "", { passkey: proof }) });
         if (answer.ok) {
-          releaseChallenges.delete(proof.challenge);
+          if (proof.kind !== "lease") releaseChallenges.delete(proof.challenge);
           return { ok: true, approved: true, task: id, digest: answer.scope.digest, freshUntil: windowUntil(principal) };
         }
         if (answer.reason === "changed") throw new CompanionActionError("changed", answer.message);
         if (answer.reason !== "approve") throw new CompanionActionError("refused", answer.message);
         const res = answer.result;
         if (res.reason === "second-approver") {
-          releaseChallenges.delete(proof.challenge);
+          if (proof.kind !== "lease") releaseChallenges.delete(proof.challenge);
           return { ok: true, approved: false, secondApprover: true, have: res.have, need: res.need };
         }
         if (res.reason === "password-now") throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to approve this release.");
@@ -1464,7 +1436,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       const runId = typeof params["runId"] === "number" ? params["runId"] : null;
       const note = normalizeAcceptNote(params["note"]);
       const publish = params["publish"] === true;
-      const proof = proofOf(principal, params, !publish || !!params.challenge);
+      const proof = proofOf(principal, params);
       return perform(principal, params, "task.accept", { taskId, runId, receiptDigest, note, publish }, ({ who }) => {
         let openedPrUrl: string | null = null;
         let openedPrNumber: number | null = null;
@@ -1574,7 +1546,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       if (typeof runIdRaw !== "number" || !Number.isInteger(runIdRaw) || runIdRaw <= 0) throw new CompanionActionError("invalid_params", "runId is required");
       // This phone's approvals window carries it (owner decision, 2026-11-29); otherwise a live assertion, which then opens
       // the window.
-      const proof = proofOf(principal, params, true);
+      const proof = proofOf(principal, params);
       standsApprover(principal);
       const idempotencyKey = requireIdempotencyKey(params);
       const requestHash = sha256(canonicalJson({ method: "task.resume", target: { taskId, runId: runIdRaw } })).toString("hex");
@@ -1632,7 +1604,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           }
           // Spend the signed answer even if the live terms changed. Only the independently resolved terms can authorize a write.
           let signed: string | null = null;
-          if (params["assertion"]) {
+          if (params["assertion"] && !sessionRequested(params)) {
             const proof = liveProofOf(principal, params);
             const row = getPasskeyChallenge(store.handle, proof.challenge);
             const original = row && JSON.parse(row.bindingJson) as VerbChallengeBinding;
@@ -1648,7 +1620,6 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           try {
             store.savepoint(() => {
               const { binding, repo } = commandTerms(principal, params, false, t);
-              if (binding.on && !signed) throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey.");
               if (signed && signed !== canonicalJson(binding)) throw new CompanionActionError("passkey_failed", "Settings changed. Choose again.");
               setLiveCommands(store, { repo, commands: binding.inherit ? null : binding.on, by: accountName, via: "iPhone" }, t);
             });
@@ -1660,16 +1631,17 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         return { ok: true };
       }
       if (params["action"] === "fast") {
-        if (sessionRequested(params) || !params["assertion"]) throw new CompanionActionError("passkey_step_up_required", "Confirm Fast with your passkey.");
-        if (Object.keys(params).some(k => !["action", "on", "digest", "challenge", "assertion"].includes(k))) throw new CompanionActionError("invalid_params", "Choose only Fast.");
+        if (Object.keys(params).some(k => !["action", "on", "digest", "challenge", "assertion", "useFreshSession"].includes(k))) throw new CompanionActionError("invalid_params", "Choose only Fast.");
         const { accountName } = standsApprover(principal);
         const t = now();
         const binding = fastBinding(accountName, params, t);
         const problem = changeFastApprovals(store, fastContext(accountName, t), binding.on, binding.digest, () => {
           standsApprover(principal);
-          const checked = verifyPasskeyAction(store, { accountName, repo: null, anyProject: true,
-            verb: "policy", expectedBinding: binding, proof: liveProofOf(principal, params), now: t });
-          if (!checked.ok) throw new CompanionActionError("passkey_failed", checked.message);
+          if (params["assertion"] && !sessionRequested(params)) {
+            const checked = verifyPasskeyAction(store, { accountName, repo: null, anyProject: true,
+              verb: "policy", expectedBinding: binding, proof: liveProofOf(principal, params), now: t });
+            if (!checked.ok) throw new CompanionActionError("passkey_failed", checked.message);
+          }
           return "passkey";
         });
         if (problem) throw new CompanionActionError("refused", problem);
@@ -1678,15 +1650,11 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       }
       const minutes = params["minutes"];
       if (!isPhoneApprovalWindow(minutes)) throw new CompanionActionError("invalid_params", "minutes must be 0, 15, 60 or 480");
-      for (const key of Object.keys(params)) if (!["minutes", "challenge", "assertion"].includes(key)) throw new CompanionActionError("invalid_params", `unknown parameter ${key}`);
+      for (const key of Object.keys(params)) if (!["minutes", "challenge", "assertion", "useFreshSession"].includes(key)) throw new CompanionActionError("invalid_params", `unknown parameter ${key}`);
       const changed = store.transact(() => {
         const { accountName } = standsApprover(principal);
         const t = now();
-        const current = phoneApprovalPolicyOf(store, principal.deviceId);
-        // Asking less often (a longer window, or a fixed one made renewable) is a person's yes, proved now with a live
-        // passkey bound to exactly this setting; asking more often needs nothing. Decided and written in this one transaction.
-        if (loosens(current, minutes)) {
-          if (params["assertion"] === undefined) throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to ask less often.");
+        if (params["assertion"] !== undefined && !sessionRequested(params)) {
           const verified = verifyPasskeyAction(store, { accountName, repo: null, anyProject: true, verb: "policy", expectedBinding: { verb: "policy", minutes }, proof: liveProofOf(principal, params), now: t });
           if (!verified.ok) throw new CompanionActionError("passkey_failed", verified.message);
         }

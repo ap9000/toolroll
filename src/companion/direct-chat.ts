@@ -24,7 +24,7 @@ import type { LeadProposal } from "../store.js";
 import type { DirectChatQueue } from "../contracts/engine-api.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
-import { activePasskeyLease, verifyBoundPhoneAction, sessionRequested, provePhoneSecret, renewPasskeyLease } from "./passkey-gate.js";
+import { verifyBoundPhoneAction, sessionRequested, provePhoneSecret } from "./passkey-gate.js";
 import { listActiveAccountPasskeys, movedFrom, savePasskeyChallenge, settleDeviceIdempotency } from "./store.js";
 import { digest, TerminalRefusal, type TerminalAccess } from "./terminal-access.js";
 import { buildActionChallenge, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "./webauthn.js";
@@ -582,7 +582,6 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     }
     const allowCredentials = listActiveAccountPasskeys(store.handle, p.workspaceId, p.accountName, p.recoveryGeneration)
       .map(key => ({ id: key.credentialId, type: "public-key" }));
-    if (allowCredentials.length === 0) refuse("passkey_required", "Set up a passkey to open a terminal.");
     const operation = randomBytes(16).toString("hex");
     const nowMs = clock().getTime();
     const policy = terminalAccess.policy(p, grant.repo);
@@ -634,8 +633,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const scopeDigest = stringOf(params, "scopeDigest", true)!;
     const challenge = stringOf(params, "challenge", true)!;
     if (!hex.test(operation) || !/^[0-9a-f]{64}$/.test(scopeDigest)) refuse("invalid_params", "Invalid terminal request.");
-    const proof = sessionRequested(params) ? null : parseAssertion(params["assertion"]);
-    let sessionId: string | undefined;
+    const proof = (params["assertion"] === undefined || sessionRequested(params)) ? null : parseAssertion(params["assertion"]);
     const wait = params["wait"] === true;
     const key = `${p.deviceId}:${operation}`;
     const review = pendingTerminalReviews.get(key);
@@ -662,13 +660,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const expectedBinding = {
         verb: "terminal" as const, action: "start-and-control" as const, operation: review.operation, terminal: `direct:${review.threadId}`, scopeDigest: expectedDigest,
       };
-      if (!proof) sessionId = activePasskeyLease(store, p.deviceId, p.accountName, now)?.id;
       const checked = verifyBoundPhoneAction(store, {
         accountName: p.accountName, repo: current.repo, verb: "terminal", expectedBinding, now,
-        proof: proof === null ? { kind: "lease", deviceId: p.deviceId, sessionId: sessionId ?? "", challenge } : { deviceId: p.deviceId, challenge: review.challenge, assertion: proof },
+        proof: proof === null ? { kind: "lease", deviceId: p.deviceId, challenge } : { deviceId: p.deviceId, challenge: review.challenge, assertion: proof },
       });
       if (!checked.ok) {
-        refuse(!proof ? "passkey_step_up_required" : "passkey_failed", "Couldn't verify your passkey.");
+        refuse("passkey_failed", "Couldn't verify this iPhone's access.");
       }
       store.handle.prepare("INSERT INTO terminal_audit VALUES (?,?,?,?,?,?,?,?)")
         .run(p.accountName, p.deviceId, review.threadId, "start-direct-chat", review.operation, now.getTime(), null, "committed");
@@ -676,7 +673,6 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     });
     pendingTerminalReviews.delete(key);
     const stillAllowed = (): string | null => {
-      if (proof === null && (!sessionId || activePasskeyLease(store, p.deviceId, p.accountName, clock())?.id !== sessionId)) return "Unlock again.";
       try {
         admit(p);
         const liveThread = thread(p, review.threadId);
@@ -704,7 +700,6 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       refuse("refused", phoneChatText(opened.error, 240));
     }
     onMutated();
-    if (sessionId) renewPasskeyLease(store, { ...p, id: sessionId, now: clock() });
     return { ok: true, terminalId: opened.terminalId, threadId: opened.threadId, ...(sv ? { sessionView: sv } : {}) };
   }
 

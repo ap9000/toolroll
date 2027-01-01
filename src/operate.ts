@@ -9785,6 +9785,20 @@ async function upCommand(
   const localCaller = upLocalInitCaller(context, flags);
   const localInstall = laptop && (localModeOf(store)?.enabled === true || (personMayInitLocalMode(localCaller) && localModeCandidate(store)));
   const candidates = laptop && portGiven === undefined ? upLaptopPortCandidates(store, context.upSeams?.laptopPorts, localInstall) : [port];
+  // Before reserving any different port (including an explicit --port), refuse when this database already has a live console.
+  {
+    let ours: Awaited<ReturnType<typeof proveLiveConsole>> | null = null;
+    try { ours = await proveLiveConsole(context.databaseFile, store, packageVersion()); } catch { ours = null; }
+    if (ours?.ok === true && ours.port !== candidates[0]) {
+      return fail(write, json, "up", "already-running", `Toolroll is already running at ${ours.url}${rootNotSaved}`, EXIT.refused);
+    }
+    if (ours !== null && !ours.ok && ours.state === "none") {
+      const serving = consoleServingNow(store, clock(), await consolesProvenDown(store, clock()));
+      if (serving !== null && serving.port !== candidates[0]) {
+        return fail(write, json, "up", "already-running", `${serving.port === null ? "Toolroll's console is already serving this database" : `Toolroll is already running at http://127.0.0.1:${serving.port}`}${rootNotSaved}`, EXIT.refused);
+      }
+    }
+  }
   let probe = createNetServer();
   let reserved = false;
   for (const candidate of candidates) {
@@ -15773,16 +15787,21 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
         // Easy start D: `toolroll open`'s link verb. mintLocalLink names no account and mints only while local mode is on.
         () => console_.server.mintLocalLink());
       if (instanceSocket.ok && !stopEarly) {
+        let claimLost = false;
         try {
           computerSocket = await openComputerSocket(context.databaseFile, (socket, name) => {
             void acceptComputerPeer(store, socket, name, () => draining ? null : mintedSecret);
           });
           mintedSecret = await claimInstance(store, context.databaseFile, { pid: process.pid, port: console_.port, build: packageVersion(), socket: instanceSocket.name, ...(computerSocket.ok ? { cuSocket: computerSocket.name } : {}), keyEpoch: console_.server.keyEpoch }, clock());
+          if (mintedSecret === null) claimLost = true;
         } catch {
           mintedSecret = null;
         }
         instanceSecret = mintedSecret;
-        if (mintedSecret !== null) {
+        if (claimLost && !stopEarly) {
+          stopEarly = true;
+          port.send({ type: "failed", reason: "start", detail: "another console is already running on this database" });
+        } else if (mintedSecret !== null) {
           reconcileComputerUse(store, mintedSecret, clock(), true);
           computerSweep = setInterval(() => {
             try { briefly(store, () => reconcileComputerUse(store, mintedSecret!, clock()), 25); }
@@ -15790,7 +15809,6 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
           }, 3000);
           computerSweep.unref();
         }
-        if (mintedSecret === null) progress("attach: another console is running on this database — `toolroll` in a repository opens that one");
       } else if (!instanceSocket.ok) progress(`attach: ${instanceSocket.problem} — \`toolroll\` in a repository won't find this console`);
 
       if (!stopEarly) {

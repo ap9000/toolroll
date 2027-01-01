@@ -739,10 +739,12 @@ struct CardApprovalSheet: View {
                                 Text(verbatim: line).font(.footnote).foregroundStyle(ToolrollTheme.body).fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        Text(prepared.asksPasskey ? "Asks for your passkey, then your Mac checks it." : "Approvals are unlocked on this \(CompanionDeviceName.current), so this won't ask for your passkey.")
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if prepared.asksPasskey {
+                            Text("Asks for your passkey, then your Mac checks it.")
+                                .font(.footnote)
+                                .foregroundStyle(ToolrollTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     } else if pending.problem == nil {
                         HStack(spacing: 10) { ProgressView(); Text("Asking your Mac for the terms…").foregroundStyle(ToolrollTheme.body) }
                             .accessibilityElement(children: .combine)

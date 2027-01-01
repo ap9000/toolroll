@@ -13,8 +13,8 @@ const METHOD_IS_PERSON: Record<AuthMethod, boolean> = {
   // the generation it was given under (approval-authority.ts localSealStandsSql).
   "local-owner": true,
 };
-/** Proofs that aren't credential methods: the paired-chat tap, the phone plan's passkey ceremony, and its bounded fresh session window. */
-const OTHER_PERSON_PROOFS: ReadonlySet<string> = new Set(["chat", "passkey", "passkey-fresh"]);
+/** Proofs that aren't credential methods: the paired-chat tap, the phone plan's passkey ceremony, a paired device, and historical freshness proofs. */
+const OTHER_PERSON_PROOFS: ReadonlySet<string> = new Set(["chat", "passkey", "passkey-fresh", "paired-device"]);
 
 /** Every proof that is a person's, in one list: the SQL dispatch predicate (approval-authority.ts) reads this same list. */
 export const PERSON_PROOFS: readonly string[] = Object.freeze([

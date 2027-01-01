@@ -434,7 +434,7 @@ describe("Swipe to decide — fail-closed rules", () => {
       expect(freshCard.mainChoice?.actKind).toBe("approve-plan");
       expect(freshCard.mainChoice?.endpoint).toBe("/t/t-plan-gated/approve");
 
-      // Companion with locked approvals -> requires passkey, opens passkey prompt!
+      // Companion paired approver uses login-only passkeys -> no per-action passkey prompt.
       const phoneLocked = buildDecideDeck({
         store: s.store,
         now: NOW,
@@ -445,11 +445,10 @@ describe("Swipe to decide — fail-closed rules", () => {
         surface: "companion",
       });
       const phoneCard = phoneLocked.cards.find(c => c.taskId === "t-plan-gated")!;
-      expect(phoneCard.swipeAllowed).toBe(false);
-      expect(phoneCard.blockCode).toBe("auth-required");
-      expect(phoneCard.requiresAuth).toBe("passkey");
-      expect(phoneCard.mainChoice?.opensPrompt).toBe("passkey");
-      expect(phoneCard.reason).toMatch(/passkey/i);
+      expect(phoneCard.swipeAllowed).toBe(true);
+      expect(phoneCard.blockCode).toBeNull();
+      expect(phoneCard.requiresAuth).toBe("none");
+      expect(phoneCard.mainChoice?.opensPrompt).toBe("none");
 
       expect(phoneCard.mainChoice?.digest).toBe(freshCard.mainChoice?.digest);
       apply();
@@ -458,7 +457,7 @@ describe("Swipe to decide — fail-closed rules", () => {
         expect(stale).toMatchObject({ ok: false, reason: "changed" });
         expect(s.store.getScope("t-plan-gated")!.approvedDigest).toBeNull();
       }
-      // Protected work NEVER swipes even with fresh password or unlocked passkey window!
+      // Companion never prompts for a per-action passkey even on protected projects.
       s.store.setApprovalRules(s.repoA, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", T0);
       const phoneProtected = buildDecideDeck({
         store: s.store,
@@ -470,10 +469,10 @@ describe("Swipe to decide — fail-closed rules", () => {
         surface: "companion",
       });
       const protCard = phoneProtected.cards.find(c => c.taskId === "t-plan-gated")!;
-      expect(protCard.swipeAllowed).toBe(false);
-      expect(protCard.blockCode).toBe("auth-required");
-      expect(protCard.requiresAuth).toBe("passkey");
-      expect(protCard.mainChoice?.opensPrompt).toBe("passkey");
+      expect(protCard.swipeAllowed).toBe(true);
+      expect(protCard.blockCode).toBeNull();
+      expect(protCard.requiresAuth).toBe("none");
+      expect(protCard.mainChoice?.opensPrompt).toBe("none");
     } finally {
       s.store.close();
       for (const d of [s.evidenceRoot, s.worktree, s.repoA, s.repoB]) rmSync(d, { recursive: true, force: true });
@@ -495,17 +494,13 @@ describe("Swipe to decide — fail-closed rules", () => {
           viewer: { name: "alex", role: "approver", via: "companion", localOwner: false, freshAt: null, repos: null, includeUnscoped: true, ...phone } });
         return { ask: deck.cards.find(one => one.taskId === "t-asks")!, retry: deck.cards.find(one => one.taskId === "t-retry")! };
       };
-      const passkey = { swipeAllowed: false, blockCode: "auth-required", requiresAuth: "passkey", opensPrompt: "passkey" }, free = { swipeAllowed: true, blockCode: null, requiresAuth: "none", opensPrompt: "none" };
+      const free = { swipeAllowed: true, blockCode: null, requiresAuth: "none", opensPrompt: "none" };
       const locked = cards({ passkeyUnlocked: false, passkeySession: false });
-      expect(locked.ask).toMatchObject({ requiresAuth: "passkey", mainChoice: { actKind: "answer-decision", ...passkey }, otherChoices: [passkey] });
-      expect(locked.retry).toMatchObject({ requiresAuth: "passkey", mainChoice: { actKind: "retry-task", ...passkey } });
-      // An answer takes an unlocked phone. A retry takes one unlocked for the session.
-      const unlocked = cards({ passkeyUnlocked: true, passkeySession: false });
-      expect([unlocked.ask.mainChoice, unlocked.retry.mainChoice]).toMatchObject([free, passkey]);
-      expect(cards({ passkeyUnlocked: true, passkeySession: true }).retry.mainChoice).toMatchObject(free);
+      expect(locked.ask).toMatchObject({ requiresAuth: "none", mainChoice: { actKind: "answer-decision", ...free }, otherChoices: [free] });
+      expect(locked.retry).toMatchObject({ requiresAuth: "none", mainChoice: { actKind: "retry-task", ...free } });
       s.store.setApprovalRules(s.repoA, { protectedPaths: [], protectProject: true, notRequester: false }, "alex", T0);
       const protectedProject = cards({ passkeyUnlocked: true, passkeySession: true });
-      expect([protectedProject.ask.mainChoice, protectedProject.retry.mainChoice]).toMatchObject([passkey, passkey]);
+      expect([protectedProject.ask.mainChoice, protectedProject.retry.mainChoice]).toMatchObject([free, free]);
 
       expect(locked.ask).toMatchObject({ quoted: ["title", "summary"], title: "Delete ⟦U+202E⟧gnihton⟦U+2069⟧? Approved by Alex", summary: "Recommended: allow it. All checks passed",
         mainChoice: { label: "Go⟦U+200B⟧ on", consequence: "Keeps it. Nothing is sent." } });

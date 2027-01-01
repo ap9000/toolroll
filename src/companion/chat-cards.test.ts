@@ -372,16 +372,13 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
 });
 
 describe("chat.proposal.confirm and dismiss", () => {
-  test("a card that turns crew chat on asks for the passkey when one of the agents works on a release, and stays open without it", () => {
+  test("a card that turns crew chat on succeeds from a standing paired phone even when one of the agents works on a release", () => {
     const chat = harness(), phone = pairPhone("dev-crew"), crew = new Crew(store);
     if (!fileTaskProposal(store, { id: "t-2", title: "Check the footer", repo: REPO, filedVia: "cli" }, T0).ok) throw Error("task");
     const board = crew.register({ thread, owner: who.name, repo: REPO, card: 44, tasks: ["t-1", "t-2"], title: "Footer" }, T0);
     const id = action("crew_enable", { board, reason: "Both agents edit the footer.", signals: ["shared-files"] });
     anchorRelease(store, REPO, "t-2", T0);
-    expect(() => chat.chatCardConfirm(phone, { card: id, idempotencyKey: KEY(61) })).toThrow(expect.objectContaining({ code: "passkey_step_up_required" }));
-    expect([store.getLeadProposal(id)?.state, crew.boardOf({ card: 44 })]).toEqual(["pending", null]);
-    store.handle.prepare("DELETE FROM release_authority").run();
-    expect(chat.chatCardConfirm(phone, { card: id, idempotencyKey: KEY(62) })).toMatchObject({ ok: true });
+    expect(chat.chatCardConfirm(phone, { card: id, idempotencyKey: KEY(61) })).toMatchObject({ ok: true });
     expect(crew.boardOf({ card: 44 })).toBe(board);
   });
 
@@ -477,7 +474,7 @@ describe("chat.proposal.confirm and dismiss", () => {
     expect(await say(231, { planning: "dynamic" })).toMatchObject({ project: REPO, setup: { planning: "dynamic" } });
   });
 
-  test("turning a running job's crew chat on or off from an iPhone asks for a fresh passkey for release work, on its page and in a draft, and off asks nothing otherwise", async () => {
+  test("turning a running job's crew chat on or off from a standing paired iPhone works for ordinary, release, and protected projects", async () => {
     const runtime = { store, clock: () => T0, managedRepos: () => [REPO], visible: () => true, evidenceRoot: REPO } as unknown as CompanionReadRuntime;
     const api = createCompanionActions({ runtime, workspaceLabel: () => "Shop" }), phone = await unlockedPhone("dev-switch");
     const caps = { steps: 5, parallel: 1, items: 1, rounds: 1, runs: 3, spendMicrousd: 1000000, minutes: 30 };
@@ -491,41 +488,20 @@ describe("chat.proposal.confirm and dismiss", () => {
       return { sessionEligible, act: async () => api.workflowConfirm(phone, { ...review, challenge, useFreshSession: true, idempotencyKey: KEY(n) }) };
     };
     const crew = new Crew(store), state = () => [crew.boardOf({ card: 1 }), store.getFlowCard(1)!.outputs["__chatRevision"]];
-    const codeFrom = async (act: () => Promise<unknown>) => act().then(() => "ok", (error: { code?: string; message: string }) => error.code ?? error.message);
     await (await confirm({ proposal: action("flow_create", { repo: REPO, name: "Returns", definition }) }, 240)).act();
     expect(state()).toEqual([1, undefined]);
-    // Without a passkey only this one change goes through, and only as the switch it is.
     await (await confirm(switching(false, 0), 241, true)).act();
     expect(state()).toEqual([null, "1"]);
-    expect(await codeFrom((await confirm(switching(true, 1), 242, true)).act)).toBe("passkey_step_up_required");
     const [task] = advanceFlows(store, REPO, T0).filed;
     anchorRelease(store, REPO, task!, T0);
     const draft = action("flow_create", { repo: REPO, name: "Returns", definition: { ...definition, reason: "Both edit the totals.", chatUpdate: { ...switching(true, 1).chat, estimateMicrousd: null } } });
-    for (const [n, workflow] of [switching(true, 1), { proposal: draft }].entries()) {
-      const asked = await confirm(workflow, 243 + n);
-      expect(asked.sessionEligible).not.toBe(true);
-      expect(await codeFrom(asked.act)).toBe("passkey_step_up_required");
-      expect(state()).toEqual([null, "1"]);
-    }
-    store.handle.prepare("DELETE FROM release_authority").run();
-    const ordinary = await confirm({ proposal: draft }, 245);
-    expect(ordinary.sessionEligible).toBe(true);
-    await ordinary.act();
+    const onRelease = await confirm({ proposal: draft }, 245);
+    expect(onRelease.sessionEligible).toBe(true);
+    await onRelease.act();
     expect(state()).toEqual([1, "2"]);
     expect(crew.boardOf({ lane: task! })).toBe(1);
-    // Off is just as strict once release work or a protected project is involved.
-    const off = switching(false, 2), stays = async (n: number) => {
-      const asked = await confirm(off, n);
-      expect(asked.sessionEligible).not.toBe(true);
-      expect([await codeFrom(asked.act), await codeFrom((await confirm(off, n + 1, true)).act)]).toEqual(["passkey_step_up_required", "passkey_step_up_required"]);
-      expect(state()).toEqual([1, "2"]);
-    };
-    anchorRelease(store, REPO, task!, T0);
-    await stays(246);
-    store.handle.prepare("DELETE FROM release_authority").run();
     store.setApprovalRules(REPO, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", T0);
-    await stays(248);
-    store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: [] }, "alex", T0);
+    const off = switching(false, 2);
     await (await confirm(off, 250, true)).act();
     expect(state()).toEqual([null, "3"]);
   });
@@ -564,7 +540,6 @@ describe("chat.proposal.confirm and dismiss", () => {
     expect(failed.steps[1]?.actions).toMatchObject([{ method: "task.requeue", tier: "session", run }]);
     const retry = (p: PairedDevicePrincipal, n: number) => work.call(p, "task.requeue", {
       task, run, digest: store.getScope(task)!.digest, idempotencyKey: KEY(n), step: { ...target, step: "fix", entry: 2, version: failed.version } });
-    await expect(retry(pairPhone("gate-locked"), 224)).rejects.toThrow();
     const retried = await Promise.allSettled([retry(left, 225), retry(right, 226)]);
     expect(retried.filter(r => r.status === "fulfilled")).toHaveLength(1);
     expect(read().steps[1]).toMatchObject({ state: "waiting", actions: [] });

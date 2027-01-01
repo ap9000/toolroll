@@ -8,6 +8,7 @@
  * was given and answers in the CLI's output envelope.
  */
 
+import { pinGemini } from "../test/gemini-pin.js";
 import { fakePid } from "../test/fake-pid.js";
 import { cliApprover } from "../test/cli-world.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
@@ -110,8 +111,9 @@ describe("tick, against real git", () => {
     return { runnerToken, approverToken };
   };
 
-  const queueApproved = async (id: string, approverToken: string) => {
+  const queueApproved = async (id: string, approverToken: string, gemini = false) => {
     await run(["task", "add", "the work", "--id", id, "--repo", repo]);
+    if (gemini) pinGemini(db, id);
     await run(["task", "scope", id, "--goal", "add a guard on the payout path", "--acceptance", "It is fixed and verified.|manual-review"]);
     await run(["task", "approve", id, "--json"]);
     const digest = payload().scope.digest as string;
@@ -177,7 +179,7 @@ describe("tick, against real git", () => {
     const restore = fakeGeminiOnPath("0.58.9");
     try {
       const { runnerToken, approverToken } = await geminiCredentials();
-      await queueApproved("t-gem-skip", approverToken);
+      await queueApproved("t-gem-skip", approverToken, true);
 
       // A pass whose only event is the skip reports "waiting on a person" —
       // the existing nothing-dispatched exit.
@@ -225,7 +227,7 @@ describe("tick, against real git", () => {
     const restore = fakeGeminiOnPath("0.57.0");
     try {
       const { runnerToken, approverToken } = await geminiCredentials();
-      await queueApproved("t-gem-build", approverToken);
+      await queueApproved("t-gem-build", approverToken, true);
 
       expect(await tick(runnerToken, [], geminiAgent)).toBe(EXIT.ok);
       expect(payload().dispatched[0]).toMatchObject({ id: "t-gem-build", outcome: "built" });

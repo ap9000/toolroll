@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { pinGemini } from "../test/gemini-pin.js";
 import { acquireIfReady, finalize } from "./claim.js";
 import {
   builderReadyFor,
@@ -23,10 +24,11 @@ const REPO = resolve("never-stuck-test-repo");
 const TOKEN = "runner-token";
 let approverToken = "";
 
-function file(store: Store, id: string): number {
+function file(store: Store, id: string, gemini = false): number {
   store.createTask({ id, title: id }, T0);
   const ref = store.refFor("built-in", id).id;
   store.placeTask(ref, REPO);
+  if (gemini) pinGemini(store, id, "gemini-4-neon");
   store.saveScope({
     taskId: id,
     goal: `finish ${id}`,
@@ -242,7 +244,7 @@ describe("Never Stuck dispatch diagnosis", () => {
   test("a task whose agent isn't installed says so, with the install command, everywhere it is read", () => {
     // Gemini chosen as the builder; the builder's own check sees `gemini` missing from its PATH.
     store.setPhaseConfig("installation", "build", "gemini", "gemini-4-neon", "test", T0);
-    file(store, "t-gemini");
+    file(store, "t-gemini", true);
     enroll(store);
     expect(diagnoseTaskDispatch(store, "t-gemini", T0)).toMatchObject({ code: "ready" });
     const seen = (state: "ready" | "unavailable", probe: string) => store.recordProviderReadiness("worker", [{ provider: "gemini", state, reason: "`gemini` is not installed on this runner's PATH", probe }], T0);

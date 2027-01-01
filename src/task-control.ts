@@ -1,4 +1,3 @@
-import { taskNeedsLive } from "./companion/phone-policy.js";
 /**
  * Safe task stop and resume (v52): the ONE domain API every surface — the
  * CLI, the authenticated console, the focused chat — speaks, and the fences
@@ -315,14 +314,12 @@ function resumeWithPasskey(store: Store, request: ResumeRequest & { passkey: Non
       if (binding === null) return { ok: false as const, reason: "changed" as const, detail: "This stop changed since you looked. Nothing was resumed." };
       const proof = request.passkey.proof;
       if (usesPasskeyLease(proof)) {
-        // The phone's approvals window (owner decision, 2026-11-29), looked up and re-proved here by the gate itself.
-        if (taskNeedsLive(store, request.taskId, ref.repo)) return { ok: false as const, reason: "passkey" as const, detail: "Confirm with your passkey." };
         const leased = proof.challenge ? verifyBoundPhoneAction(store, { expectedBinding: binding, verb: "resume", accountName: request.passkey.accountName, repo: ref.repo, proof, now }) : verifyPasskeyLease(store, { verb: "resume", accountName: request.passkey.accountName, repo: ref.repo, proof, now });
         if (!leased.ok) return { ok: false as const, reason: "passkey" as const, detail: leased.message };
         const resumed = store.resumeRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: "phone" }, now);
         if (!resumed.ok) return resumed;
         store.recordAction({ at: now.toISOString(), actor: request.passkey.accountName, repo: ref.repo, taskId: request.taskId, runId: request.runId, action: RESUME_PROVED_ACTION,
-          outcome: "passkey-fresh", source: "request", detail: passkeyProofDetail({ at: now, provedAtMs: leased.provedAtMs, generation: leased.accountGeneration,
+          outcome: "paired-device", source: "request", detail: passkeyProofDetail({ at: now, provedAtMs: leased.provedAtMs, generation: leased.accountGeneration,
             digest: `${request.runId}@${binding.stopRequestedAt}`, verb: "resume", credentialId: leased.credentialId, pairedDeviceId: leased.deviceId, be: leased.be, bs: leased.bs }) });
         return resumed;
       }

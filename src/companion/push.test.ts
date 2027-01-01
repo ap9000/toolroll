@@ -223,7 +223,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     if (encrypted) {
       expect(requests[0]!.headers["apns-collapse-id"]).toMatch(/^[\w-]{22}$/);
       expect(JSON.parse(requests[0]!.body)).toEqual({
-        aps: { "mutable-content": 1, alert: { title: "Toolroll", body: "Update from your Mac" } },
+        aps: { "mutable-content": 1, alert: { title: "Toolroll", body: "Toolroll update" } },
         tr_v: 1, tr_mid: phone.qr.machineId, tr_ct: expect.stringMatching(/^[A-Za-z0-9+/]{1403}=$/),
       });
     } else expect(requests[0]!.headers["apns-collapse-id"]).toBe(String(notif.id));

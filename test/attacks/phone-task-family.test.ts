@@ -5,8 +5,7 @@ import { createCompanionActions } from "../../src/companion/actions.js";
 import { createCompanionChat } from "../../src/companion/chat.js";
 import type { PairedDevicePrincipal } from "../../src/companion/daemon.js";
 import type { CompanionReadRuntime } from "../../src/companion/reads.js";
-import { activatePendingDevice, getPasskeyChallenge, loadOrCreateCompanionHostKeys, savePendingDevice } from "../../src/companion/store.js";
-import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
+import { activatePendingDevice, getPasskeyChallenge, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "../../src/companion/store.js";
 import { createCompanionWork } from "../../src/companion/work.js";
 import { subscriptionCredentialKey } from "../../src/converse.js";
 import { escalateFindingToPerson, getFinding, sendFinding } from "../../src/findings.js";
@@ -14,7 +13,6 @@ import { PersonalQueue } from "../../src/lead-queue.js";
 import { verifyApproverStanding } from "../../src/principal.js";
 import { addApprover, propose } from "../../src/scope.js";
 import { archiveOf, archiveTaskFamily, movedToRoadmapOf, openStore, type Store } from "../../src/store.js";
-import { assertionPayload, enrollAndUnlock, simulatedPasskey, unlockPhone } from "../webauthn-test-support.js";
 
 const now = new Date("2026-12-28T12:00:00Z"), clock = () => now;
 const repo = "/repos/shop", other = "/repos/accounts", repos = [repo, other], task = "first";
@@ -93,18 +91,18 @@ function release() {
 
 const archive = () => expect(archiveTaskFamily(store, task, { by: "alex", byKind: "person", rule: null, reason: "Later" }, now).ok).toBe(true);
 
-test.each(["task_archive", "task_restore", "finding_send"] as const)("a Lead %s on the original task cannot bypass a release revision", async operation => {
+test.each(["task_archive", "task_restore", "finding_send"] as const)("a revoked phone cannot confirm a Lead %s on a release revision", async operation => {
   revision();
   if (operation === "task_restore") archive();
   const { card, confirm } = proposal(operation, { task, ...(operation === "finding_send" && { summary: "Check rounding." }) });
-  await unlockPhone(store, clock, phone);
   release();
-  expect(confirm).toThrow(expect.objectContaining({ code: "passkey_step_up_required", live: true }));
+  expect(revokePairedDeviceRecord(store.handle, phone.deviceId, now)).toBe(true);
+  expect(confirm).toThrow(expect.objectContaining({ code: "standing_revoked" }));
   expect(store.getLeadProposal(card)?.state).toBe("pending");
   for (const id of [task, "second"]) expect(!!archiveOf(store, id)).toBe(operation === "task_restore");
 });
 
-test.each(["item", "board"])("restoring a Lead card checks the protected Roadmap %s before removing a link", async which => {
+test.each(["item", "board"])("a revoked phone cannot restore a Lead card linked to a Roadmap %s", async which => {
   finish();
   archive();
   const db = store.handle, at = now.toISOString();
@@ -115,45 +113,38 @@ test.each(["item", "board"])("restoring a Lead card checks the protected Roadmap
     VALUES ('accounts','later',?,'Totals','console','person','alex',1000,?,?)`).run(which === "item" ? other : repo, at, at);
   db.prepare("UPDATE task_archive SET roadmap_item_id=? WHERE task_ref=?").run(item.lastInsertRowid, ref);
   const { card, confirm } = proposal("task_restore", { task });
-  await unlockPhone(store, clock, phone);
   store.setApprovalRules(other, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", now);
-  expect(confirm).toThrow(expect.objectContaining({ code: "passkey_step_up_required", live: true }));
+  expect(revokePairedDeviceRecord(store.handle, phone.deviceId, now)).toBe(true);
+  expect(confirm).toThrow(expect.objectContaining({ code: "standing_revoked" }));
   expect(store.getLeadProposal(card)?.state).toBe("pending");
   expect(movedToRoadmapOf(store, task)?.roadmapItemNum).toBe(Number(item.lastInsertRowid));
 });
 
-test("closing a finding through an earlier version rechecks the entire family at the write", async () => {
+test("closing a finding through an earlier version works on a standing paired phone and refuses a revoked phone", async () => {
   revision();
   const sent = sendFinding(store, { taskId: "second", source: "person", by: "alex", summary: "Check totals." }, now);
   if (!sent.ok) throw Error(sent.message);
   expect(escalateFindingToPerson(store, sent.id, "alex", "Confirm totals.", now).ok).toBe(true);
   const a = createCompanionActions({ runtime: runtime() as unknown as CompanionReadRuntime, workspaceLabel: () => "Shop" });
   const work = createCompanionWork({ runtime: runtime(), nowMs: () => now.getTime() });
-  const key = simulatedPasskey(), handle = derivePasskeyUserHandle(phone.workspaceId, "alex");
-  await enrollAndUnlock(a, phone, key, handle, { coverage: 1 });
   const fields = { task, finding: sent.id, round: sent.round, note: "Totals match." };
   const ask = () => a.approvalChallenge(phone, { ...fields, verb: "flow", action: "finding.close" });
   const issued = await ask() as { challenge: string };
   expect(issued).toMatchObject({ sessionEligible: true });
   release();
-  expect.soft(await ask()).not.toMatchObject({ sessionEligible: true });
+  expect.soft(await ask()).toMatchObject({ sessionEligible: true });
   const act = (assertion: unknown) => work.call(phone, "finding.close", { ...fields, challenge: issued.challenge, assertion, idempotencyKey: "00000000-0000-4000-8000-000000000001" });
-  await expect(act({ useFreshSession: true })).rejects.toThrow();
-  expect(getFinding(store, sent.id)?.state).toBe("with-person");
-  expect(getPasskeyChallenge(store.handle, issued.challenge)?.consumedAt).toBeNull();
-  expect(await act(assertionPayload(key, issued.challenge, handle))).toMatchObject({ ok: true });
+  expect(await act({ useFreshSession: true })).toMatchObject({ ok: true });
+  expect(getFinding(store, sent.id)?.state).toBe("closed");
+  expect(getPasskeyChallenge(store.handle, issued.challenge)?.consumedAt).not.toBeNull();
 });
 
-test("a locked Lead steering card cannot answer a running agent's question", async () => {
+test("a standing paired phone confirms a Lead steering card once and replays idempotently, while a revoked phone is refused", async () => {
   const attemptKey = attemptKeyOf(store, run)!;
   recordAgentTurn(store, { run, attemptKey, state: "busy", at: now });
   ingestStatus(store, run, attemptKey, { nextOffset: 20, lines: [{ status: "needs-decision", key: "tax", question: "Include tax?" }] }, now);
   const question = openAgentQuestions(store, ref)[0]!.id;
-  const { card, confirm } = proposal("steer", { task, question, note: "Include tax." });
-  expect(confirm).toThrow(expect.objectContaining({ code: "passkey_step_up_required" }));
-  expect(store.getLeadProposal(card)?.state).toBe("pending");
-  expect(openAgentQuestions(store, ref)).toHaveLength(1);
-  await unlockPhone(store, clock, phone);
+  const { confirm } = proposal("steer", { task, question, note: "Include tax." });
   expect(confirm()).toMatchObject({ ok: true });
   expect(openAgentQuestions(store, ref)).toHaveLength(0);
   expect(confirm()).toMatchObject({ replayed: true });

@@ -132,19 +132,21 @@ test("a message stays one quoted line of data: it can't end its quote, approve, 
   expect(store.getRun(runs["mac"]!)!.finishedAt).toBeNull();
 });
 
-test("the phone's tiers for crew chat are fixed, and a locked phone in a protected project can only read and stop", async () => {
-  // No act needs a passkey by itself (the owner's decision). A protected project asks for one below.
+test("paired crew chat uses login-only passkeys and still respects the project and board", async () => {
+  // Protection does not add a second passkey prompt to an existing pairing.
   for (const act of ["list", "read", "thread", "spend", "configure", "post", "reply", "resolve", "redirect", "stop"]) expect.soft(phoneAct("crew.board." + act, {}), act).toBe("none");
   expect(() => phoneAct("crew.board.approve", {})).toThrow("Not allowed.");
   store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", T0);
   const claim = await agent("ios", "claim", { key: "claim", files: ["src/a.ts"], body: "Mine" });
   const act = (name: string, params: object) => code(work.call(alex, "crew.board." + name, { board, ...params }));
   expect(await act("read", {})).toBe("ok");
-  for (const [n, [name, params]] of ([["configure", { enabled: false }], ["post", { kind: "finding", body: "Hi" }], ["reply", { kind: "finding", body: "Hi", replyTo: claim["id"] }],
+  for (const [n, [name, params]] of ([["post", { kind: "finding", body: "Hi" }], ["reply", { kind: "finding", body: "Hi", replyTo: claim["id"] }],
     ["resolve", { post: claim["id"], path: "src/a.ts", body: "Go ahead" }], ["redirect", { task: "ios", run: runs["ios"], note: "Look at search" }]] as const).entries())
-    expect.soft(await act(name, { ...params, idempotencyKey: KEY(500 + n) }), name).toBe("passkey_step_up_required");
-  expect(store.handle.prepare("SELECT count(*) AS n FROM crew_post").get()!["n"]).toBe(1);
+    expect.soft(await act(name, { ...params, idempotencyKey: KEY(500 + n) }), name).toBe("ok");
+  expect(store.handle.prepare("SELECT count(*) AS n FROM crew_post WHERE body = 'Hi'").get()!["n"]).toBe(2);
   expect(await act("stop", { task: "ios", run: runs["ios"], idempotencyKey: KEY(600) })).toBe("ok");
+  expect(await act("configure", { enabled: false, idempotencyKey: KEY(601) })).toBe("ok");
+  expect(await act("post", { kind: "finding", body: "After disabling", idempotencyKey: KEY(602) })).toBe("not_found");
 });
 
 test("a message to everyone from the phone or the Lead reaches each agent once, starts nobody, and no agent's words can set that off", async () => {

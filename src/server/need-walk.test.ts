@@ -1,6 +1,6 @@
 import { makeTurnSpec } from "../../test/claude-chat.js";
 import paths from "../../test/need-walk.json" with {type: "json"};
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +25,6 @@ const { openStore }: typeof import("../store.js") = built("./store.js");
 const { createDecisionServer, phoneActionsOf, phoneDirectChatOf, phoneReadsOf }: typeof import("../serve.js") = built("./serve.js");
 const { activatePendingDevice, getDeviceIdempotency, savePendingDevice }: typeof import("../companion/store.js") = built("./companion/store.js");
 const { derivePasskeyUserHandle }: typeof import("../companion/webauthn.js") = built("./companion/webauthn.js");
-const { phoneParams }: typeof import("../companion/phone-policy.js") = built("./companion/phone-policy.js");
 const { createCompanionWork }: typeof import("../companion/work.js") = built("./companion/work.js");
 const { register }: typeof import("../runner.js") = built("./runner.js");
 const { NEEDS, STORAGE_HOLD_PREFIX }: typeof import("../needs-you.js") = built("./needs-you.js");
@@ -407,20 +406,11 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
           case "task.recover": {
             const method = spec.rpc;
             const fields = { task, action: kind, digest: recovery!.digest, target: recovery!.choices?.[0]?.id ?? recovery!.target, idempotencyKey: randomUUID() };
-            const signAct = async (params: typeof fields) => {
-              if (kind !== "unlink" && kind !== "resume" && kind !== "place") return params;
-              const body = JSON.stringify(params), salt = randomUUID();
-              const digest = createHash("sha256").update([salt, method, body].join("\n")).digest("hex");
-              const { challenge } = await sign("policy", { action: "phone", digest });
-              return phoneParams(method, { phoneAct: { body, salt, challenge, assertion: assertionPayload(key, challenge, handle) } });
-            };
             await expect(work.call({ ...phone, accountName: "sam" }, method, fields)).rejects.toMatchObject({ code: "standing_revoked" });
             await expect(work.call(phone, method, { ...fields, task: "hidden" })).rejects.toMatchObject({ code: "not_found" });
-            if (kind === "unlink" || kind === "resume" || kind === "place")
-              await expect(work.call(phone, method, fields)).rejects.toMatchObject({ live: true });
-            await expect(work.call(phone, method, await signAct({ ...fields, digest: "stale" }))).rejects.toMatchObject({ code: "stale_task" });
+            await expect(work.call(phone, method, { ...fields, digest: "stale" })).rejects.toMatchObject({ code: "stale_task" });
             if (kind === "place" || kind === "route") {
-              await expect(work.call(phone, method, await signAct({ ...fields, target: "other" }))).rejects.toMatchObject({ code: "stale_task" });
+              await expect(work.call(phone, method, { ...fields, target: "other" })).rejects.toMatchObject({ code: "stale_task" });
             }
             if (kind === "route") {
               const ref = store.lookupRef(task)!.id;
@@ -443,7 +433,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
               expect.soft(recoveries()).toEqual([]);
               rmSync(join(root, task, MARKER), { recursive: true });
             }
-            const request = await signAct(fields);
+            const request = fields;
             status = await work.call(phone, method, request);
             if (kind === "recheck") expect.soft(status).toMatchObject({ replayed: false });
             expect(await work.call(phone, method, request)).toMatchObject({ replayed: true });

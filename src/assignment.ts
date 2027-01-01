@@ -849,11 +849,10 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
       if ((owed === "person-check" || input.passkey !== undefined) && machineActing()) return { ok: false, reason: "person-required", message: MACHINE_CANT_CHECK };
       // ADR 0005: a paired phone's passkey, verified and consumed (or its approvals window re-checked) inside this
       // savepoint, so proof, acceptance and completion commit or roll back together; every refusal after it is Undone.
-      let passkeyProof: { outcome: "passkey" | "passkey-fresh"; detail: string } | null = null;
+      let passkeyProof: { outcome: "passkey" | "paired-device"; detail: string } | null = null;
       if (input.passkey !== undefined) {
         const routine = acceptWindowCovers(store, before, false, root);
         const lease = usesPasskeyLease(input.passkey);
-        if (lease && !routine) return { ok: false, reason: "step-up-required", message: "Confirm with your passkey to accept this result." };
         const verified = usesPasskeyLease(input.passkey) && !input.publish && !input.passkey.challenge
           ? verifyPasskeyLease(store, { verb: "accept", accountName: who.name, repo: before.repo, proof: input.passkey, now })
           : verifyBoundPhoneAction(store, {
@@ -870,7 +869,7 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
         // A binding that no longer matches (where it publishes changed since the challenge) is a change, not a failed proof.
         if (!verified.ok) return { ok: false, reason: verified.code === "step_up_required" ? "step-up-required" : verified.code === "binding_mismatch" ? "changed" : "unauthenticated", message: verified.message };
         passkeyProof = {
-          outcome: lease ? "passkey-fresh" : "passkey",
+          outcome: lease ? "paired-device" : "passkey",
           detail: passkeyProofDetail({ at: now, ...(lease ? { provedAtMs: verified.provedAtMs } : {}), generation: verified.accountGeneration, digest: receipt.digest, verb: "accept",
             credentialId: verified.credentialId, pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }),
         };

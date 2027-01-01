@@ -361,7 +361,7 @@ describe("the lead builds and runs a flow", () => {
       expect(crewChat.post(1, lane, { kind: "finding", body: "Checked", files: [], replyTo: null, toLane: null }, "reply", now).ok).toBe(joins);
     });
 
-    test("turning the crew on from an iPhone asks for the passkey when the step's own release work would join, and changes nothing without it", async () => {
+    test("a paired iPhone can turn the crew on when the step's own release work joins", async () => {
       review(offer([shared, { ...shared, id: "later", title: "Later" }]))();
       const phone = crewPhone(store, who.name, now), work = createCompanionWork({ nowMs: () => now.getTime(), runtime: { store, clock: () => now, evidenceRoot: root,
         managedRepos: () => [repo], visible: one => one === repo, familyOf: task => store.taskFamilyOf(task, [repo], false), runVisible: () => true } });
@@ -369,9 +369,9 @@ describe("the lead builds and runs a flow", () => {
       await turn(false, 1);
       const [task] = pass().filed;
       anchorRelease(store, repo, task!, now);
-      const before = [boards(), crewOf(), store.getFlowCard(1)];
-      await expect(turn(true, 2)).rejects.toMatchObject({ code: "passkey_step_up_required" });
-      expect([boards(), crewOf(), store.getFlowCard(1)]).toEqual(before);
+      await turn(true, 2);
+      expect([boards()[0]!["enabled"], crewOf()]).toEqual([1, [task]]);
+      await turn(false, 4);
       store.handle.prepare("DELETE FROM release_authority").run();
       await turn(true, 3);
       expect([boards()[0]!["enabled"], crewOf()]).toEqual([1, [task]]);

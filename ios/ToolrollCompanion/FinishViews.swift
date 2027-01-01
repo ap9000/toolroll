@@ -304,7 +304,7 @@ struct FinishSheet: View {
                 .accessibilityIdentifier("finish.confirm")
                 .buttonStyle(ThemeButtonStyle(FinishDock.isUndo(request) ? .stop : .primary, busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
-                if prepared.challenge.sessionEligible != true || appState.alwaysAsk || appState.passkeyStatus?.windowMinutes == 0 {
+                if !appState.isLoginOnlyPasskeys && (prepared.challenge.sessionEligible != true || appState.alwaysAsk || appState.passkeyStatus?.windowMinutes == 0) {
                     Text("Passkey required").font(.caption).foregroundStyle(.secondary)
                 }
             case .changed:

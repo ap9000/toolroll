@@ -333,10 +333,7 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
     store.markRunPaused(visibleRun, new Date(clockAt + 1_000));
     expect(store.pauseStateOf(visibleRun)).toBe("paused");
 
-    await expect(work.call(beaPrincipal, "task.resume", {
-      task: "t-vis", run: visibleRun, idempotencyKey: KEY(2),
-    })).rejects.toMatchObject({ code: "passkey_step_up_required" });
-    await unlockPhone(store, clock, beaPrincipal);
+    // The paired approver confirms the paused run directly.
     const resumed = await work.call(beaPrincipal, "task.resume", {
       task: "t-vis",
       run: visibleRun,
@@ -584,17 +581,17 @@ test("paired model settings use the console roles and exact single-use passkey, 
     ]) } });
     // Codex isn't installed here, so nothing offers a sign-in and nothing starts one.
     expect(await session.call("agents.signin.read.v1", { provider: "codex" })).toMatchObject({ ok: true, result: { provider: "codex", state: "none" } });
-    expect(await session.call("agents.signin.start.v1", { provider: "codex" })).toMatchObject({ ok: false, code: "passkey_required" });
+    expect(await session.call("agents.signin.start.v1", { provider: "codex" })).toMatchObject({ ok: false, code: "refused" });
     expect(await session.call("agents.signin.start.v1", { provider: "codex", assertion: { useFreshSession: true }, challenge: "any" }))
-      .toMatchObject({ ok: false, code: "passkey_step_up_required" });
+      .toMatchObject({ ok: false, code: "refused" });
     const initial = await read("all");
     const subscription = initial.catalog.find(group => group.provider === "claude-subscription");
     expect(subscription?.options).toContainEqual(expect.objectContaining({ value: "opus", name: "Opus (CLI default)", earlier: true }));
     expect(subscription?.options).toContainEqual(expect.objectContaining({ value: "claude-opus-5-6", name: "Claude Opus 5.6" }));
     const model = initial.catalog.find(group => group.provider === "claude")!.options[0]!.value;
     const plan = { project: "all", digest: initial.digest, role: "plan", provider: "claude", model };
-    expect(await session.call("models.set.v1", plan)).toMatchObject({ ok: false, code: "passkey_required" });
-    expect(await session.call("models.set.v1", { ...plan, useFreshSession: true })).toMatchObject({ ok: false });
+    expect(await session.call("models.set.v1", { ...plan, digest: "stale" })).toMatchObject({ ok: false });
+    expect(await session.call("models.set.v1", { ...plan, challenge: "expired", useFreshSession: true })).toMatchObject({ ok: false });
     expect(await session.call("approval.challenge", { ...plan, role: "review", provider: "gemini", verb: "policy", action: "models" }))
       .toMatchObject({ ok: false, code: "invalid_params" });
     const proof = await signed(plan);
@@ -638,7 +635,7 @@ test("paired model settings use the console roles and exact single-use passkey, 
     expect(await session.call("models.set.v1", await signed({ ...lead, project: "all", digest: (await read("all")).digest }))).toMatchObject({ ok: true });
     expect(await session.call("models.set.v1", stale)).toMatchObject({ ok: false, code: "stale" });
     expect(await session.call("models.set.v1", { ...lead, project, digest: (await read(project)).digest }))
-      .toMatchObject({ ok: false, code: "passkey_required" });
+      .toMatchObject({ ok: true });
     const override = await signed({ ...lead, provider: "codex-subscription", model: "default", project, digest: (await read(project)).digest });
     expect(await session.call("models.set.v1", { ...override, provider: lead.provider })).toMatchObject({ ok: false, code: "passkey_required" });
     expect(await session.call("models.set.v1", override)).toMatchObject({ ok: true });
@@ -677,13 +674,13 @@ test("paired model settings use the console roles and exact single-use passkey, 
     const terms = routed.routing.changes[0]!;
     const change = { action: "routing", role: "keep", model: String(paused), project, digest: terms.digest };
     expect(() => actions.agents!.set(beaPrincipal, change)).toThrow(/operator/i);
-    expect(await session.call("models.set.v1", change)).toMatchObject({ ok: false });
+    expect(await session.call("models.set.v1", { ...change, digest: "stale" })).toMatchObject({ ok: false });
     const request = await session.call("approval.challenge", { ...change, verb: "policy" });
     expect(request).toMatchObject({ ok: true, result: { binding: { ...change, terms: terms.terms }, userVerification: "required" } });
     if (!request.ok) throw Error(request.code);
     const ruleChallenge = (request.result as { challenge: string }).challenge;
     const grant = { ...change, challenge: ruleChallenge, assertion: assertionPayload(key, ruleChallenge, handle) };
-    for (const tampered of [{ assertion: { useFreshSession: true } }, { role: "accept" }, { model: "1x" }, { project: hidden }, { digest: "different" }]) {
+    for (const tampered of [{ assertion: { useFreshSession: true }, challenge: "stale" }, { role: "accept" }, { model: "1x" }, { project: hidden }, { digest: "different" }]) {
       expect(await session.call("models.set.v1", { ...grant, ...tampered })).toMatchObject({ ok: false });
       expect(ruleById(store, paused)?.state).toBe("paused");
     }

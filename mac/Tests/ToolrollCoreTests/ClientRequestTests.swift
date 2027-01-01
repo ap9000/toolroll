@@ -446,6 +446,19 @@ struct ClientRequestTests {
         #expect(server.requests.allSatisfy { $0.method == "GET" })
     }
 
+    @Test("Work rows retries transient 503 busy snapshots before succeeding")
+    func workRowsRetriesTransientUnavailable() async throws {
+        let empty = #"{"version":1,"project":null,"projectName":"All projects","needsCount":0,"rows":[],"room":"workspace","spend":null}"#
+        let server = StubServer { _, n in
+            n < 2 ? .json(503, #"{"error":"Work is unavailable. Try again shortly."}"#) : .json(200, empty)
+        }
+        let (client, _) = client(server)
+        await client.setUnavailableRetryDelays([0, 0])
+        let res = try await client.fetchWorkRows()
+        #expect(res.rows.isEmpty)
+        #expect(server.requests.count == 3)
+    }
+
     @Test("An already-cancelled task's steps read decodes as ended: state cancelled, no road (cards null)")
     func cancelledStepsRead() throws {
         let json = """

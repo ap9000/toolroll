@@ -42,7 +42,7 @@ func claudeSignInCodeIsSent() async throws {
     #expect(try await source.sendAgentSignInCode("claude", id: "demo", code: "made-up_code#its-state").state == .checking)
 }
 
-@Test("Starting a sign-in signs exactly that act, and never uses the unlocked session")
+@Test("Starting a sign-in matches its exact act and provider")
 func signInChallengeContract() throws {
     func challenge(_ binding: String, eligible: Bool = false) throws -> ApprovalChallengeResponse {
         try JSONDecoder().decode(ApprovalChallengeResponse.self, from: Data("""
@@ -53,7 +53,7 @@ func signInChallengeContract() throws {
     let exact = #"{"verb":"policy","action":"agent-sign-in","provider":"codex"}"#
     #expect(AgentSignIn.matches(try challenge(exact), provider: "codex"))
     #expect(!AgentSignIn.matches(try challenge(exact), provider: "claude"))
-    #expect(!AgentSignIn.matches(try challenge(exact, eligible: true), provider: "codex"))
+    #expect(AgentSignIn.matches(try challenge(exact, eligible: true), provider: "codex"))
     #expect(!AgentSignIn.matches(try challenge(#"{"verb":"policy","action":"models","provider":"codex"}"#), provider: "codex"))
     let ask = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(
         AgentSignIn.Ask(verb: "policy", action: "agent-sign-in", provider: "codex"))) as? [String: String])

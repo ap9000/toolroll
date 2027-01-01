@@ -498,7 +498,7 @@ private func macCardDecisionJourney(_ store: WorkbenchStore) async throws {
     #expect(chat.chat.rows().map(\.id) == ["a", "b", "c"])
     #expect(store.visibleInspectorTabs == [.terminal, .diff])
     store.toggleInspector(tab: .terminal)
-    #expect(store.drawerTaskId == "plan")
+    #expect(store.inspectorTab == .terminal && store.drawerTaskId == nil)
     store.toggleInspector(tab: .diff)
     #expect(store.inspectorTab == .diff && chat === store.taskChat)
     for tab in [InspectorTab.lead, .artifact, .session] {

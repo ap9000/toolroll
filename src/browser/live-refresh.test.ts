@@ -116,6 +116,13 @@ test("a pending status refresh preserves focused controls, open details and dirt
   document.body.append(composer);
   composer.value = "An unsent chat draft";
 
+  // The desktop rail loads independently. Wait for its initial read so a second
+  // pins request or any write during the status refresh still fails this test.
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(reads).toContainEqual({ method: "GET", path: "/api/team?pins=1" });
+  });
+  reads.length = 0;
   // The status moves on under the reader (a builder takes the project's work), and the room says so.
   register(store, { name: "night-shift-1", host: "here", capacity: 1, repos: [repo], now: new Date(), newToken: () => "tok" });
   // Each wait is on what the page draws: its act, read again from the console.

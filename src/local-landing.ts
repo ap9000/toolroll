@@ -51,7 +51,7 @@ import { liveInstallOwner, ownerMode, ownerModeSetting } from "./owner-mode.js";
 import { run as execRun } from "./exec.js";
 import { hardenedGit, refusal } from "./teardown-git.js";
 import type { Store } from "./store.js";
-import { assignmentOf, resultSessionAllowed } from "./assignment.js";
+import { assignmentOf } from "./assignment.js";
 import { projectCheckSet, quickVerifyKey } from "./check-levels.js";
 import { recordActionWhole } from "./action-ledger.js";
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
@@ -1131,14 +1131,12 @@ export async function resolveUnresolvedLanding(
       if (settledOf(store, unresolved.intentId)?.outcome !== "unresolved") return refuse("stale", "This landing changed. Review it again.");
       if (authority.kind !== "passkey" || proved) return who;
       if (unresolved.repo !== repo || unresolved.taskId !== rootId || !needsLandingReview(store, repo, rootId) || publishesThroughPullRequests(store, repo)) return refuse("stale", "Review the task again.");
-      if (usesPasskeyLease(authority.proof) && !sessionMayLand(store, unresolved, options.root, now))
-        return refuse("authority", "Confirm this change with your passkey.");
       const at = authority.clock(), planKey = recoveryKeys(unresolved)[action];
       const proof = verifyBoundPhoneAction(store, { accountName: authority.who.name, repo, verb: "land", now: at, proof: authority.proof,
         expectedBinding: { verb: "land", taskId, planKey, into: null, undo: false } });
       if (!proof.ok) return refuse("authority", proof.message);
       store.recordAction({ at: at.toISOString(), actor: authority.who.name, repo, taskId: rootId, runId: unresolved.runId,
-        action: LAND_PROVED_ACTION, outcome: usesPasskeyLease(authority.proof) ? "passkey-fresh" : "passkey", source: "request",
+        action: LAND_PROVED_ACTION, outcome: usesPasskeyLease(authority.proof) ? "paired-device" : "passkey", source: "request",
         detail: passkeyProofDetail({ ...proof, at, generation: proof.accountGeneration, digest: planKey, verb: "land", pairedDeviceId: proof.deviceId }) });
       proved = true;
       return who;
@@ -1238,19 +1236,6 @@ export async function resolveUnresolvedLanding(
     }
     return { ok: false, reason: "unresolved", message: `${unresolved.branch} moved past the unfinished landing, so Toolroll won't roll it back automatically. Choose Clear notice to clear this blocker.`, unresolved };
   });
-}
-
-/** Whether an unlocked phone session is enough for this landing, its undo or its recovery. In Secure mode, one that wrote
- * or would write the project folder's files needs a live passkey each time (phone-policy.ts names the other live acts). */
-export function sessionMayLand(store: Store, one: LandingPlan | UnresolvedLanding, root: string, now: Date): boolean {
-  if (!resultSessionAllowed(store, one.taskId, one.runId, root)) return false;
-  if (ownerMode(store, now) === "fast") return true;
-  if (one.mode === "files") return false;
-  if (one.kind !== "undo") return true;
-  const source = "intentId" in one ? intents(store, "id = ?", [one.intentId])[0]?.reverts : one.reverts?.source;
-  if (String(source).startsWith("handoff:")) return true;
-  const reverted = /^(?:intent:)?(\d+)$/.exec(String(source))?.[1];
-  return reverted !== undefined && intents(store, "id = ?", [Number(reverted)])[0]?.mode === "ref";
 }
 
 /** Who stands behind the act right now (re-read at the moment of use), or why not. */
@@ -1370,9 +1355,8 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       const who = standing(store, authority, plan.repo);
       if (!who.ok) return who;
       if (authority.kind === "passkey" && usesPasskeyLease(authority.proof) &&
-          (!sessionMayLand(store, plan, options.root, now) ||
-            !verifyPasskeyLease(store, { verb: "land", proof: authority.proof, accountName: authority.who.name, repo: plan.repo, now: authority.clock() }).ok))
-        return refuse("authority", "Confirm this landing with your passkey.");
+          !verifyPasskeyLease(store, { verb: "land", proof: authority.proof, accountName: authority.who.name, repo: plan.repo, now: authority.clock() }).ok)
+        return refuse("authority", "This iPhone is no longer paired or your account changed.");
       if (publishesThroughPullRequests(store, plan.repo)) return refuse("pull-requests", PULL_REQUESTS_INSTEAD);
       if (plan.kind === "land") {
         const again = assignmentOf(store, taskId, now, { principal: "operator", repos: access.repos }, options.root);
@@ -1397,8 +1381,6 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       const checked = verifyBoundPhoneAction(store, { accountName: authority.who.name, repo: plan.repo, verb: "land",
         expectedBinding: landBinding, proof: authority.proof, now: authority.clock(), preview: true });
       if (!checked.ok) return refuse("authority", checked.message);
-      if (usesPasskeyLease(authority.proof) && !sessionMayLand(store, plan, options.root, now))
-        return refuse("authority", "Confirm this landing with your passkey.");
     }
     const consumeLandPasskey = (): void => {
       if (authority.kind !== "passkey") return;
@@ -1414,7 +1396,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
         taskId: plan.rootId,
         runId: plan.runId,
         action: LAND_PROVED_ACTION,
-        outcome: usesPasskeyLease(authority.proof) ? "passkey-fresh" : "passkey",
+        outcome: usesPasskeyLease(authority.proof) ? "paired-device" : "passkey",
         source: "request",
         detail: passkeyProofDetail({
           at,

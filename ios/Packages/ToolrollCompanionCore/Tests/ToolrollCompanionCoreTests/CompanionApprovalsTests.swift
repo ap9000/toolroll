@@ -802,8 +802,11 @@ func approvalPolicyWords() throws {
 
 @Test("Fast survives a lock update and binds both the direction and the preview")
 func fastApprovalPreview() throws {
-    let status = try JSONDecoder().decode(PasskeyStatus.self, from: Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"toolroll.dev","fast":{"on":false,"digest":"d","projects":["Shop"],"phones":1}}"#.utf8))
-    #expect(status.with(freshUntil: nil).fast?.projects == ["Shop"])
+    let status = try JSONDecoder().decode(PasskeyStatus.self, from: Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"toolroll.dev","sessionOpen":true,"loginOnly":true,"fast":{"on":false,"digest":"d","projects":["Shop"],"phones":1}}"#.utf8))
+    let updated = status.with(freshUntil: nil)
+    #expect(updated.fast?.projects == ["Shop"])
+    #expect(updated.sessionOpen == true)
+    #expect(updated.loginOnly == true)
     let binding = try JSONDecoder().decode(ChallengeBinding.self, from: Data(#"{"verb":"policy","action":"fast","on":true,"digest":"d"}"#.utf8))
     #expect(binding.on == true && binding.action == "fast" && binding.digest == status.fast?.digest)
 }

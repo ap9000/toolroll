@@ -401,7 +401,6 @@ private struct PhoneQRSheet: View {
     @State private var problem: String?
     @State private var image: NSImage?
     @State private var pairing: String?
-    @State private var setup = false
     @State private var progress: ToolrollClient.PhoneProgress?
     @State private var confirmed = false
     @FocusState private var focused: Bool
@@ -417,14 +416,13 @@ private struct PhoneQRSheet: View {
                 Text(problem).multilineTextAlignment(.center)
                 Button("Phone settings") { store.openInBrowser(path: "/settings/phone#phone-pair") }
             } else if progress?.status == "paired" {
-                Text(setup ? "Paired. Set up approvals on your iPhone." : "iPhone paired.")
+                Text("iPhone paired.")
             } else if confirmed || progress?.status == "finishing" {
                 ProgressView("Finishing on your iPhone…")
             } else if let progress, progress.status == "awaiting_confirm", let code = progress.confirmCode {
                 Text(code).font(.largeTitle.monospaced().bold()).tracking(4)
                 Text("Only allow access if this code matches the one on your iPhone.")
                 Text(verbatim: progress.deviceName ?? "iPhone").lineLimit(2)
-                if setup { Text("This also lets this iPhone set up a passkey for approvals.") }
                 Button("Allow this iPhone") { finish(confirm: true) }.buttonStyle(.borderedProminent)
             } else if let image {
                 Image(nsImage: image).interpolation(.none).resizable().frame(width: 310, height: 310)
@@ -508,7 +506,6 @@ private struct PhoneQRSheet: View {
             guard let output = filter.outputImage, let cg = CIContext().createCGImage(output, from: output.extent) else {
                 throw ToolrollClientError.refused("Can’t draw this code. Pair in Phone settings.")
             }
-            setup = answer.setup
             image = NSImage(cgImage: cg, size: output.extent.size)
             pairing = qr.pairSessionId
         } catch {
@@ -529,7 +526,7 @@ private struct PhoneQRSheet: View {
         Task {
             defer { busy = false }
             do {
-                try await client.finishPhonePairing(id: pairing, session: session, confirm: confirm, setup: setup)
+                try await client.finishPhonePairing(id: pairing, session: session, confirm: confirm)
                 if confirm { confirmed = true } else { dismiss() }
             } catch {
                 if !confirm { dismiss(); return }

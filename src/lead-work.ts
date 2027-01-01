@@ -322,7 +322,7 @@ export function shownWork(saved: string | undefined, open: boolean, shape?: Shap
   if (shape !== undefined) {
     work.parts = work.parts.map(part =>
       part.kind === "say" && part.answer === true
-        ? { ...part, text: shapeReply(part.text, shape) }
+        ? { ...part, text: shapeReply(part.text, { ...shape, structured: true }) }
         : part);
   }
   return work.parts.length === 0 && work.fold === undefined && work.ms === 0 ? {} : { work };

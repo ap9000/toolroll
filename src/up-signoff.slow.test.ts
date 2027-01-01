@@ -108,7 +108,7 @@ describe("up signs off however it is stopped", () => {
     // Two live `up`s stay impossible: the holder's record shows its processes running.
     const second = spawnSync(process.execPath, upArgs(p1), { env, encoding: "utf8", timeout: 60_000 });
     expect(second.status).not.toBe(0);
-    expect(`${second.stdout}${second.stderr}`).toMatch(/looks alive/);
+    expect(`${second.stdout}${second.stderr}`).toContain(`Toolroll is already running at http://127.0.0.1:${PORT}`);
     // Include the worker role's child `toolroll-engine serve` so its async WAL shutdown checkpoint cannot race runner().
     const engines = [...new Set([...s.engines, ...tree().engines])];
     for (const pid of [s.supervisor, s.up, ...s.roles]) process.kill(pid, "SIGKILL");

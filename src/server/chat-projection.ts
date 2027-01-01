@@ -341,7 +341,7 @@ export function taskChatFocusData(
 
 function renderChatBlocks(raw: string, asked?: string): BrowserReplyBlock[] {
   const inline = (line: string): BrowserReplyInline[] => replyPieces(line);
-  const text = shapeReply(raw, { appOrigin: requestContext.getStore()?.appOrigins ?? null, ...(asked === undefined ? {} : { asked }) });
+  const text = shapeReply(raw, { structured: true, appOrigin: requestContext.getStore()?.appOrigins ?? null, ...(asked === undefined ? {} : { asked }) });
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const out: BrowserReplyBlock[] = [];
   let paragraph: string[] = [];

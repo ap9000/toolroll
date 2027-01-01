@@ -963,6 +963,7 @@ export type BrowserProjectRow = {
   summary: string | null;
 };
 export type BrowserProjectCloneReview = {
+  createPrivate?: boolean;
   nonce: string;
   nameWithOwner: string;
   shortTarget: string;
@@ -1010,7 +1011,7 @@ export type BrowserProjectsView = {
     github:
       | null
       | { enabled: false; why: string }
-      | { enabled: true; roots: { value: string; label: string }[]; linkProblem: string | null };
+      | { enabled: true; canCreate?: boolean; roots: { value: string; label: string }[]; linkProblem: string | null };
     local: {
       outside: boolean;
       pick: boolean;

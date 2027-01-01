@@ -12,7 +12,7 @@ import { reviewSuggestion } from "../server/review-suggestion.js";
 import type { createSettingsHandlers } from "../server/settings.js";
 import type { createAgentSignIn } from "./agent-sign-in.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
-import { verifyBoundPhoneAction, renewPasskeyLease, sessionRequested, type PasskeyActionProof } from "./passkey-gate.js";
+import { verifyBoundPhoneAction, renewPasskeyLease, type PasskeyActionProof } from "./passkey-gate.js";
 import { phoneProjects } from "./projects.js";
 import { canonicalJson, passkeyProofDetail, type RepairPreview, type RuleBinding } from "./webauthn.js";
 
@@ -158,7 +158,6 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
   return (proofOf: (p: Phone, params: Params) => PasskeyActionProof) => ({
     read,
     signIn: { ...signIn, start: (p: Phone, params: Params) => {
-      if (!params["assertion"] || !params["challenge"]) refuse("passkey_required", "Confirm this sign-in with your passkey.");
       return signIn.start(p, params, proofOf(p, params));
     } },
     check: async (p: Phone, params: Params) => {
@@ -183,11 +182,10 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
       const prepared = params["action"] === "routing" ? null : prepare(params);
       const result = store.transact(() => {
         if (prepared === null) {
-          onlyKeys(params, ["action", "project", "role", "model", "digest", "challenge", "assertion"]);
+          onlyKeys(params, ["action", "project", "role", "model", "digest", "challenge", "assertion", "useFreshSession"]);
           const now = runtime.clock();
           const { binding, repo } = ruleChange(p, params, now);
           const proof = proofOf(p, params);
-          if (proof.kind === "lease") return refuse("passkey_required", "Confirm this rule with your passkey.");
           const door = { kind: "phone" as const, actor: p.accountName, repo, binding, proof, live: () => gate.stands(p) };
           const saved = binding.role === "keep" ? keepRule(store, Number(binding.model), door, now)
             : acceptSuggestion(store, { repo, id: binding.model }, door, now);
@@ -195,7 +193,6 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
           return { project: binding.project };
         }
         const { binding, repo, scope, state, slot } = derive(p, params, prepared);
-        if ((!params["assertion"] && !sessionRequested(params)) || !params["challenge"]) refuse("passkey_required", "Confirm this change with your passkey.");
         onlyKeys(params, [...fields, "useFreshSession", "assertion", "challenge", "repairFollowed"]);
         // A phone that only understands a single role cannot consent to additional changes.
         if (canonicalJson(params["repairFollowed"] ?? []) !== canonicalJson(binding.repairFollowed)) {
@@ -228,7 +225,7 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
           else return refuse("invalid_params", "Choose a subscription for Lead.");
         }
         store.recordAction({ at: now.toISOString(), actor, repo, taskId: null, runId: null, source: "request",
-          action: `Set ${binding.role} model to ${provider === null ? "defaults" : provider + " " + model}`, outcome: sessionRequested(params) ? "passkey-fresh" : "passkey",
+          action: `Set ${binding.role} model to ${provider === null ? "defaults" : provider + " " + model}`, outcome: proof.kind === "lease" ? "paired-device" : "passkey",
           detail: passkeyProofDetail({ at: now, provedAtMs: verified.provedAtMs, generation: verified.accountGeneration, digest: sha256(JSON.stringify(binding)), verb: "policy",
             credentialId: verified.credentialId, pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }) });
         return { project: binding.project, repairFollowed: binding.repairFollowed, notice };

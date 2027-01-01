@@ -255,6 +255,8 @@ final class CompanionAppState {
     @ObservationIgnored private var lastTouch: ContinuousClock.Instant?
     var supportsPhoneActs: Bool { macFeatures?.contains("passkey.act.v1") == true }
     var supportsChangeSessions: Bool { macFeatures?.contains("passkey.session.v1") == true }
+    /// True when the paired Mac uses passkeys for login/unlock only (no per-action passkey prompts).
+    var isLoginOnlyPasskeys: Bool { passkeyStatus?.loginOnly == true }
 
     func beginPhoneWrite() throws {
         guard writeGate.begin() else { throw ApprovalLocalRefusal("Finish the current change first.") }
@@ -281,7 +283,7 @@ final class CompanionAppState {
             return
         }
         #endif
-        guard isActive, supportsChangeSessions, !alwaysAsk, let session = sessions.active, !session.lockOwed,
+        guard isActive, !isLoginOnlyPasskeys, supportsChangeSessions, !alwaysAsk, let session = sessions.active, !session.lockOwed,
               passkeyStatus?.freshUntil != nil, UIApplication.shared.applicationState == .active else { return }
         let now = ContinuousClock.now
         if let lastTouch, now - lastTouch < .seconds(60) { return }
@@ -771,7 +773,7 @@ final class CompanionAppState {
             throw ApprovalLocalRefusal("Update Toolroll in Settings to sign in from here.")
         }
         try Task.checkCancellation()
-        let assertion = try await confirmWithPasskey(challenge, demo: false)
+        let assertion = isLoginOnlyPasskeys ? WebAuthnAssertion.session : try await confirmWithPasskey(challenge, demo: false)
         try Task.checkCancellation()
         guard isCurrent(ticket, session), pairing == chatScope else { throw CompanionMacRoutingError.notActive }
         // From here the Mac may already be starting it, so the answer is always read: closing the sheet stops it by its ID.
@@ -1728,14 +1730,14 @@ final class CompanionAppState {
             invalidateAppBadge()
             leadChat.foreground()
             leadChat.attachmentLoader.macReachable()
-            if supportsChangeSessions, let ticket = sessions.ticket(), let session = sessions.current(ticket) {
+            if !isLoginOnlyPasskeys, supportsChangeSessions, let ticket = sessions.ticket(), let session = sessions.current(ticket) {
                 await activity("foreground", session)
                 guard isActive, life == lifecycle, isCurrent(ticket, session) else { return }
             }
         }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
         if !wasActive, lockState == .covered, unlocksAutomatically {
-            if supportsChangeSessions, approvalsUnlockedUntil(now: .now) != nil, sessions.active?.lockOwed == false {
+            if !isLoginOnlyPasskeys, supportsChangeSessions, approvalsUnlockedUntil(now: .now) != nil, sessions.active?.lockOwed == false {
                 lockState = .open
             } else { Task { await unlock() } }
         }
@@ -1812,7 +1814,9 @@ final class CompanionAppState {
         connectEpoch += 1
         connectTask = nil
         let life = lifecycle
-        if supportsChangeSessions, let session = sessions.active {
+        if isLoginOnlyPasskeys {
+            cover()
+        } else if supportsChangeSessions, let session = sessions.active {
             cover()
             let task = UIApplication.shared.beginBackgroundTask(withName: "Pause phone session")
             await activity("background", session)
@@ -2077,7 +2081,8 @@ final class CompanionAppState {
         let read = releases.begin(task)
         do {
             let outcome = try await ReleaseApprovalRunner.run(card, source: session.source) { challenge in
-                try await self.confirmWithPasskey(challenge, demo: false)
+                if self.isLoginOnlyPasskeys { return .session }
+                return try await self.confirmWithPasskey(challenge, demo: false)
             }
             guard isCurrent(ticket, session) else { return false }
             switch outcome {
@@ -3112,7 +3117,7 @@ final class CompanionAppState {
                 let challenge = try await session.source.updateChallenge(
                     action: .start, attemptId: boundAttemptId, from: current.from, to: current.to, when: .now, at: nil, escalate: escalate ? true : nil
                 )
-                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                let assertion = isLoginOnlyPasskeys ? WebAuthnAssertion.session : try await confirmWithPasskey(challenge, demo: false)
                 guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else {
                     if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
                     return false
@@ -3126,7 +3131,7 @@ final class CompanionAppState {
                 let challenge = try await session.source.updateChallenge(
                     action: .start, attemptId: boundAttemptId, from: current.from, to: current.to, when: .whenIdle, at: nil, escalate: nil
                 )
-                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                let assertion = isLoginOnlyPasskeys ? WebAuthnAssertion.session : try await confirmWithPasskey(challenge, demo: false)
                 guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else {
                     if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
                     return false
@@ -3140,7 +3145,7 @@ final class CompanionAppState {
                 let challenge = try await session.source.updateChallenge(
                     action: .cancel, attemptId: boundAttemptId, from: current.from, to: current.to, when: nil, at: nil, escalate: nil
                 )
-                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                let assertion = isLoginOnlyPasskeys ? WebAuthnAssertion.session : try await confirmWithPasskey(challenge, demo: false)
                 guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else {
                     if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
                     return false
@@ -3154,7 +3159,7 @@ final class CompanionAppState {
                 let challenge = try await session.source.updateChallenge(
                     action: .rollback, attemptId: boundAttemptId, from: current.from, to: version, when: nil, at: nil, escalate: nil
                 )
-                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                let assertion = isLoginOnlyPasskeys ? WebAuthnAssertion.session : try await confirmWithPasskey(challenge, demo: false)
                 guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else {
                     if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
                     return false
@@ -3380,6 +3385,7 @@ final class CompanionAppState {
     /// When this iPhone's routine approvals skip the passkey prompt (the Mac's window), or nil. Always nil with
     /// "Always ask on this iPhone" on: the phone then never uses the window.
     func approvalsUnlockedUntil(now: Date) -> Date? {
+        if isLoginOnlyPasskeys { return .distantFuture }
         guard !alwaysAsk, sessions.active?.lockOwed != true, let until = RelativeTime.date(passkeyStatus?.freshUntil), until > now else { return nil }
         return until
     }
@@ -3517,7 +3523,7 @@ final class CompanionAppState {
 
     /// Paired and connected, but no passkey on the account: approvals can't work until one is set up.
     var approvalsNeedPasskey: Bool {
-        !isDemoMode && isPaired && connection == .connected && passkeyStatus?.registered == false && approvalsSetup == nil
+        !isDemoMode && !isLoginOnlyPasskeys && isPaired && connection == .connected && passkeyStatus?.registered == false && approvalsSetup == nil
     }
 
     /// The pairing flow's last step: one passkey sheet registers this iPhone's passkey with the Mac. Cancel goes back
@@ -3596,19 +3602,19 @@ final class CompanionAppState {
         let source: any CompanionDataSource = session?.source ?? demoSource
         let approvalKeys = session?.approvals ?? demoApprovals
         let workKeys = session?.workKeys ?? demoWorkKeys
-        let life = lifecycle, asked = alwaysAsk
+        let life = lifecycle, asked = isLoginOnlyPasskeys ? false : alwaysAsk
         /// The app left, or another Mac came on screen, while this ran: a routine approval may have opened a window on
         /// its own Mac after the leave-time lock, so that Mac (and only that Mac) is locked again.
         func relockIfLeft() async {
-            guard let session, asked || alwaysAsk || Task.isCancelled || life != lifecycle || !isCurrent(ticket, session) else { return }
+            guard !isLoginOnlyPasskeys, let session, asked || alwaysAsk || Task.isCancelled || life != lifecycle || !isCurrent(ticket, session) else { return }
             await relockAfterLeaving(session, ticket: ticket)
         }
         do {
             let result: ApprovalResult
             do {
                 // An unconfirmed lock on this Mac: never ride its window; the passkey is asked for now.
-                let safe = await windowSafe(session)
-                let live = alwaysAsk || !safe
+                let safe = isLoginOnlyPasskeys ? true : await windowSafe(session)
+                let live = isLoginOnlyPasskeys ? false : (alwaysAsk || !safe)
                 result = try await ApprovalRunner.run(intent, source: source, keys: approvalKeys, alwaysAsk: live) { challenge in
                     try await self.changeProof(challenge, session: session, demo: demo)
                 }
@@ -4935,6 +4941,10 @@ final class CompanionAppState {
         // Sends a lock still owed from leaving before anything can open a new window.
         if reachable { await refreshPasskeyStatus() }
         guard stillOwns(owner) else { return restartUnlock(owner) }
+        if isLoginOnlyPasskeys {
+            await unlockAppOwner(owner: owner)
+            return
+        }
         if supportsChangeSessions, approvalsUnlockedUntil(now: .now) != nil, session?.lockOwed == false {
             lockState = .open
             return
@@ -4995,6 +5005,27 @@ final class CompanionAppState {
         guard owner.life == lifecycle, lockState != .open else { return }
         lockState = .covered
         lockGeneration += 1
+    }
+
+    /// Face ID or the passcode unlocks Toolroll once on open (login/unlock only, no per-action passkeys).
+    private func unlockAppOwner(owner: UnlockOwner) async {
+        let context = LAContext()
+        var problem: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else {
+            approvalsAccess = nil
+            lockState = .open
+            return
+        }
+        presentingSystemUI = true
+        defer { presentingSystemUI = false }
+        do {
+            try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Toolroll.")
+            guard stillOwns(owner) else { return restartUnlock(owner) }
+            approvalsAccess = nil
+            lockState = .open
+        } catch {
+            // Cancelled or failed: stay covered; the Unlock button tries again.
+        }
     }
 
     /// Face ID or the passcode unlocks viewing only. A device with neither can't be locked: it opens.
@@ -5968,6 +5999,7 @@ extension CompanionAppState {
     }
 
     private func confirmAct(_ session: MacSession, _ method: String, _ body: String, _ live: Bool) async throws -> CompanionRelayClient.SignedAct? {
+        if isLoginOnlyPasskeys { return nil }
         let ticket = sessions.ticket(), revision = lockRevision, life = currentLifecycle
         func current() -> Bool {
             isCurrent(ticket, session) && revision == lockRevision && life == currentLifecycle && isActive && !Task.isCancelled
@@ -5994,7 +6026,7 @@ extension CompanionAppState {
     }
 
     func secretProof(_ method: String, _ fields: [String: String], source: LiveCompanionSource) async throws -> String? {
-        guard supportsChangeSessions else { return nil }
+        guard supportsChangeSessions, !isLoginOnlyPasskeys else { return nil }
         struct Proof: Encodable { let salt: String, challenge: String, assertion: WebAuthnAssertion }
         let salt = UUID().uuidString, ticket = sessions.ticket(), revision = lockRevision
         let request = try await source.secretChallenge(method: method, fields: fields, salt: salt)
@@ -6006,6 +6038,7 @@ extension CompanionAppState {
 
     private func changeProof(_ challenge: ApprovalChallengeResponse, session: MacSession?, demo: Bool) async throws -> WebAuthnAssertion {
         if let session, !demo, session !== sessions.active { throw CancellationError() }
+        if !demo, isLoginOnlyPasskeys { return .session }
         guard !demo, supportsChangeSessions, !alwaysAsk, challenge.sessionEligible ?? (challenge.verb == "terminal"),
               let session, session === sessions.active else { return try await confirmWithPasskey(challenge, demo: demo) }
         let ticket = sessions.ticket(), revision = lockRevision
@@ -6028,8 +6061,8 @@ extension CompanionAppState {
         let session = demo ? nil : sessions.current(ticket)
         guard demo || session != nil else { throw ApprovalLocalRefusal("Your Mac is offline. Nothing is queued.") }
         let source: any CompanionDataSource = session?.source ?? demoSource
-        let safe = await windowSafe(session)
-        let live = alwaysAsk || !safe
+        let safe = isLoginOnlyPasskeys ? true : await windowSafe(session)
+        let live = isLoginOnlyPasskeys ? false : (alwaysAsk || !safe)
         let prepared = try await ApprovalRunner.prepareCard(card: card, act: act, source: source, alwaysAsk: live)
         guard demo || isCurrent(ticket, session!) else { throw ApprovalLocalRefusal(CompanionMacRoutingError.notActive.message) }
         preparedCards.append(MacAddressed(prepared, mac: session?.id ?? "demo"))
@@ -6057,15 +6090,15 @@ extension CompanionAppState {
         let approvalKeys = session?.approvals ?? demoApprovals
         let life = lifecycle
         do {
-            let safe = await windowSafe(session)
-            let live = alwaysAsk || !safe
+            let safe = isLoginOnlyPasskeys ? true : await windowSafe(session)
+            let live = isLoginOnlyPasskeys ? false : (alwaysAsk || !safe)
             // Left the app or the Mac meanwhile: a window this approval may have opened on its Mac is locked again there,
             // whether it answered or threw (its answer may be lost), before any stale-session return.
             let result = try await LeaveRelock.run({
                 try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: approvalKeys, alwaysAsk: live) { challenge in
                     try await self.changeProof(challenge, session: session, demo: demo)
                 }
-            }, left: { [unowned self] in session != nil && (live || alwaysAsk || Task.isCancelled || life != lifecycle || !isCurrent(ticket, session!)) },
+            }, left: { [unowned self] in !isLoginOnlyPasskeys && session != nil && (live || alwaysAsk || Task.isCancelled || life != lifecycle || !isCurrent(ticket, session!)) },
                relock: { if let session { await self.relockAfterLeaving(session, ticket: ticket) } })
             approvalKeys.settle(intent, error: nil)
             preparedCards.removeAll { (try? $0.value(for: $0.mac)) == prepared }
@@ -6145,7 +6178,7 @@ extension CompanionAppState {
         do {
             var challenge: String?
             var assertion: WebAuthnAssertion?
-            if change.on {
+            if change.on && !isLoginOnlyPasskeys {
                 guard passkeyStatus?.registered == true else { return "Set up a passkey in Approvals and safety." }
                 let ask: ApprovalChallengeResponse
                 if let session { ask = try await session.source.commandChallenge(change) }
@@ -6201,10 +6234,10 @@ extension CompanionAppState {
             let challenge = try await session.source.fastChallenge(on: on, digest: digest)
             guard isCurrent(ticket, session) else { return nil }
             guard challenge.verb == "policy", challenge.binding?.action == "fast", challenge.binding?.on == on,
-                  challenge.binding?.digest == digest, challenge.freshApproved != true else {
+                  challenge.binding?.digest == digest, (isLoginOnlyPasskeys || challenge.freshApproved != true) else {
                 return "Settings changed. Review Fast again."
             }
-            let assertion = try await confirmWithPasskey(challenge, demo: false)
+            let assertion = isLoginOnlyPasskeys ? WebAuthnAssertion.session : try await confirmWithPasskey(challenge, demo: false)
             guard isCurrent(ticket, session) else { return nil }
             let result = try await session.source.changeFast(on: on, digest: digest, challenge: challenge.challenge, assertion: assertion)
             guard isCurrent(ticket, session) else { return nil }

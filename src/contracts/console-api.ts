@@ -284,7 +284,7 @@ export const CONSOLE_FORMS = {
   decisionAnswer: formContract("POST /d/<id>/answer", ["return", "choice", "confirm", "note"]),
   recheckStopped: formContract("POST /t/<task>/recheck-stopped", ["run", "return"]),
   merge: formContract("POST /t/<task>/merge", ["run", "token", "anyway", "step"]),
-  onboard: formContract("POST /projects/onboard-preview, /projects/onboard-confirm", ["repo", "root", "token", "nonce", "big-ok"]),
+  onboard: formContract("POST /projects/onboard-preview, /projects/onboard-confirm", ["repo", "root", "token", "nonce", "big-ok", "create-private"]),
   pushSubscribe: formContract("POST /push/subscribe", ["token", "endpoint", "p256dh", "auth"]),
   pushRemove: formContract("POST /push/remove", ["id"]),
   phoneDismiss: formContract("POST /onboarding/phone/dismiss", ["quiet"]),

@@ -9,6 +9,7 @@
  * 3. A worker's own engine (`OwnEngine`) restarts by itself after it dies, so a crashed engine never leaves the
  *    builder silently not building.
  */
+import { pinGemini } from "../test/gemini-pin.js";
 import { afterEach, describe, expect, test } from "vitest";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -369,6 +370,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
         sMode.close();
       }
       expect((await runCli("task", ["add", "Attest pause check", "--id", "t-pause-1", "--repo", repo])).code).toBe(EXIT.ok);
+      pinGemini(dbFile, "t-pause-1");
       expect((await runCli("task", ["scope", "t-pause-1", "--goal", "Test pause after attestation", "--acceptance", "Done|manual-review"])).code).toBe(EXIT.ok);
       const preview = await runCli("task", ["approve", "t-pause-1"]);
       const digest = String(JSON.parse(preview.lines.at(-1)!).scope.digest);
@@ -464,6 +466,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
         sMode.close();
       }
       expect((await runCli("task", ["add", "Coord pause task", "--id", "t-coord-1", "--repo", repo])).code).toBe(EXIT.ok);
+      pinGemini(dbFile, "t-coord-1");
       expect((await runCli("task", ["scope", "t-coord-1", "--goal", "Verify coordinator pause", "--acceptance", "Done|manual-review"])).code).toBe(EXIT.ok);
       const preview = await runCli("task", ["approve", "t-coord-1"]);
       const digest = String(JSON.parse(preview.lines.at(-1)!).scope.digest);

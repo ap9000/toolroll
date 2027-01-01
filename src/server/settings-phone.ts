@@ -293,7 +293,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
             confirmCode: open.confirmCode ?? null,
             deviceName: open.deviceName ?? null,
             leftMs: Math.max(0, open.expiresAtMs - now.getTime()),
-            setsUpApprovals: activePasskeys.length === 0,
+            setsUpApprovals: false,
           },
           outcome: null,
           lastStepWait: false,
@@ -349,7 +349,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
       hostedEnabled: access.hostedEnabled(),
       pair,
       devices: {
-        unlocked: unlockedPhones(who, now),
+        unlocked: [],
         showSection: phones.length > 0 || passworded,
         current: currentPhones.map(phone => {
           const seen = phone.lastSeenAt === null ? "never connected" : `last connected ${relativeAge(phone.lastSeenAt, now)}`;
@@ -361,7 +361,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
             name: phone.name,
             sub: isMac ? `Mac · ${scope ? "Chat moves and replies · " + scope.path : "Project unavailable"} · ${seen}` : phone.state === "finishing"
               ? `Finishing on the iPhone… · paired ${pairedOn(phone.pairedAt)}`
-              : `Paired ${pairedOn(phone.pairedAt)} · ${seen} · Approvals: ${windowChoice(policy.minutes).toLowerCase()}`,
+              : `Paired ${pairedOn(phone.pairedAt)} · ${seen}`,
             state: phone.state,
             minutes: Math.min(policy.minutes, 60),
             ...(options.local && !isMac ? { terminalGrants: terminalRows(who, phone.deviceId, phone.name) } : {}),
@@ -375,7 +375,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
         })),
       },
       passkeys: {
-        showSection: passworded && (currentPhones.some(row => !row.deviceId.startsWith("mac_")) || activePasskeys.length > 0),
+        showSection: false,
         enrollmentOpen,
         lastStepSaid,
         stateText: activePasskeys.length === 0 ? "Not set up" : `${activePasskeys.length} active · ${promptLabel(windowMins)}`,
@@ -483,10 +483,9 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     if (!started.ok) return render(ctx.response, 409, who, { problem: started.error });
     openPairings.set(binding, { id: started.qr.pairSessionId, service });
     const qrPayload = JSON.stringify(started.qr);
-    const activePasskeys = listPasskeys(store, who.name).filter(k => k.revokedAt === null);
     if (native) {
       ctx.response.setHeader("Cache-Control", "no-store");
-      return respond(ctx.response, 200, "application/json", JSON.stringify({ payload: qrPayload, setup: activePasskeys.length === 0 }));
+      return respond(ctx.response, 200, "application/json", JSON.stringify({ payload: qrPayload, setup: false }));
     }
     return runtime.sendScreen(
       ctx.response,
@@ -500,7 +499,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
         qrSvg: qrSvgData(qrPayload),
         qrPayload,
         moveProjects: moveProjects(who),
-        setsUpApprovals: activePasskeys.length === 0,
+        setsUpApprovals: false,
         script: PHONE_PAIRING_SCRIPT,
       }),
     );

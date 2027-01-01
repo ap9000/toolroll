@@ -2003,6 +2003,7 @@ struct TaskDetailView: View {
     private var stepsOnTheWay: Bool { steps.value == nil || steps.isLoading }
     /// Unlocked, eligible, and not overridden by "Always ask": the tap won't prompt.
     private func unlockedUntil(alwaysAsks: AlwaysAsksReason?) -> Date? {
+        if appState.isLoginOnlyPasskeys { return appState.isOffline ? nil : .distantFuture }
         guard alwaysAsks == nil, !appState.isOffline else { return nil }
         return appState.approvalsUnlockedUntil(now: Date())
     }
@@ -2743,6 +2744,9 @@ struct TaskDetailView: View {
     }
 
     private func approveCaption(alwaysAsks: AlwaysAsksReason?, unlocked: Bool) -> String {
+        if appState.isLoginOnlyPasskeys {
+            return steps.value?.task.state == "done" ? "After approval, choose Retry build to start." : "The build starts right after."
+        }
         if let alwaysAsks { return alwaysAsks.caption }
         if unlocked { return "No passkey prompt while approvals are unlocked." }
         if case .viewingOnly(let reason) = appState.approvalsAccess, reason == .macAsksEveryTime || reason == .alwaysAsk {
@@ -2777,7 +2781,7 @@ struct TaskDetailView: View {
                 ApprovalsNeedPasskeyCard(appState: appState)
             } else {
                 if act == "accept", let review, !review.cannotAccept {
-                    caption(alwaysAsks?.caption ?? "Marks the task complete without publishing.")
+                    caption(appState.isLoginOnlyPasskeys ? "Marks the task complete without publishing." : (alwaysAsks?.caption ?? "Marks the task complete without publishing."))
                         .accessibilityIdentifier("review.effect")
                 }
                 HStack(spacing: DesignTokens.spaceSm) {
@@ -2808,7 +2812,7 @@ struct TaskDetailView: View {
                                 }
                             }
                         } label: {
-                            actionLabel(ask?.label ?? (alwaysAsks != nil ? "Accept with passkey" : "Accept result"), glyph: until == nil)
+                            actionLabel(ask?.label ?? (!appState.isLoginOnlyPasskeys && alwaysAsks != nil ? "Accept with passkey" : "Accept result"), glyph: until == nil)
                         }
                         .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                         .accessibilityIdentifier("task.complete")
@@ -3405,13 +3409,13 @@ private struct ExceptionAcceptSheet: View {
                     Button {
                         onAccept(trimmed)
                     } label: {
-                        Label("Accept with passkey", systemImage: "faceid")
+                        Text("Accept")
                     }
                     .buttonStyle(DeliberateButtonStyle(busy: inFlight))
                     .disabled(trimmed.isEmpty || inFlight)
                     Text(trimmed.isEmpty
-                         ? "Write why it's OK to accept first. Always asks for your passkey."
-                         : "Always asks for your passkey · exception. If the result changes, this sheet closes.")
+                         ? "Write why it's OK to accept first."
+                         : "Exception. If the result changes, this sheet closes.")
                         .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                         .multilineTextAlignment(.center)

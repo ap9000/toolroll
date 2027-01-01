@@ -106,7 +106,7 @@ public final class SameOriginRedirectSessionDelegate: NSObject, URLSessionTaskDe
 }
 
 public enum LocalConsoleConnector {
-    private struct InstanceRow {
+    struct InstanceRow {
         let secret: String
         let pid: Int
         let port: Int
@@ -305,13 +305,14 @@ public enum LocalConsoleConnector {
         return paths
     }
 
-    private static func readConsoleInstance(databasePath: String) -> InstanceRow? {
+    static func readConsoleInstance(databasePath: String) -> InstanceRow? {
         var db: OpaquePointer?
         guard sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
             return nil
         }
         defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 2_000)
 
         var stmt: OpaquePointer?
         let sql = "SELECT secret, pid, port, socket FROM console_instance WHERE id = 1"
@@ -333,13 +334,14 @@ public enum LocalConsoleConnector {
         return InstanceRow(secret: secret, pid: pid, port: port, socket: socket, databasePath: databasePath)
     }
 
-    private static func readPrimaryApproverAccount(databasePath: String) -> String? {
+    static func readPrimaryApproverAccount(databasePath: String) -> String? {
         var db: OpaquePointer?
         guard sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
             return nil
         }
         defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 2_000)
 
         var stmt: OpaquePointer?
         let sql = "SELECT name FROM approver WHERE revoked_at IS NULL AND role = 'approver' ORDER BY added_at ASC LIMIT 1"
@@ -462,7 +464,7 @@ public enum LocalConsoleConnector {
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
 
-        var timeout = timeval(tv_sec: 3, tv_usec: 0)
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 

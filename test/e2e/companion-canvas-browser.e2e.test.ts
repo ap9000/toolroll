@@ -306,11 +306,11 @@ describe("F8, F9 & F10 — Companion E2EE (Noise + Relay), Gate 1/2 Passkeys, Ca
         expect(st.result.freshUntil).toEqual(expect.any(String));
       });
 
-      test("Tier 1 #6: passkey.lock clears lease and passkey.policy(0) tightens policy", async () => {
+      test("Tier 1 #6: legacy lock and policy controls leave the paired phone signed in", async () => {
         expect(await phone.call("passkey.lock")).toMatchObject({ ok: true, result: { locked: true } });
         const st = await phone.call("passkey.status") as { ok: true; result: { freshUntil: string | null } };
         expect(st.ok).toBe(true);
-        expect(st.result.freshUntil).toBeNull();
+        expect(st.result.freshUntil).toEqual(expect.any(String));
         expect(await phone.call("passkey.policy", { minutes: 0 })).toMatchObject({ ok: true, result: { policy: { minutes: 0 } } });
       });
     });
@@ -368,7 +368,7 @@ describe("F8, F9 & F10 — Companion E2EE (Noise + Relay), Gate 1/2 Passkeys, Ca
         }
         s.wire.close();
       }],
-      ["active lease still refuses task.accept (publish) & task.land with useFreshSession=true and blocks land challenge", async () => {
+      ["pairing cannot publish or land without a reviewable result", async () => {
         const pairing = await world.pairPhone(admin, PASS, "direct", "StepUp Phone");
         const s = await pairing.connect();
         await s.call("device.hello");
@@ -385,12 +385,12 @@ describe("F8, F9 & F10 — Companion E2EE (Noise + Relay), Gate 1/2 Passkeys, Ca
           task: taskId, runId: 1, receiptDigest: "0".repeat(64),
           publish: true, useFreshSession: true, idempotencyKey: randomUUID(),
         });
-        expect(pubRes).toEqual({ ok: false, code: "passkey_step_up_required" });
+        expect(pubRes).toEqual({ ok: false, code: "refused" });
 
         const landRes = await callRpcWithError(s, "task.land", {
           task: taskId, key: "0".repeat(16), useFreshSession: true, idempotencyKey: randomUUID(),
         });
-        expect(landRes).toMatchObject({ ok: false, code: "invalid_params", message: expect.stringMatching(/challenge is required/i) });
+        expect(landRes).toMatchObject({ ok: false, code: "refused" });
 
         expect(await s.call("approval.challenge", { verb: "land", task: taskId })).toEqual({ ok: false, code: "refused" });
         s.wire.close();

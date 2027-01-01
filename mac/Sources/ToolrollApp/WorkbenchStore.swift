@@ -196,6 +196,23 @@ public struct PendingCancel: Equatable, Sendable, Identifiable {
     public let state: String
     public let shownRun: Int?
     public let alsoArchive: Bool
+    public let stopLiveRun: Bool
+
+    public init(
+        taskId: String,
+        title: String,
+        state: String,
+        shownRun: Int?,
+        alsoArchive: Bool,
+        stopLiveRun: Bool = false
+    ) {
+        self.taskId = taskId
+        self.title = title
+        self.state = state
+        self.shownRun = shownRun
+        self.alsoArchive = alsoArchive
+        self.stopLiveRun = stopLiveRun
+    }
 }
 
 public struct DirectChatAlert: Identifiable, Equatable, Sendable {
@@ -332,8 +349,13 @@ public final class WorkbenchStore {
                     sessionFocus = responder as? NSView
                 }
             }
+            if isInspectorVisible && !oldValue && inspectorTab == .terminal && !suppressInspectorTerminalAutoEnsure {
+                drawerFocused = true
+                openInspectorTerminalForCurrentContext()
+            }
             if !isInspectorVisible {
                 drawerFocused = false
+                isPreparingDrawerTerminal = false
                 detachHiddenTerminals()
                 sessionInfo.close()
                 if let view = sessionFocus, let window = view.window, window.isKeyWindow,
@@ -432,9 +454,20 @@ public final class WorkbenchStore {
     var terminalDragScope = UUID()
     private var otherChatModes: [String: ChatThreadViewMode] = [:]
     private var reattaching = Set<String>()
+    private(set) var isPreparingDrawerTerminal: Bool = false
+    @ObservationIgnored private var suppressInspectorTerminalAutoEnsure = false
     var supportsProjectTerminals: Bool { activeProfile.isDemo || isLocalSession }
     var terminalProject: String? {
         selectedChatThread?.projectName ?? selectedRow?.project ?? activeProject ?? selectedProject
+    }
+
+    func isReattachingTerminal(_ id: String) -> Bool {
+        reattaching.contains(id)
+    }
+
+    func isStartingTerminal(threadKey: String?, inSplitPane: Bool = false) -> Bool {
+        let placement = threadKey ?? (inSplitPane ? "split" : "standalone")
+        return terminalStartInFlight.contains(placement)
     }
 
     func terminalProjects(matching project: String?) -> [String] {
@@ -447,7 +480,7 @@ public final class WorkbenchStore {
 
     public var isTerminalSplitOpen: Bool = false
     public var terminalIsScratch: Bool = false
-    @ObservationIgnored private var terminalStartInFlight = Set<String>()
+    private var terminalStartInFlight = Set<String>()
     private var lastKnownTaskStatuses: [String: TaskStatusTone] = [:]
     private var deletingChatThreadIds: Set<String> = []
     public var isComposingNewWork: Bool = false
@@ -576,12 +609,27 @@ public final class WorkbenchStore {
         didSet {
             if oldValue != selectedTaskId {
                 taskChat = TaskChatSession()
-                if let task = selectedTaskId, drawerTaskId != nil || inspectorTab == .terminal {
-                    drawerTaskId = task
-                    drawerTerminalId = taskTerminalId(task)
+                if let task = selectedTaskId, drawerTaskId != nil || drawerVisible {
+                    if canUseTaskBuildTerminal(task) {
+                        drawerTaskId = task
+                        drawerTerminalId = reusableDrawerTaskTerminalId(for: task)
+                    } else {
+                        drawerTaskId = nil
+                        drawerTerminalId = reusableDrawerProjectTerminalId(for: currentTerminalContextProjectPath)
+                    }
+                    if drawerVisible {
+                        if drawerTerminalId == nil { isPreparingDrawerTerminal = canPrepareDrawerTerminal }
+                        Task { await ensureDrawerTerminalForCurrentContext() }
+                    }
                 } else if selectedTaskId == nil, drawerTaskId != nil {
                     drawerTaskId = nil
-                    drawerTerminalId = nil
+                    if drawerVisible {
+                        drawerTerminalId = reusableDrawerProjectTerminalId(for: currentTerminalContextProjectPath)
+                        if drawerTerminalId == nil { isPreparingDrawerTerminal = canPrepareDrawerTerminal }
+                        Task { await ensureDrawerTerminalForCurrentContext() }
+                    } else {
+                        drawerTerminalId = nil
+                    }
                 }
                 chats.diffNote = DiffNoteDraft()
             }
@@ -741,6 +789,11 @@ public final class WorkbenchStore {
     public private(set) var directChatModels: [DirectChatModelOption] = AgentChatProvider.fallbackCatalogModels
     public var useLeadForNextChat: Bool = false
     private var managedLocalEngineProcess: Process? = nil
+    private var localEngineStartTask: Task<Void, Never>? = nil
+    private var localAutoStartFailures: Int = 0
+    private var localAutoStartNextAllowedAt: Date? = nil
+    private static let maxSilentAutoStartFailures = 5
+    private var transientRefreshNotice: String? = nil
     private var directChatPollTask: Task<Void, Never>? = nil
     private var knownAgentRequestIds: Set<String> = []
     private var agentRequestPollTask: Task<Void, Never>?
@@ -946,10 +999,14 @@ public final class WorkbenchStore {
     }
 
     func taskBuildRun(_ taskId: String) -> Int? {
-        guard let cards = stepCards, cards.task.id == taskId else { return nil }
+        guard let cards = stepCards, cards.task.id == taskId || cards.task.root == taskId else { return nil }
         let builds = cards.cards.filter { $0.label.localizedCaseInsensitiveContains("build") }.flatMap(\.runs)
         if let selectedLiveRunId, builds.contains(selectedLiveRunId) { return selectedLiveRunId }
         return cards.review?.run ?? builds.max()
+    }
+
+    func canUseTaskBuildTerminal(_ taskId: String) -> Bool {
+        !isLocalSession || taskBuildRun(taskId) != nil
     }
 
     func taskTerminalId(_ taskId: String) -> String? {
@@ -1355,31 +1412,60 @@ public final class WorkbenchStore {
 
     public func startLocalEngine(silent: Bool = false, allowNpxFallback: Bool = true) async {
         if silent && activeProfile.isDemo { return }
-        leavePreviewForLocalWorkspace()
-        busyLabel = silent ? "Connecting to Local Toolroll…" : "Starting Local Toolroll Engine…"
-        defer { busyLabel = nil }
-
-        let generation = terminalStore.sessionGeneration
-        let result = await LocalDaemonBootstrapper.startAndConnect(
-            allowNpxFallback: allowNpxFallback,
-            timeoutSeconds: silent ? 8.0 : 12.0
-        )
-        guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return }
-        if let proc = result.process {
-            managedLocalEngineProcess = proc
+        if !silent {
+            localAutoStartFailures = 0
+            localAutoStartNextAllowedAt = nil
         }
-        missingRuntimeInstallCommand = result.installCommand
-
-        if let creds = result.credentials {
-            missingRuntimeInstallCommand = nil
-            await adoptConnectedLocalSession(creds, silent: silent)
-            await refreshSetupState()
+        if let existing = localEngineStartTask {
+            await existing.value
             return
         }
-        if !silent {
-            let kind: WorkbenchNotice.Kind = result.process != nil ? .info : .refusal
-            notice = WorkbenchNotice(kind: kind, message: result.message)
+        let task = Task { @MainActor in
+            leavePreviewForLocalWorkspace()
+            busyLabel = silent ? "Connecting to Local Toolroll…" : "Starting Local Toolroll Engine…"
+            defer { busyLabel = nil }
+
+            let generation = terminalStore.sessionGeneration
+            let result = await LocalDaemonBootstrapper.startAndConnect(
+                allowNpxFallback: allowNpxFallback,
+                timeoutSeconds: silent ? 8.0 : 12.0
+            )
+            guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return }
+            if let proc = result.process {
+                managedLocalEngineProcess = proc
+            }
+            missingRuntimeInstallCommand = result.installCommand
+
+            if let creds = result.credentials {
+                missingRuntimeInstallCommand = nil
+                localAutoStartFailures = 0
+                localAutoStartNextAllowedAt = nil
+                await adoptConnectedLocalSession(creds, silent: silent)
+                await refreshSetupState()
+                return
+            }
+            if let descriptor = result.passwordProtected {
+                missingRuntimeInstallCommand = nil
+                localAutoStartFailures = 0
+                localAutoStartNextAllowedAt = nil
+                let capabilities = await TouchIDVault.readCapabilities()
+                guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return }
+                resetWorkspaceForPendingLocalSignIn(descriptor, capabilities: capabilities)
+                await promptForLocalSignIn()
+                return
+            }
+            if !silent {
+                let kind: WorkbenchNotice.Kind = result.process != nil ? .info : .refusal
+                notice = WorkbenchNotice(kind: kind, message: result.message)
+            }
         }
+        localEngineStartTask = task
+        defer {
+            if localEngineStartTask == task {
+                localEngineStartTask = nil
+            }
+        }
+        await task.value
     }
 
     public func runAgentSetup(kind: String, agent: AgentRow, password: String? = nil) async {
@@ -3649,18 +3735,87 @@ public final class WorkbenchStore {
         }
     }
 
-    public func stopAllRunningChatsAndWait() async {
+    public var runningTaskCount: Int {
+        workRowsResponse.rows.count { $0.status == .running }
+    }
+
+    public var hasActiveLocalWork: Bool {
+        !runningChatThreadIds.isEmpty || runningTaskCount > 0
+    }
+
+    @discardableResult
+    public func stopAllRunningWorkAndWait() async -> (ok: Bool, message: String?) {
+        let chatsResult = await stopAllRunningChatsAndWait()
+        guard let client, isLocalSession else {
+            if hasActiveLocalWork {
+                return (false, chatsResult.message ?? "Toolroll isn't connected locally, so running work couldn't be stopped.")
+            }
+            return chatsResult
+        }
+        let running = workRowsResponse.rows.filter { $0.status == .running }
+        var firstError: String? = chatsResult.ok ? nil : chatsResult.message
+        for row in running {
+            do {
+                let steps = try await client.fetchSteps(taskId: row.id)
+                if let live = steps.liveRun {
+                    _ = try await client.stopTask(taskId: steps.task.id, runId: live)
+                }
+            } catch {
+                firstError = firstError ?? error.localizedDescription
+            }
+        }
+        if !running.isEmpty {
+            for _ in 0..<10 {
+                if let rows = await rowsInOrder(client) {
+                    applyWorkRows(rows)
+                }
+                if runningTaskCount == 0 { break }
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
+        if hasActiveLocalWork {
+            let reason = firstError.map { " (\($0))" } ?? ""
+            return (false, "Some work is still running and couldn't be stopped\(reason). Keep it running with Background Service or stop it before quitting.")
+        }
+        if let firstError {
+            return (false, "Couldn't confirm all work stopped: \(firstError)")
+        }
+        return (true, nil)
+    }
+
+    @discardableResult
+    public func stopAllRunningChatsAndWait() async -> (ok: Bool, message: String?) {
         cancelQueuedReplies()
-        guard let client, isLocalSession else { return }
+        guard let client, isLocalSession else {
+            if !runningChatThreadIds.isEmpty {
+                return (false, "Toolroll isn't connected locally, so running chats couldn't be stopped.")
+            }
+            return (true, nil)
+        }
         let ids = Array(runningChatThreadIds)
+        var firstError: String? = nil
         for id in ids {
-            _ = try? await client.stopDirectChat(threadId: id)
+            do {
+                _ = try await client.stopDirectChat(threadId: id)
+            } catch {
+                firstError = firstError ?? error.localizedDescription
+            }
         }
-        for _ in 0..<10 {
-            await refreshDirectChats(pushed: true)
-            if runningChatThreadIds.isEmpty { break }
-            try? await Task.sleep(for: .milliseconds(400))
+        if !ids.isEmpty {
+            for _ in 0..<10 {
+                await refreshDirectChats(pushed: true)
+                if runningChatThreadIds.isEmpty { break }
+                try? await Task.sleep(for: .milliseconds(400))
+            }
         }
+        if !runningChatThreadIds.isEmpty {
+            let reason = firstError.map { " (\($0))" } ?? ""
+            return (false, "Some Direct Chats are still running and couldn't be stopped\(reason).")
+        }
+        if let firstError {
+            return (false, "Couldn't confirm all chats stopped: \(firstError)")
+        }
+        return (true, nil)
     }
 
     public func agentName(for provider: AgentChatProvider) -> String {
@@ -4173,17 +4328,7 @@ public final class WorkbenchStore {
             isInspectorVisible = false
         } else {
             if tab == .terminal {
-                if workspaceMode == .workbench, let task = selectedTaskId {
-                    showTaskDrawer(task)
-                    return
-                }
-                let last = drawerSessionId ?? terminalStore.activeTerminalId.flatMap { id in
-                    canvasTerminalIds.contains(id) || terminalStore.paneOwnedTerminalIds.contains(id) ? nil : id
-                }
-                showTerminalDrawer(id: last, task: last == drawerTerminalId ? drawerTaskId : nil)
-                if last == nil {
-                    autoStartShellIfReady(project: terminalProject, threadKey: "drawer")
-                }
+                openInspectorTerminalForCurrentContext()
                 return
             }
             inspectorTab = tab
@@ -4448,7 +4593,7 @@ public final class WorkbenchStore {
         }
     }
 
-    private func finishLocalProjectAdd(folderName: String, folderPath: String, reply: String, from sender: Sender) async {
+    func finishLocalProjectAdd(folderName: String, folderPath: String, reply: String, from sender: Sender) async {
         guard let sender = still(sender), let client = sender.client else { return }
         let shouldReturnToLead = returnToLeadAfterProjectAdd || (isShowingWorkHome && preferredOrchestrationMode == "lead")
         let resumePrompt = sender.chats.pendingLeadResumePrompt
@@ -4892,7 +5037,7 @@ public final class WorkbenchStore {
         if !activeProfile.isDemo && client == nil {
             isAutoConnectingLocal = true
             let generation = terminalStore.sessionGeneration
-            if await connectToLocalConsoleIfAvailable(silent: true) {
+            if await connectToLocalConsoleIfAvailable(silent: true, autoStart: false) {
                 isAutoConnectingLocal = false
                 return
             }
@@ -5124,7 +5269,7 @@ public final class WorkbenchStore {
             return false
         }
         let keep = selectedTaskId
-        let connected = await connectToLocalConsoleIfAvailable(silent: true)
+        let connected = await connectToLocalConsoleIfAvailable(silent: true, autoStart: false)
         if let keep { await selectTask(keep) }
         guard connected else {
             setPasswordProblem = "Toolroll couldn't reconnect. Run `toolroll` in Terminal, then reopen this window."
@@ -5329,8 +5474,10 @@ public final class WorkbenchStore {
     private func startLocalReconnectLoopIfNeeded() {
         guard !activeProfile.isDemo, client == nil, localReconnectTask == nil else { return }
         localReconnectTask = Task { [weak self] in
+            var retrySeconds = 2
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                do { try await Task.sleep(for: .seconds(retrySeconds)) } catch { return }
+                retrySeconds = min(30, retrySeconds * 2)
                 guard let self, !Task.isCancelled else { return }
                 if self.activeProfile.isDemo || self.client != nil {
                     self.localReconnectTask = nil
@@ -5358,29 +5505,86 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func connectToLocalConsoleIfAvailable(silent: Bool = false) async -> Bool {
+    public func connectToLocalConsoleIfAvailable(silent: Bool = false, autoStart: Bool = false) async -> Bool {
         if silent && activeProfile.isDemo { return false }
         leavePreviewForLocalWorkspace()
         let generation = terminalStore.sessionGeneration
         let discovered = await LocalConsoleConnector.discoverAndConnect()
         guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
         if let creds = discovered {
+            localAutoStartFailures = 0
+            localAutoStartNextAllowedAt = nil
             await adoptConnectedLocalSession(creds, silent: silent)
             return true
         }
         let descriptor = await LocalConsoleConnector.discoverPasswordProtectedConsoleAsync()
         guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
         if let descriptor {
+            localAutoStartFailures = 0
+            localAutoStartNextAllowedAt = nil
             let capabilities = await TouchIDVault.readCapabilities()
             guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
             resetWorkspaceForPendingLocalSignIn(descriptor, capabilities: capabilities)
             await promptForLocalSignIn()
             return true
         }
+        if autoStart {
+            if let existing = localEngineStartTask {
+                await existing.value
+                return client != nil || pendingLocalConsole != nil
+            }
+            let (canStart, install) = await Task.detached(priority: .utility) { () -> (Bool, String?) in
+                if LocalDaemonBootstrapper.canAutoStartLocally() { return (true, nil) }
+                if case .missingRuntime(let command) = LocalDaemonBootstrapper.resolvePlan() { return (false, command) }
+                return (false, nil)
+            }.value
+            guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
+            if canStart {
+                await startLocalEngine(silent: silent, allowNpxFallback: false)
+                if client != nil || pendingLocalConsole != nil { return true }
+                return false
+            } else if let install {
+                missingRuntimeInstallCommand = install
+            }
+        }
         if !silent {
-            notice = WorkbenchNotice(kind: .refusal, message: "No running local Toolroll console found. Run `toolroll up` or pair a remote workspace.")
+            notice = WorkbenchNotice(kind: .refusal, message: "Local Toolroll couldn't start automatically. Install the Toolroll CLI or connect a remote workspace.")
         }
         return false
+    }
+
+    public func canSilentAutoStartOnReopen(now: Date = Date()) -> Bool {
+        guard localAutoStartFailures < Self.maxSilentAutoStartFailures else { return false }
+        if let next = localAutoStartNextAllowedAt, now < next { return false }
+        return true
+    }
+
+    public func recordSilentAutoStartFailure(now: Date = Date()) {
+        localAutoStartFailures += 1
+        let delay = min(300.0, 5.0 * pow(2.0, Double(max(0, localAutoStartFailures - 1))))
+        localAutoStartNextAllowedAt = now.addingTimeInterval(delay)
+    }
+
+    public func ensureLocalConsoleOnReopen(now: Date = Date()) async {
+        guard !activeProfile.isDemo,
+              client == nil,
+              !isAutoConnectingLocal,
+              !isUpdatingBackgroundService,
+              pendingLocalConsole == nil
+        else { return }
+        isAutoConnectingLocal = true
+        defer { isAutoConnectingLocal = false }
+        let allowAutoStart = canSilentAutoStartOnReopen(now: now)
+        let connected = await connectToLocalConsoleIfAvailable(silent: true, autoStart: allowAutoStart)
+        if connected {
+            localAutoStartFailures = 0
+            localAutoStartNextAllowedAt = nil
+        } else if allowAutoStart {
+            recordSilentAutoStartFailure(now: now)
+        }
+        if client == nil && pendingLocalConsole == nil && !activeProfile.isDemo {
+            startLocalReconnectLoopIfNeeded()
+        }
     }
 
     func resetWorkspaceForPendingLocalSignIn(_ descriptor: LocalConsoleDescriptor, capabilities: TouchIDVault.Capabilities? = nil) {
@@ -5438,7 +5642,7 @@ public final class WorkbenchStore {
         cancelModelChange()
         savedLogin.clear()
         if name == "local" {
-            _ = await connectToLocalConsoleIfAvailable(silent: false)
+            _ = await connectToLocalConsoleIfAvailable(silent: false, autoStart: true)
             return
         }
         if activeProfile.isDemo && name == activeProfile.name { return }
@@ -5512,6 +5716,10 @@ public final class WorkbenchStore {
 
     private func applyWorkRows(_ rows: WorkRowsResponse) {
         if workRowsResponse != rows { workRowsResponse = rows }
+        if let transient = transientRefreshNotice, notice?.kind == .refusal, notice?.message == transient {
+            notice = nil
+            transientRefreshNotice = nil
+        }
         loadCachedGeminiSubscription()
     }
 
@@ -5609,14 +5817,16 @@ public final class WorkbenchStore {
             }
             guard self.client === client, order == needsOrder else { return }
             if isAuthFailure && isLocalSession {
-                if await connectToLocalConsoleIfAvailable(silent: true) {
+                if await connectToLocalConsoleIfAvailable(silent: true, autoStart: false) {
                     return
                 }
                 guard self.client === client, order == needsOrder else { return }
             }
+            let message = error.localizedDescription
+            transientRefreshNotice = isAuthFailure ? nil : message
             notice = WorkbenchNotice(
                 kind: .refusal,
-                message: error.localizedDescription,
+                message: message,
                 action: isAuthFailure ? .signIn : nil
             )
         }
@@ -6010,7 +6220,9 @@ public final class WorkbenchStore {
             }
             let previousLive = stepCards?.liveRun
             stepCards = steps
-            if drawerTaskId == taskId { drawerTerminalId = taskTerminalId(taskId) }
+            if drawerTaskId == taskId, drawerTerminalId == nil {
+                drawerTerminalId = reusableDrawerTaskTerminalId(for: taskId)
+            }
             activeLiveRun = steps.liveRun
             let allRunIds = Set(steps.cards.flatMap(\.runs) + [steps.liveRun, steps.review?.run].compactMap { $0 })
             let targetRun: Int?
@@ -6934,27 +7146,143 @@ public final class WorkbenchStore {
         drawerTerminalId = id
         drawerTaskId = task == selectedTaskId ? task : nil
         inspectorTab = .terminal
+        suppressInspectorTerminalAutoEnsure = true
         isInspectorVisible = true
+        suppressInspectorTerminalAutoEnsure = false
         drawerFocused = true
         detachHiddenTerminals()
     }
 
+    private func isTerminalLive(_ id: String?) -> Bool {
+        guard let id else { return false }
+        if terminalStore.session(for: id)?.isExited == true { return false }
+        if let summary = terminalStore.summariesById[id] { return summary.endedAt == nil }
+        return terminalStore.session(for: id) != nil
+    }
+
+    private var canPrepareDrawerTerminal: Bool {
+        !isSetupOpen && pendingTerminalStart == nil && terminalStore.canStartNewTerminal
+            && (drawerTaskId != nil || supportsProjectTerminals || activeProfile.isDemo)
+    }
+
+    private func reusableDrawerTaskTerminalId(for taskId: String) -> String? {
+        guard let id = taskTerminalId(taskId),
+              id != activeAgentSetupTerminalId,
+              !canvasTerminalIds.contains(id),
+              !terminalStore.paneOwnedTerminalIds.contains(id) else { return nil }
+        if isTerminalLive(id) || terminalStore.session(for: id)?.isRendering == true {
+            return id
+        }
+        return nil
+    }
+
+    private func reusableDrawerProjectTerminalId(for targetPath: String?) -> String? {
+        guard targetPath != nil || activeProfile.isDemo else { return nil }
+        let excluded = canvasTerminalIds.union(terminalStore.paneOwnedTerminalIds)
+        if let currentId = drawerSessionId,
+           !excluded.contains(currentId),
+           isTerminalLive(currentId) {
+            if let summary = terminalSummary(forId: currentId) {
+                if summary.task == nil && summary.threadId == nil && (targetPath == nil || summary.repo == targetPath) {
+                    return currentId
+                }
+            } else if activeProfile.isDemo, let session = terminalStore.session(for: currentId),
+                      session.taskId == nil {
+                let targetName = targetPath.map { URL(fileURLWithPath: $0).lastPathComponent }
+                if targetPath == nil || session.project == targetPath || session.project == targetName {
+                    return currentId
+                }
+            }
+        }
+        if let targetPath {
+            if let existing = terminalStore.summaries
+                .filter({
+                    $0.endedAt == nil && $0.task == nil && $0.threadId == nil && $0.repo == targetPath
+                        && $0.id != activeAgentSetupTerminalId
+                        && !excluded.contains($0.id)
+                })
+                .sorted(by: { $0.startedAt > $1.startedAt })
+                .first {
+                return existing.id
+            }
+            if activeProfile.isDemo {
+                let targetName = URL(fileURLWithPath: targetPath).lastPathComponent
+                if let existing = terminalStore.sessions.values.first(where: {
+                    !$0.isExited && $0.taskId == nil
+                        && ($0.project == targetPath || $0.project == targetName)
+                        && $0.terminalId != nil
+                        && !excluded.contains($0.terminalId!)
+                })?.terminalId {
+                    return existing
+                }
+            }
+        }
+        return nil
+    }
+
+    private func openInspectorTerminalForCurrentContext() {
+        let useTaskBuild = workspaceMode == .workbench && selectedChatThreadId == nil
+            && selectedTaskId.map(canUseTaskBuildTerminal) == true
+        let nextTaskId: String? = useTaskBuild ? selectedTaskId : nil
+        if let taskId = nextTaskId, selectedTaskId == taskId, taskViewMode != .activity {
+            setTaskViewMode(.activity)
+        }
+        let existingId: String? = if let taskId = nextTaskId {
+            reusableDrawerTaskTerminalId(for: taskId)
+        } else {
+            reusableDrawerProjectTerminalId(for: currentTerminalContextProjectPath)
+        }
+        showTerminalDrawer(id: existingId, task: nextTaskId)
+        if let window = NSApp?.keyWindow, window.attachedSheet == nil, window.firstResponder is NSTextView {
+            window.makeFirstResponder(nil)
+        }
+        if existingId == nil && canPrepareDrawerTerminal {
+            isPreparingDrawerTerminal = true
+        }
+        Task { await ensureDrawerTerminalForCurrentContext() }
+    }
+
+    private func registeredTerminalProjectPath(for candidate: String?) -> String? {
+        guard let raw = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if activeProfile.isDemo { return raw }
+        let projects = terminalsResponse?.projects ?? []
+        if raw.hasPrefix("/") {
+            return projects.first(where: { $0.path == raw })?.path
+        }
+        if let resolved = resolvedProjectPath(for: raw),
+           let exact = projects.first(where: { $0.path == resolved })?.path {
+            return exact
+        }
+        return projects.first(where: { $0.name.caseInsensitiveCompare(raw) == .orderedSame })?.path
+    }
+
     var currentTerminalContextProjectPath: String? {
-        if workspaceMode == .canvas, let root = canvasProjectRoot, !root.isEmpty {
-            return root
+        if workspaceMode == .canvas, let path = registeredTerminalProjectPath(for: canvasProjectRoot) {
+            return path
         }
         if workspaceMode == .workbench {
-            if let chat = selectedChatThread {
-                if let path = resolvedProjectPath(for: chat.projectName) { return path }
+            if let cli = selectedCliThread,
+               let path = registeredTerminalProjectPath(for: cli.projectPath ?? cli.projectName) {
+                return path
             }
-            if let row = selectedRow, let path = resolvedProjectPath(for: row.project) {
+            if let chat = selectedChatThread,
+               let path = registeredTerminalProjectPath(for: chat.projectName) {
+                return path
+            }
+            if let row = selectedRow,
+               let path = registeredTerminalProjectPath(for: row.project) {
+                return path
+            }
+            if let stepProject = stepCards?.task.project,
+               let path = registeredTerminalProjectPath(for: stepProject) {
                 return path
             }
         }
-        if let path = resolvedProjectPath(for: activeProject ?? selectedProject) {
+        if let path = registeredTerminalProjectPath(for: activeProject ?? selectedProject) {
             return path
         }
-        return terminalProjects(matching: nil).first
+        let choices = terminalProjects(matching: nil)
+        return choices.count == 1 ? choices.first : nil
     }
 
     var currentTerminalContextProjectName: String? {
@@ -6962,8 +7290,10 @@ public final class WorkbenchStore {
             return canvasProjectName
         }
         if workspaceMode == .workbench {
+            if let cli = selectedCliThread { return cli.projectName }
             if let chat = selectedChatThread { return chat.projectName }
             if let row = selectedRow { return row.project }
+            if let stepProject = stepCards?.task.project, !stepProject.isEmpty { return stepProject }
         }
         return activeProject ?? selectedProject ?? terminalProject
     }
@@ -6974,6 +7304,9 @@ public final class WorkbenchStore {
         } else {
             isBottomTerminalOpen = true
             drawerFocused = true
+            if drawerSessionId == nil && canPrepareDrawerTerminal {
+                isPreparingDrawerTerminal = true
+            }
             Task { await ensureBottomTerminalForCurrentContext() }
         }
     }
@@ -6994,19 +7327,28 @@ public final class WorkbenchStore {
         isBottomTerminalOpen = false
         if !(isInspectorVisible && inspectorTab == .terminal) {
             drawerFocused = false
+            isPreparingDrawerTerminal = false
         }
         detachHiddenTerminals()
     }
 
     public func ensureBottomTerminalForCurrentContext() async {
         guard isBottomTerminalOpen, !isSetupOpen else { return }
+        await ensureDrawerTerminalForCurrentContext()
+    }
+
+    public func ensureDrawerTerminalForCurrentContext() async {
+        guard drawerVisible, !isSetupOpen else {
+            isPreparingDrawerTerminal = false
+            return
+        }
+        isPreparingDrawerTerminal = true
+        defer { isPreparingDrawerTerminal = false }
 
         if workspaceMode == .workbench, selectedChatThreadId == nil, let taskId = selectedTaskId,
-           (!isLocalSession || taskBuildRun(taskId) != nil) {
+           canUseTaskBuildTerminal(taskId) {
             drawerTaskId = taskId
-            if let existing = taskTerminalId(taskId),
-               !canvasTerminalIds.contains(existing),
-               !terminalStore.paneOwnedTerminalIds.contains(existing) {
+            if let existing = reusableDrawerTaskTerminalId(for: taskId) {
                 drawerTerminalId = existing
                 await reattachTerminal(id: existing, makeActive: false)
                 return
@@ -7017,24 +7359,46 @@ public final class WorkbenchStore {
         }
 
         drawerTaskId = nil
-        let targetPath = currentTerminalContextProjectPath
-        if let targetPath, let existing = terminalStore.summariesById.values.first(where: {
-            $0.endedAt == nil && $0.task == nil && $0.repo == targetPath
-                && !canvasTerminalIds.contains($0.id)
-                && !terminalStore.paneOwnedTerminalIds.contains($0.id)
-        }) {
-            drawerTerminalId = existing.id
-            await reattachTerminal(id: existing.id, makeActive: false)
-            return
+        if !activeProfile.isDemo && isLocalSession && terminalsResponse == nil, let boundClient = client {
+            let generation = terminalStore.sessionGeneration
+            if let fresh = try? await boundClient.fetchTerminals(),
+               terminalStore.isCurrent(generation: generation, client: boundClient) {
+                terminalsResponse = fresh
+            }
+            guard drawerVisible, !isSetupOpen else { return }
         }
-        if let currentId = drawerSessionId,
-           let currentSummary = terminalSummary(forId: currentId),
-           currentSummary.endedAt == nil,
-           targetPath == nil || currentSummary.repo == targetPath {
+
+        let targetPath = currentTerminalContextProjectPath
+        if let existing = reusableDrawerProjectTerminalId(for: targetPath) {
+            drawerTerminalId = existing
+            await reattachTerminal(id: existing, makeActive: false)
             return
         }
         if let targetPath, supportsProjectTerminals || activeProfile.isDemo {
             drawerTerminalId = nil
+            await startTerminalForCurrentContext(program: "shell", projectOverride: targetPath, threadKey: "drawer")
+        }
+    }
+
+    func openProjectTerminalInDrawer(project: String? = nil) {
+        drawerTaskId = nil
+        guard let targetPath = project == nil ? currentTerminalContextProjectPath : registeredTerminalProjectPath(for: project) else {
+            notice = WorkbenchNotice(kind: .info, message: "Choose a connected project to open a terminal.")
+            return
+        }
+        let existing = reusableDrawerProjectTerminalId(for: targetPath)
+        showTerminalDrawer(id: existing, task: nil)
+        if let existing {
+            Task { await reattachTerminal(id: existing, makeActive: false) }
+            return
+        }
+        if canPrepareDrawerTerminal {
+            isPreparingDrawerTerminal = true
+        }
+        Task {
+            defer { isPreparingDrawerTerminal = false }
+            guard drawerVisible, !isSetupOpen else { return }
+            guard supportsProjectTerminals || activeProfile.isDemo else { return }
             await startTerminalForCurrentContext(program: "shell", projectOverride: targetPath, threadKey: "drawer")
         }
     }
@@ -8374,6 +8738,9 @@ public final class WorkbenchStore {
         if let matched = (projectsRead?.projects ?? []).first(where: { $0.name.caseInsensitiveCompare(raw) == .orderedSame }) {
             return matched.path
         }
+        if let matched = (terminalsResponse?.projects ?? []).first(where: { $0.name.caseInsensitiveCompare(raw) == .orderedSame }) {
+            return matched.path
+        }
         return localFolderPath(for: raw)
     }
 
@@ -9660,6 +10027,9 @@ public final class WorkbenchStore {
             }
             managedLocalEngineProcess = nil
         }
+        if enabled {
+            await LocalDaemonBootstrapper.terminateTrackedChild()
+        }
         guard client === current, loginTarget == target else { return (false, Self.reconnectedWords) }
         let res = await BackgroundServiceBridge.setEnabled(enabled, databasePath: target.databasePath)
         await refreshBackgroundServiceStatus()
@@ -9670,7 +10040,7 @@ public final class WorkbenchStore {
                 showBackgroundServiceBanner = false
                 for _ in 0..<10 {
                     guard client === current, loginTarget == target else { return res }
-                    if await connectToLocalConsoleIfAvailable(silent: true) {
+                    if await connectToLocalConsoleIfAvailable(silent: true, autoStart: false) {
                         await refreshDirectChats(pushed: true)
                         break
                     }

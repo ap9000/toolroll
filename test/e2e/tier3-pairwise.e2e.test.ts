@@ -269,10 +269,10 @@ describe("Tier 3 — Cross-Feature Pairwise Combinations (P1–P20)", () => {
     expect(await phone.call("task.accept", {
       task: taskId, runId: 1, receiptDigest: "0".repeat(64),
       publish: true, useFreshSession: true, idempotencyKey: randomUUID(),
-    })).toEqual({ ok: false, code: "passkey_step_up_required" });
+    })).toEqual({ ok: false, code: "refused" });
     expect(await callRpcWithError(phone, "task.land", {
       task: taskId, key: "0".repeat(16), useFreshSession: true, idempotencyKey: randomUUID(),
-    })).toMatchObject({ ok: false, code: "invalid_params", message: expect.stringMatching(/challenge is required/i) });
+    })).toMatchObject({ ok: false, code: "refused" });
     phone.wire.close();
 
     // Replay same device relay token jti against Reference Relay -> 401 token_invalid

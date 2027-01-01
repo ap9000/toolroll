@@ -25,7 +25,7 @@ import { executeLeadTool, leadTaskIdentifier, redactForLead, isLeadTool, codeRea
 // Code
 import { hasCodeReadAccess } from "./lead-code.js";
 import { runLeadCodeOffLoop, type LeadCodeOffLoopOptions } from "./lead-code-off-loop.js";
-import { isLeadWebTool, runLeadWebTool } from "./lead-web.js";
+import { isLeadWebTool, runLeadWebTool, type LeadWebToolDeps } from "./lead-web.js";
 import { answeredWords, callWords } from "./lead-words.js";
 import { envValue } from "./names.js";
 
@@ -109,6 +109,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
   const { turn: turnId, view, clock, progress } = turn;
   const { store, who } = turn.context;
   const finished: LeadLiveTool[] = [];
+  const completedSearches: NonNullable<LeadWebToolDeps["completedSearches"]> = new Map();
   const readPages: NonNullable<LeadToolContext["readPages"]> = new Map();
   const readDecisions = new Map<number, number>();
   const readResults = new Map<number, { step: number; snapshot: ReviewSnapshot }>();
@@ -233,7 +234,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
         ...(turn.thread > 0 ? { thread: turn.thread } : {}),
         ...(turnId > 0 ? { turn: turnId } : {}),
       };
-      webResult = await runLeadWebTool(webCtx, call.name, call.args, turn.signal === undefined ? {} : { signal: turn.signal });
+      webResult = await runLeadWebTool(webCtx, call.name, call.args, { completedSearches, ...(turn.signal && { signal: turn.signal }) });
       const changed = await turn.recheck();
       if (changed !== null) return { ended: changed };
     }
