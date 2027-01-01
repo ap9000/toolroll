@@ -42,7 +42,7 @@ test("a v240 file gets the indexes and keeps its notes, questions and comments",
   expect(before.map(table => table.length)).toEqual([1, 1, 1]);
   const store = openStore(file, { migrationStep: step => steps.push(step) });
   try {
-    expect(steps.at(-1)).toBe("task-chat-indexes");
+    expect(steps.slice(-2)).toEqual(["task-chat-indexes", "lead-profile"]);
     expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
     expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
     const added = store.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map(row => String(row["name"]));

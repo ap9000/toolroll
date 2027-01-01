@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, KeyboardEvent, ReactNode, Ref } from "react";
 import { composerSync, composerWatch, composerWorking, installKitBehavior, isPhone, openMenu } from "./behavior.js";
+import { useMarkdownComposer } from "../../use-markdown-composer.js";
 import { cn } from "./utils.js";
 import { KIcon } from "./k-icon.js";
 import { formatAttachmentBytes } from "../../chat-attachments.js";
@@ -80,6 +81,7 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
     if ((gate && empty) || sendDisabled) return;
     if (submit) textarea.current?.form?.requestSubmit(); else onSend();
   };
+  const markdown = useMarkdownComposer(textarea, value, onChange, onKeyDown, enterSends ?? (() => !isPhone()), send);
   const textId = textareaId ?? `${id}-text`;
   const setTextarea = (node: HTMLTextAreaElement | null) => {
     textarea.current = node;
@@ -168,15 +170,10 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
         {onRemoveAttachment && <button type="button" aria-label={`Remove ${item.filename}`} data-remove-attachment={item.id} onClick={() => onRemoveAttachment(item.id)}>×</button>}
       </span>)}
     </div>
-    <textarea ref={setTextarea} className="k-composer-ta" id={textId} name={name} maxLength={maxLength} rows={rows} data-min={rows} data-max={maxRows} placeholder={placeholder} value={value} disabled={disabled}
+    <textarea ref={setTextarea} className="k-composer-ta" id={textId} name={name} maxLength={maxLength} rows={rows} data-min={rows} data-max={maxRows} placeholder={placeholder} disabled={disabled}
       role={combobox ? "combobox" : undefined} aria-expanded={combobox ? combobox.expanded : undefined} aria-controls={combobox ? combobox.controls : undefined}
-      aria-invalid={error ? true : undefined} aria-describedby={`${id}-err`} onChange={event => onChange(event.target.value)}
-      onPaste={onPaste}
-      onKeyDown={event => {
-        onKeyDown?.(event);
-        if (event.defaultPrevented) return;
-        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && (enterSends ? enterSends(event) : !isPhone())) { event.preventDefault(); send(); }
-      }} />
+      aria-invalid={error || markdown.problem ? true : undefined} aria-describedby={`${id}-err`} onPaste={onPaste}
+      {...markdown.input} />
     <div className="k-composer-bar">
       {plusItems.length > 0 && <button type="button" className="k-composer-plus" aria-haspopup={onlyAttach ? undefined : "dialog"} aria-label={onlyAttach ? "Attach a file" : "Add to your message"} disabled={disabled}
         onClick={event => {
@@ -199,6 +196,6 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
       </span>
     </div></div>
     {note && <p className="k-note k-composer-note">{note}</p>}
-    <div className="k-composer-err k-err" id={`${id}-err`} role="alert">{error ?? ""}</div>
+    <div className="k-composer-err k-err" id={`${id}-err`} role="alert">{error || markdown.problem}</div>
   </div>;
 }

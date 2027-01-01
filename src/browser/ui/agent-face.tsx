@@ -1,28 +1,47 @@
-/** An agent's face while it asks: its own shape and color, one brow up, and the question badge (AgentFace.swift). */
-const SPIKES: Readonly<Record<string, { points: number; inner: number }>> = {
-  codex: { points: 6, inner: 21 }, claude: { points: 20, inner: 17 }, gemini: { points: 8, inner: 11 },
+import type { LeadProfile } from "../../team-contract.js";
+import { faceGeometry as art } from "./agent-face.generated.js";
+
+type FaceStatus = keyof typeof art.expressions;
+type Props = {
+  shape?: LeadProfile["avatar_shape"] | undefined;
+  color?: LeadProfile["avatar_color"] | undefined;
+  accessory?: LeadProfile["avatar_accessory"] | undefined;
+  status: FaceStatus;
+  size?: number;
+  badge?: boolean;
+  label?: string;
+  className?: string;
 };
 
-function outline(agent: string): string | null {
-  const shape = SPIKES[agent];
-  if (shape === undefined) return null;
-  return Array.from({ length: shape.points }, (_, at) => {
-    const angle = 2 * Math.PI * at / shape.points - Math.PI / 2;
-    const radius = shape.points === 6 ? 21 : at % 2 === 0 ? 22 : shape.inner;
-    return `${(23 + radius * Math.cos(angle)).toFixed(2)},${(23 + radius * Math.sin(angle)).toFixed(2)}`;
-  }).join(" ");
+const marks = {
+  asking: ["status-needs", "needs"], fine: ["status-done", "done"], working: ["status-working", "working"],
+  stuck: ["status-error", "failed"], waiting: ["clock", "neutral"],
+} as const;
+
+export function AgentFace({ shape = "arch", color = "lead", accessory = "none", status, size = 46, badge = true, label, className }: Props) {
+  const symbol = badge && size >= art.minBadgeSize && status !== "unknown" ? marks[status] : null;
+  return <svg className={className} width={size} height={size} viewBox={art.viewBox.join(" ")} fill="none"
+    strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}
+    role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true} focusable="false"
+    data-agent-face={shape} data-expression={status}>
+    <path d={art.shapes[shape]} fill={art.colors[color]} />
+    <path d={art.expressions[status]} stroke="var(--tr-status-on-fill)" strokeWidth={art.strokeWidth} />
+    {size >= art.minAccessorySize && accessory !== "none" && <>
+      <path d={art.accessories[accessory]} fill={art.outlined.some(key => key === accessory) ? "none" : art.detail}
+        stroke={art.ink} strokeWidth={art.outlineWidth} />
+      <path d={art.accessories[accessory]} stroke={art.detail} strokeWidth={art.detailWidth} />
+    </>}
+    {symbol && <g>
+      <circle cx="37" cy="37" r="9" fill="var(--tr-surface-cell)" />
+      <use href={"#ki-" + symbol[0]} x="28" y="28" width="18" height="18"
+        color={status === "waiting" ? "var(--tr-text-secondary)" : "var(--tr-status-" + symbol[1] + ")"} stroke="currentColor" strokeWidth="2" />
+    </g>}
+  </svg>;
 }
 
 export function AskingFace({ agent }: { agent: string | null }) {
-  const key = agent?.toLowerCase() ?? "";
-  const points = outline(key);
-  return <svg className="so-asking-face" viewBox="0 0 50 50" data-agent={points === null ? undefined : key} aria-hidden="true">
-    {points === null ? <rect className="so-face" x="4" y="4" width="38" height="38" rx="12" /> : <polygon className="so-face" points={points} />}
-    <g className="so-face-look" fill="none" strokeWidth="2.3" strokeLinecap="round">
-      <circle cx="18" cy="20.2" r="1.2" /><circle cx="28" cy="20.2" r="1.2" />
-      <path d="M25 15.5Q28 12 31 14.5M15.5 16.5H20" /><circle cx="24.6" cy="28.1" r="1.6" />
-    </g>
-    <circle className="so-face-badge" cx="39" cy="39" r="9.5" />
-    <path className="so-face-ask" d="M36.2 36.6a2.9 2.9 0 1 1 4.3 2.6c-1 .5-1.5 1-1.5 2M39 43.6v.1" fill="none" strokeWidth="2" strokeLinecap="round" />
-  </svg>;
+  const key = agent?.toLowerCase();
+  const color = key === "codex" || key === "claude" || key === "gemini" ? key : "lead";
+  const shape = { codex: "hex", claude: "starburst", gemini: "sparkle", lead: "arch" } as const;
+  return <AgentFace className="so-asking-face" shape={shape[color]} color={color} status="asking" />;
 }
