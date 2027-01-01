@@ -5470,8 +5470,10 @@ public final class WorkbenchStore {
     private func startLocalReconnectLoopIfNeeded() {
         guard !activeProfile.isDemo, client == nil, localReconnectTask == nil else { return }
         localReconnectTask = Task { [weak self] in
+            var retrySeconds = 2
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                do { try await Task.sleep(for: .seconds(retrySeconds)) } catch { return }
+                retrySeconds = min(30, retrySeconds * 2)
                 guard let self, !Task.isCancelled else { return }
                 if self.activeProfile.isDemo || self.client != nil {
                     self.localReconnectTask = nil

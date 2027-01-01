@@ -461,7 +461,9 @@ struct SettingsView: View {
     @ViewBuilder private var projects: some View {
         if let commandProblem { Text(commandProblem).font(DesignTokens.typeFootnote) }
         if let models {
-            if models.projects.isEmpty {
+            if let url = appState.phoneURL("/projects#new-private") {
+                Link("Create a private GitHub repository in Safari", destination: url)
+            } else if models.projects.isEmpty {
                 ContentUnavailableView("No projects", systemImage: Vocabulary.Symbols.folder, description: Text("Add a project on your Mac."))
             }
             if let settings = appState.passkeyStatus?.commands, settings.canEnable != false, !models.projects.isEmpty {

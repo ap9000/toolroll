@@ -1116,6 +1116,9 @@ struct CanvasProjectPages: View {
 
     private var directory: some View {
         List {
+            if !app.isOffline, canvas == nil, attachedPlace == nil, let url = app.phoneURL("/library") {
+                Link("Personal pages in Safari", destination: url)
+            }
             if app.isOffline {
                 Label("Offline", systemImage: "wifi.slash")
             } else if failed {
