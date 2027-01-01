@@ -55,7 +55,9 @@ test("built-ins resolve both schemes, including a paired variant, and keep chrom
   const themes = loadThemes();
   expect(themes[0]!.id).toBe("system");
   expect(themes.length).toBeGreaterThanOrEqual(7);
-  expect(themes.length).toBeLessThanOrEqual(9);
+  expect(themes.length).toBeLessThanOrEqual(11);
+  expect(themes.some(t => t.id === "slate-glass")).toBe(true);
+  expect(themes.some(t => t.id === "obsidian-ink")).toBe(true);
   for (const theme of themes) for (const scheme of ["light", "dark"] as const) {
     const colors = theme[scheme];
     expect(colors["terminal.ansi"]).toHaveLength(16);
