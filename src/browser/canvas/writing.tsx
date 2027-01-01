@@ -1,5 +1,5 @@
 import { useContext, useLayoutEffect, useRef, useState } from "react";
-import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, type PageRead, type PageRecord } from "../../contracts/canvas-page.js";
+import { pageFence, MAX_PAGE_BYTES, PAGE_TOO_LARGE, type PageRead, type PageRecord } from "../../contracts/canvas-page.js";
 import { FormToken } from "../ui/index.js";
 import { KButton } from "../ui/kit/index.js";
 import { threadWhen } from "../views/when.js";
@@ -80,6 +80,8 @@ export function Writing({owner,project,original,cancel,saved}: {
   const [draft,setDraft] = useState<Draft>(() => recover(storage,original?.page.slug) ?? (original ?
     {...fromPage(original.page), slug:original.page.slug, digest:original.page.digest} :
     {slug:"page-" + crypto.randomUUID().replaceAll("-",""),digest:null,title:"",body:""}));
+  const [reviewing, review] = useState(false);
+  const restore = useRef<[number, number] | null>(null);
   const [preview,show] = useState(false);
   const [message,say] = useState("");
   const [copyText,setCopyText] = useState("");
@@ -156,13 +158,20 @@ export function Writing({owner,project,original,cancel,saved}: {
       warn("");
     } catch { warn("Draft not saved here. Copy before leaving."); }
   }
+  useLayoutEffect(() => {
+    if (restore.current) ref.current?.setSelectionRange(...restore.current);
+    restore.current = null;
+  }, [draft]);
   function insert(field: HTMLTextAreaElement, text: string, start = text.length, length = 0) {
     const at = field.selectionStart;
     const body = field.value.slice(0, at) + text + field.value.slice(field.selectionEnd);
     if (!fits({ title: draft.title, body })) { say(PAGE_TOO_LARGE); return; }
     field.focus({ preventScroll: true });
     // Native editing keeps a single undo step for paste and keyboard shortcuts.
-    if (!document.execCommand("insertText", false, text)) change({ ...draft, body });
+    if (!document.execCommand?.("insertText", false, text)) {
+      restore.current = [at + start, at + start + length];
+      change({ ...draft, body });
+    }
     if (field.value === body) field.setSelectionRange(at + start, at + start + length);
   }
 
@@ -171,7 +180,7 @@ export function Writing({owner,project,original,cancel,saved}: {
     if (!field || field.disabled) return;
     if (style === "table" && field.selectionStart !== field.selectionEnd) {
       const selection = field.value.slice(field.selectionStart, field.selectionEnd);
-      if (!pastedTable(selection)) { say("Select rows with tab-separated columns, or place the cursor where the table should go."); return; }
+      if (!pastedTable(selection)) { say("Can’t convert this selection. Place the cursor to insert a blank table."); return; }
     }
     const edit = formatSelection(field, style);
     insert(field, edit.text, edit.start, edit.length);
@@ -265,7 +274,7 @@ export function Writing({owner,project,original,cancel,saved}: {
       {conflict ? <KButton variant="primary" label="Edit latest" onClick={() => {
         change({...fromPage(conflict), slug:draft.slug, digest:conflict.digest, mine:{title:draft.title, body:draft.body}},conflict);
       }} /> : <>
-        <KButton variant="ghost" label={preview ? "Write" : "Preview"} onClick={() => show(!preview)} />
+        <KButton variant="ghost" label={preview ? "Write" : "Preview"} onClick={() => { review(false); show(!preview); }} />
         <KButton variant="primary" label="Save" disabled={!valid} busy={busy && "Saving…"} onClick={() => void save()} />
       </>}
     </header>
@@ -282,9 +291,9 @@ export function Writing({owner,project,original,cancel,saved}: {
         <Changes base={{state:"edit",body:savedText(conflict)}} current={documentText(draft)} option="" />
       </> : preview ? <>
         <h1 className="cv-title">{draft.title}</h1>
-        {current && dirty && <details className="cv-revisions">
+        {current && dirty && <details className="cv-revisions" onToggle={e => review(e.currentTarget.open)}>
           <summary>Review changes</summary>
-          <Changes base={{state:"edit",body:savedText(current)}} current={documentText(draft)} option="" paged />
+          {reviewing && <Changes base={{state:"edit",body:savedText(current)}} current={documentText(draft)} option="" paged />}
         </details>}
         <Preview text={draft.body} project={project} />
       </> : <>
@@ -315,7 +324,12 @@ export function Writing({owner,project,original,cancel,saved}: {
             const after = field.value.slice(field.selectionEnd);
             if ((before && !before.endsWith("\n")) || (after && !after.startsWith("\n"))) return;
             // Leave pasted source code intact inside fenced blocks.
-            if (before.split("\n").filter(line => /^ {0,3}(?:```|~~~)/.test(line)).length % 2) return;
+            let fence = "";
+            for (const line of before.split("\n")) {
+              const marker = pageFence(line, fence);
+              if (marker) fence = fence ? "" : marker;
+            }
+            if (fence) return;
             const table = pastedTable(text);
             if (!table) return;
             e.preventDefault();
