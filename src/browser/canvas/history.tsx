@@ -10,7 +10,7 @@ const messages: Record<string, string> = {
   "no-git": "This project doesn’t use Git.",
   unborn: "This project has no commits yet.",
   expired: "History expired. Load it again.",
-  moved: "The latest commit changed. Reload history.",
+  moved: "The page changed. Reload history.",
   oversized: "This version is too large to compare.",
   invalid: "This version isn’t a readable Page.",
   unreadable: "Couldn’t read history.",
@@ -127,7 +127,7 @@ export default function History({ detail, unavailable, edit, render: Diff }: {
         <KButton label="Try again" onClick={() => void (from ? load("", from, to) : load("list"))} />}</div> :
       !from && <p>{next || limited ? "No Page versions found so far." : "No earlier version of this Page."}</p>}
     {next && <KButton variant="ghost" disabled={loading} label="Look further back" onClick={() => void load(next,from,to)} />}
-    {limited && <p>History stops at 1,000 commits.</p>}
+    {limited && <p>Showing the latest 1,000 versions.</p>}
     {edit && !to && diff && diff[0] !== diff[1] &&
       <KButton label="Restore as draft" onClick={() => void load("", from, "", true)} />}
     {diff && <Diff paged key={from + to} option="" base={{state:"edit",body:diff[0]}} current={diff[1]} />}
