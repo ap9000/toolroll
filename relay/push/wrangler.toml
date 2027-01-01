@@ -1,0 +1,28 @@
+name = "toolroll-push"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "push.toolroll.dev", custom_domain = true }]
+observability = { enabled = false }
+# Separate secrets per deployment: PUSH_ROUTE_KEY (32 random bytes, base64url),
+# APNS_P8, APNS_KEY_ID, APNS_TEAM_ID. No storage or logging bindings.
+vars = { PUSH_HOST = "push.toolroll.dev", APNS_TOPIC = "dev.toolroll.ios", APNS_ENV = "production" }
+ratelimits = [
+  { name = "RL_CLIENT", namespace_id = "4200100", simple = { limit = 120, period = 60 } },
+  { name = "RL_MACHINE", namespace_id = "4200101", simple = { limit = 60, period = 60 } },
+  { name = "RL_DEVICE", namespace_id = "4200102", simple = { limit = 60, period = 60 } }
+]
+
+[env.staging]
+name = "toolroll-push-staging"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "push-staging.toolroll.dev", custom_domain = true }]
+observability = { enabled = false }
+vars = { PUSH_HOST = "push-staging.toolroll.dev", APNS_TOPIC = "dev.toolroll.ios", APNS_ENV = "sandbox" }
+ratelimits = [
+  { name = "RL_CLIENT", namespace_id = "4200110", simple = { limit = 120, period = 60 } },
+  { name = "RL_MACHINE", namespace_id = "4200111", simple = { limit = 60, period = 60 } },
+  { name = "RL_DEVICE", namespace_id = "4200112", simple = { limit = 60, period = 60 } }
+]

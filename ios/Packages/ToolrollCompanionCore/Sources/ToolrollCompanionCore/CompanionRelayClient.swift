@@ -35,9 +35,15 @@ private final class SentFlag: @unchecked Sendable {
 /// A refused upgrade throws `CompanionRelayRefusal` (status, `Toolroll-Relay-Error`, `Date`, `Retry-After`); a network
 /// failure `CompanionConnectionError.unreachable(.generic)`; a close `CompanionConnectionError.closed`.
 public protocol CompanionSocket: AnyObject, Sendable {
+    func ready() async throws
     func send(_ data: Data) async throws
     func receive() async throws -> Data
     func close()
+}
+
+extension CompanionSocket {
+    // In-memory and already-open sockets need no upgrade.
+    public func ready() async throws {}
 }
 
 public typealias CompanionSocketFactory = @Sendable (URLRequest) -> any CompanionSocket
@@ -55,6 +61,16 @@ public final class URLSessionCompanionSocket: CompanionSocket, @unchecked Sendab
         task = session.webSocketTask(with: request)
         task.maximumMessageSize = CompanionNoiseConstants.maxMessageBytes + 1024
         task.resume()
+    }
+
+    public func ready() async throws {
+        // A WebSocket control frame terminates at the relay. No Noise bytes reach the Mac.
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            task.sendPing { error in
+                if let error { continuation.resume(throwing: self.mapped(error)) }
+                else { continuation.resume() }
+            }
+        }
     }
 
     public func send(_ data: Data) async throws {
@@ -290,6 +306,9 @@ public actor CompanionRelayClient {
     private var pairingSocket: (any CompanionSocket)?
     /// The socket of a session attempt still dialing, so `disconnect()` can close it (A9).
     private var dialSocket: (any CompanionSocket)?
+    private var preparingRelay: (any CompanionSocket)?
+    private var returnProbe: Task<Void, Never>?
+    private var preferredDirect: (machine: String, path: CompanionPath)?
     /// Bumped by every `connect()` and `disconnect()`. A dial that sees it change (while probing, or before falling
     /// back to hosted) stops: a newer connect or a disconnect owns the client now.
     private var dialEpoch: UInt64 = 0
@@ -775,6 +794,9 @@ public actor CompanionRelayClient {
         phoneNoisePriv: Data,
         deviceRelayPriv: Data
     ) async throws -> CompanionConnectResult {
+        preparingRelay?.close()
+        preparingRelay = nil
+        dialSocket?.close()
         teardown(CompanionConnectionError.closed)
         dialEpoch &+= 1
         let epoch = dialEpoch
@@ -810,22 +832,124 @@ public actor CompanionRelayClient {
         }
 
         let hosted = paths.last { $0.kind == .hosted }
-        var remaining = paths.filter { $0.kind == .direct }
+        let direct = paths.filter { $0.kind == .direct }
+        let hint = preferredDirect
+        preferredDirect = nil
+        let preferred = hint?.machine == record.machineId && direct.contains(where: { $0 == hint?.path }) ? hint?.path : nil
+        if let hosted, !direct.isEmpty {
+            let winner = await race(direct, preferred: preferred, hosted: hosted, record: record, keys: keys, epoch: epoch)
+            guard epoch == dialEpoch, !Task.isCancelled else {
+                winner.socket?.close()
+                throw CompanionConnectionError.closed
+            }
+            switch winner.direct {
+            case .success(let connected):
+                winner.socket?.close()
+                return connected
+            case .failure(CompanionConnectionError.unreachable(let hint)):
+                return try await attemptHosted(hosted, record: record, keys: keys, epoch: epoch,
+                                               fallbackHint: hint == .differentMachine ? hint : .generic, prepared: winner.socket)
+            case .failure(let error):
+                winner.socket?.close()
+                throw error
+            }
+        }
+        if let hosted {
+            return try await attemptHosted(hosted, record: record, keys: keys, epoch: epoch, fallbackHint: .generic)
+        }
+        return try await dialDirect(direct, preferred: preferred, record: record, keys: keys, epoch: epoch)
+    }
+
+    private enum Candidate: Sendable {
+        case direct(Result<CompanionConnectResult, Error>)
+        case relay((any CompanionSocket)?)
+    }
+
+    // Race direct against the authenticated relay *upgrade*. Sending two Noise handshakes
+    // would let a late loser evict the live device session. Drain direct before using the relay.
+    private func race(_ paths: [CompanionPath], preferred: CompanionPath?, hosted: CompanionPath,
+                      record: PairedWorkspaceRecord, keys: SessionKeys, epoch: UInt64) async
+        -> (direct: Result<CompanionConnectResult, Error>, socket: (any CompanionSocket)?) {
+        await withTaskGroup(of: Candidate.self) { group in
+            group.addTask {
+                do { return .direct(.success(try await self.dialDirect(paths, preferred: preferred, record: record, keys: keys, epoch: epoch))) }
+                catch { return .direct(.failure(error)) }
+            }
+            group.addTask { [sleep] in
+                do { try await sleep(.milliseconds(200)) } catch { return .relay(nil) }
+                return .relay(await self.prepare(hosted, record: record, keys: keys, epoch: epoch))
+            }
+            var direct: Result<CompanionConnectResult, Error>?
+            var prepared: (any CompanionSocket)?
+            for await candidate in group {
+                switch candidate {
+                case .direct(let result):
+                    direct = result
+                    // Let an upgrade already in flight finish if it is needed for fallback.
+                    if case .failure(CompanionConnectionError.unreachable) = result, preparingRelay != nil { continue }
+                    group.cancelAll()
+                case .relay(let ready):
+                    prepared = ready
+                    guard ready != nil, direct == nil, epoch == dialEpoch, !isConnected else { continue }
+                    group.cancelAll()
+                    dialSocket?.close()
+                }
+            }
+            return (direct ?? .failure(CompanionConnectionError.closed), prepared)
+        }
+    }
+
+    private func hostedRequest(_ path: CompanionPath, record: PairedWorkspaceRecord, keys: SessionKeys) throws -> URLRequest {
+        guard let url = URL(string: path.url), let audience = CompanionRelayAuth.audience(forHostedURL: path.url) else {
+            throw CompanionConnectionError.damaged("invalid stored record")
+        }
+        let token = try CompanionRelayAuth.signDeviceToken(privateKey: keys.relayKey, machineId: record.machineId,
+            deviceId: record.deviceId, audience: audience, now: now().addingTimeInterval(clockOffset))
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return req
+    }
+
+    private func prepare(_ path: CompanionPath, record: PairedWorkspaceRecord, keys: SessionKeys, epoch: UInt64) async -> (any CompanionSocket)? {
+        guard !Task.isCancelled, epoch == dialEpoch, !isConnected, let request = try? hostedRequest(path, record: record, keys: keys) else { return nil }
+        let ws = socketFactory(request)
+        preparingRelay = ws
+        defer { if preparingRelay === ws { preparingRelay = nil } }
+        do {
+            try await withTaskCancellationHandler {
+                try await Self.withDeadline(timing.connect, sleep: sleep, onTimeout: { ws.close() }) { try await ws.ready() }
+            } onCancel: { ws.close() }
+            try Task.checkCancellation()
+            return ws
+        } catch {
+            ws.close()
+            return nil
+        }
+    }
+
+    private func dialDirect(_ paths: [CompanionPath], preferred: CompanionPath?, record: PairedWorkspaceRecord,
+                            keys: SessionKeys, epoch: UInt64) async throws -> CompanionConnectResult {
+        var remaining = paths
         var browse = !remaining.isEmpty
         var other = false
         var attempted = false
-        while true {
-            let probed = await firstHealthyDirect(remaining, machineId: record.machineId)
+        var first = preferred
+        while !Task.isCancelled {
+            let probed = await firstHealthyDirect(first.map { [$0] } ?? remaining, machineId: record.machineId)
             guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
+            if Task.isCancelled { break }
             other = other || probed.sawOtherMachine
+            if let preferred = first {
+                first = nil
+                remaining.removeAll { $0 == preferred }
+                if probed.path == nil { continue }
+            }
             if let direct = probed.path {
                 attempted = true
                 remaining.removeAll { $0 == direct }
                 do {
                     return try await attempt(direct, record: record, keys: keys, epoch: epoch)
                 } catch CompanionConnectionError.unreachable {
-                    // Health can succeed on a stale service. Only transport
-                    // failures fall through. A refusal remains terminal.
                     guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
                     continue
                 }
@@ -837,21 +961,18 @@ public actor CompanionRelayClient {
             }
             guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
         }
-        if let hosted {
-            return try await attemptHosted(hosted, record: record, keys: keys, epoch: epoch, fallbackHint: other ? .differentMachine : .generic)
-        }
         throw CompanionConnectionError.unreachable(other ? .differentMachine : attempted ? .generic : .noPath)
     }
 
     /// The hosted attempt, with one retry after learning the relay's clock (contract §2.7 `clockSkew`).
     private func attemptHosted(
         _ hosted: CompanionPath, record: PairedWorkspaceRecord, keys: SessionKeys, epoch: UInt64,
-        fallbackHint: CompanionUnreachableHint
+        fallbackHint: CompanionUnreachableHint, prepared: (any CompanionSocket)? = nil
     ) async throws -> CompanionConnectResult {
         var corrected = false
         while true {
             do {
-                return try await attempt(hosted, record: record, keys: keys, epoch: epoch)
+                return try await attempt(hosted, record: record, keys: keys, epoch: epoch, prepared: corrected ? nil : prepared)
             } catch let refusal as CompanionRelayRefusal {
                 if refusal.isTerminal { throw CompanionConnectionError.refused(CompanionStreamZeroCode.deviceRevoked) }
                 if refusal.isClockSkew {
@@ -894,43 +1015,30 @@ public actor CompanionRelayClient {
         _ path: CompanionPath,
         record: PairedWorkspaceRecord,
         keys: SessionKeys,
-        epoch: UInt64
+        epoch: UInt64, prepared: (any CompanionSocket)? = nil
     ) async throws -> CompanionConnectResult {
         let gen = generation
         let started = ContinuousClock.now
         let budget = path.kind == .direct ? timing.directHandshake : timing.connect
         let initiator: NoiseIKpsk2Initiator
-        var req: URLRequest
+        let ws: any CompanionSocket
         do {
             initiator = try keys.initiator()
-            switch path.kind {
-            case .direct:
-                // Straight into the Mac's engine: Noise from the first byte, no relay token.
+            if let prepared {
+                ws = prepared
+            } else if path.kind == .direct {
                 guard let url = CompanionPathRules.directSocketURL(path.url, role: "device", id: record.deviceId) else {
                     throw CompanionConnectionError.damaged("invalid stored record")
                 }
-                req = URLRequest(url: url)
-            case .hosted:
-                // A token goes only to the hosted URL the Mac gave us, for that relay's audience.
-                guard let url = URL(string: path.url), let audience = CompanionRelayAuth.audience(forHostedURL: path.url) else {
-                    throw CompanionConnectionError.damaged("invalid stored record")
-                }
-                let token = try CompanionRelayAuth.signDeviceToken(
-                    privateKey: keys.relayKey,
-                    machineId: record.machineId,
-                    deviceId: record.deviceId,
-                    audience: audience,
-                    now: now().addingTimeInterval(clockOffset)
-                )
-                req = URLRequest(url: url)
-                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                ws = socketFactory(URLRequest(url: url))
+            } else {
+                ws = socketFactory(try hostedRequest(path, record: record, keys: keys))
             }
         } catch let error as CompanionConnectionError {
             throw error
         } catch {
             throw CompanionConnectionError.damaged("invalid stored keys")
         }
-        let ws = socketFactory(req)
         dialSocket?.close()
         dialSocket = ws
         defer { if dialSocket === ws { dialSocket = nil } }
@@ -1094,6 +1202,9 @@ public actor CompanionRelayClient {
     public func disconnect() {
         cancelBackgroundDial(with: CompanionConnectionError.closed)
         dialEpoch &+= 1
+        preparingRelay?.close()
+        preparingRelay = nil
+        preferredDirect = nil
         dialSocket?.close()
         dialSocket = nil
         teardown(CompanionConnectionError.closed)
@@ -1105,6 +1216,24 @@ public actor CompanionRelayClient {
     public func checkAlive() {
         guard confirmedGeneration == generation, session != nil else { return }
         sendPing(generation: generation)
+        // AppState calls this on a path change or return to foreground. A health
+        // response is only a hint. Do not evict a working relay or replay writes.
+        guard let live = liveSession, live.path.kind == .hosted else { return }
+        let record = live.record
+        let approved = record.paths.filter { $0.kind == .direct && (try? CompanionPathRules.validate($0)) != nil }
+        returnProbe?.cancel()
+        preferredDirect = nil
+        returnProbe = Task { [weak self, generation] in
+            guard let self else { return }
+            let result = await self.firstHealthyDirect(approved, machineId: record.machineId)
+            guard !Task.isCancelled, let path = result.path else { return }
+            await self.rememberDirect(path, machine: record.machineId, generation: generation)
+        }
+    }
+
+    private func rememberDirect(_ path: CompanionPath, machine: String, generation gen: UInt64) {
+        guard gen == generation, isConnected, !Task.isCancelled else { return }
+        preferredDirect = (machine, path)
     }
 
     // MARK: Calls
@@ -1627,6 +1756,8 @@ public actor CompanionRelayClient {
     }
 
     private func teardown(_ error: Error) {
+        returnProbe?.cancel()
+        returnProbe = nil
         terminalWatchState?.end.error = error
         terminalWatchState?.writer.cancel()
         terminalWatchState?.flush?.cancel()

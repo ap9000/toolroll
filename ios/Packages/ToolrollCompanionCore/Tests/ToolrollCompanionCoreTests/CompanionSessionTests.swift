@@ -9,7 +9,7 @@ import Testing
 
 @Test("A padded msg2 `refused` on the direct path is terminal: no hosted fallback, no session", arguments: ["device_revoked", "account_revoked"])
 func msg2RefusedIsTerminal(_ reason: String) async throws {
-    let h = try Harness()
+    let h = try Harness(clock: ManualClock())
     h.box.answer("192.168.1.20", machineId: "m-1")
     await h.mac.setRefuse(reason)
     await #expect(throws: CompanionConnectionError.refused(reason)) { _ = try await h.connectResult() }
@@ -342,7 +342,7 @@ func unknownRecordKindSkipped() async throws {
 func bonjourFallback() async throws {
     let found = CompanionPath(kind: .direct, url: "ws://192.168.7.9:4199/v1/direct")
     let asked = Flag<[String]>([])
-    let h = try Harness(discover: { machineId in
+    let h = try Harness(clock: ManualClock(), discover: { machineId in
         asked.set(asked.value + [machineId])
         return [found]
     })
@@ -357,7 +357,7 @@ func bonjourFallback() async throws {
 @Test("Bonjour probes all advertised ports, tries another after a dead socket and saves only authenticated paths")
 func bonjourMultiplePorts() async throws {
     let found = [4200, 4199].map { CompanionPath(kind: .direct, url: "ws://192.168.7.9:\($0)/v1/direct") }
-    let h = try Harness(discover: { _ in found + [found[0]] })
+    let h = try Harness(clock: ManualClock(), discover: { _ in found + [found[0]] })
     h.box.answer("192.168.7.9", machineId: "m-1")
     h.box.queueMode(.direct, .dropBeforeReply)
     let result = try await h.connectResult()
@@ -370,7 +370,7 @@ func bonjourMultiplePorts() async throws {
 @Test("A stored direct path that answers means no Bonjour browse")
 func noBonjourWhenStoredAnswers() async throws {
     let asked = Flag(0)
-    let h = try Harness(discover: { _ in
+    let h = try Harness(clock: ManualClock(), discover: { _ in
         asked.set(asked.value + 1)
         return []
     })
