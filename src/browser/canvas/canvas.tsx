@@ -568,7 +568,7 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
     {copyView}
     {menu && <KOverlay kind="menu" title={menu.more ? "More" : "Apply to"} trigger={menu.trigger} onClose={() => setMenu(null)}>
       {menu.more ? <>
-        {!personal && <button type="button" disabled={busy} onClick={() => { setMenu(null); showHistory(true); }}>History</button>}
+        <button type="button" disabled={busy} onClick={() => { setMenu(null); showHistory(true); }}>History</button>
         {owner && <button type="button" disabled={busy} onClick={() => { setMenu(null); write("new"); }}>New page</button>}
         <button type="button" className="cv-copy" onClick={() => void copy()}>Copy link<small>{personal ? "Only you can open this page" : "Only people who can sign in"}</small></button>
         <button type="button" onClick={() => void saveCopy(false)}>Save HTML</button>

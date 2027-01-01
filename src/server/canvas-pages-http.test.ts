@@ -3,7 +3,7 @@ import { request as httpRequest, type IncomingHttpHeaders, type Server } from "n
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
@@ -78,6 +78,8 @@ describe("Pages HTTP API", () => {
     const save = (path:string, extra:object) => w.send(api + path,{...cookie,"x-csrf-token":w.csrf,"content-type":"application/json"},
       "POST",JSON.stringify({project,draftScope,title:"Booking brief",body:"Open questions",rationale:"Research",...extra}));
     const creation = {slug:"brief",idempotencyKey:"22345678-1234-1234-1234-123456789abc"};
+    vi.useFakeTimers({toFake:["Date"]});
+    try {
     const made = await save("",creation);
     expect(made.status,made.body.slice(0,120)).toBe(201);
     const expectedDigest = JSON.parse(made.body).page.digest;
@@ -85,6 +87,21 @@ describe("Pages HTTP API", () => {
     expect((await save("/brief",{expectedDigest,body:"Revised fees"})).status).toBe(200);
     expect((await save("/brief",{expectedDigest,body:"Outdated"})).status).toBe(409);
     expect((await list()).items).toContainEqual(expect.objectContaining({title:"Booking brief",snippet:"Revised fees"}));
+    const current = JSON.parse((await w.send(api + "/brief?project=" + project,cookie)).body).page;
+    const history = async (ref:string, digest = current.digest) => JSON.parse((await w.send(api +
+      "/brief?project=" + project + "&digest=" + digest + "&history=" + ref,cookie)).body);
+    expect(await history("list",expectedDigest)).toEqual({state:"moved"});
+    const versions = await history("list");
+    expect(versions.entries).toHaveLength(1);
+    expect(versions.entries[0].commit).toBe(expectedDigest);
+    expect(await history(versions.entries[0].ref)).toMatchObject({state:"version",title:"Booking brief",body:"Open questions"});
+    expect(await history("v"+"0".repeat(48))).toEqual({state:"expired"});
+    const restored = JSON.parse((await save("/brief",{expectedDigest:current.digest})).body).page;
+    const repeated = JSON.parse((await save("/brief",{expectedDigest:restored.digest,body:"Revised fees"})).body).page;
+    expect(repeated.digest).not.toBe(current.digest);
+    expect((await history("list", repeated.digest)).entries.map((row:{commit:string}) => row.commit))
+      .toEqual([restored.digest,current.digest,expectedDigest]);
+    } finally { vi.useRealTimers(); }
     const opened = await w.send("/library?page=brief&project=" + project,cookie);
     expect(opened.status).toBe(200);
     expect(opened.body).toContain("Revised fees");
