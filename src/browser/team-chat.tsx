@@ -1,5 +1,5 @@
 import { avatarAccessories, avatarColors, avatarShapes, type LeadPin, type LeadProfile, type TeamLead } from "../team-contract.js";
-import { pinHref, refreshLeadPins, useLeadPins } from "./shell.js";
+import { pinHref, refreshLeadPins, useLeadPins } from "./pinned-leads.js";
 import { AgentFace } from "./ui/agent-face.js";
 import { KIcon, KOverlay } from "./ui/kit/index.js";
 import { useMarkdownComposer } from "./use-markdown-composer.js";

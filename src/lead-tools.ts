@@ -1166,7 +1166,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
   find_tools: {
     // Counted before the call is read, so an invalid search still uses one of the reply's three.
     prepare: (ctx, raw) => { if (ctx.findTools !== undefined) ctx.findTools.searches++; return raw; },
-    description: "Load your other tools, by exact name (up to 6, comma-separated) or by what you want to do. They cover the queue (order, reserve, release, cancel), editing a plan, agents and models, project activity and knowledge, acceptance evidence, flows, subagents, sweeps, the roadmap, Pages, Canvas feedback, cards and charts, Direct Chats, the web and GitHub, project tools and integrations, skills, settings pages, people, promises, usage limits, attachments, handoffs, tidying up, and Toolroll's look. Search before saying something can't be done. What loads can be called from your next step in this reply, not in the same step.",
+    description: "Search by goal or up to 6 comma-separated tool names before claiming a limitation. Covers tasks, plans, agents, models, evidence, flows, roadmap, Pages, Canvas, charts, Direct Chats, web, GitHub, integrations, skills, settings, people, usage and attachments. Call loaded tools next step.",
     handle: (ctx, args) => {
       const state = ctx.findTools;
       if (state === undefined) return { ok: false, message: "find_tools works inside a conversation reply." };
@@ -1602,7 +1602,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     handle: ctx => ({ ok: true, body: { repos: ctx.who.repos.map((_, index) => ({ repo: `r${index + 1}` })) } }),
   },
   get_project_tools: {
-    description: "Read a project's tools (the MCP servers its builds get, and only those), the services that connect by signing in, the common tools list and servers found on this computer. A service in connectBySigningIn (Stripe, Notion, Linear, Sentry, Jira…) connects in one click: the person signs in on the service's own page, so give them its connect link (for this repo; another project has its own) and never propose tool_add for it. When saying a service is connected, name the project it is connected to (its list_repos name). Add/remove others with propose_action tool_add/tool_remove; secrets are set only on the Tools page.",
+    description: "List this project's MCP servers, sign-in services, common tools and local servers. For connectBySigningIn give the project-specific connect link, never tool_add. Name the list_repos project when reporting connections. For others use propose_action tool_add/tool_remove. Set secrets only on Tools.",
     handle: (ctx, args) => {
       const repo = repoPathOf(ctx.who, args["repo"]);
       if (repo === null) return { ok: false, message: "Choose a project from list_repos." };
@@ -2207,7 +2207,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   get_capabilities: {
-    description: "Read full details of what can run now: agents (with sign-in commands), workers (capacity and running tasks), tools and skills (status and next steps), integrations and checks, each with its next step and show_control link. DATA already includes a compact capabilities summary; call this when you need full details, settings links, or projects past the first 8. Leave out repo to read up to 8 projects. Read-only; probes nothing and spends nothing.",
+    description: "Read agent sign-in commands, worker capacity and tasks, tools, skills, integrations, checks and show_control links. DATA summarizes capabilities. Omit repo for up to 8 projects. Read-only, no probes or spend.",
     handle: (ctx, args) => {
       const repo = args["repo"] === undefined ? null : repoPathOf(ctx.who, args["repo"]);
       if (args["repo"] !== undefined && repo === null) return { ok: false, message: "Choose a project from list_repos." };

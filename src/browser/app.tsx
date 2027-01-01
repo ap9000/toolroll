@@ -46,7 +46,7 @@ import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
 import { ActionCards, DeferredPart, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
 import { installLazyDiffs } from "./lazy-diff.js";
-import { installShortcuts } from "./shortcuts.js";
+import { toast } from "./toast.js";
 import { PresenceSeed } from "./presence.js";
 import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderMatches, renderNow, renderNowMs, renderPinned, searchOf, useBrowserState, whenHydrated, type RenderEnv } from "./render-env.js";
 
@@ -847,7 +847,17 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const controller = useWorkspace(initial);
   const epoch = controller.epoch;
   // Set before the parts' rooms settle (a layout effect runs before their passive ones); kept in step on a re-read.
-  useEffect(() => installShortcuts(controller.workspace.user), [controller.workspace.user]);
+  const shortcutUser = controller.workspace.user;
+  useEffect(() => {
+    let active = true;
+    let uninstall: (() => void) | undefined;
+    // Like the toast host, load after the initial controls have hydrated.
+    void new Promise<void>(resolve => whenHydrated(() => setTimeout(resolve, 0)))
+      .then(() => import("./shortcuts.js")).then(({ installShortcuts }) => {
+        if (active) uninstall = installShortcuts(shortcutUser);
+      }, () => { if (active) toast.error("Reload to use keyboard shortcuts."); });
+    return () => { active = false; uninstall?.(); };
+  }, [shortcutUser]);
   useLayoutEffect(() => { setLiveQuiet(controller.workspace.sensitive); }, [controller.workspace.sensitive]);
   const resultHost = useRef<HTMLDivElement>(null);
   const [teamSnapshot, setTeamSnapshot] = useState<TeamSnapshot | undefined>(initial.team);
@@ -986,7 +996,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   }, [sheet]);
   return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><FastOwnerActsContext.Provider value={new Set(workspace.fastActs ?? [])}><StepUpContext.Provider value={workspace.stepUp}><LocalStepUpContext.Provider value={workspace.localStepUp}><PresenceSeed.Provider value={workspace.presence ?? null}><PagePath.Provider value={workspace.path}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
-    <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} />}</aside>
+    <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current}><PinnedLeads key={workspace.user} workspace={workspace} /></Rail>}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
       <PhoneHeader key={workspace.path} workspace={workspace} title={phoneTitle} back={back} states={states} current={current} trailing={<>
         {isChat && hasWork && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
@@ -1207,4 +1217,20 @@ function start(): void {
 // for this bundle from an inline script (browser-shell.ts), which may run before the rest of the document is parsed.
 if (typeof document !== "undefined") {
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true }); else start();
+}
+
+// Pin data is client-only. Keep its editor and avatar assets off the initial page.
+function PinnedLeads({ workspace }: { workspace: BrowserWorkspace }) {
+  const [Pins, setPins] = useState<typeof import("./pinned-leads.js").default | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (failed) return;
+    let current = true;
+    void import("./pinned-leads.js").then(module => {
+      if (current) setPins(() => module.default);
+    }, () => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [failed]);
+  if (failed) return <KButton variant="ghost" label="Retry loading pinned Leads" onClick={() => setFailed(false)} />;
+  return Pins && <Pins workspace={workspace} />;
 }
