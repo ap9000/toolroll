@@ -1,26 +1,43 @@
 import SwiftUI
 import ToolrollShared
 
-/// Identity and expression belong to the face. The small status symbol remains independent.
-public struct AgentFace: View {
-    let agent: String
-    let status: ThreadStatus
-    var size: CGFloat = 46
-    var badge = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+public struct FaceIdentity: Codable, Equatable, Sendable {
+    public let shape: AvatarShape
+    public let color: AvatarColor
+    public let accessory: AvatarAccessory
 
-    private var tint: Color {
-        switch agent.lowercased() {
-        case "lead": DesignTokens.faceLead
-        case "codex": DesignTokens.faceCodex
-        case "claude": DesignTokens.faceClaude
-        case "gemini": DesignTokens.faceGemini
-        default: .secondary
-        }
+    public init(shape: AvatarShape, color: AvatarColor, accessory: AvatarAccessory = .none) {
+        self.shape = shape
+        self.color = color
+        self.accessory = accessory
     }
 
+    public static let lead = Self(shape: .arch, color: .lead)
+    public static func legacy(_ agent: String) -> Self {
+        switch agent.lowercased() {
+        case "codex": Self(shape: .hex, color: .codex)
+        case "claude": Self(shape: .starburst, color: .claude)
+        case "gemini": Self(shape: .sparkle, color: .gemini)
+        case "lead": .lead
+        default: Self(shape: .capsule, color: .slate)
+        }
+    }
+}
+
+/// The badge reports work independently of the character's identity.
+public struct AgentFace: View {
+    let identity: FaceIdentity
+    let status: ThreadStatus
+    let size: CGFloat
+    let badge: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     public init(agent: String, status: ThreadStatus, size: CGFloat = 46, badge: Bool = true) {
-        self.agent = agent
+        self.init(identity: .legacy(agent), status: status, size: size, badge: badge)
+    }
+
+    public init(identity: FaceIdentity, status: ThreadStatus, size: CGFloat = 46, badge: Bool = true) {
+        self.identity = identity
         self.status = status
         self.size = size
         self.badge = badge
@@ -29,51 +46,23 @@ public struct AgentFace: View {
     public var body: some View {
         Canvas { context, bounds in
             context.scaleBy(x: bounds.width / 46, y: bounds.height / 46)
-            var shape = Path()
-            switch agent.lowercased() {
-            case "lead":
-                shape.addRoundedRect(in: CGRect(x: 7, y: 4, width: 32, height: 38),
-                                     cornerSize: CGSize(width: 16, height: 16))
-                shape.addRoundedRect(in: CGRect(x: 7, y: 21, width: 32, height: 21),
-                                     cornerSize: CGSize(width: 2, height: 2))
-            case "codex", "claude", "gemini":
-                let count = agent.lowercased() == "codex" ? 6 : agent.lowercased() == "claude" ? 20 : 8
-                for i in 0..<count {
-                    let angle = 2 * Double.pi * Double(i) / Double(count) - Double.pi / 2
-                    let radius = count == 6 ? 21.0 : i.isMultiple(of: 2) ? 22.0 : count == 8 ? 11.0 : 17.0
-                    let point = CGPoint(x: 23 + radius * cos(angle), y: 23 + radius * sin(angle))
-                    if i == 0 { shape.move(to: point) } else { shape.addLine(to: point) }
+            context.fill(FaceGeometry.body(identity.shape), with: .color(FaceGeometry.tint(identity.color)))
+            context.stroke(FaceGeometry.expression(status), with: .color(DesignTokens.statusOnFill),
+                           style: StrokeStyle(lineWidth: FaceGeometry.strokeWidth, lineCap: .round, lineJoin: .round))
+            if size >= FaceGeometry.minAccessorySize, identity.accessory != .none {
+                let path = FaceGeometry.accessory(identity.accessory)
+                if !FaceGeometry.outlined.contains(identity.accessory) {
+                    context.fill(path, with: .color(FaceGeometry.detail))
                 }
-                shape.closeSubpath()
-            default:
-                shape.addRoundedRect(in: CGRect(x: 4, y: 4, width: 38, height: 38), cornerSize: CGSize(width: 12, height: 12))
+                context.stroke(path, with: .color(FaceGeometry.ink),
+                               style: StrokeStyle(lineWidth: FaceGeometry.outlineWidth, lineCap: .round, lineJoin: .round))
+                context.stroke(path, with: .color(FaceGeometry.detail),
+                               style: StrokeStyle(lineWidth: FaceGeometry.detailWidth, lineCap: .round, lineJoin: .round))
             }
-            context.fill(shape, with: .color(tint))
-            var face = Path()
-            for x: CGFloat in [18, 28] {
-                if status == .fine || status == .stuck {
-                    face.move(to: CGPoint(x: x - 2.5, y: 21))
-                    face.addQuadCurve(to: CGPoint(x: x + 2.5, y: 21), control: CGPoint(x: x, y: status == .fine ? 17 : 21))
-                } else {
-                    face.addEllipse(in: CGRect(x: x - 1.2, y: 19, width: 2.4, height: 2.4))
-                }
-            }
-            if status == .asking {
-                // Questioning: one brow up, and a small mouth pulled to that side.
-                face.move(to: CGPoint(x: 25, y: 15.5))
-                face.addQuadCurve(to: CGPoint(x: 31, y: 14.5), control: CGPoint(x: 28, y: 12))
-                face.move(to: CGPoint(x: 15.5, y: 16.5))
-                face.addLine(to: CGPoint(x: 20, y: 16.5))
-                face.addEllipse(in: CGRect(x: 23, y: 26.5, width: 3.2, height: 3.2))
-            } else {
-                face.move(to: CGPoint(x: 19, y: 27))
-                face.addQuadCurve(to: CGPoint(x: 27, y: 27), control: CGPoint(x: 23, y: status == .fine ? 33 : status == .stuck ? 21 : 27))
-            }
-            context.stroke(face, with: .color(.white), style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
         }
         .frame(width: size, height: size)
         .overlay(alignment: .bottomTrailing) {
-            if badge && status != .unknown {
+            if badge && size >= FaceGeometry.minBadgeSize && status != .unknown {
                 Group {
                     switch status {
                     case .working:

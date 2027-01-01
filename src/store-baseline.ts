@@ -43,10 +43,17 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 241;
+export const BASELINE_SCHEMA_VERSION = 243;
+
+export const V243_COLUMNS = [
+  "avatar_shape TEXT NOT NULL DEFAULT 'arch' CHECK(avatar_shape IN ('arch','shield','clover','capsule','cloud','hex','starburst','sparkle'))",
+  "avatar_color TEXT NOT NULL DEFAULT 'lead' CHECK(avatar_color IN ('lead','codex','claude','gemini','blue','berry','slate','teal'))",
+  "avatar_accessory TEXT NOT NULL DEFAULT 'none' CHECK(avatar_accessory IN ('none','visor','star','headphones','glasses','sprout','wrench'))",
+  "domain_summary TEXT NOT NULL DEFAULT '' CHECK(length(domain_summary) <= 160)",
+] as const;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "cf55d9e434c0a63ce38ffbff303e29627faa54301bae17b4e4c227ea7b0a7054";
+export const BASELINE_SHAPE_SHA256 = "063b828ad1b275258c2baa521d38c95149ff5e8689422714104aab860cf086d1";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -1614,7 +1621,7 @@ CREATE TRIGGER skill_test_no_delete BEFORE DELETE ON skill_test BEGIN SELECT RAI
 CREATE TABLE team_lead (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
  status TEXT NOT NULL CHECK(status IN ('active','paused')), created_by TEXT NOT NULL, created_at TEXT NOT NULL
-);
+, ${V243_COLUMNS.join(", ")});
 CREATE TABLE team_lead_project (
  lead TEXT NOT NULL REFERENCES team_lead(id), project TEXT NOT NULL, PRIMARY KEY(lead,project)
 );

@@ -1,3 +1,4 @@
+import enum ToolrollShared.MarkdownComposerPlanner
 import enum ToolrollShared.SendSetup
 import SwiftUI
 import UIKit
@@ -48,14 +49,15 @@ struct ChatComposer: View {
     let onSend: () -> Void
     @State private var plan: SendSetup?
     @State private var voice = VoiceInputController()
-    @FocusState private var focused: Bool
+    @State private var focused = false
+    @State private var composing = false
     @Environment(\.toolrollThemeColors) private var colors
     @ScaledMetric(relativeTo: .body) private var arrowSize: CGFloat = 32
 
-    private var count: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
+    private var count: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count }
     private var over: Bool { count > ChatLimits.maxCharacters }
     private var uploading: Bool { attachments.contains { $0.uploaded == nil } }
-    private var sendable: Bool { canSend && question == nil && (count > 0 || !attachments.isEmpty || canSubmitSelection) && !over && !uploading }
+    private var sendable: Bool { !composing && canSend && question == nil && (count > 0 || !attachments.isEmpty || canSubmitSelection) && !over && !uploading }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -163,14 +165,8 @@ struct ChatComposer: View {
 
     private var messageField: some View {
         let promptText = everyone == nil ? placeholder : "Message…"
-        return TextField(
-            text: $text,
-            prompt: Text(promptText).foregroundStyle(DesignTokens.textSecondaryOpaque),
-            axis: .vertical
-        ) {
-            Text(promptText)
-        }
-            .composerInput(lines: 6, focus: $focused)
+        return MarkdownField(text: $text, focused: $focused, composing: $composing, placeholder: promptText,
+                             pasteImage: canAttach ? { onAttach(.paste) } : nil)
             .accessibilityLabel(placeholder.hasPrefix("Message") ? placeholder : "Message")
             .accessibilityIdentifier("Message")
             .markingKey(question?.mark)
@@ -209,6 +205,123 @@ struct ChatComposer: View {
         if voice.isListening { voice.stop() }
         focused = false
         if let plan, let onSetup { onSetup(plan) } else { onSend() }
+    }
+}
+
+/// Keep one UIKit editor through SwiftUI updates so marked text, the caret and undo stay with the draft.
+private struct MarkdownField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    @Binding var composing: Bool
+    let placeholder: String
+    let pasteImage: (() -> Void)?
+    @Environment(\.isEnabled) private var enabled
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> Editor {
+        let view = Editor()
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainerInset = .zero
+        view.smartDashesType = .no
+        view.smartQuotesType = .no
+        view.delegate = context.coordinator
+        view.prompt.textColor = UIColor(DesignTokens.textSecondaryOpaque)
+        view.prompt.adjustsFontForContentSizeCategory = true
+        view.prompt.font = view.font
+        view.prompt.isAccessibilityElement = false
+        view.addSubview(view.prompt)
+        return view
+    }
+
+    func updateUIView(_ view: Editor, context: Context) {
+        context.coordinator.owner = self
+        view.isEditable = enabled
+        view.pasteImage = pasteImage
+        view.prompt.text = placeholder
+        view.textColor = UIColor(ToolrollTheme.ink)
+        if view.markedTextRange == nil, view.text != text {
+            view.text = text
+            view.undoManager?.removeAllActions(withTarget: view)
+        }
+        view.prompt.isHidden = !view.text.isEmpty
+        if focused && enabled && !view.isFirstResponder { view.becomeFirstResponder() }
+        if !focused && view.isFirstResponder { view.resignFirstResponder() }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Editor, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, let line = uiView.font?.lineHeight else { return nil }
+        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return CGSize(width: width, height: max(ceil(line), min(height, ceil(line * 6))))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var owner: MarkdownField
+        init(_ owner: MarkdownField) { self.owner = owner }
+        func textViewDidBeginEditing(_ view: UITextView) { owner.focused = true }
+        func textViewDidEndEditing(_ view: UITextView) {
+            owner.focused = false
+            textViewDidChange(view)
+        }
+        func textViewDidChange(_ view: UITextView) {
+            (view as? Editor)?.prompt.isHidden = !view.text.isEmpty
+            owner.composing = view.markedTextRange != nil
+            if !owner.composing && owner.text != view.text { owner.text = view.text }
+            view.invalidateIntrinsicContentSize()
+        }
+    }
+
+    final class Editor: UITextView {
+        let prompt = UILabel()
+        var pasteImage: (() -> Void)?
+        private var pasting = false
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            prompt.frame = CGRect(x: 0, y: 0, width: bounds.width, height: ceil(font?.lineHeight ?? 0))
+        }
+        override func paste(_ sender: Any?) {
+            if let pasteImage, UIPasteboard.general.hasImages && !UIPasteboard.general.hasStrings {
+                pasteImage()
+                return
+            }
+            pasting = true
+            defer { pasting = false }
+            super.paste(sender)
+        }
+        override func unmarkText() {
+            super.unmarkText()
+            delegate?.textViewDidChange?(self)
+        }
+        override func insertText(_ string: String) {
+            if string == "\n", !pasting, apply(.newline) { return }
+            super.insertText(string)
+        }
+        private func proposed(_ key: MarkdownComposerPlanner.Key) -> MarkdownComposerPlanner.Edit? {
+            guard isEditable, isFirstResponder, markedTextRange == nil else { return nil }
+            return MarkdownComposerPlanner.plan(text, selectedRange, key)
+        }
+        @discardableResult private func apply(_ key: MarkdownComposerPlanner.Key) -> Bool {
+            guard let edit = proposed(key) else { return false }
+            let expected = (text as NSString).replacingCharacters(in: edit.range, with: edit.insert)
+            selectedRange = edit.range
+            if edit.insert.isEmpty { super.deleteBackward() } else { super.insertText(edit.insert) }
+            if text == expected { selectedRange = edit.selection }
+            return true
+        }
+        override var keyCommands: [UIKeyCommand]? {
+            var keys = super.keyCommands ?? []
+            for key in [MarkdownComposerPlanner.Key.indent, .outdent] where proposed(key) != nil {
+                keys.append(UIKeyCommand(input: "\t", modifierFlags: key == .indent ? [] : .shift, action: #selector(tab(_:))))
+            }
+            return keys
+        }
+        @objc private func tab(_ command: UIKeyCommand) {
+            apply(command.modifierFlags.contains(.shift) ? .outdent : .indent)
+        }
     }
 }
 

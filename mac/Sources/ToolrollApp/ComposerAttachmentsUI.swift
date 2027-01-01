@@ -1,3 +1,4 @@
+import enum ToolrollShared.MarkdownComposerPlanner
 import AppKit
 import SwiftUI
 import ToolrollCore
@@ -635,6 +636,22 @@ extension View {
         let key = store.savesDrafts ? store.draftHistoryKey(thread) : nil
         let place = DraftPlace(key: key, account: store.accountMark)
         return self
+            .onKeyPress(keys: [.return, .tab]) { press in
+                guard focused, press.modifiers.intersection([.command, .option, .control]).isEmpty,
+                      let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                      editor.isEditable, !editor.hasMarkedText(), editor.string == draft.wrappedValue.text else { return .ignored }
+                let key: MarkdownComposerPlanner.Key = press.key == .return ? .newline :
+                    (press.modifiers.contains(.shift) ? .outdent : .indent)
+                guard let edit = MarkdownComposerPlanner.plan(editor.string, editor.selectedRange(), key) else { return .ignored }
+                let next = (editor.string as NSString).replacingCharacters(in: edit.range, with: edit.insert)
+                guard editor.shouldChangeText(in: edit.range, replacementString: edit.insert),
+                      let storage = editor.textStorage else { return .handled }
+                storage.replaceCharacters(in: edit.range, with: edit.insert)
+                editor.setSelectedRange(edit.selection)
+                editor.didChangeText()
+                if draft.wrappedValue.text != next { draft.wrappedValue.write(next, held: false) }
+                return .handled
+            }
             .onChange(of: place, initial: true) { _, place in
                 if let key = place.key { draft.wrappedValue.restoreHistory(key: key) }
             }
