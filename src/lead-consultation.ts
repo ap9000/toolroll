@@ -63,8 +63,12 @@ function files(store: Store) {
       return data;
     } finally { closeSync(fd); }
   }
+  // This handle lives for one synchronous store transaction. Share only the project
+  // inventory across cards. Each reader and sender still proves access independently.
+  let paths: string[] | undefined;
   return {
     names, load,
+    projects: () => paths ??= store.listProjects().map(p => p.path),
     save(data: Saved) {
       const text = JSON.stringify(saved.parse(data));
       if (Buffer.byteLength(text) > 65536) invalid("Choose fewer projects.");
@@ -128,8 +132,8 @@ function candidate(store: Store, taskId: string, projects: string[]) {
     candidateDigest: digest([taskId, task.state, ref.id, store.getScope(taskId)?.digest, run, result, artifacts]) };
 }
 
-function resolve(store: Store, who: VerifiedApprover, input: Pick<Request, "source" | "destination" | "taskId" | "projectIds">) {
-  const projects = store.listProjects().map(p => p.path).filter(p => store.accountCanAccess(who.name, p));
+function resolve(store: Store, who: VerifiedApprover, input: Pick<Request, "source" | "destination" | "taskId" | "projectIds">, paths: readonly string[]) {
+  const projects = paths.filter(p => store.accountCanAccess(who.name, p));
   const a = access(store, who, input.source, projects), b = access(store, who, input.destination, projects);
   const common = a.projects.filter(p => b.projects.includes(p) && who.repos.includes(p));
   const projectIds = [...new Set(input.projectIds ?? common)].sort();
@@ -149,7 +153,7 @@ function threadMatches(store: Store, thread: number, p: Participant): boolean {
 }
 
 /** Only a unique accessible conversation can resolve a Lead name. Bind the exact IDs before consent. */
-function destinationOf(ctx: Context, target: Participant): Participant {
+function destinationOf(ctx: Context, target: Participant, paths: readonly string[]): Participant {
   if (target.kind !== "lead" || target.conversationId || target.leadId.startsWith("lead:")) return target;
   const { store, who } = ctx;
   if (target.leadId === "personal") {
@@ -157,7 +161,7 @@ function destinationOf(ctx: Context, target: Participant): Participant {
     if (!thread) denied();
     return { kind: "lead", leadId: "lead:" + thread.id };
   }
-  const projects = store.listProjects().map(p => p.path).filter(p => store.accountCanAccess(who.name, p));
+  const projects = paths.filter(p => store.accountCanAccess(who.name, p));
   const rows = store.handle.prepare(`SELECT c.id,c.lead FROM team_conversation c JOIN team_lead l ON c.lead=l.id
     JOIN team_participant p ON p.conversation=c.id AND p.active=1 AND p.account=?
     WHERE l.id=? OR l.name=? COLLATE NOCASE`).all(who.name, target.leadId, target.leadId);
@@ -183,12 +187,12 @@ function current(ctx: Context, db: ReturnType<typeof files>, data: Saved) {
   const matches = (p: Participant) => thread !== undefined ? threadMatches(store, thread, p) : p.kind === "task" && p.taskId === ctx.task;
   if ((thread !== undefined || ctx.task !== undefined) && !(mine && matches(row.source)) && !(data.dispatched && matches(row.destination))) denied();
   if (row.status === "revoked") denied();
-  const owner = verifyApproverStanding(store, row.requestedBy, data.generation, store.listProjects().map(p => p.path), "personal");
+  const owner = verifyApproverStanding(store, row.requestedBy, data.generation, db.projects(), "personal");
   let status: LeadConsultation["status"] = row.status;
   if (!owner.ok) status = "revoked";
   else {
     try {
-      if (resolve(store, owner.who, row).policy !== data.policy) status = "stale";
+      if (resolve(store, owner.who, row, db.projects()).policy !== data.policy) status = "stale";
     } catch (error) {
       if (!(error instanceof ConsultationRefusal)) throw error;
       status = error.code === "access" ? "revoked" : "stale";
@@ -204,7 +208,7 @@ function current(ctx: Context, db: ReturnType<typeof files>, data: Saved) {
   if (status === "revoked" || (status === "stale" && (!mine || (thread !== undefined && matches(row.destination))))) denied();
   if (row.projectIds.some(p => !who.repos.includes(p))) denied();
   if (!mine) {
-    try { resolve(store, who, row); }
+    try { resolve(store, who, row, db.projects()); }
     catch (e) { if (e instanceof ConsultationRefusal) denied(); throw e; }
   }
   return row;
@@ -226,7 +230,7 @@ export function proposeConsultation(ctx: Context, value: unknown): LeadConsultat
       if (data.request !== digest(input)) conflict("That request ID already names different details.");
       return current(ctx, db, data);
     }
-    const { fields, policy } = resolve(store, who, { ...input, destination: destinationOf(ctx, input.destination) });
+    const { fields, policy } = resolve(store, who, { ...input, destination: destinationOf(ctx, input.destination, db.projects()) }, db.projects());
     for (const k of ["runId", "resultId", "candidateDigest"] as const)
       if (input[k] !== undefined && input[k] !== fields[k]) conflict("The result changed. Review it again.");
     const { source, destination } = fields;

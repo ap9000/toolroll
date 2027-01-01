@@ -158,7 +158,7 @@ test("named Lead tools carry one person-confirmed brief and the reply across liv
     await vi.waitFor(() => expect(runtime.domain.snapshot(actor, conversationId).messages.at(-1)?.status).toBe("answered"));
   }
   try {
-    calls.push([{ name: "find_tools", args: { query: "propose_consultation" } }], [{ name: "propose_consultation", args: {
+    calls.push([{ name: "find_tools", args: { query: "ask_advice" } }], [{ name: "ask_advice", args: {
       purpose: "review", destination: { kind: "lead", leadId: "Security" }, brief: input.brief, requestId: "review-tax" } }], []);
     await send(design.thread.conversationId, "Ask Security to review checkout totals.");
     const request = (await show(design.thread.conversationId)).consultations?.[0];
@@ -167,9 +167,9 @@ test("named Lead tools carry one person-confirmed brief and the reply across liv
     const id = request!.id;
     confirmAndDispatchConsultation(f.ctx, id);
     expect((await show(security.thread.conversationId)).consultations?.[0]?.status).toBe("dispatched");
-    calls.push([{ name: "find_tools", args: { query: "list_consultations,read_consultation,answer_consultation" } }],
-      [{ name: "list_consultations", args: {} }, { name: "read_consultation", args: { id } }],
-      [{ name: "answer_consultation", args: { id, ...reply } }], []);
+    calls.push([{ name: "find_tools", args: { query: "list_advice,read_advice,give_advice" } }],
+      [{ name: "list_advice", args: {} }, { name: "read_advice", args: { id } }],
+      [{ name: "give_advice", args: { id, ...reply } }], []);
     await send(security.thread.conversationId, "Review the checkout request and send your advice.");
     expect((await show(design.thread.conversationId)).consultations).toMatchObject([{ id, status: "answered", answer: { ...reply, author: "Security" } }]);
   } finally { await runtime.close(); }
