@@ -9,6 +9,7 @@ type Picture = { src: string; label: string };
 
 async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await pageRequest(path, { cache: "no-store", signal });
+  if (response.status === 401 || response.status === 403) throw new Error("Access changed");
   if (!response.ok) throw Error();
   return response.json();
 }
@@ -51,7 +52,7 @@ function Compare({ images, failed }: { images: Picture[]; failed: () => void }) 
           <option key={src} value={i} disabled={i === pair[1 - side]}>{i + 1}. {label || "Screenshot"}</option>)}
       </select>
       <a key={image.src} href={image.src} target="_blank" rel="noopener noreferrer" className="k-link">
-        <img src={image.src} alt={image.label || "Open screenshot"} onError={failed} />
+        <img src={image.src} alt={image.label || "Open screenshot"} onError={e => { e.currentTarget.hidden = true; failed(); }} />
       </a>
     </div>;
   })}</div>;
@@ -63,7 +64,14 @@ function Pictures({ detail }: { detail: PageRead }) {
   const [loading, load] = useState(true);
   const [comparing, compare] = useState(false);
   const [retry, refresh] = useState(0);
+  const [visible, resume] = useState(!document.hidden);
   useEffect(() => {
+    const visibility = () => resume(!document.hidden);
+    document.addEventListener("visibilitychange", visibility);
+    return () => document.removeEventListener("visibilitychange", visibility);
+  }, []);
+  useEffect(() => {
+    if (!visible) { set([]); compare(false); return; }
     const controller = new AbortController(), { signal } = controller;
     const end = () => { controller.abort(); set([]); load(false); fail(true); };
     window.addEventListener(draftsEnded, end);
@@ -77,15 +85,20 @@ function Pictures({ detail }: { detail: PageRead }) {
           if (signal.aborted) return;
           for (const row of rows) pictures.set(row.src, row);
           set([...pictures.values()]);
-        } catch { if (signal.aborted) return; fail(true); }
+        } catch (error) {
+          if (signal.aborted) return;
+          if (error instanceof Error && error.message === "Access changed") { end(); return; }
+          fail(true);
+        }
       }
       load(false);
     })();
     return () => { controller.abort(); window.removeEventListener(draftsEnded, end); };
-  }, [detail, retry]);
+  }, [detail, retry, visible]);
+  if (!visible) return null;
   return <>
     {images.length > 1 && <KButton label={comparing ? "Show all" : "Compare screens"} onClick={() => compare(!comparing)} />}
-    {comparing && images.length > 1 ? <Compare images={images} failed={() => fail(true)} /> :
+    {comparing && images.length > 1 ? <Compare images={images} failed={() => { compare(false); fail(true); }} /> :
     <div className="cv-images">{images.map(({ src, label }) =>
       <a key={retry + src} href={src} target="_blank" rel="noopener noreferrer" className="k-link">
         <img src={src} alt="" loading="lazy" onError={e => { e.currentTarget.hidden = true; fail(true); }} />
