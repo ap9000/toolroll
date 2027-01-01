@@ -4054,11 +4054,17 @@ struct DoneToast: View {
 }
 
 private struct DoneToastGlass: ViewModifier {
+    @Environment(\.toolrollInterface) private var style
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous))
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous)
+        if style == .classic || reduceTransparency {
+            content.background(ToolrollTheme.paper, in: shape)
+        } else if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
         } else {
-            content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous)).shadow(color: DesignTokens.separator.opacity(0.25), radius: 10, y: 3)
+            content.background(.regularMaterial, in: shape).shadow(color: DesignTokens.separator.opacity(0.25), radius: 10, y: 3)
         }
     }
 }
@@ -4151,14 +4157,23 @@ private struct TaskNavBarChrome: ViewModifier {
     let repeats: Bool
     let provider: String?
 
+    @Environment(\.toolrollInterface) private var style
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
         let subtitle = (repeats ? [run] : [project, run]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         if #available(iOS 26.0, *) {
-            content
+            let bar = content
                 .navigationSubtitle(Text(verbatim: subtitle))
                 .safeAreaInset(edge: .top, spacing: 0) {
                     SessionIndicatorBar()
                 }
+            if style == .glass && !reduceTransparency {
+                bar.toolbarBackground(.automatic, for: .navigationBar)
+            } else {
+                bar.toolbarBackground(ToolrollTheme.paper, for: .navigationBar)
+                    .toolbarBackground(.visible, for: .navigationBar)
+            }
         } else {
             content
                 .toolbarBackground(ToolrollTheme.paper, for: .navigationBar)
