@@ -410,9 +410,9 @@ struct WorkInboxView: View {
             .sheet(isPresented: $showProjects) { ProjectsSheet(appState: appState) }
             .sheet(isPresented: $showAdvice, onDismiss: { Task { await loadAdvice() } }) {
                 let scope = appState.chatScope
-                AdviceReview {
-                    try await appState.chatFetch(scope: scope) { try await $0.adviceInbox() }
-                } decide: { id, send in
+                AdviceReview(requests: {
+                    try await appState.chatFetch(scope: scope) { try await $0.pendingRequests() }
+                }) { id, send in
                     guard scope == appState.chatScope, appState.canRunActions else { throw CompanionMacRoutingError.notActive }
                     try await appState.chatFetch(scope: scope) { try await $0.decideAdvice(id: id, send: send) }
                 }.id(scope)
@@ -1233,9 +1233,9 @@ struct WorkInboxView: View {
         let read = UUID()
         adviceRead = read
         do {
-            let inbox = try await appState.chatFetch(scope: scope) { try await $0.adviceInbox() }
+            let requests = try await appState.chatFetch(scope: scope) { try await $0.pendingRequests() }
             guard !Task.isCancelled, scope == appState.chatScope, read == adviceRead else { return }
-            adviceCount = inbox.result.count
+            adviceCount = requests.count
             adviceFailed = false
         } catch {
             guard !Task.isCancelled, scope == appState.chatScope, read == adviceRead else { return }

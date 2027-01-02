@@ -266,6 +266,7 @@ enum Behavior: Sendable {
     case watch([String])
     case watchEnd([String])
     case watchError([String], code: String)
+    case reply(@Sendable ([String: String]) -> String)
 }
 
 /// How the fake Mac answers `pair.ready`.
@@ -375,7 +376,8 @@ actor FakeMac {
             var metadata = req["params"] as? [String: Any] ?? [:]
             if method == "chat.direct.secret" { metadata.removeValue(forKey: "secretValue") }
             if method == "terminal.save.v1" { lastTerminalSave = try JSONSerialization.data(withJSONObject: metadata) }
-            params.append(metadata.mapValues { "\($0)" })
+            let paramStrings = metadata.mapValues { "\($0)" }
+            params.append(paramStrings)
             events.append(method)
             if pairing != nil {
                 await pairingRequest(method, params: req["params"] as? [String: Any] ?? [:], streamId: frame.streamId, socket: socket)
@@ -402,7 +404,12 @@ actor FakeMac {
                 await push(CompanionFrame(type: .res, streamId: frame.streamId, seq: 0, payload: Data(hello.utf8)), socket)
                 return
             }
-            await respond(behaviors[method] ?? .error(code: "route_not_allowed", message: "no"), streamId: frame.streamId, socket: socket)
+            let chosen = behaviors[method] ?? .error(code: "route_not_allowed", message: "no")
+            if case .reply(let build) = chosen {
+                await respond(.result(build(paramStrings)), streamId: frame.streamId, socket: socket)
+            } else {
+                await respond(chosen, streamId: frame.streamId, socket: socket)
+            }
         default:
             break
         }
@@ -523,6 +530,8 @@ actor FakeMac {
             if case .watchError(_, let code) = behavior {
                 await push(CompanionFrame(type: .error, streamId: streamId, seq: 0, payload: Data(#"{"code":"\#(code)","message":"stopped"}"#.utf8)), socket)
             }
+        case .reply:
+            break
         }
     }
 

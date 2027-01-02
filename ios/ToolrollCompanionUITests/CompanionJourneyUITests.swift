@@ -237,8 +237,7 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     func test03IrreversibleRefusedThenAllowed() throws {
-        // The first passkey this launch is declined (as a person dismissing the sheet): locked approvals refuse it.
-        launchLocked(["--soft-passkey-decline-first"])
+        launchLocked(["--soft-passkey-decline-first", "--soft-passkey-sheet"])
         openTask("Retire the legacy sessions table")
         waitFor("Drop the legacy sessions table?")
         let note = app.descendants(matching: .any)["question.note"].firstMatch
@@ -247,21 +246,25 @@ final class CompanionJourneyUITests: JourneyCase {
         let draft = "Keep the export for the audit."
         note.typeText(draft)
         tap("Drop it now")
+        let submit = app.buttons["question.submit"].firstMatch
+        XCTAssertTrue(submit.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        submit.tap()
         waitFor("Confirm and send")
         shot("07-irreversible-confirm")
-        tap("Confirm and send")
-        // Locked: the Mac refuses the answer until this iPhone's approvals are unlocked; the passkey was declined.
-        XCTAssertTrue(button("Drop it now").wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        tap("Cancel")
+        XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 10))
         XCTAssertEqual(note.value as? String, draft)
         XCTAssertFalse(element(containing: "has your answer").exists)
-        shot("08-irreversible-refused-locked")
+        shot("08-irreversible-refused-canceled")
         XCTAssertTrue(element(containing: "Drop the legacy sessions table?").exists, "the question is still open")
-        tap("Drop it now")
+        submit.tap()
+        waitFor("Confirm and send")
         tap("Confirm and send")
         waitFor("has your answer", timeout: 30)
+        XCTAssertFalse(passkeySheet.exists, "login-only policy needs no per-action passkey")
         waitFor("Drop it now")
         waitGone("Drop the legacy sessions table?", timeout: 30)
-        shot("09-irreversible-allowed-after-unlock")
+        shot("09-irreversible-allowed-after-confirm")
     }
 
     func test04ReleaseHold() throws {
@@ -2308,36 +2311,35 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     func test12ApprovalsPolicyTightenFreelyLoosenWithPasskey() throws {
-        // Every passkey first shows iOS's own alert, so a change that saves without one never asked.
         launchLocked(["--soft-passkey-decline-first", "--soft-passkey-sheet"])
         openSettings()
         tap("Approvals and safety")
-        let picker = button("Passkey prompt")
-        picker.scrollIntoViewIfNeeded(in: app)
-        func says(_ choice: String, _ why: String) {
-            let shown = expectation(for: NSPredicate(format: "value == %@", choice), evaluatedWith: picker)
-            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 20), .completed, why)
+        waitFor("Actions inside the app don’t ask again.")
+        XCTAssertFalse(button("Passkey prompt").exists, "per-action passkey prompt is retired")
+        let unlock = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Unlock Toolroll with")).firstMatch
+        XCTAssertTrue(unlock.waitForExistence(timeout: 10))
+        XCTAssertEqual(unlock.value as? String, "0", "launchLocked starts with unlock on open off")
+        unlock.switches.firstMatch.exists ? unlock.switches.firstMatch.tap() : unlock.tap()
+        XCTAssertEqual(unlock.value as? String, "1", "enabling unlock on open saves locally")
+        XCTAssertFalse(passkeySheet.exists, "toggling unlock on open needs no passkey")
+        shot("30-unlock-on-open-enabled")
+        unlock.switches.firstMatch.exists ? unlock.switches.firstMatch.tap() : unlock.tap()
+        XCTAssertEqual(unlock.value as? String, "0", "disabling unlock on open saves locally")
+        XCTAssertFalse(passkeySheet.exists, "disabling unlock on open needs no passkey")
+        let fast = app.switches["Fast"].firstMatch
+        if fast.waitForExistence(timeout: 5), fast.isEnabled {
+            let before = fast.value as? String
+            fast.switches.firstMatch.exists ? fast.switches.firstMatch.tap() : fast.tap()
+            let flipped = expectation(for: NSPredicate(format: "value != %@", before ?? ""), evaluatedWith: fast)
+            XCTAssertEqual(XCTWaiter.wait(for: [flipped], timeout: 15), .completed, "Fast toggle saves without a per-action passkey")
+            XCTAssertFalse(passkeySheet.exists, "Fast toggle needs no per-action passkey")
+            shot("31-fast-toggled")
+            fast.switches.firstMatch.exists ? fast.switches.firstMatch.tap() : fast.tap()
+            let restored = expectation(for: NSPredicate(format: "value == %@", before ?? ""), evaluatedWith: fast)
+            XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 15), .completed, "Fast toggle restores cleanly")
+            XCTAssertFalse(passkeySheet.exists)
         }
-        says("Once per session", "the choice made at pairing")
-        // Asking more often needs nothing.
-        picker.tap()
-        tap("Ask every time")
-        says("Ask every time", "asking more often saves at once")
-        XCTAssertFalse(passkeySheet.exists, "asking more often needs no passkey")
-        shot("30-policy-tightened")
-        // Asking less often takes a live passkey: declined first, so nothing changes …
-        picker.tap()
-        tap("Once per session")
-        answerPasskeySheet()
-        XCTAssertTrue(picker.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        says("Ask every time", "a declined passkey changes nothing")
-        shot("31-policy-loosen-declined")
-        // … then with the passkey it sticks.
-        picker.tap()
-        tap("Once per session")
-        answerPasskeySheet()
-        says("Once per session", "the passkey saved it")
-        shot("32-policy-loosened-with-passkey")
+        shot("32-approvals-login-only")
     }
 
     /// One passkey opens a session for ordinary changes. This project has protected files, so a chat there still asks
@@ -2417,10 +2419,9 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertEqual(phoneCode.label.replacingOccurrences(of: "Code:", with: "").filter { $0.isLetter || $0.isNumber }.uppercased(),
                        pairing.code.replacingOccurrences(of: "-", with: "").uppercased())
         try onMac { try await console.confirm(pairing.id) }
-        tap("Turn on approvals", timeout: 30)
-        waitFor("How often should approvals ask?", timeout: 30)
-        finishPairing()
         waitForMac("Studio B")
+        XCTAssertFalse(button("Turn on approvals").exists)
+        XCTAssertFalse(app.staticTexts["How often should approvals ask?"].exists)
         shot("33-second-mac-paired")
         func checkTerminalMac(_ name: String) {
             openSettings()

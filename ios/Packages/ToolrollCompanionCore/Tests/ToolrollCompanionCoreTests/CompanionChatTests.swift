@@ -1419,3 +1419,29 @@ func domainConversationIdentity() throws {
     #expect(body["preset"] as? String == "Design")
     #expect(body["firstRunPrompt"] == nil)
 }
+
+@Test("pendingRequests fetches past the first six consultations and rejects repeated cursors")
+func pendingRequestsPaginationAndCursorGuard() async throws {
+    func rowJSON(_ index: Int) -> String {
+        #"{"id":"adv-\#(index)","source":{"name":"Lead"},"destination":{"name":"Design"},"requestedBy":"Alex","purpose":"review","audienceNote":"Shared.","projectIds":["Shop"],"brief":{"objective":"Check \#(index)","currentState":"Ready","acceptance":[],"constraints":[],"refs":[]}}"#
+    }
+    let firstSix = (1...6).map(rowJSON).joined(separator: ",")
+    let seventh = rowJSON(7)
+    let h = try Harness()
+    _ = try await h.connect()
+    let source = LiveCompanionSource(client: h.client)
+    await h.mac.set("chat.read", .reply { params in
+        params["after"] == "adv-6"
+            ? #"{"result":[\#(seventh)]}"#
+            : #"{"result":[\#(firstSix)],"after":"adv-6"}"#
+    })
+    let all = try await source.pendingRequests()
+    #expect(all.map(\.id) == (1...7).map { "adv-\($0)" })
+
+    await h.mac.set("chat.read", .reply { params in
+        params["after"] == "adv-6"
+            ? #"{"result":[\#(seventh)],"after":"adv-6"}"#
+            : #"{"result":[\#(firstSix)],"after":"adv-6"}"#
+    })
+    await #expect(throws: URLError.self) { _ = try await source.pendingRequests() }
+}
