@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readReleaseFiles } from "./release-files.js";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -8,7 +9,8 @@ import { gateTaskId, journalFile, readJournal, REQUIRED_PR_CHECKS, REQUIRED_PR_C
 import type { MainProof } from "./release-main.js";
 import { DatabaseSync } from "node:sqlite";
 import { purposeCheckMode, readReleaseCheckPurpose } from "./contracts/release-terms.js";
-import { liveSchemaProblem } from "./release-cli.js";
+import { liveSchemaProblem, runReleaseCommand } from "./release-cli.js";
+import { changelog } from "../scripts/review-lint.mjs";
 import { recordReleaseCi } from "./release-approval.js";
 import { releaseCiOf } from "./release-refusal.js";
 import { githubJson, mainReads, prepareRelease, releaseAdapters, type Exec } from "./release-adapters.js";
@@ -461,6 +463,9 @@ describe("release-main helpers", () => {
 
   test("changelogWith puts the entry before the newest release; harnessChanges names CI's rules and the harness", () => {
     expect(changelogWith("# Changelog\n\n## 0.9.118 — x\n", "0.9.119", "- A.", "2026-11-25")).toBe("# Changelog\n\n## 0.9.119 — 2026-11-25\n\n- A.\n\n## 0.9.118 — x\n");
+    expect(changelogWith("## Unreleased\n\n", "0.9.119", "- A.", "2026-11-25")).toBe("## Unreleased\n\n## 0.9.119 — 2026-11-25\n\n- A.\n\n");
+    expect(changelogWith("## Unreleased\r\n### Fixed\r\n- A.", "0.9.119", "New theme.", "2026-11-25"))
+      .toBe("## 0.9.119 — 2026-11-25\n\nNew theme.\n\n### Fixed\n- A.\n\n");
     expect(harnessChanges(["src/serve.ts", ".github/workflows/ci.yml", "scripts/release-check.mjs", "vitest.config.ts", "docs/x.md", "scripts/browser-build.mjs"]))
       .toEqual([".github/workflows/ci.yml", "scripts/release-check.mjs", "vitest.config.ts", "scripts/browser-build.mjs"]);
   });
@@ -654,6 +659,59 @@ describe("GitHub as a release from main reads it (release-adapters.ts mainReads)
 
   const history = `repos/${REPO}/pulls?state=all&head=${encodeURIComponent(REPO.split("/")[0] + ":" + PROOF.branch)}&per_page=100`;
   const used = /release-0\.9\.119 already had a pull request.*next version number/i;
+
+  test("release prepare --notes publishes pending changes and required actions once under the new version", async () => {
+    const action = "- **Homebrew users: run `brew upgrade` once.** Keep your settings\n  when you switch.";
+    const previous = "## 0.9.118 — 2026-11-24\n\n### Fixed\n- Earlier fix.\n";
+    const sections = [
+      ["New", "- **Quick search.** Find tasks.", "- **Recent tasks.** Reopen a task."],
+      ["Changed", "- **Faster startup.**", "- Clearer status."],
+      ["Fixed", "- **Restored drafts.**", "- Faster loading."],
+      ["Action needed", action, "- Restart the app."],
+    ] as const;
+    const draft = sections.map(([name, pending]) => `### ${name}\n${pending}`).join("\n\n");
+    const notes = sections.map(([name, , added]) => `### ${name}\n${added}`).join("\n\n");
+    const cwd = stateDir();
+    writeFileSync(join(cwd, "notes.md"), `Better navigation.\n\n${notes}`);
+    const version = "0.9.118";
+    const files = new Map([
+      ["package.json", JSON.stringify({ version })],
+      ["package-lock.json", JSON.stringify({ version, packages: { "": { version } } })],
+      ["CHANGELOG.md", `# Changelog\n\n## Unreleased\n\nEasier upgrades.\n\n${draft}\n\n${previous}`],
+    ]);
+    const read = ghWith({ [history]: [], [`repos/${REPO}/git/commits/${LATER}`]: { tree: { sha: TREE } } });
+    const blobs: string[] = [];
+    const run: Exec = async (gh, args, options) => {
+      const path = args.find(arg => arg.startsWith("repos/"));
+      const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+      if (args[0] === "pr") return ok(`https://github.com/${REPO}/pull/520`);
+      if (args.includes("POST")) {
+        if (path?.endsWith("/git/blobs")) blobs.push(JSON.parse(options!.input!).content);
+        return ok(JSON.stringify({ sha: HEAD }));
+      }
+      for (const [file, content] of files) {
+        if (path === `repos/${REPO}/contents/${file}?ref=${LATER}`) return ok(file);
+        if (path === `repos/${REPO}/git/blobs/${file}`) return ok(JSON.stringify({ encoding: "base64", content: Buffer.from(content).toString("base64") }));
+      }
+      return read(gh, args, options);
+    };
+    const lines: string[] = [];
+    const code = await runReleaseCommand(["prepare", "0.9.119", "--notes", "notes.md"], line => lines.push(line), {
+      cwd, prepare: input => prepareRelease(run, "/usr/bin/gh", { ...input, repo: REPO, date: "2026-11-25" }),
+    });
+    expect(code, lines.join("\n")).toBe(0);
+    const next = blobs.find(text => text.startsWith("# Changelog"))!;
+    expect(changelog(next)).toEqual([]);
+    expect(next).not.toContain("## Unreleased");
+    expect(next).toMatch(/^# Changelog\n\n## 0\.9\.119 — 2026-11-25\n/);
+    expect(next.endsWith(previous)).toBe(true);
+
+    const workflow = readFileSync(".github/workflows/publish.yml", "utf8");
+    const program = /awk -v v="\$version" '([^']+)' CHANGELOG.md > release-notes.md/.exec(workflow)![1]!;
+    const published = execFileSync("awk", ["-v", "v=0.9.119", program], { input: next, encoding: "utf8" });
+    const merged = sections.map(([name, pending, added]) => `### ${name}\n${pending}\n${added}`).join("\n\n");
+    expect(published.trim()).toBe(`Better navigation.\n\nEasier upgrades.\n\n${merged}`);
+  });
 
   test.each(["closed", "open"])("prepare refuses an already used branch (%s) before writing anything", async state => {
     const calls: string[] = [];

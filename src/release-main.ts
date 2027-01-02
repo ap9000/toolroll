@@ -113,12 +113,44 @@ export function bumpVersion(file: "package.json" | "package-lock.json", text: st
   return out;
 }
 
+function mergeReleaseNotes(pending: string, notes: string): string | null {
+  const sections = new Map<string, string[]>();
+  const collect = (body: string) => {
+    const [intro, ...parts] = body.split(/^###[ \t]+(.+?)[ \t]*\r?$/m);
+    for (let i = 0; i < parts.length; i += 2) {
+      const name = parts[i]!, items = parts[i + 1]!.trim();
+      if (!items) continue;
+      const existing = sections.get(name);
+      if (existing) existing.push(items);
+      else sections.set(name, [items]);
+    }
+    return intro!.trim();
+  };
+  const draft = collect(pending);
+  if (!draft && !sections.size) return null;
+  const theme = collect(notes);
+  const blocks = [...new Set([theme, draft].filter(Boolean))];
+  for (const name of new Set(["New", "Changed", "Fixed", "Action needed", ...sections.keys()])) {
+    const items = sections.get(name);
+    if (items) blocks.push(`### ${name}\n${items.join("\n")}`);
+  }
+  return blocks.join("\n\n");
+}
+
 /** CHANGELOG.md with `## <version> — <date>` and its notes before the first release heading (or at the end). */
 export function changelogWith(text: string, version: string, notes: string, date: string): string {
-  const heading = `## ${version} — ${date}`;
-  const entry = `${heading}\n\n${notes.trim()}\n\n`;
   const at = text.search(/^## (?!Unreleased[ \t]*\r?$)/m);
-  return at === -1 ? `${text.replace(/\s*$/, "\n\n")}${entry}` : `${text.slice(0, at)}${entry}${text.slice(at)}`;
+  const previous = at === -1 ? "" : text.slice(at);
+  let prefix = at === -1 ? text.replace(/\s*$/, "\n\n") : text.slice(0, at);
+  const draft = /^## Unreleased[ \t]*\r?$/m.exec(prefix);
+  if (draft) {
+    const merged = mergeReleaseNotes(prefix.slice(draft.index + draft[0].length), notes);
+    if (merged !== null) {
+      prefix = prefix.slice(0, draft.index);
+      notes = merged;
+    }
+  }
+  return `${prefix}## ${version} — ${date}\n\n${notes.trim()}\n\n${previous}`;
 }
 
 /** Whether CHANGELOG.md has an entry for `version` (the heading the release coordinator has always required). */
