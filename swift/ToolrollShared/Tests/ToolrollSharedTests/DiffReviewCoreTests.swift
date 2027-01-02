@@ -111,7 +111,7 @@ func diffWordsAcrossInsertions() {
 }
 
 @Test("DiffReviewLayout tracks one-sided block comments across context and folded runs")
-func diffReviewLayoutBlockCommentTracking() {
+func diffReviewLayoutBlockCommentTracking() async {
     var lines: [DiffLine] = [
         DiffLine(kind: .deletion, text: "/* old-only comment", oldLine: 1, newLine: nil),
         DiffLine(kind: .addition, text: "let active = true", oldLine: nil, newLine: 1),
@@ -136,6 +136,25 @@ func diffReviewLayoutBlockCommentTracking() {
         return nil
     }.first
     #expect(afterOld?.tokens.first?.kind == .keyword)
+
+    let first = DiffHunk(header: "@@ -1,1 +1,1 @@ top", lines: Array(lines.prefix(2)))
+    let tail = DiffHunk(header: "@@ -2,13 +2,13 @@", lines: Array(lines.dropFirst(2).prefix(4)))
+    let partial = DiffReviewLayout.Input(body: .init(file: 0, path: body.path, hunks: [first, tail]), complete: false)
+    let initial = await partial.prepare()
+    #expect(initial.revision == partial.id)
+    let appended = DiffHunk(header: tail.header, lines: Array(lines.dropFirst(2)) + [
+        DiffLine(kind: .addition, text: "\tlet name = \"A much wider line 🙂\"", newLine: 15)
+    ])
+    let final = ResultDiffFileBody(file: 0, path: body.path, hunks: [first, appended])
+    let input = DiffReviewLayout.Input(body: final, complete: true)
+    let prepared = await input.prepare(reusing: initial)
+    #expect(prepared.revision != initial.revision)
+    #expect(prepared.rows == DiffReviewLayout.rows(body: final, complete: true))
+    #expect(prepared.widest == "    let name = \"A much wider line 🙂\"".count)
+    let open = DiffReviewLayout.Input(body: final, complete: true, unfolded: ["f:1:0"], known: [16: "tail"])
+    let expanded = await open.prepare(reusing: prepared)
+    #expect(expanded.rows == DiffReviewLayout.rows(body: final, complete: true, unfolded: ["f:1:0"], known: [16: "tail"]))
+    #expect(expanded.widest == prepared.widest)
 }
 
 @Test("Side-by-side layout pairs edits, targetLine isolates old vs new sides, and find/hunk helpers locate rows")

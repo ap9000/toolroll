@@ -232,6 +232,12 @@ public struct CompanionChatBookStore: Sendable {
         }
     }
 
+    public func enqueue(_ book: CompanionChatBook) -> Task<Bool, Never> {
+        guard !book.machineId.isEmpty, !book.deviceId.isEmpty else { return Task { false } }
+        let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
+        return writeGate.enqueueLatest(key) { try writeBookIfLive(book.withoutKeys, key: key) }
+    }
+
     /// Synchronous latest save: claims a fresh revision atomically under the write gate so no earlier detached
     /// save can overwrite it afterwards.
     public func save(_ kept: CompanionChatBook) throws {
@@ -267,6 +273,10 @@ public struct CompanionChatBookStore: Sendable {
 
     /// A missing book is new. A damaged or locked one may hold a draft that a handoff must not replace.
     public func readableBook(machineId: String, deviceId: String) -> CompanionChatBook? {
+        writeGate.read { readFile(machineId: machineId, deviceId: deviceId) }
+    }
+
+    private func readFile(machineId: String, deviceId: String) -> CompanionChatBook? {
         let data: Data
         do { data = try Data(contentsOf: url(machineId: machineId, deviceId: deviceId)) }
         catch CocoaError.fileReadNoSuchFile { return CompanionChatBook(machineId: machineId, deviceId: deviceId) }
@@ -278,7 +288,10 @@ public struct CompanionChatBookStore: Sendable {
         else { return nil }
         var noted = book
         noted.noteKeys()
-        if noted != book { try? save(noted) }
+        if noted != book {
+            let key = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
+            _ = try? writeGate.commitLatest(key) { try writeBookIfLive(noted.withoutKeys, key: key) }
+        }
         return noted
     }
 

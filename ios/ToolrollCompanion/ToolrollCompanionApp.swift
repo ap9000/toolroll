@@ -118,7 +118,15 @@ private struct RootView: View {
 
     var body: some View {
         Group {
-            if appState.pairing != .idle {
+            if appState.launchRestore == .unreadable {
+                ContentUnavailableView {
+                    Label("Can’t open saved drafts", systemImage: "doc")
+                } actions: {
+                    Button("Try again") { appState.restoreLaunchData() }
+                }
+            } else if appState.launchRestore == .loading {
+                PrivacyCover()
+            } else if appState.pairing != .idle {
                 PairingProgressView(appState: appState).readableColumn()
             } else if appState.connection == .unpaired {
                 WelcomePairingView(appState: appState).readableColumn()

@@ -233,6 +233,26 @@ public struct CompanionSnapshotStore: Sendable {
     }
 }
 
+public struct CompanionLaunchSnapshot: Sendable {
+    public let workspace: CompanionSnapshot?
+    public let book: CompanionChatBook
+    public let threads: CompanionThreadSnapshot?
+
+    public static func load(machineId: String, deviceId: String,
+                            snapshots: CompanionSnapshotStore = .standard(),
+                            books: CompanionChatBookStore = .standard(),
+                            threads: CompanionThreadSnapshotStore = .standard()) async -> Self? {
+        async let workspace = snapshots.load(machineId: machineId, deviceId: deviceId)
+        async let book = books.readableBook(machineId: machineId, deviceId: deviceId)
+        async let list = threads.load(machineId: machineId, deviceId: deviceId)
+        let values = await (workspace, book, list)
+        let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
+        guard let saved = values.1, !books.tombstones.isBuried(scope),
+              !threads.tombstones.isBuried(scope), !snapshots.tombstones.isBuried(scope) else { return nil }
+        return Self(workspace: values.0, book: saved, threads: values.2)
+    }
+}
+
 // MARK: - Handoff
 
 public enum CompanionHandoff {

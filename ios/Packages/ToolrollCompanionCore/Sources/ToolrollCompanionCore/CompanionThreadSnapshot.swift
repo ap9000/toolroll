@@ -1333,16 +1333,18 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
 public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
     public static let shared = CompanionThreadSnapshotWriteGate()
 
-    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "dev.toolroll.snapshot.writer", qos: .utility)
     private var globalWatermark: UInt64 = 0
     private var issued: [String: UInt64] = [:]
     private var committed: [String: UInt64] = [:]
 
     public init() {}
 
+    func read<T>(_ body: () -> T) -> T { queue.sync(execute: body) }
+
     /// Claims the next strictly increasing revision for a pairing mutation.
     public func nextRevision(for key: String) -> UInt64 {
-        lock.withLock {
+        queue.sync {
             let next = max(globalWatermark, max(issued[key, default: 0], committed[key, default: 0])) &+ 1
             issued[key] = next
             return next
@@ -1353,7 +1355,7 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
     /// already been claimed or committed (including a `delete` or `deleteAll`).
     @discardableResult
     public func writeIfCurrent(_ key: String, revision: UInt64, write: () throws -> Bool) rethrows -> Bool {
-        try lock.withLock {
+        try queue.sync {
             let latestIssued = max(globalWatermark, issued[key, default: 0])
             let latestCommitted = max(globalWatermark, committed[key, default: 0])
             guard revision > latestCommitted, revision >= latestIssued else { return false }
@@ -1364,21 +1366,32 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
         }
     }
 
-    /// Serializes an unversioned write by atomically claiming a fresh revision under the same lock.
     @discardableResult
     public func writeLatest(_ key: String, write: () throws -> Bool) rethrows -> Bool {
-        try lock.withLock {
-            let next = max(globalWatermark, max(issued[key, default: 0], committed[key, default: 0])) &+ 1
-            issued[key] = next
-            let didWrite = try write()
-            if didWrite { committed[key] = next }
-            return didWrite
+        try queue.sync { try commitLatest(key, write: write) }
+    }
+
+    func enqueueLatest(_ key: String, write: @escaping @Sendable () throws -> Bool) -> Task<Bool, Never> {
+        let (receipt, completion) = AsyncStream<Bool>.makeStream()
+        queue.async { [self] in
+            completion.yield((try? commitLatest(key, write: write)) == true)
+            completion.finish()
         }
+        return Task { await receipt.first(where: { _ in true }) ?? false }
+    }
+
+    func commitLatest(_ key: String, write: () throws -> Bool) rethrows -> Bool {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let next = max(globalWatermark, max(issued[key, default: 0], committed[key, default: 0])) &+ 1
+        issued[key] = next
+        let didWrite = try write()
+        if didWrite { committed[key] = next }
+        return didWrite
     }
 
     /// Serializes deletion for `key`, advancing both revisions so no earlier in-flight write can land afterward.
     public func delete(_ key: String, perform: () -> Void) {
-        lock.withLock {
+        queue.sync {
             let next = max(globalWatermark, max(issued[key, default: 0], committed[key, default: 0])) &+ 1
             issued[key] = next
             committed[key] = next
@@ -1389,7 +1402,7 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
     /// Serializes wiping every key, advancing the global watermark so no earlier in-flight write for any pairing
     /// can land afterward.
     public func deleteAll(perform: () -> Void) {
-        lock.withLock {
+        queue.sync {
             let maxSeen = max(globalWatermark, max(issued.values.max() ?? 0, committed.values.max() ?? 0))
             globalWatermark = maxSeen &+ 1
             issued.removeAll()
@@ -1480,6 +1493,10 @@ public struct CompanionThreadSnapshotStore: Sendable {
     }
 
     public func load(machineId: String, deviceId: String) -> CompanionThreadSnapshot? {
+        writeGate.read { readFile(machineId: machineId, deviceId: deviceId) }
+    }
+
+    private func readFile(machineId: String, deviceId: String) -> CompanionThreadSnapshot? {
         guard !machineId.isEmpty, !deviceId.isEmpty else { return nil }
         guard let data = try? Data(contentsOf: url(machineId: machineId, deviceId: deviceId)) else { return nil }
         let decoder = JSONDecoder()

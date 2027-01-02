@@ -162,6 +162,10 @@ public enum LiveEventsPolicy {
         reconnectDelays[min(max(attempt, 0), reconnectDelays.count - 1)]
     }
 
+    public static func jitteredDelay(attempt: Int) -> Duration {
+        min(.seconds(30), reconnectDelay(attempt: attempt) * Double.random(in: 0.9...1.1))
+    }
+
     /// Rooms one stream may ask for (the Mac's LIVE_ROOMS_PER_PAGE), and run rooms among them (DEVICE_AGENT_ROOMS).
     public static let maxRooms = 6
     public static let maxRunRooms = 4
@@ -234,23 +238,28 @@ public struct LiveEventsLoop: Sendable {
     let tickTimeout: Duration
     let delay: @Sendable (Int) -> Duration
     let now: @Sendable () -> ContinuousClock.Instant
-    let sleep: @Sendable (Duration) async throws -> Void
+    let sleeper: (@Sendable (Duration) async throws -> Void)?
     let onState: @Sendable (Bool) async -> Void
     let onRefresh: @Sendable (LiveRefreshTarget) async -> Void
 
     public init(rooms: [String], open: @escaping Open, tickTimeout: Duration = LiveEventsPolicy.tickTimeout,
-                delay: @escaping @Sendable (Int) -> Duration = LiveEventsPolicy.reconnectDelay,
+                delay: @escaping @Sendable (Int) -> Duration = LiveEventsPolicy.jitteredDelay,
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
-                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                sleep: (@Sendable (Duration) async throws -> Void)? = nil,
                 onState: @escaping @Sendable (Bool) async -> Void, onRefresh: @escaping @Sendable (LiveRefreshTarget) async -> Void) {
         self.rooms = rooms
         self.open = open
         self.tickTimeout = tickTimeout
         self.delay = delay
         self.now = now
-        self.sleep = sleep
+        self.sleeper = sleep
         self.onState = onState
         self.onRefresh = onRefresh
+    }
+
+    private func sleep(_ duration: Duration) async throws {
+        if let sleeper { try await sleeper(duration) }
+        else { try await Task.sleep(for: duration) }
     }
 
     private struct Quiet: Error {}
@@ -269,7 +278,9 @@ public struct LiveEventsLoop: Sendable {
         private let now: @Sendable () -> ContinuousClock.Instant
         private var at: ContinuousClock.Instant
         init(_ now: @escaping @Sendable () -> ContinuousClock.Instant) { self.now = now; at = now() }
-        func touch() { at = now() }
+        private var received = false
+        func recovered() -> Bool { received || age() >= .seconds(15) }
+        func touch() { received = true; at = now() }
         func age() -> Duration { now() - at }
     }
 
@@ -283,60 +294,103 @@ public struct LiveEventsLoop: Sendable {
         // changed meanwhile gets read.
         var firstStream = true
         while !Task.isCancelled {
-            var opened = false
-            do {
-                let stream = try await open(await rooms.current())
-                opened = true
-                attempt = 0
-                await onState(true)
-                let heard = Heard(now)
-                let (timeout, sleep, onRefresh, skipJoin) = (tickTimeout, sleep, onRefresh, firstStream)
-                let kept = rooms
-                try await withThrowingTaskGroup(of: Void.self) { group in
-                    group.addTask {
-                        var joined = Set<String>()
-                        var threadsGone = false
-                        for try await event in stream {
-                            await heard.touch()
-                            if case .gone(let room) = event {
-                                if room == "threads" { threadsGone = true }
-                                await kept.drop(room)
-                            }
-                            if threadsGone, event == .change(room: "threads") { continue }
-                            if case .change(let room) = event, !joined.contains(room) {
-                                joined.insert(room)
-                                // Only a threads event proves this stream joined that room.
-                                if skipJoin && room != "threads" && room != "passkey" { continue }
-                            }
-                            if let target = LiveEventsPolicy.refresh(for: event) { await onRefresh(target) }
-                            if event == .reload { return }
-                        }
-                    }
-                    group.addTask {
-                        while !Task.isCancelled {
-                            try await sleep(timeout / 3)
-                            if await heard.age() > timeout { throw Quiet() }
-                        }
-                    }
-                    _ = try await group.next()
-                    group.cancelAll()
-                }
-            } catch let error as CompanionRPCError where [CompanionRPCError.unsupported, "standing_revoked", "invalid_params"].contains(error.code) {
-                await onState(false)
-                return
-            } catch let error as CompanionRPCError where error.code == CompanionRPCError.notFound && !opened {
-                await rooms.narrow()
-            } catch {
-                // Ended, failed or went quiet: open it again below.
-            }
-            if Task.isCancelled { return }
+            let outcome = await watch(rooms, skipJoin: firstStream)
+            guard !Task.isCancelled else { return }
             await onState(false)
+            switch outcome {
+            case .refused: return
+            case .narrow: await rooms.narrow()
+            case .recovered: attempt = 0
+            case .failed: break
+            }
             firstStream = false
-            // Whatever changed while the stream was down is read once it is back (its first events say where each
-            // room stands); a stream that ended on its own reopens at once the first time.
-            let wait = delay(opened ? 0 : attempt)
-            if !opened { attempt += 1 }
-            try? await sleep(wait)
+            do { try await sleep(delay(attempt)) } catch { return }
+            attempt = min(attempt + 1, LiveEventsPolicy.reconnectDelays.count - 1)
         }
+    }
+
+    private enum Outcome { case refused, narrow, recovered, failed }
+
+    private func watch(_ rooms: RoomSet, skipJoin: Bool) async -> Outcome {
+        var progress: Heard?
+        do {
+            let requested = await rooms.current()
+            let stream = try await open(requested)
+            let heard = Heard(now)
+            progress = heard
+            await onState(true)
+            try await consume(stream, heard: heard, kept: rooms, skipJoin: skipJoin)
+        } catch {
+            switch (error as? CompanionRPCError)?.code {
+            case CompanionRPCError.unsupported, "standing_revoked", "denied", "not_approver", "invalid_params":
+                return .refused
+            case CompanionRPCError.notFound where progress == nil:
+                return .narrow
+            default:
+                break
+            }
+        }
+        guard let progress else { return .failed }
+        return await progress.recovered() ? .recovered : .failed
+    }
+
+    private func consume(_ stream: AsyncThrowingStream<LiveRoomEvent, Error>, heard: Heard,
+                         kept: RoomSet, skipJoin: Bool) async throws {
+        let timeout = tickTimeout
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var joined = Set<String>()
+                var threadsGone = false
+                for try await event in stream {
+                    guard event != .other else { continue }
+                    await heard.touch()
+                    if case .gone(let room) = event {
+                        if room == "threads" { threadsGone = true }
+                        await kept.drop(room)
+                    }
+                    if threadsGone, event == .change(room: "threads") { continue }
+                    if case .change(let room) = event, !joined.contains(room) {
+                        joined.insert(room)
+                        if skipJoin && room != "threads" && room != "passkey" { continue }
+                    }
+                    if let target = LiveEventsPolicy.refresh(for: event) { await onRefresh(target) }
+                    if event == .reload { return }
+                }
+            }
+            group.addTask {
+                while !Task.isCancelled {
+                    try await sleep(timeout / 3)
+                    if await heard.age() > timeout { throw Quiet() }
+                }
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+}
+
+public struct TaskChatReconnect: Sendable {
+    public enum Source: Sendable { case page, watch }
+
+    private var pageWaits = 0
+    private var watchWaits = 0
+
+    public init() {}
+
+    public mutating func recovered(_ source: Source) {
+        switch source {
+        case .page: pageWaits = 0
+        case .watch: watchWaits = 0
+        }
+    }
+
+    public mutating func nextDelay(_ source: Source) -> Duration {
+        let attempt = source == .watch ? watchWaits : pageWaits
+        let next = min(4, attempt + 1)
+        switch source {
+        case .page: pageWaits = next
+        case .watch: watchWaits = next
+        }
+        return .seconds(min(30, 2 << attempt))
     }
 }

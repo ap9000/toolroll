@@ -316,8 +316,7 @@ final class TaskChatModel {
     @ObservationIgnored let scroll = TaskChatScroll()
     /// Where this chat was being read last time.
     @ObservationIgnored private(set) var place: TaskChatPlace.Row?
-    /// Reads made since there was something to follow.
-    @ObservationIgnored private var waits = 0
+    @ObservationIgnored private var reconnect = TaskChatReconnect()
     @ObservationIgnored private var reads = LiveRead()
     @ObservationIgnored private var watch: Task<Void, Never>?
 
@@ -345,7 +344,7 @@ final class TaskChatModel {
             newest = nil
             unseen = false
             place = nil
-            waits = 0
+            reconnect = TaskChatReconnect()
             draft = app.messageDraft(task)
             sending = false
             sendProblem = nil
@@ -529,13 +528,14 @@ final class TaskChatModel {
             // A run that just began has no log yet, unless the page says it never will.
             return chat.hasNoLog(live.run) ? () : later(app)
         }
-        waits = 0
+        reconnect.recovered(.page)
         watch = Task { [weak self] in
             var full = false
             do {
                 let records = try await app.watchConversation(run: live.run, cursor: cursor)
                 for try await record in records {
                     guard let self, !Task.isCancelled, asked == self.opened else { return }
+                    if record.kind != .other { self.reconnect.recovered(.watch) }
                     self.chat.append(record)
                     if record.kind == .say || record.kind == .reviewer {
                         if !self.scroll.following, !self.scroll.pastChat, !self.unseen { self.unseen = true }
@@ -544,20 +544,22 @@ final class TaskChatModel {
                     full = self.chat.tailIsFull
                     if full { break }
                 }
-            } catch {}
+            } catch {
+                guard let self, !Task.isCancelled, asked == self.opened else { return }
+                if self.lost(error, asked, app: app) { return }
+            }
             // The run ended, the connection dropped or the tail is full: the newest page says what is true now.
             guard let self, !Task.isCancelled, asked == self.opened else { return }
-            if full { await self.refresh(app) } else { self.later(app) }
+            if full { await self.refresh(app) } else { self.later(app, after: .watch) }
         }
     }
 
     /// Reads the newest page again, less and less often.
-    private func later(_ app: CompanionAppState) {
+    private func later(_ app: CompanionAppState, after source: TaskChatReconnect.Source = .page) {
         guard visible, let asked = opened else { return }
-        let seconds = min(30, 2 << min(waits, 4))
-        waits += 1
+        let delay = reconnect.nextDelay(source)
         watch = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
+            try? await Task.sleep(for: delay)
             guard let self, !Task.isCancelled, asked == self.opened else { return }
             await self.refresh(app)
         }

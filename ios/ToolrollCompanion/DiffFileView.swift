@@ -3,27 +3,21 @@ import ToolrollCompanionCore
 import ToolrollSharedUI
 
 /// Colours for code in a diff: muted, in both schemes, so changes (the green and vermilion fills) still lead.
-@MainActor enum DiffCodeColors {
-    static var keyword: Color { ToolrollTheme.colors.syntaxKeyword }
-    static var string: Color { ToolrollTheme.colors.syntaxString }
-    static var number: Color { ToolrollTheme.colors.syntaxNumber }
-    static var type: Color { ToolrollTheme.colors.syntaxFunction }
-    static var comment: Color { ToolrollTheme.colors.syntaxComment }
-    static let addedWords = ToolrollTheme.success.opacity(0.24)
-    static let removedWords = ToolrollTheme.danger.opacity(0.22)
+private struct DiffCodeColors: Sendable {
+    let palette: ThemeColors
 
-    static func color(_ kind: SyntaxKind) -> Color {
+    private func color(_ kind: SyntaxKind) -> Color {
         switch kind {
-        case .keyword: return keyword
-        case .string: return string
-        case .number: return number
-        case .type: return type
-        case .comment: return comment
+        case .keyword: return palette.syntaxKeyword
+        case .string: return palette.syntaxString
+        case .number: return palette.syntaxNumber
+        case .type: return palette.syntaxFunction
+        case .comment: return palette.syntaxComment
         }
     }
 
     /// A line as styled text: its syntax colours, then its changed words on a stronger fill.
-    static func styled(_ line: DiffRowLine) -> AttributedString {
+    func styled(_ line: DiffRowLine) -> AttributedString {
         let raw = line.text.isEmpty ? " " : line.text
         let text = raw.replacingOccurrences(of: "\t", with: "    ")
         var out = AttributedString(text)
@@ -54,61 +48,93 @@ import ToolrollSharedUI
         }
         for words in line.words {
             guard let r = range(words.lowerBound, words.count) else { continue }
-            out[r].backgroundColor = line.kind == .addition ? addedWords : removedWords
+            out[r].backgroundColor = line.kind == .addition ? ToolrollTheme.success.opacity(0.24) : ToolrollTheme.danger.opacity(0.22)
         }
         return out
     }
 }
 
-/// Per-screen memory cache for styled diff lines and widest-line width; freed when `DiffFileView` closes.
-@MainActor
-final class DiffFileRenderCache {
-    private final class StyledEntry {
-        let line: DiffRowLine
-        let attributed: AttributedString
-        init(line: DiffRowLine, attributed: AttributedString) {
-            self.line = line
-            self.attributed = attributed
-        }
+actor DiffFileRenderCache {
+    struct Key: Hashable {
+        let revision: UUID
+        let theme: String
+        let index: Int
     }
 
-    private weak var owner: DiffReview?
-    private var file: Int?
-    private var version: Int?
-    private var widestValue = 0
-    private var lastThemeID: String?
-    private let styledCache: NSCache<NSString, StyledEntry> = {
-        let cache = NSCache<NSString, StyledEntry>()
-        cache.countLimit = 256
-        return cache
-    }()
+    private var blocks: [Key: [Int: AttributedString]] = [:]
+    private var order: [Key] = []
 
-    func widest(for rows: [DiffRow], review: DiffReview, file: Int, version: Int) -> Int {
-        if owner === review, self.file == file, self.version == version { return widestValue }
-        let computed = rows.reduce(0) { widest, row in
-            if case .line(let line) = row { return max(widest, DiffReview.displayWidth(line.text)) }
-            return widest
+    fileprivate func styled(_ key: Key, rows: [DiffRow], colors: DiffCodeColors) -> AttributedString? {
+        let start = key.index / 32 * 32
+        for offset in [0, 32, -32] {
+            let first = start + offset
+            guard rows.indices.contains(first), !Task.isCancelled else { continue }
+            let block = Key(revision: key.revision, theme: key.theme, index: first)
+            if blocks[block] != nil {
+                order.removeAll { $0 == block }
+                order.append(block)
+                continue
+            }
+            var styled: [Int: AttributedString] = [:]
+            for index in first..<min(first + 32, rows.count) {
+                if case .line(let line) = rows[index] { styled[index] = colors.styled(line) }
+            }
+            if order.count == 8 { blocks[order.removeFirst()] = nil }
+            blocks[block] = styled
+            order.append(block)
         }
-        owner = review
-        self.file = file
-        self.version = version
-        widestValue = computed
-        return computed
+        return blocks[Key(revision: key.revision, theme: key.theme, index: start)]?[key.index]
     }
 
-    func styled(_ line: DiffRowLine) -> AttributedString {
-        let themeID = ToolrollAppearance.current.value.theme
-        if lastThemeID != themeID {
-            styledCache.removeAllObjects()
-            lastThemeID = themeID
+    #if DEBUG
+    @MainActor func styled(_ line: DiffRowLine) -> AttributedString {
+        DiffCodeColors(palette: ToolrollTheme.colors).styled(line)
+    }
+
+    nonisolated func widest(for rows: [DiffRow], review: DiffReview, file: Int, version: Int) -> Int {
+        rows.reduce(0) { width, row in
+            guard case .line(let line) = row else { return width }
+            return max(width, DiffReviewLayout.displayWidth(line.text))
         }
-        let key = line.id as NSString
-        if let hit = styledCache.object(forKey: key), hit.line == line, hit.line.text.utf8.elementsEqual(line.text.utf8) {
-            return hit.attributed
+    }
+    #endif
+}
+
+private struct IndexedDiffRows: RandomAccessCollection {
+    struct Element: Identifiable {
+        let row: DiffRow
+        let index: Int
+        var id: String { row.id }
+    }
+
+    let rows: [DiffRow]
+    var startIndex: Int { rows.startIndex }
+    var endIndex: Int { rows.endIndex }
+    subscript(index: Int) -> Element { Element(row: rows[index], index: index) }
+}
+
+private struct DiffStyledText: View {
+    let line: DiffRowLine
+    let index: Int
+    let layout: DiffReviewLayout.Prepared
+    let cache: DiffFileRenderCache
+    @State private var styled: (key: DiffFileRenderCache.Key, text: AttributedString)?
+
+    var body: some View {
+        let key = DiffFileRenderCache.Key(revision: layout.revision, theme: ToolrollAppearance.current.value.theme, index: index)
+        Group {
+            if let styled, styled.key == key { Text(styled.text) }
+            else {
+                Text(verbatim: line.text.isEmpty ? " " : line.text.replacingOccurrences(of: "\t", with: "    "))
+                    .foregroundStyle(line.kind == .meta ? ToolrollTheme.muted : ToolrollTheme.ink)
+            }
         }
-        let built = DiffCodeColors.styled(line)
-        styledCache.setObject(StyledEntry(line: line, attributed: built), forKey: key)
-        return built
+        .task(id: key) {
+            let colors = DiffCodeColors(palette: ToolrollTheme.colors)
+            if let text = await cache.styled(key, rows: layout.rows, colors: colors), !Task.isCancelled {
+                styled = (key, text)
+            }
+        }
     }
 }
 
@@ -316,7 +342,11 @@ struct DiffFileView: View {
             await review.load(opened, app: appState)
             guard !Task.isCancelled, route == opened, session == appState.canvasSession else { return }
             if route.isLiveRun, old != state.assembly { quoteSelection = nil }
+            #if DEBUG
+            await review.waitForRows(opened.file)
+            guard !Task.isCancelled, route == opened, session == appState.canvasSession else { return }
             await applyDebugComment()
+            #endif
         }
         .navigationDestination(isPresented: $showFiles) {
             DiffFilesView(files: (list?.files ?? []).filter { !$0.binary }, current: route.file,
@@ -417,10 +447,9 @@ struct DiffFileView: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             if let failure = state.failure, route.isLiveRun {
                 failureView(failure, viewport: viewport)
-            } else if let body = state.assembly.body {
-                let rows = review.rows(route.file)
+            } else if let body = state.assembly.body, let layout = state.prepared {
                 let width = wrapLines ? viewport : max(viewport,
-                    CGFloat(renderCache.widest(for: rows, review: review, file: route.file, version: state.version))
+                    CGFloat(layout.widest)
                         * charWidth * 1.12 + gutterWidth * 2 + 52)
                 if body.hunks.isEmpty {
                     Text(body.meta.isEmpty ? "No line changes to show." : body.meta.joined(separator: "\n"))
@@ -429,8 +458,9 @@ struct DiffFileView: View {
                         .padding(16)
                         .frame(width: viewport, alignment: .leading)
                 }
-                ForEach(rows) { row in
-                    rowView(row, viewport: viewport)
+                ForEach(IndexedDiffRows(rows: layout.rows)) { item in
+                    let row = item.row
+                    rowView(row, index: item.index, layout: layout, viewport: viewport)
                         .frame(width: width, alignment: .leading)
                         .background { if Self.isBand(row) { bandSurface } }
                         .overlay(alignment: .top) { if Self.isBand(row) { Divider().overlay(ToolrollTheme.hairline) } }
@@ -506,7 +536,7 @@ struct DiffFileView: View {
     }
 
     @ViewBuilder
-    private func rowView(_ row: DiffRow, viewport: CGFloat) -> some View {
+    private func rowView(_ row: DiffRow, index: Int, layout: DiffReviewLayout.Prepared, viewport: CGFloat) -> some View {
         switch row {
         case .header(_, let text):
             Text(text)
@@ -522,7 +552,7 @@ struct DiffFileView: View {
                 .accessibilityAddTraits(.isHeader)
         case .line(let line):
             VStack(alignment: .leading, spacing: 0) {
-                lineView(line)
+                lineView(line, index: index, layout: layout)
                 if let key = line.key, let draft = review.draft(for: key) {
                     commentCard(draft, line: line).frame(width: viewport, alignment: .leading)
                 }
@@ -583,7 +613,7 @@ struct DiffFileView: View {
         .disabled(loading)
     }
 
-    private func lineView(_ line: DiffRowLine) -> some View {
+    private func lineView(_ line: DiffRowLine, index: Int, layout: DiffReviewLayout.Prepared) -> some View {
         let commented = line.key.flatMap { review.draft(for: $0) } != nil
         let number = quoteSelection?.old == true ? line.oldLine : line.newLine
         let selectedForQuote = number.map { quoteSelection?.range.contains($0) == true } ?? false
@@ -610,7 +640,7 @@ struct DiffFileView: View {
                 .foregroundStyle(markerColor(line.kind))
                 .fontWeight(.bold)
 
-            Text(renderCache.styled(line))
+            DiffStyledText(line: line, index: index, layout: layout, cache: renderCache)
                 .fixedSize(horizontal: !wrapLines, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

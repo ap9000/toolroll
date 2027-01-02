@@ -508,6 +508,9 @@ final class CompanionAppState {
     @ObservationIgnored private let savedChatSweep = CompanionSavedChatSweep()
     /// Set before a task is opened, or while it is open. Its page takes it.
     var taskArrival: TaskArrival?
+    enum LaunchRestore: Equatable { case loading, unreadable }
+    private(set) var launchRestore: LaunchRestore?
+    @ObservationIgnored private var launchRead: Task<Void, Never>?
     @ObservationIgnored private var restoringSnapshots: Task<Void, Never>?
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var snapshotWriteTask: Task<Void, Never>?
@@ -515,6 +518,9 @@ final class CompanionAppState {
     /// Bumped whenever a mode or pairing changes: work started under an older one never publishes.
     @ObservationIgnored private var epoch = 0 {
         didSet {
+            launchRead?.cancel()
+            launchRead = nil
+            launchRestore = nil
             decisions.takeBack()
             taskArrival = nil
             discardedOnBackground.removeAll()
@@ -655,6 +661,7 @@ final class CompanionAppState {
         }
         liveCoalescer = coalescer
         scrollGate.reset(scope: currentScrollScope, clearSurfaces: true)
+        if isDebugFrozen { launchRead?.cancel(); launchRestore = nil }
         leadChat.attach(self)
         CompanionPushCoordinator.shared.attach(self)
         if !isDemoMode, !isDebugFrozen, connection == .connecting, lockState == .open {
@@ -975,6 +982,7 @@ final class CompanionAppState {
     func protectedDataChanged(_ available: Bool) {
         guard protectedData.changed(to: available, live: !usesDemoData && pairing == .idle) else { return }
         if connection == .unpaired { restoreSavedWorkspace() }
+        else if launchRestore != nil { restoreLaunchData() }
         if available { savedChatSweep.unlocked() }
         if lockState == .open && (connection == .connecting || isOffline) { startBackgroundReconnect() }
     }
@@ -996,6 +1004,7 @@ final class CompanionAppState {
         }
         activate(mac, launching: true)
         cover()
+        restoreLaunchData()
         let others = macs.filter { $0.id != mac.id }
         let store = snapshots
         restoringSnapshots = Task { [weak self] in
@@ -1016,6 +1025,32 @@ final class CompanionAppState {
         }
     }
 
+    func restoreLaunchData() {
+        guard let record = pairedRecord, let id = activeMacID, !isTerminal, !usesDemoData else { return }
+        let started = epoch
+        launchRead?.cancel()
+        launchRestore = .loading
+        launchRead = Task { [weak self] in
+            let loaded = await CompanionLaunchSnapshot.load(machineId: record.machineId, deviceId: record.deviceId)
+            guard !Task.isCancelled, let self, self.epoch == started, self.activeMacID == id,
+                  self.pairedRecord == record, self.pairings.mac(id)?.record == record,
+                  !self.isTerminal, !self.usesDemoData else { return }
+            self.launchRead = nil
+            guard self.protectedData.available, UIApplication.shared.isProtectedDataAvailable, let loaded else {
+                self.launchRestore = .unreadable
+                return
+            }
+            self.launchRestore = nil
+            if let snapshot = loaded.workspace, self.lastUpdated == nil, self.lastWrittenSnapshot == nil {
+                self.macSnapshots[id] = snapshot
+                self.applySnapshot(snapshot)
+            }
+            self.leadChat.attach(self, restored: loaded)
+            self.publishSurfaces()
+            if self.lockState == .open { self.startBackgroundReconnect() }
+        }
+    }
+
     // MARK: Offline snapshot (U11)
 
     /// What this pairing showed last time, under its "Last updated" time.
@@ -1029,7 +1064,10 @@ final class CompanionAppState {
             snapshot = snapshots.load(machineId: record.machineId, deviceId: record.deviceId)
             if let id = activeMacID { macSnapshots[id] = snapshot }
         }
-        guard let snapshot else { return }
+        if let snapshot { applySnapshot(snapshot) }
+    }
+
+    private func applySnapshot(_ snapshot: CompanionSnapshot) {
         liveStore.restore(from: snapshot, demo: false)
         lastWrittenSnapshot = snapshot
         lastUpdated = snapshot.savedAt
@@ -1056,6 +1094,7 @@ final class CompanionAppState {
     }
 
     private func writeSnapshot(record: PairedWorkspaceRecord, synchronous: Bool = false) {
+        guard launchRestore == nil else { return }
         if synchronous {
             snapshotTask?.cancel()
             snapshotTask = nil
@@ -1109,7 +1148,7 @@ final class CompanionAppState {
     /// The widgets, Live Activity and Siri summarize every Mac's last snapshot (the one on screen first), with the
     /// same privacy rules as one Mac; with no snapshot left anywhere they show nothing.
     private func publishSurfaces() {
-        guard !isDebugFrozen, !isDemoMode else { return }
+        guard launchRestore == nil, !isDebugFrozen, !isDemoMode else { return }
         let ordered = macs.sorted { ($0.id == activeMacID ? 0 : 1, $1.lastUsedAt) < ($1.id == activeMacID ? 0 : 1, $0.lastUsedAt) }
         let sources = ordered.compactMap { mac -> (mac: String, snapshot: CompanionSnapshot)? in
             guard macReach[mac.id] != .refused, let snapshot = macSnapshots[mac.id],
@@ -1304,6 +1343,7 @@ final class CompanionAppState {
     /// when the session that is connected is still the one on screen, in the same generation, when it returns.
     @discardableResult
     func reconnect(quiet: Bool) async -> Bool {
+        guard launchRestore == nil else { return false }
         #if DEBUG
         if debugBenchSource != nil {
             return finishAlreadyConnected(promoteIfNeeded: { false })
@@ -1347,7 +1387,7 @@ final class CompanionAppState {
     /// threads without blocking while the Mac is asleep or offline. Any explicit `reconnect(quiet:)` joins this same
     /// handshake instead of starting a second dial.
     func startBackgroundReconnect() {
-        guard !isDebugFrozen, !isDemoMode, !isTerminal, isActive, pairing == .idle,
+        guard launchRestore == nil, !isDebugFrozen, !isDemoMode, !isTerminal, isActive, pairing == .idle,
               connectTask == nil,
               let ticket = sessions.ticket(), let session = sessions.current(ticket),
               let record = pairedRecord, let mac = pairings.mac(session.id), mac.record == record
@@ -1736,7 +1776,7 @@ final class CompanionAppState {
             }
         }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
-        if !wasActive, lockState == .covered, unlocksAutomatically {
+        if !wasActive, launchRestore == nil, lockState == .covered, unlocksAutomatically {
             if !isLoginOnlyPasskeys, supportsChangeSessions, approvalsUnlockedUntil(now: .now) != nil, sessions.active?.lockOwed == false {
                 lockState = .open
             } else { Task { await unlock() } }
@@ -5316,8 +5356,8 @@ final class CompanionAppState {
         lastUpdated = nil
         localNetworkDenied = false
         connection = macReach[mac.id] == .refused ? .refused(reason: "device_revoked") : .connecting
-        restoreSnapshot(for: mac.record)
         if !launching {
+            restoreSnapshot(for: mac.record)
             leadChat.macChanged()
             publishSurfaces()
         }

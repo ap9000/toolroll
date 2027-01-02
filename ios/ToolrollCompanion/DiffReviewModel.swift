@@ -63,8 +63,13 @@ final class DiffReview {
         var gapProblem: String?
         /// Why the lines between changes can't be read for this file (then gaps show their count only).
         var contextProblem: String?
-        /// Bumped on every change, so the drawn rows are rebuilt only when something changed.
-        var version = 0
+        var content: DiffReviewLayout.Input?
+        var prepared: DiffReviewLayout.Prepared?
+
+        mutating func updateContent() {
+            guard let body = assembly.body else { return }
+            content = .init(body: body, complete: assembly.complete, unfolded: unfolded, known: known, length: length)
+        }
     }
 
     struct Draft: Equatable, Identifiable {
@@ -104,7 +109,7 @@ final class DiffReview {
     /// The last send whose outcome isn't known: an unchanged retry reuses its key (kept on disk with the drafts, so a
     /// retry after a restart can't file a second revision).
     @ObservationIgnored private var pending: TaskReviseRequest?
-    @ObservationIgnored private var rowCache: [Int: (version: Int, rows: [DiffRow])] = [:]
+    @ObservationIgnored private var preparing: [Int: Task<Void, Never>] = [:]
 
     /// The Mac (pairing) this review belongs to: every read and the send back go there only.
     @ObservationIgnored private let scope: String?
@@ -114,7 +119,10 @@ final class DiffReview {
     convenience init(preview: ResultDiffFileBody) {
         self.init(task: "", run: 0, scope: nil, file: nil)
         let value = ResultDiffFile(task: task, run: run, file: preview, linesTruncated: false)
-        change(preview.file) { $0.assembly.add(ResultDiffFilePart(whole: value)) }
+        change(preview.file) {
+            $0.assembly.add(ResultDiffFilePart(whole: value))
+            $0.updateContent()
+        }
     }
 
     init(task: String, run: Int, scope: String?, file: DraftsFile?, now: @escaping () -> Date = { .now }) {
@@ -139,7 +147,11 @@ final class DiffReview {
         }
     }
 
-    func retire() { retired = true }
+    func retire() {
+        retired = true
+        for task in preparing.values { task.cancel() }
+        preparing.removeAll()
+    }
     var isRetired: Bool { retired }
 
     @discardableResult
@@ -160,27 +172,31 @@ final class DiffReview {
 
     func state(_ file: Int) -> FileState { files[file] ?? FileState() }
 
-    static func displayWidth(_ text: String) -> Int {
-        var count = 0
-        for ch in text { count += ch == "\t" ? 4 : 1 }
-        return count
-    }
-
-    func rows(_ file: Int) -> [DiffRow] {
-        let state = state(file)
-        guard let body = state.assembly.body else { return [] }
-        if let cached = rowCache[file], cached.version == state.version { return cached.rows }
-        let rows = DiffReviewLayout.rows(body: body, complete: state.assembly.complete, unfolded: state.unfolded, known: state.known, length: state.length)
-        rowCache[file] = (state.version, rows)
-        return rows
-    }
+    func rows(_ file: Int) -> [DiffRow] { state(file).prepared?.rows ?? [] }
 
     private func change(_ file: Int, _ body: (inout FileState) -> Void) {
         var state = files[file] ?? FileState()
+        let prior = state.content?.id
         body(&state)
-        state.version += 1
         files[file] = state
+        guard state.content?.id != prior, preparing[file] == nil else { return }
+        preparing[file] = Task { [weak self] in
+            var previous = state.prepared
+            while let input = self?.files[file]?.content, !Task.isCancelled {
+                let prepared = await input.prepare(reusing: previous)
+                guard let self, !self.retired, !Task.isCancelled else { return }
+                guard self.files[file]?.content?.id == prepared.revision else {
+                    previous = prepared
+                    continue
+                }
+                self.files[file]?.prepared = prepared
+                self.preparing[file] = nil
+                return
+            }
+        }
     }
+
+    func waitForRows(_ file: Int) async { await preparing[file]?.value }
 
     // MARK: Reading
 
@@ -215,14 +231,18 @@ final class DiffReview {
                     change(file) { $0.failure = "The file changed while loading. Try again." }
                     return
                 }
-                if !route.isLiveRun { change(file) { $0.assembly = assembly } }
+                if !route.isLiveRun {
+                    change(file) {
+                        $0.assembly = assembly
+                        $0.updateContent()
+                    }
+                }
             }
             if route.isLiveRun, current(), assembly.complete, assembly != state(file).assembly {
                 change(file) { state in
-                    let version = state.version
                     state = FileState()
-                    state.version = version
                     state.assembly = assembly
+                    state.updateContent()
                 }
             }
         } catch {
@@ -231,7 +251,9 @@ final class DiffReview {
     }
 
     func unfold(_ id: String, file: Int) {
-        change(file) { $0.unfolded.insert(id) }
+        change(file) {
+            if $0.unfolded.insert(id).inserted { $0.updateContent() }
+        }
     }
 
     func expand(_ gap: DiffGap, file: Int, app: CompanionAppState, liveRun: Bool = false) async {
@@ -262,10 +284,12 @@ final class DiffReview {
                     state.gapProblem = "Couldn’t check these lines. Try again."
                     return
                 }
+                let previousLength = state.length
                 for line in read.lines { state.known[line.line] = line.text }
                 if let count = read.lineCount { state.length = count }
                 // Nothing below the last change: the file ends there.
                 if read.lines.isEmpty, read.lineCount == nil, read.problem == nil, gap.newRange == nil { state.length = max(gap.from - 1, 0) }
+                if !read.lines.isEmpty || state.length != previousLength { state.updateContent() }
                 // The Mac can't read this file's other lines (no saved commit, not text): the gaps stay as counts.
                 if read.problem != nil { state.contextProblem = read.problem }
             }
