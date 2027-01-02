@@ -3,7 +3,7 @@ import XCTest
 import notify
 
 /// The phone's journeys against a seeded Mac (scripts/companion-e2e-mac.ts, "a"): real pairing (codes compared on the
-/// Mac), the passkey set up through the Mac's own checks (the authenticator is the DEBUG software passkey), then Wave 2
+/// Mac), then login-only approvals through the paired device. Each relaunch restores the saved Mac before testing
 /// acts and live cards on their real Mac paths. Ordered within a run: each step starts from the pairing test00 made
 /// (run-ui-journeys.sh runs test00 first in every shard).
 final class CompanionJourneyUITests: JourneyCase {
@@ -22,13 +22,9 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertEqual(phoneDigits.uppercased(), spokenCode.uppercased(), "the phone and the Mac show different codes")
         shot("01-pair-codes")
         try onMac { try await console.confirm(pairing.id) }
-        waitFor("Turn on approvals", timeout: 30)
-        shot("02-turn-on-approvals")
-        tap("Turn on approvals")
-        waitFor("How often should approvals ask?", timeout: 30)
-        shot("03-approvals-policy-choice")
-        XCTAssertTrue(button("Once per session").isSelected, "once per session is the preselected default")
-        finishPairing()
+        selectForYou()
+        XCTAssertFalse(button("Turn on approvals").exists)
+        XCTAssertFalse(app.staticTexts["How often should approvals ask?"].exists)
         shot("04-paired-work")
     }
 
@@ -957,21 +953,21 @@ final class CompanionJourneyUITests: JourneyCase {
     func test09ApproveCardWithPasskey() throws {
         launchLocked()
         openLeadTab()
-        reveal("Approve with passkey: Improve the payouts empty state", timeout: 30)
-        tap("Approve with passkey: Improve the payouts empty state")
-        // The Mac's own wording and bound facts, beside the lead's card, before anything is signed.
+        reveal("Approve: Improve the payouts empty state", timeout: 30)
+        tap("Approve: Improve the payouts empty state")
+        // The Mac's own wording and bound facts, beside the lead's card, before confirming.
         waitFor("Your Mac would do exactly this", timeout: 30)
         shot("24-approve-card-terms")
         dump("24-approve-card-terms")
-        // The sheet's own button (the card's reads "Approve with passkey: …").
-        app.buttons.matching(NSPredicate(format: "label == %@", "Approve with passkey")).firstMatch.tap()
+        // The sheet's own button (the card's reads "Approve: …").
+        app.buttons.matching(NSPredicate(format: "label == %@", "Approve")).firstMatch.tap()
         waitGone("Your Mac would do exactly this", timeout: 30)
-        waitGone("Approve with passkey: Improve the payouts empty state", timeout: 30)
+        waitGone("Approve: Improve the payouts empty state", timeout: 30)
         shot("25-approve-card-done")
     }
 
     /// A workflow card waiting on this person (the Mac's seed 11): Needs you lists it like a task, its sheet shows the
-    /// draft, and Approve signs exactly that card with the passkey (flow.card.read → approval.challenge verb flow →
+    /// draft, and Approve confirms exactly that card on the paired phone (flow.card.read → approval.challenge verb flow →
     /// flow.card.decide); the Mac moves it on and Needs you no longer lists it.
     func test09bWorkflowDecisionWithPasskey() throws {
         launchLocked()
@@ -992,15 +988,15 @@ final class CompanionJourneyUITests: JourneyCase {
     func test10ResumeCardWithPasskey() throws {
         launchLocked()
         openLeadTab()
-        reveal("Resume with passkey: Rotate the payment API keys", timeout: 30)
-        tap("Resume with passkey: Rotate the payment API keys")
+        reveal("Resume: Rotate the payment API keys", timeout: 30)
+        tap("Resume: Rotate the payment API keys")
         waitFor("Your Mac would do exactly this", timeout: 30)
         shot("26-resume-card-terms")
         dump("26-resume-card-terms")
-        // The sheet's own button (the card's reads "Resume with passkey: …").
-        app.buttons.matching(NSPredicate(format: "label == %@", "Resume with passkey")).firstMatch.tap()
+        // The sheet's own button (the card's reads "Resume: …").
+        app.buttons.matching(NSPredicate(format: "label == %@", "Resume")).firstMatch.tap()
         waitGone("Your Mac would do exactly this", timeout: 30)
-        waitGone("Resume with passkey: Rotate the payment API keys", timeout: 30)
+        waitGone("Resume: Rotate the payment API keys", timeout: 30)
         shot("27-resume-card-done")
     }
 

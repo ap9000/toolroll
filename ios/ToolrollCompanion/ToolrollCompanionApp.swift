@@ -84,6 +84,9 @@ struct ToolrollCompanionApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     appState.protectedDataChanged(false)
                 }
+                // The app can initialize before protected data is available and first appear
+                // in an already active scene. The state transition is idempotent.
+                .onAppear { appState.protectedDataChanged(UIApplication.shared.isProtectedDataAvailable) }
                 .onChange(of: scenePhase) { _, phase in
                     appState.sceneChanged(inactive: phase == .inactive)
                     switch phase {
