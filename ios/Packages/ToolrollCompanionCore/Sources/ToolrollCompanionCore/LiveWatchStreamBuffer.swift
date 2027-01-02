@@ -15,6 +15,8 @@ public final class LiveWatchStreamBuffer {
     @ObservationIgnored private var watch: Watch?
     @ObservationIgnored private var dragging = false
     @ObservationIgnored private var sawEnd = false
+    @ObservationIgnored private var delivery: Task<Void, Never>?
+    private let sleep: @Sendable (Duration) async throws -> Void
     private let announce: @MainActor (LiveRecord) -> Void
 
     private struct Watch {
@@ -28,7 +30,9 @@ public final class LiveWatchStreamBuffer {
         return watch
     }
 
-    public init(announce: @escaping @MainActor (LiveRecord) -> Void = { _ in }) {
+    public init(announce: @escaping @MainActor (LiveRecord) -> Void = { _ in },
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.sleep = sleep
         self.announce = announce
     }
 
@@ -40,6 +44,7 @@ public final class LiveWatchStreamBuffer {
     }
 
     public func stop() {
+        cancelDelivery()
         if let watch { watch.gate.dropDeferred(key: watch.key) }
         watch = nil
         queue.clear()
@@ -78,8 +83,22 @@ public final class LiveWatchStreamBuffer {
         if record.kind == .child || LiveWatchFeedBuilder.recordRequiresImmediateFlush(record) {
             flush()
         } else if !dragging {
-            scheduleFlush(watch)
+            if watch.gate.isScrolling {
+                scheduleFlush(watch)
+            } else if delivery == nil {
+                delivery = Task { [weak self, sleep] in
+                    do { try await sleep(.milliseconds(40)) } catch { return }
+                    guard let self, !Task.isCancelled, self.current?.key == watch.key else { return }
+                    self.delivery = nil
+                    self.scheduleFlush(watch)
+                }
+            }
         }
+    }
+
+    private func cancelDelivery() {
+        delivery?.cancel()
+        delivery = nil
     }
 
     // iOS 17 reports drags through GestureState and has no scroll phase callbacks.
@@ -115,6 +134,7 @@ public final class LiveWatchStreamBuffer {
     }
 
     private func drainBufferedRecords() {
+        cancelDelivery()
         if queue.pendingMainCount > 0 {
             let main = queue.takeMainEntries()
             if main.dropped > 0 { feed.noteSkipped(main.dropped) }

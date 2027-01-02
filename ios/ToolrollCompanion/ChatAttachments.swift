@@ -58,6 +58,10 @@ final class ChatAttachmentLoader {
 
     @ObservationIgnored private weak var app: CompanionAppState?
     @ObservationIgnored private var data: [String: Data] = [:]
+    @ObservationIgnored private var budget = ByteBudget<String>(limit: 32 * 1024 * 1024)
+    @ObservationIgnored private var unsent: Set<String> = []
+    @ObservationIgnored private var viewers: [UUID: String] = [:]
+    private let files = DispatchQueue(label: "dev.toolroll.attachment-files", qos: .userInitiated)
     private let inFlight = AttachmentReads()
     @ObservationIgnored private var decoding: [String: Task<UIImage?, Never>] = [:]
     // Only visible controls and the evictable cache own decoded pixels.
@@ -88,6 +92,27 @@ final class ChatAttachmentLoader {
         return UIImage(cgImage: image)
     }
 
+    func pinUnsent(_ ids: Set<String>) {
+        unsent = Set(ids.map { key($0, .full) })
+        trim()
+    }
+
+    func viewing(_ id: String?, owner: UUID) {
+        viewers[owner] = id.map { key($0, .full) }
+        trim()
+    }
+
+    func trim(pressure: Bool = false) {
+        for slot in budget.trim(pinned: unsent.union(viewers.values), pressure: pressure) { data[slot] = nil }
+        if pressure { decoded.removeAllObjects() }
+    }
+
+    private func store(_ bytes: Data?, in slot: String) {
+        data[slot] = bytes
+        budget.record(slot, cost: bytes.map { max(1, $0.count) } ?? 0)
+        trim()
+    }
+
     func macReachable() { reachable += 1 }
 
     func attach(_ app: CompanionAppState) { self.app = app }
@@ -97,8 +122,8 @@ final class ChatAttachmentLoader {
 
     /// The bytes of one of this phone's own sends (shown before the Mac's copy comes back).
     func remember(_ id: String, data bytes: Data) {
-        data[key(id, .full)] = bytes
-        data[key(id, .thumb)] = nil
+        store(bytes, in: key(id, .full))
+        store(nil, in: key(id, .thumb))
         for variant in [ChatAttachmentVariant.full, .thumb] {
             let slot = key(id, variant)
             inFlight.cancel(slot)
@@ -112,7 +137,10 @@ final class ChatAttachmentLoader {
     }
 
     func cached(_ id: String, variant: ChatAttachmentVariant) -> Data? {
-        data[key(id, variant)] ?? (variant == .thumb ? data[key(id, .full)] : nil)
+        var slot = key(id, variant)
+        if data[slot] == nil, variant == .thumb { slot = key(id, .full) }
+        budget.touch(slot)
+        return data[slot]
     }
 
     func imageBox(_ id: String, variant: ChatAttachmentVariant) -> ImageBox {
@@ -149,7 +177,7 @@ final class ChatAttachmentLoader {
         guard !task.isCancelled, slot == key(id, variant) else { return }
         guard let image else {
             // A retry must fetch fresh bytes if the full image couldn't be decoded.
-            if variant == .full { data[slot] = nil }
+            if variant == .full { store(nil, in: slot) }
             return
         }
         let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
@@ -172,7 +200,9 @@ final class ChatAttachmentLoader {
             do {
                 return try await PictureReads.shared.load(opened: variant == .full) {
                     try await ChatAttachmentDownload.read(id: id, variant: variant) { offset in
-                        try await app.picturePiece(scope: scope) { try await $0.chatAttachmentRead(id: id, offset: offset, variant: variant) }
+                        try await CompanionRelayClient.$speculative.withValue(variant == .thumb) {
+                            try await app.picturePiece(scope: scope) { try await $0.chatAttachmentRead(id: id, offset: offset, variant: variant) }
+                        }
                     }.data
                 }
             } catch {
@@ -181,19 +211,28 @@ final class ChatAttachmentLoader {
         }
         guard started == generation, !Task.isCancelled, slot == key(id, variant) else { return nil }
         if let remembered = cached(id, variant: variant) { return remembered }
-        if let read { data[slot] = read }
+        if let read { store(read, in: slot) }
         return read
     }
 
     /// A file on disk for Quick Look or Share, written only inside the private ChatFiles folder (ChatAttachmentFiles:
     /// the Mac's hash and name are never trusted as a path, and the bytes must match the attachment's hash).
     func fileURL(_ attachment: PhoneChatAttachment) async -> URL? {
-        let started = generation
+        let started = generation, owner = UUID()
+        viewing(attachment.id, owner: owner)
+        defer { viewing(nil, owner: owner) }
         guard let bytes = await load(attachment, variant: .full) else { return nil }
         // Forgotten meanwhile: ChatFiles was deleted and must not come back (checked with no await before the write).
         guard started == generation else { return nil }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true)
-        return try? ChatAttachmentFiles.write(bytes, sha256: attachment.sha256, filename: attachment.filename, mime: attachment.mime, root: root)
+        let url: URL? = await withCheckedContinuation { continuation in
+            files.async {
+                continuation.resume(returning: try? ChatAttachmentFiles.write(bytes, sha256: attachment.sha256,
+                    filename: attachment.filename, mime: attachment.mime, root: root))
+            }
+        }
+        guard started == generation, !Task.isCancelled else { return nil }
+        return url
     }
 
     func clearMemory() {
@@ -205,11 +244,16 @@ final class ChatAttachmentLoader {
         for box in imageBoxes.dictionaryRepresentation().values { box.image = nil }
         imageBoxes.removeAllObjects()
         data = [:]
+        viewers.removeAll()
+        unsent.removeAll()
+        budget = ByteBudget(limit: 32 * 1024 * 1024)
     }
 
     func forget() {
         clearMemory()
-        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true))
+        files.sync {
+            try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true))
+        }
     }
 }
 

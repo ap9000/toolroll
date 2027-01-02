@@ -580,11 +580,18 @@ private struct IPadSidebar: View {
         }
         .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
             await appState.loadInbox(filter.view, quiet: page.value != nil)
-            if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
-            if filter == .needsYou { await appState.loadInbox(.running, quiet: true) }
-            if filter == .needsYou { await appState.loadInbox(.completed, quiet: true) }
-            await appState.loadLiveFleet(quiet: true)
-            await prefetch()
+            guard !Task.isCancelled else { return }
+            await CompanionRelayClient.$speculative.withValue(true) {
+                async let fleet: Void = appState.loadLiveFleet(quiet: true)
+                if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
+                if filter == .needsYou {
+                    async let running: Void = appState.loadInbox(.running, quiet: true)
+                    await appState.loadInbox(.completed, quiet: true)
+                    await running
+                }
+                await fleet
+                await prefetch()
+            }
         }
         .task(id: "\(appState.refreshTick)#\(appState.isDemoMode)") { await appState.loadWorkProjects() }
         .task(id: "\(filter.rawValue)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
@@ -614,8 +621,16 @@ private struct IPadSidebar: View {
     private func prefetch() async {
         guard !appState.isOffline else { return }
         let rows = (page.value?.rows ?? []) + (appState.inbox(.running).value?.rows ?? [])
-        for row in rows.filter({ $0.kind.isNeedsYou || $0.kind == .running }).prefix(6) where appState.steps(row.id).value == nil {
-            await appState.loadSteps(row.id, quiet: true)
+        var seen = Set<String>()
+        let ids = rows.filter { ($0.kind.isNeedsYou || $0.kind == .running) && seen.insert($0.id).inserted }
+            .prefix(6).map(\.id).filter { appState.steps($0).value == nil }
+        let app = appState
+        await withTaskGroup(of: Void.self) { group in
+            for (index, id) in ids.enumerated() {
+                if index >= 2 { await group.next() }
+                guard !Task.isCancelled else { break }
+                group.addTask { await app.loadSteps(id, quiet: true) }
+            }
         }
     }
 

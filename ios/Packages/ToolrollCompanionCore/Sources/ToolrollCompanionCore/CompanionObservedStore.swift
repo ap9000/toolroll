@@ -398,6 +398,7 @@ public final class TaskItemBox {
     public private(set) var diff: Loadable<ResultDiff> = Loadable()
     public private(set) var result: Loadable<PhoneTaskResult> = Loadable()
     public private(set) var liveTile: LiveFleetTile?
+    public private(set) var groupingTile: LiveFleetTile?
     public private(set) var listState: ListState = .normal
     public private(set) var cachedEvidence: CachedTaskEvidence?
     public private(set) var liveTick: Int = 0
@@ -467,6 +468,13 @@ public final class TaskItemBox {
     @discardableResult
     public func setLiveTile(_ next: LiveFleetTile?) -> Bool {
         guard liveTile != next else { return false }
+        if groupingTile?.id != next?.id || groupingTile?.runId != next?.runId ||
+            groupingTile?.state != next?.state || groupingTile?.why != next?.why ||
+            groupingTile?.isPaused != next?.isPaused || groupingTile?.provider != next?.provider ||
+            groupingTile?.subagentCount != next?.subagentCount || groupingTile?.startedAt != next?.startedAt ||
+            groupingTile?.isActive != next?.isActive {
+            groupingTile = next
+        }
         liveTile = next
         return true
     }
@@ -568,6 +576,12 @@ public final class ListPreferencesBox {
 @MainActor
 @Observable
 public final class LiveFleetBox {
+    public struct Family: Equatable {
+        public let id, taskId: String
+        public let rootId: String?
+        public let parentRun: Int?
+    }
+    public private(set) var families: [Family] = []
     public private(set) var tiles: [LiveFleetTile] = []
     /// Only populated when a running task's live tile overrides its default `.running` bucket
     /// (e.g. failed/stopped/done/blocked). Stays equal during normal running updates so list
@@ -610,6 +624,11 @@ public final class LiveFleetBox {
             changed = true
         }
         if tiles != next {
+            let layout = next.compactMap { tile -> Family? in
+                guard tile.parentRun != nil || (tile.rootId != nil && tile.rootId != tile.taskId) else { return nil }
+                return Family(id: tile.id, taskId: tile.taskId, rootId: tile.rootId, parentRun: tile.parentRun)
+            }
+            if families != layout { families = layout }
             tiles = next
             changed = true
         }
@@ -621,6 +640,7 @@ public final class LiveFleetBox {
         byRun.removeAll()
         if !taskBucketOverrides.isEmpty { taskBucketOverrides = [:] }
         if !tiles.isEmpty { tiles = [] }
+        if !families.isEmpty { families = [] }
     }
 }
 

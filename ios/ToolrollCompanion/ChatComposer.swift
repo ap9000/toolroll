@@ -251,18 +251,26 @@ private struct MarkdownField: UIViewRepresentable {
         view.textColor = UIColor(ToolrollTheme.ink)
         if view.markedTextRange == nil, view.message != text || (markingSecret && view.text != text) {
             view.text = text
+            view.invalidateMeasurement()
             view.accessibilityCustomActions = nil
             view.undoManager?.removeAllActions(withTarget: view)
         }
         view.prompt.isHidden = !view.text.isEmpty
-        if focused && enabled && !view.isFirstResponder { view.becomeFirstResponder() }
-        if !focused && view.isFirstResponder { view.resignFirstResponder() }
+        if focused != view.isFirstResponder {
+            Task { @MainActor [weak view, weak coordinator = context.coordinator] in
+                guard let view, view.window != nil, let coordinator, view.delegate === coordinator else { return }
+                if coordinator.owner.focused {
+                    if view.isEditable && !view.isFirstResponder { view.becomeFirstResponder() }
+                } else if view.isFirstResponder {
+                    view.resignFirstResponder()
+                }
+            }
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Editor, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0, let line = uiView.font?.lineHeight else { return nil }
-        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: width, height: max(ceil(line), min(height, ceil(line * 6))))
+        guard let width = proposal.width, width > 0 else { return nil }
+        return uiView.measure(width)
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -274,6 +282,7 @@ private struct MarkdownField: UIViewRepresentable {
             textViewDidChange(view)
         }
         func textViewDidChange(_ view: UITextView) {
+            (view as? Editor)?.invalidateMeasurement()
             (view as? Editor)?.prompt.isHidden = !view.text.isEmpty
             owner.composing = view.markedTextRange != nil
             let message = (view as? Editor)?.message ?? view.text ?? ""
@@ -302,6 +311,34 @@ private struct MarkdownField: UIViewRepresentable {
         let prompt = UILabel()
         var pasteImage: (() -> Void)?
         private var pasting = false
+        private var revision = 0
+        private var measured: (width: CGFloat, font: UIFont, revision: Int, height: CGFloat)?
+
+        func invalidateMeasurement() { revision &+= 1 }
+
+        func measure(_ width: CGFloat) -> CGSize? {
+            guard let font else { return nil }
+            if let measured, measured.width == width, measured.font == font, measured.revision == revision {
+                return CGSize(width: width, height: measured.height)
+            }
+            let cap = ceil(font.lineHeight * 6)
+            let height: CGFloat
+            if let manager = textLayoutManager {
+                var bottom: CGFloat = 0
+                if textContainer.size.width != width { textContainer.size.width = width }
+                manager.enumerateTextLayoutFragments(from: manager.documentRange.location,
+                    options: [.ensuresLayout, .ensuresExtraLineFragment]) { fragment in
+                    bottom = max(bottom, fragment.layoutFragmentFrame.maxY)
+                    return bottom < cap
+                }
+                height = bottom
+            } else {
+                height = sizeThatFits(CGSize(width: width, height: cap)).height
+            }
+            let result = max(ceil(font.lineHeight), min(ceil(height), cap))
+            measured = (width, font, revision, result)
+            return CGSize(width: width, height: result)
+        }
 
         var message: String {
             guard text.contains("\u{FFFC}") else { return text }

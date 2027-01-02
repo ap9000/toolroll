@@ -514,7 +514,11 @@ struct WorkInboxView: View {
         let app = appState
         await withTaskGroup(of: Void.self) { group in
             for row in wanted where app.steps(row.id).value == nil {
-                group.addTask { await app.loadSteps(row.id, quiet: true) }
+                group.addTask {
+                    await CompanionRelayClient.$speculative.withValue(true) {
+                        await app.loadSteps(row.id, quiet: true)
+                    }
+                }
             }
         }
     }

@@ -512,7 +512,7 @@ struct ThreadsView: View {
 
     private var groupedThreads: GroupedThreads {
         var out = GroupedThreads(sections: ThreadSections(query: query, project: showArchived ? nil : app.workProject?.name))
-        for tile in app.liveFleetTiles {
+        for tile in app.threadFamilies {
             if let parentRun = tile.parentRun {
                 out.childSubagentsByParentRun[parentRun, default: []].insert(tile.id)
             }
@@ -549,7 +549,8 @@ struct ThreadsView: View {
                           (app.usesDemoData && app.lists["task:" + row.id].hidden)) { continue }
             let override = row.kind == .running ? overrides[row.id] : nil
             let checking = override == .settled && ["Checking", "Reviewing"].contains(row.kind.word(for: row))
-            out.sections.add(ThreadCard(row, tile: app.taskBox(row.id).liveTile, fallbackProject: fallback), override: checking ? nil : override)
+            let box = app.taskBox(row.id)
+            out.sections.add(ThreadCard(row, tile: query.isEmpty ? box.groupingTile : box.liveTile, fallbackProject: fallback), override: checking ? nil : override)
             out.taskFallbacks[row.id] = row
         }
         return out
@@ -1000,7 +1001,7 @@ struct ThreadsView: View {
     @ViewBuilder private func leadingSwipeAction(for card: ThreadCard, grouped: GroupedThreads) -> some View {
         switch card.id {
         case .task(let taskId):
-            let tile = app.taskBox(taskId).liveTile
+            let tile = app.taskBox(taskId).groupingTile
             let runId = card.runId ?? tile?.runId
             let subCount = max(card.subagentCount, grouped.childSubagentCount(for: taskId, runId: runId))
             if let runId, runId > 0, subCount > 0 {

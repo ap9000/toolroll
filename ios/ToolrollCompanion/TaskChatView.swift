@@ -288,7 +288,19 @@ final class TaskChatScroll {
 @MainActor
 @Observable
 final class TaskChatModel {
-    private(set) var chat = TaskChat()
+    private(set) var chat = TaskChat() {
+        didSet {
+            if chat.items != oldValue.items || chat.live != oldValue.live || chat.agent != oldValue.agent { layout = nil }
+        }
+    }
+    @ObservationIgnored private var layout: TaskChatRows.Layout?
+
+    func history(_ elsewhere: TaskChat.Elsewhere) -> TaskChatRows.Layout {
+        if let layout, layout.elsewhere == elsewhere { return layout }
+        let built = TaskChatRows.Layout(chat, elsewhere: elsewhere)
+        layout = built
+        return built
+    }
     private(set) var loaded = false
     /// It opened with what this phone kept.
     private(set) var fromCopy = false
@@ -660,18 +672,14 @@ struct TaskChatView: View {
 
     var body: some View {
         let chat = model.chat
-        let rows = chat.rows(elsewhere: elsewhere)
+        let layout = model.history(elsewhere)
+        let rows = layout.rows(tail: chat.tail)
         let scroll = model.scroll
         let space = chatSpace
         VStack(spacing: 0) {
             // Only fetched pages are here. Estimated heights oscillate when long replies alternate with single-line steps.
             VStack(alignment: .leading, spacing: 14) {
-                if let agent = chat.agent, !chat.items.contains(where: { item in
-                    if case .started(_, _, _, _, let provider, _, let model) = item {
-                        return provider == agent.provider && model == agent.model
-                    }
-                    return false
-                }) { header(agent) }
+                if let agent = chat.agent, layout.showsHeader { header(agent) }
                 if !model.loaded {
                     HStack { Spacer(); ProgressView(); Spacer() }.padding(.vertical, 16)
                 }
@@ -708,14 +716,14 @@ struct TaskChatView: View {
         .onChange(of: model.placed && nearStart && !app.isOffline ? chat.older : nil) { _, cursor in
             if cursor != nil { readOlder() }
         }
-        .onChange(of: rows.map(\.id), initial: true) {
-            scroll.connect(named: { TaskChatPlace.id(of: $0, in: rows) })
+        .onChange(of: "\(layout.id)#\(chat.tail.count)", initial: true) {
+            scroll.connect(named: { TaskChatPlace.id(of: $0, in: Array(rows)) })
         }
         .onChange(of: latest(in: rows), initial: true) { _, id in scroll.follow(id) }
     }
 
     /// The build controls below a running chat can fill the screen, especially with the keyboard up.
-    private func latest(in rows: [TaskChatRow]) -> String {
+    private func latest(in rows: TaskChatRows) -> String {
         guard model.chat.attempt != nil else { return TaskChatScroll.end }
         if app.shelfKeyboardUp || typeSize.isAccessibilitySize, case .steps = rows.last {
             switch rows.dropLast().last {

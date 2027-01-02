@@ -168,7 +168,7 @@ struct CompanionObservedStoreTests {
             _ = store.applyLiveFleet([tile4])
         })
         let tile5 = Self.makeTile(runId: 41, taskId: "t-run", now: "Step 5")
-        #expect(!triggersObservation({ store.fleet.taskBucketOverrides }) {
+        #expect(!triggersObservation({ (store.fleet.taskBucketOverrides, store.fleet.families, runBox.groupingTile) }) {
             _ = store.applyLiveFleet([tile5])
         })
         #expect(!triggersObservation({ store.counts.hasActiveLocalRun }) {
@@ -1435,4 +1435,143 @@ struct CompanionOrderingAndSafetyTests {
         #expect(counts.epoch <= 256)
         #expect(counts.utc > 0 && counts.epoch > 0)
     }
+}
+
+@Test("Idle output batches on one frame deadline and urgent records cancel it")
+@MainActor
+func idleRecordDelivery() async throws {
+    let clock = ManualClock()
+    let gate = ScrollPauseGate(scope: "studio")
+    let buffer = LiveWatchStreamBuffer(sleep: { try await clock.sleep($0) })
+    buffer.start(run: 1, gate: gate, scope: gate.scope)
+    let line = LiveRecord(kind: .say, text: ["Reading the project"])
+    for _ in 0..<100 { buffer.append(line, file: .main) }
+    try await waitUntil("one timer") { clock.deadlines == [.milliseconds(40)] }
+    clock.advance(by: .milliseconds(39))
+    #expect(buffer.feed.recordCount == 0)
+    clock.advance(by: .milliseconds(1))
+    try await waitUntil("whole batch delivered") { await buffer.feed.recordCount == 100 }
+    buffer.append(line, file: .main)
+    buffer.append(.init(kind: .you, text: ["Which project?"]), file: .main)
+    #expect(buffer.feed.recordCount == 102)
+    buffer.stop()
+}
+
+@Test("Attachment and diff eviction keep active files and drop only disposable bytes")
+func pinnedCacheEviction() {
+    var cache = ByteBudget<String>(limit: 10)
+    cache.record("draft", cost: 4)
+    cache.record("recent", cost: 3)
+    cache.record("old", cost: 3)
+    cache.touch("recent")
+    cache.record("viewing", cost: 3)
+    #expect(cache.trim(pinned: ["draft", "viewing"]) == ["old"])
+    #expect(cache.bytes == 10)
+    #expect(cache.trim(pinned: ["draft", "viewing"], pressure: true) == ["recent"])
+    #expect(cache.trim(pressure: true) == ["draft", "viewing"])
+    var files = ByteBudget<Int>(limit: 10)
+    files.record(1, cost: 5)
+    files.record(2, cost: 4)
+    files.record(2, cost: 8)
+    #expect(files.trim(pinned: [2]) == [1])
+    #expect(files.bytes == 8)
+    files.record(3, cost: 12)
+    #expect(files.trim(pinned: [3]) == [2])
+    #expect(files.trim() == [3])
+}
+
+@Test("Cached task history preserves a step ending in the live tail and its row identity")
+func liveHistoryLayout() {
+    let items: [ConversationItem] = [
+        .agent(key: "a", at: "", run: 4, text: "Reading"),
+        .step(key: "first", at: "", run: 4, tool: "read", endedAt: nil, ok: nil, live: "opening"),
+        .agent(key: "b", at: "", run: 4, text: "Checking"),
+        .step(key: "next", at: "", run: 4, tool: "edit", endedAt: nil, ok: nil)
+    ]
+    let history = (0..<800).map { ConversationItem.agent(key: String($0), at: "", run: 3, text: "Checked the project.") }
+    var chat = TaskChat(TaskConversation(task: "build", root: "root", items: history + items, live: .init(run: 4, cursor: "cursor")))
+    let layout = TaskChatRows.Layout(chat, elsewhere: .init())
+    let records: [LiveRecord] = [.init(kind: .step, stepId: "second"), .init(kind: .done, stepId: "opening"),
+                                 .init(kind: .say, text: ["Ready"])]
+    for record in records {
+        chat.append(record)
+        #expect(Array(layout.rows(tail: chat.tail)) == chat.rows())
+    }
+    var baseline = chat, actual = chat
+    var before = 0, after = 0
+    let full = ContinuousClock().measure {
+        for i in 0..<100 {
+            baseline.append(.init(kind: .say, text: ["Step \(i)"]))
+            before += baseline.rows().count
+        }
+    }
+    let incremental = ContinuousClock().measure {
+        let cached = TaskChatRows.Layout(actual, elsewhere: .init())
+        for i in 0..<100 {
+            actual.append(.init(kind: .say, text: ["Step \(i)"]))
+            after += cached.rows(tail: actual.tail).count
+        }
+    }
+    #expect(before == after)
+    print("Task chat 804 items, 100 updates: full \(full), cached \(incremental)")
+}
+
+@Test("Streaming Markdown reuses finished prose and fenced code, and resets on a replacement")
+func streamingMarkdownBenchmark() {
+    let fence = String(repeating: "`", count: 3)
+    let paragraph = "Reviewed **the order** and checked the [report](https://example.com). No changes needed.\n\n"
+    let sample = paragraph + fence + "swift\nlet total = 42\n\nprint(total)\n" + fence + "\n\n"
+    let source = String(repeating: sample, count: 130)
+    let ticks = stride(from: 0, to: source.utf8.count, by: 192).map { String(source.prefix(min($0 + 192, source.utf8.count))) }
+    #expect((15000...20480).contains(source.utf8.count))
+    var baseline: [ChatMarkdownCache.ParsedBlock] = []
+    let full = ContinuousClock().measure {
+        for tick in ticks { baseline = ChatMarkdownCache.parseBlocks(tick) }
+    }
+    var parser = StreamingMarkdown()
+    var result: [ChatMarkdownCache.ParsedBlock] = []
+    let incremental = ContinuousClock().measure {
+        for tick in ticks { result = parser.render(tick) }
+        result = ChatMarkdownCache.parseBlocks(source)
+    }
+    print("Markdown \(source.utf8.count) bytes, \(ticks.count) ticks: full \(full), incremental plus settle \(incremental)")
+    #expect(baseline == result)
+    #expect(parser.render(source) == baseline)
+    #expect(parser.render("Changed **reply**") == ChatMarkdownCache.parseBlocks("Changed **reply**"))
+    #expect(parser.render("Changed **reply**\n\n" + fence + "swift\nlet name = \"👋\"").count == 2)
+}
+
+@Test("Streaming direct previews remain non-authoritative and never retain a superseded disk tail")
+func directPreviewBenchmark() throws {
+    var fence = CompanionSessionFence()
+    fence.enter("studio")
+    let ticket = try #require(fence.ticket())
+    var coordinator = DirectChatAccessCoordinator()
+    let read = coordinator.beginThreadRead()
+    let summary = DirectChatSummary(id: "thread", agent: "Lead", title: "Updates", project: "Work", changed: 0, readOnly: false)
+    let history = (0..<29).map { DirectTurn(id: $0, prompt: "Check the order", reply: "The order is ready for review.") }
+    let ticks = (1...20).map { index in
+        DirectSnapshot(chat: summary, version: String(index), running: true, stopping: false, earlier: false,
+                       turns: history + [DirectTurn(id: 29, prompt: "Check again", reply: "Update \(index)")])
+    }
+    let now = Date(timeIntervalSince1970: 0)
+    var saved = CompanionThreadSnapshot(machineId: "studio", deviceId: "phone")
+    var memory = DirectSnapshotMemoryCache()
+    let full = ContinuousClock().measure {
+        for tick in ticks {
+            memory.store(tick, at: now)
+            saved.updateDirectTail(from: tick, at: now)
+        }
+    }
+    var persisted: CompanionThreadSnapshot? = saved
+    let optimized = ContinuousClock().measure {
+        for tick in ticks {
+            coordinator.recordSnapshot(tick, readTicket: read, pairingTicket: ticket, fence: fence, at: now, persisted: &persisted)
+        }
+    }
+    let preview = try #require(coordinator.cachedSnapshot(for: summary.id, persisted: persisted)?.snapshot)
+    #expect(!preview.running && preview.version.isEmpty)
+    #expect(preview.turns.last?.reply == memory.peek(for: summary.id)?.snapshot.turns.last?.reply)
+    #expect(persisted?.directTails.isEmpty == true)
+    print("Direct chat 30 turns, 20 updates: sanitize all \(full), memory preview \(optimized)")
 }

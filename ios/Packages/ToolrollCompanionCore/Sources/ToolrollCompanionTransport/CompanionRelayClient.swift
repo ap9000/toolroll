@@ -240,6 +240,7 @@ public actor CompanionRelayClient {
     private let discover: CompanionDirectDiscovery?
     private let sleep: CompanionSleep
     private let now: CompanionNow
+    private let instant: @Sendable () -> ContinuousClock.Instant
     private let uptime: @Sendable () -> Double
     private let timing: Timing
 
@@ -292,7 +293,8 @@ public actor CompanionRelayClient {
     private var requestTurn = true
     private var transmitRetry: Task<Void, Never>?
     /// Calls waiting for one of the Mac's 8 stream slots (B2).
-    private var slotWaiters: [(id: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
+    @TaskLocal public static var speculative = false
+    private var slotWaiters: [(id: UInt64, speculative: Bool, continuation: CheckedContinuation<Void, Error>)] = []
     private var nextWaiterId: UInt64 = 0
     private var onSessionEnd: (@Sendable (CompanionSessionEnd) -> Void)?
     private var onReconnectReplay: (@Sendable (CompanionConnectResult) async -> Void)?
@@ -332,6 +334,7 @@ public actor CompanionRelayClient {
         pinnedTo pin: CompanionMacPin? = nil,
         timing: Timing = Timing(),
         acceptTerminals: Bool = true,
+        instant: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         uptime: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
         healthProbe: @escaping CompanionHealthProbe,
         discover: CompanionDirectDiscovery? = nil,
@@ -341,6 +344,7 @@ public actor CompanionRelayClient {
     ) {
         self.acceptTerminals = acceptTerminals
         self.uptime = uptime
+        self.instant = instant
         self.pin = pin
         self.timing = timing
         self.healthProbe = healthProbe
@@ -830,56 +834,68 @@ public actor CompanionRelayClient {
             throw CompanionConnectionError.damaged("invalid stored keys")
         }
 
+        let deadline = instant() + timing.connect
         let hosted = paths.last { $0.kind == .hosted }
         let direct = paths.filter { $0.kind == .direct }
         let hint = preferredDirect
         preferredDirect = nil
         let preferred = hint?.machine == record.machineId && direct.contains(where: { $0 == hint?.path }) ? hint?.path : nil
         if let hosted, !direct.isEmpty {
-            let winner = await race(direct, preferred: preferred, hosted: hosted, record: record, keys: keys, epoch: epoch)
+            let winner = await race(direct, preferred: preferred, hosted: hosted, record: record, keys: keys, epoch: epoch, deadline: deadline)
             guard epoch == dialEpoch, !Task.isCancelled else {
-                winner.socket?.close()
+                winner.relay.socket?.close()
                 throw CompanionConnectionError.closed
             }
             switch winner.direct {
             case .success(let connected):
-                winner.socket?.close()
+                winner.relay.socket?.close()
                 return connected
             case .failure(CompanionConnectionError.unreachable(let hint)):
                 return try await attemptHosted(hosted, record: record, keys: keys, epoch: epoch,
-                                               fallbackHint: hint == .differentMachine ? hint : .generic, prepared: winner.socket)
+                                               fallbackHint: hint == .differentMachine ? hint : .generic, deadline: deadline, preparation: winner.relay)
             case .failure(let error):
-                winner.socket?.close()
+                winner.relay.socket?.close()
                 throw error
             }
         }
         if let hosted {
-            return try await attemptHosted(hosted, record: record, keys: keys, epoch: epoch, fallbackHint: .generic)
+            return try await attemptHosted(hosted, record: record, keys: keys, epoch: epoch, fallbackHint: .generic, deadline: deadline)
         }
         return try await dialDirect(direct, preferred: preferred, record: record, keys: keys, epoch: epoch)
     }
 
+    enum RelayPreparation: Sendable {
+        case notStarted, cancelled, timeout, unreachable
+        case refused(CompanionRelayRefusal)
+        case ready(any CompanionSocket)
+
+        var socket: (any CompanionSocket)? {
+            if case .ready(let socket) = self { return socket }
+            return nil
+        }
+    }
+
     private enum Candidate: Sendable {
         case direct(Result<CompanionConnectResult, Error>)
-        case relay((any CompanionSocket)?)
+        case relay(RelayPreparation)
     }
 
     // Race direct against the authenticated relay *upgrade*. Sending two Noise handshakes
     // would let a late loser evict the live device session. Drain direct before using the relay.
     private func race(_ paths: [CompanionPath], preferred: CompanionPath?, hosted: CompanionPath,
-                      record: PairedWorkspaceRecord, keys: SessionKeys, epoch: UInt64) async
-        -> (direct: Result<CompanionConnectResult, Error>, socket: (any CompanionSocket)?) {
+                      record: PairedWorkspaceRecord, keys: SessionKeys, epoch: UInt64, deadline: ContinuousClock.Instant) async
+        -> (direct: Result<CompanionConnectResult, Error>, relay: RelayPreparation) {
         await withTaskGroup(of: Candidate.self) { group in
             group.addTask {
-                do { return .direct(.success(try await self.dialDirect(paths, preferred: preferred, record: record, keys: keys, epoch: epoch))) }
+                do { return .direct(.success(try await self.dialDirect(paths, preferred: preferred, record: record, keys: keys, epoch: epoch, deadline: deadline))) }
                 catch { return .direct(.failure(error)) }
             }
             group.addTask { [sleep] in
-                do { try await sleep(.milliseconds(200)) } catch { return .relay(nil) }
-                return .relay(await self.prepare(hosted, record: record, keys: keys, epoch: epoch))
+                do { try await sleep(.milliseconds(200)) } catch { return .relay(.notStarted) }
+                return .relay(await self.prepare(hosted, record: record, keys: keys, epoch: epoch, deadline: deadline))
             }
             var direct: Result<CompanionConnectResult, Error>?
-            var prepared: (any CompanionSocket)?
+            var prepared = RelayPreparation.notStarted
             for await candidate in group {
                 switch candidate {
                 case .direct(let result):
@@ -889,7 +905,7 @@ public actor CompanionRelayClient {
                     group.cancelAll()
                 case .relay(let ready):
                     prepared = ready
-                    guard ready != nil, direct == nil, epoch == dialEpoch, !isConnected else { continue }
+                    guard ready.socket != nil, direct == nil, epoch == dialEpoch, !isConnected else { continue }
                     group.cancelAll()
                     dialSocket?.close()
                 }
@@ -909,32 +925,50 @@ public actor CompanionRelayClient {
         return req
     }
 
-    private func prepare(_ path: CompanionPath, record: PairedWorkspaceRecord, keys: SessionKeys, epoch: UInt64) async -> (any CompanionSocket)? {
-        guard !Task.isCancelled, epoch == dialEpoch, !isConnected, let request = try? hostedRequest(path, record: record, keys: keys) else { return nil }
+    private func prepare(_ path: CompanionPath, record: PairedWorkspaceRecord, keys: SessionKeys, epoch: UInt64,
+                         deadline: ContinuousClock.Instant) async -> RelayPreparation {
+        guard !Task.isCancelled, epoch == dialEpoch, !isConnected else { return .notStarted }
+        guard let request = try? hostedRequest(path, record: record, keys: keys) else { return .unreachable }
         let ws = socketFactory(request)
         preparingRelay = ws
         defer { if preparingRelay === ws { preparingRelay = nil } }
+        return await Self.prepareSocket(ws, deadline: deadline, instant: instant, sleep: sleep)
+    }
+
+    static func prepareSocket(_ ws: any CompanionSocket, deadline: ContinuousClock.Instant,
+                              instant: @escaping @Sendable () -> ContinuousClock.Instant, sleep: @escaping CompanionSleep) async -> RelayPreparation {
+        let remaining = deadline - instant()
+        guard remaining > .zero else { ws.close(); return .timeout }
+        let expired = SentFlag()
         do {
             try await withTaskCancellationHandler {
-                try await Self.withDeadline(timing.connect, sleep: sleep, onTimeout: { ws.close() }) { try await ws.ready() }
+                try Task.checkCancellation()
+                try await withDeadline(remaining, sleep: sleep, onTimeout: { expired.set(); ws.close() }) { try await ws.ready() }
             } onCancel: { ws.close() }
             try Task.checkCancellation()
-            return ws
+            guard !expired.value, instant() < deadline else { ws.close(); return .timeout }
+            return .ready(ws)
         } catch {
             ws.close()
-            return nil
+            if Task.isCancelled { return .cancelled }
+            if expired.value || instant() >= deadline { return .timeout }
+            if error is CancellationError { return .cancelled }
+            if let refusal = error as? CompanionRelayRefusal { return .refused(refusal) }
+            return .unreachable
         }
     }
 
     private func dialDirect(_ paths: [CompanionPath], preferred: CompanionPath?, record: PairedWorkspaceRecord,
-                            keys: SessionKeys, epoch: UInt64) async throws -> CompanionConnectResult {
+                            keys: SessionKeys, epoch: UInt64, deadline: ContinuousClock.Instant? = nil) async throws -> CompanionConnectResult {
         var remaining = paths
         var browse = !remaining.isEmpty
         var other = false
         var attempted = false
         var first = preferred
         while !Task.isCancelled {
-            let probed = await firstHealthyDirect(first.map { [$0] } ?? remaining, machineId: record.machineId)
+            let probeBudget = deadline.map { $0 - instant() } ?? timing.probe
+            guard probeBudget > .zero else { break }
+            let probed = await firstHealthyDirect(first.map { [$0] } ?? remaining, machineId: record.machineId, budget: probeBudget)
             guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
             if Task.isCancelled { break }
             other = other || probed.sawOtherMachine
@@ -947,7 +981,7 @@ public actor CompanionRelayClient {
                 attempted = true
                 remaining.removeAll { $0 == direct }
                 do {
-                    return try await attempt(direct, record: record, keys: keys, epoch: epoch)
+                    return try await attempt(direct, record: record, keys: keys, epoch: epoch, deadline: deadline)
                 } catch CompanionConnectionError.unreachable {
                     guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
                     continue
@@ -955,7 +989,17 @@ public actor CompanionRelayClient {
             }
             guard browse, let discover else { break }
             browse = false
-            remaining = await discover(record.machineId).filter {
+            let discovered: [CompanionPath]
+            if let deadline {
+                let left = deadline - instant()
+                guard left > .zero else { break }
+                discovered = (try? await Self.withDeadline(left, sleep: sleep, onTimeout: {}) {
+                    await discover(record.machineId)
+                }) ?? []
+            } else {
+                discovered = await discover(record.machineId)
+            }
+            remaining = discovered.filter {
                 $0.kind == .direct && !paths.contains($0) && (try? CompanionPathRules.validate($0)) != nil
             }
             guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
@@ -966,12 +1010,25 @@ public actor CompanionRelayClient {
     /// The hosted attempt, with one retry after learning the relay's clock (contract §2.7 `clockSkew`).
     private func attemptHosted(
         _ hosted: CompanionPath, record: PairedWorkspaceRecord, keys: SessionKeys, epoch: UInt64,
-        fallbackHint: CompanionUnreachableHint, prepared: (any CompanionSocket)? = nil
+        fallbackHint: CompanionUnreachableHint, deadline: ContinuousClock.Instant, preparation: RelayPreparation = .notStarted
     ) async throws -> CompanionConnectResult {
         var corrected = false
         while true {
             do {
-                return try await attempt(hosted, record: record, keys: keys, epoch: epoch, prepared: corrected ? nil : prepared)
+                if !corrected {
+                    switch preparation {
+                    case .cancelled: throw CompanionConnectionError.closed
+                    case .timeout, .unreachable: throw CompanionConnectionError.unreachable(fallbackHint)
+                    case .refused(let refusal): throw refusal
+                    case .ready, .notStarted: break
+                    }
+                }
+                guard !Task.isCancelled, epoch == dialEpoch else {
+                    preparation.socket?.close()
+                    throw CompanionConnectionError.closed
+                }
+                return try await attempt(hosted, record: record, keys: keys, epoch: epoch,
+                                         prepared: corrected ? nil : preparation.socket, deadline: deadline)
             } catch let refusal as CompanionRelayRefusal {
                 if refusal.isTerminal { throw CompanionConnectionError.refused(CompanionStreamZeroCode.deviceRevoked) }
                 if refusal.isClockSkew {
@@ -1014,11 +1071,16 @@ public actor CompanionRelayClient {
         _ path: CompanionPath,
         record: PairedWorkspaceRecord,
         keys: SessionKeys,
-        epoch: UInt64, prepared: (any CompanionSocket)? = nil
+        epoch: UInt64, prepared: (any CompanionSocket)? = nil, deadline: ContinuousClock.Instant? = nil
     ) async throws -> CompanionConnectResult {
         let gen = generation
-        let started = ContinuousClock.now
-        let budget = path.kind == .direct ? timing.directHandshake : timing.connect
+        let started = instant()
+        let remaining = deadline.map { $0 - started } ?? timing.directHandshake
+        let budget = path.kind == .direct ? min(remaining, timing.directHandshake) : remaining
+        guard budget > .zero else {
+            prepared?.close()
+            throw CompanionConnectionError.unreachable(.generic)
+        }
         let initiator: NoiseIKpsk2Initiator
         let ws: any CompanionSocket
         do {
@@ -1104,7 +1166,7 @@ public actor CompanionRelayClient {
         // failure counts as a network one (hosted gets its try).
         var helloDeadline: Task<Void, Never>?
         if path.kind == .direct {
-            let remaining = budget - (ContinuousClock.now - started)
+            let remaining = budget - (instant() - started)
             directHelloPending = gen
             let sleeper = sleep
             helloDeadline = Task { [weak self] in
@@ -1120,7 +1182,9 @@ public actor CompanionRelayClient {
         let hello: DeviceHello
         do {
             let features = (acceptTerminals ? ["terminals.v1"] : []) + [CompanionWire.secretFeature, "task.queued.v1"] + (confirmation == nil ? [] : ["passkey.act.v1", "task.recovery.v1", "chat.direct.move.v1"])
-            hello = try await call("device.hello", params: ["features": features], as: DeviceHello.self, timeout: timing.hello, requireConfirmed: false)
+            let helloBudget = min(timing.hello, deadline.map { $0 - instant() } ?? timing.hello)
+            guard helloBudget > .zero else { throw CompanionConnectionError.unreachable(.generic) }
+            hello = try await call("device.hello", params: ["features": features], as: DeviceHello.self, timeout: helloBudget, requireConfirmed: false)
             if directHelloPending == gen { directHelloPending = nil }
         } catch {
             teardown(CompanionConnectionError.closed, ifGeneration: gen)
@@ -1162,11 +1226,11 @@ public actor CompanionRelayClient {
 
     /// Probes every direct path's `/v1/health` in parallel (each bounded by `timing.probe`) and returns the first to
     /// answer with `machineId`, and whether any answered for a different machine (stale DHCP, or a reset Mac).
-    private func firstHealthyDirect(_ paths: [CompanionPath], machineId: String) async -> (path: CompanionPath?, sawOtherMachine: Bool) {
+    private func firstHealthyDirect(_ paths: [CompanionPath], machineId: String, budget: Duration? = nil) async -> (path: CompanionPath?, sawOtherMachine: Bool) {
         let directs = paths.filter { $0.kind == .direct }
         guard !directs.isEmpty else { return (nil, false) }
         let probe = healthProbe
-        let timeout = timing.probe
+        let timeout = min(timing.probe, budget ?? timing.probe)
         let sleeper = sleep
         return await withTaskGroup(of: (CompanionPath, String?).self) { group in
             for path in directs {
@@ -1305,6 +1369,10 @@ public actor CompanionRelayClient {
         }
         let payload = try JSONEncoder().encode(RPCRequest(method: method, params: params))
         try await acquireSlot(generation: gen)
+        guard !Task.isCancelled else {
+            slotFreed()
+            throw CancellationError()
+        }
         if method == "chat.direct.secret" {
             guard generation == gen, isConnected else { throw CompanionConnectionError.closed }
             try Task.checkCancellation()
@@ -1378,12 +1446,15 @@ public actor CompanionRelayClient {
 
     /// Returns once fewer than 8 streams are open on this generation's session; throws `.closed` if it ends first.
     private func acquireSlot(generation gen: UInt64) async throws {
-        while openStreams >= CompanionWire.maxStreams {
+        let speculative = Self.speculative
+        let limit = CompanionWire.maxStreams - (speculative ? 1 : 0)
+        while openStreams >= limit {
+            try Task.checkCancellation()
             nextWaiterId &+= 1
             let id = nextWaiterId
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    slotWaiters.append((id, continuation))
+                    slotWaiters.append((id, speculative, continuation))
                 }
             } onCancel: {
                 Task { await self.cancelWaiter(id) }
@@ -1400,7 +1471,9 @@ public actor CompanionRelayClient {
     /// A stream closed: let the oldest waiting call try for its slot.
     private func slotFreed() {
         guard !slotWaiters.isEmpty, openStreams < CompanionWire.maxStreams else { return }
-        slotWaiters.removeFirst().continuation.resume()
+        let index = slotWaiters.firstIndex { !$0.speculative } ?? 0
+        guard !slotWaiters[index].speculative || openStreams < CompanionWire.maxStreams - 1 else { return }
+        slotWaiters.remove(at: index).continuation.resume()
     }
 
     private func removeWatch(_ sid: UInt32) -> WatchState? {

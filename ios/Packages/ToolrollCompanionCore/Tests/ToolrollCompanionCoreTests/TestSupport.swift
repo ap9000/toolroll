@@ -209,6 +209,14 @@ final class PipeSocket: CompanionSocket, @unchecked Sendable {
         self.request = request
     }
 
+    func ready() async throws {
+        switch mode {
+        case .stallOpen: _ = try await toPhone.take()
+        case .relayRefusal(let refusal): throw refusal
+        default: break
+        }
+    }
+
     func send(_ data: Data) async throws {
         let index = lock.withLock { () -> Int in
             defer { sent += 1; sentBytes += data.count }
@@ -651,6 +659,7 @@ struct Harness {
         }
         client = CompanionRelayClient(
             timing: timing, acceptTerminals: terminals,
+            instant: { clock?.instant ?? .now },
             uptime: { clock.map { $0.date.timeIntervalSince($0.start) } ?? ProcessInfo.processInfo.systemUptime },
             healthProbe: { url, _ in box.probe(url) },
             discover: discover,

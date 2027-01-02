@@ -90,6 +90,57 @@ final class DiffReview {
     let task: String
     let run: Int
     private(set) var files: [Int: FileState] = [:]
+    @ObservationIgnored private var unfolded: [Int: Set<String>] = [:]
+    @ObservationIgnored private var visible: [UUID: Int] = [:]
+    private let cacheID = UUID()
+    private struct Slot: Hashable {
+        let review: UUID
+        let file: Int
+    }
+    private struct Owner {
+        weak var review: DiffReview?
+    }
+    private static var owners: [Slot: Owner] = [:]
+    private static var budget = ByteBudget<Slot>(limit: 24 * 1024 * 1024)
+
+    func showing(_ file: Int?, owner: UUID) {
+        visible[owner] = file
+        if let file { Self.budget.touch(Slot(review: cacheID, file: file)) }
+        Self.trim()
+    }
+
+    static func trim(pressure: Bool = false) {
+        var pins = Set<Slot>()
+        for (slot, owner) in owners {
+            guard let review = owner.review, !review.retired else {
+                budget.record(slot, cost: 0)
+                owners[slot] = nil
+                continue
+            }
+            if review.visible.values.contains(slot.file) || review.files[slot.file]?.loading == true ||
+                review.files[slot.file]?.gapLoading.isEmpty == false {
+                pins.insert(slot)
+            }
+        }
+        for slot in budget.trim(pinned: pins, pressure: pressure) {
+            guard let review = owners.removeValue(forKey: slot)?.review else { continue }
+            review.preparing.removeValue(forKey: slot.file)?.cancel()
+            review.files[slot.file] = nil
+        }
+    }
+
+    private func account(_ file: Int) {
+        guard let state = files[file], !state.loading, state.gapLoading.isEmpty else { return }
+        var bytes = state.known.values.reduce(256) { $0 + 96 + $1.utf8.count }
+        for hunk in state.assembly.body?.hunks ?? [] {
+            bytes += hunk.header.utf8.count + hunk.lines.reduce(0) { $0 + 128 + $1.text.utf8.count }
+        }
+        bytes += (state.prepared?.rows.count ?? 0) * MemoryLayout<DiffRow>.stride
+        let slot = Slot(review: cacheID, file: file)
+        Self.owners[slot] = Owner(review: self)
+        Self.budget.record(slot, cost: bytes)
+        Self.trim()
+    }
     private(set) var drafts: [Draft] = []
     private(set) var overallNote = "" {
         didSet {
@@ -151,8 +202,11 @@ final class DiffReview {
         retired = true
         for task in preparing.values { task.cancel() }
         preparing.removeAll()
+        files.removeAll()
+        Self.trim()
     }
     var isRetired: Bool { retired }
+    var isVisible: Bool { !visible.isEmpty }
 
     @discardableResult
     private func save() -> Bool {
@@ -176,10 +230,13 @@ final class DiffReview {
 
     private func change(_ file: Int, _ body: (inout FileState) -> Void) {
         var state = files[file] ?? FileState()
+        if files[file] == nil { state.unfolded = unfolded[file] ?? [] }
         let prior = state.content?.id
         body(&state)
         files[file] = state
-        guard state.content?.id != prior, preparing[file] == nil else { return }
+        if unfolded[file] != state.unfolded { unfolded[file] = state.unfolded.isEmpty ? nil : state.unfolded }
+        account(file)
+        guard files[file] != nil, state.content?.id != prior, preparing[file] == nil else { return }
         preparing[file] = Task { [weak self] in
             var previous = state.prepared
             while let input = self?.files[file]?.content, !Task.isCancelled {
@@ -191,6 +248,7 @@ final class DiffReview {
                 }
                 self.files[file]?.prepared = prepared
                 self.preparing[file] = nil
+                self.account(file)
                 return
             }
         }
@@ -422,7 +480,7 @@ final class DiffReviews {
         // The demo (and a DEBUG frozen state) keeps drafts in memory only, as its Lead tab does; a pairing keeps its own file.
         let file = app.usesDemoData ? nil : app.pairedRecord.map { DiffReview.DraftsFile(writer: writer, machineId: $0.machineId, deviceId: $0.deviceId) }
         let made = DiffReview(task: task, run: run, scope: scope, file: file)
-        if reviews.count > 12 { reviews = reviews.filter { $0.value.hasSomethingToSend || $0.value.sending } }
+        if reviews.count > 12 { reviews = reviews.filter { $0.value.isVisible || $0.value.hasSomethingToSend || $0.value.sending } }
         reviews[key] = made
         return made
     }

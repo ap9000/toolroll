@@ -594,7 +594,7 @@ struct TaskDetailView: View {
         .onDisappear { appState.unfocusLiveTask(taskId) }
         .cancelAlertOnPresentation(deciding != nil || sendBackTarget != nil || showingRules || recoverySettings != nil || writingRetry || liveSheet != nil || finishItem != nil || exceptionTarget != nil)
         .sheet(isPresented: Binding(get: { recoverySettings != nil }, set: { if !$0 { recoverySettings = nil } }), onDismiss: {
-            Task { await appState.loadTask(taskId, quiet: true) }
+            Task { await appState.loadTask(taskId, quiet: true, changed: true) }
         }) {
             SettingsView(appState: appState, initialPage: recoverySettings)
         }
@@ -2872,7 +2872,7 @@ struct TaskDetailView: View {
         return LeadAnswerActs(send: appState.changesAnswers(), back: { task, note in
             guard scope == appState.chatScope else { return }
             appState.answerToSendBack = AnswerToSendBack(scope: scope, task: task, note: note)
-        }, changed: { await appState.loadTask(taskId, quiet: true) })
+        }, changed: { await appState.loadTask(taskId, quiet: true, changed: true) })
     }
 
     /// A new answer the person gave after the agent had finished, once this page has loaded its task.
@@ -2947,7 +2947,7 @@ struct TaskDetailView: View {
               owner === drafts, scope == appState.chatScope else { return }
         sendBackTarget = nil
         actionSuccessCount += 1
-        await appState.loadTask(taskId, quiet: true)
+        await appState.loadTask(taskId, quiet: true, changed: true)
         if owner === drafts, scope == appState.chatScope, result.task != taskId { replaceTaskRoute(result.task) }
     }
 
@@ -2970,7 +2970,7 @@ struct TaskDetailView: View {
         }
         updateProblem = nil
         actionSuccessCount += 1
-        await appState.loadTask(taskId, quiet: true)
+        await appState.loadTask(taskId, quiet: true, changed: true)
         if owner === drafts, scope == appState.chatScope, result.task != taskId { replaceTaskRoute(result.task) }
     }
 

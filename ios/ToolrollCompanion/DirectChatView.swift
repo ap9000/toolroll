@@ -51,7 +51,11 @@ struct DirectChatView: View {
     let scope: String?
     @Environment(\.scenePhase) private var phase
     @State private var continuation: MacContinuation?
-    @State private var snapshot: DirectSnapshot?
+    @State private var transcript = Transcript()
+    private var snapshot: DirectSnapshot? {
+        get { transcript.value }
+        nonmutating set { transcript.replace(newValue) }
+    }
     @State private var authority = DirectChat.Authority()
     @State private var cachedSavedAt: Date?
     @State private var readError: String?
@@ -86,7 +90,9 @@ struct DirectChatView: View {
         self.id = id
         self.scope = scope
         if !app.isDemoMode, app.chatScope == scope, let cached = chat.cachedDirectSnapshot(for: id) {
-            _snapshot = State(initialValue: cached.snapshot)
+            var initial = Transcript()
+            initial.replace(cached.snapshot)
+            _transcript = State(initialValue: initial)
             _cachedSavedAt = State(initialValue: cached.savedAt)
             var initialAuthority = DirectChat.Authority()
             initialAuthority.showCached()
@@ -133,14 +139,35 @@ struct DirectChatView: View {
         authority.isAuthoritative(for: currentAuthorityContext) ? authority.grant?.context.readRevision : nil
     }
 
-    private enum DirectRowItem: Identifiable {
-        case prompt(DirectTurn)
-        case reply(DirectTurn, streaming: Bool)
+    private struct Transcript {
+        struct Row: Identifiable {
+            let id: String
+            let index: Int
+            let prompt: Bool
+        }
 
-        var id: String {
-            switch self {
-            case .prompt(let turn): return "p-\(turn.id)"
-            case .reply(let turn, _): return "r-\(turn.id)"
+        private(set) var value: DirectSnapshot?
+        private(set) var rows: [Row] = []
+
+        static func prompt(_ turn: DirectTurn) -> Bool {
+            !turn.prompt.isEmpty || turn.problem != nil || turn.stoppedByUser
+        }
+
+        static func reply(_ turn: DirectTurn) -> Bool {
+            !turn.reply.isEmpty || turn.secretCard != nil
+        }
+
+        mutating func replace(_ next: DirectSnapshot?) {
+            defer { value = next }
+            guard let next else { rows = []; return }
+            if let value, value.turns.count == next.turns.count,
+               zip(value.turns, next.turns).allSatisfy({ old, new in
+                   old.id == new.id && Self.prompt(old) == Self.prompt(new) && Self.reply(old) == Self.reply(new)
+               }) { return }
+            rows.removeAll(keepingCapacity: true)
+            for (index, turn) in next.turns.enumerated() {
+                if Self.prompt(turn) { rows.append(Row(id: "p-\(turn.id)", index: index, prompt: true)) }
+                if Self.reply(turn) { rows.append(Row(id: "r-\(turn.id)", index: index, prompt: false)) }
             }
         }
     }
@@ -504,12 +531,13 @@ struct DirectChatView: View {
                 guard authority.confirm(next, captured: capturedContext, current: currentAuthorityContext, allowEmptyVersion: app.isDemoMode) else {
                     return
                 }
+                let previous = snapshot
                 snapshot = next
                 cachedSavedAt = Date()
                 readError = nil
                 readLifecycle.noteAuthorizedRead()
                 chat.recordDirectSnapshot(next, readTicket: readTicket, pairingTicket: pairingTicket, scope: scope)
-                prewarmMarkdown(for: next)
+                prewarmMarkdown(for: next, previous: previous)
             })
         } catch {
             guard !Task.isCancelled else { return }
@@ -619,35 +647,24 @@ struct DirectChatView: View {
         authority.showCached()
     }
 
-    private func rowItems(for value: DirectSnapshot) -> [DirectRowItem] {
-        let lastTurnID = value.turns.last?.id
-        var items: [DirectRowItem] = []
-        items.reserveCapacity(value.turns.count * 2)
-        for turn in value.turns {
-            if !turn.prompt.isEmpty || turn.problem != nil || turn.stoppedByUser { items.append(.prompt(turn)) }
-            if !turn.reply.isEmpty || turn.secretCard != nil {
-                let isStreamingTail = value.running && turn.id == lastTurnID
-                items.append(.reply(turn, streaming: isStreamingTail))
-            }
-        }
-        return items
-    }
-
-    private func prewarmMarkdown(for value: DirectSnapshot) {
-        prewarmTask?.cancel()
+    private func prewarmMarkdown(for value: DirectSnapshot, previous: DirectSnapshot? = nil) {
         let lastTurnID = value.turns.last?.id
         let cacheScope = "direct:\(id)"
-        let entries: [(messageId: String, text: String)] = value.turns.reversed().compactMap { turn in
+        let entries: [(messageId: String, text: String)] = value.turns.enumerated().reversed().compactMap { index, turn in
+            if let previous, previous.turns.indices.contains(index),
+               !(previous.running && index == previous.turns.count - 1),
+               previous.turns[index].id == turn.id, previous.turns[index].reply == turn.reply { return nil }
             guard !turn.reply.isEmpty else { return nil }
             if value.running && turn.id == lastTurnID { return nil }
             return (messageId: "\(cacheScope):m\(turn.id)", text: turn.reply)
         }
-        guard !entries.isEmpty else { prewarmTask = nil; return }
+        guard !entries.isEmpty else { return }
+        prewarmTask?.cancel()
         prewarmTask = ChatMarkdownCache.shared.prewarm(entries)
     }
 
     private func conversation(_ value: DirectSnapshot) -> some View {
-        let rows = rowItems(for: value)
+        let rows = transcript.rows
         return ScrollViewReader { proxy in
             ScrollView {
                 // Not lazy: the Mac sends at most 40 turns, and a lazy list guesses the height of rows it hasn't drawn. At the
@@ -656,8 +673,8 @@ struct DirectChatView: View {
                     if value.earlier { Text("Earlier messages are on your Mac.").font(.footnote) }
                     if value.turns.isEmpty { Text("No messages yet.").foregroundStyle(ToolrollTheme.muted) }
                     ForEach(rows) { entry in
-                        switch entry {
-                        case .prompt(let turn):
+                        let turn = value.turns[entry.index]
+                        if entry.prompt {
                             VStack(alignment: .trailing, spacing: 6) {
                                 // Toolroll's own follow-up to a decision has no words of yours, only what became of it.
                                 if !turn.prompt.isEmpty {
@@ -689,7 +706,8 @@ struct DirectChatView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: turn.prompt.isEmpty ? .leading : .trailing)
                             .id(entry.id)
-                        case .reply(let turn, let streaming):
+                        } else {
+                            let streaming = value.running && entry.index == value.turns.count - 1
                             VStack(alignment: .leading, spacing: 8) {
                                 if !turn.reply.isEmpty {
                                     row(turn.reply, role: .assistant, number: turn.id, agent: turn.agent, streaming: streaming)
@@ -765,7 +783,7 @@ struct DirectChatView: View {
                 }
                 .pageGutter()
                 .padding(.top, 18)
-                .containerRelativeFrame(.horizontal, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "directChatScroll"))
             }
             .modifier(EndAnchor(following: scrollFollow.followingBottom && !dragging, activity: scrollActivity))

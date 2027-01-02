@@ -380,6 +380,7 @@ final class LeadChatModel {
         didSet {
             rebuildTimeline()
             prewarmMarkdown()
+            updateWatchdog()
         }
     }
     private(set) var phase: Phase = .idle
@@ -389,6 +390,7 @@ final class LeadChatModel {
     /// The reply being written now, as the Mac last showed it.
     private(set) var live: ChatTurnSnapshot? {
         didSet {
+            updateWatchdog()
             let active = live != nil && live?.done != true
             if isStreaming != active { isStreaming = active }
             let joined = Self.joinedParts(in: live)
@@ -403,7 +405,12 @@ final class LeadChatModel {
     /// per-token `live` updates don't invalidate views that only care whether streaming is active.
     private(set) var isStreaming = false
     private(set) var book = CompanionChatBook(machineId: "", deviceId: "") {
-        didSet { if book.outbox != oldValue.outbox { rebuildTimeline() } }
+        didSet {
+            if book.outbox != oldValue.outbox {
+                updatePins()
+                rebuildTimeline()
+            }
+        }
     }
     /// Cached timeline and nearest prior prompt timestamps; rebuilt only when `chat`, `thread`, or `book.outbox` changes
     /// so composer keystrokes and streaming tokens never re-merge the full message list.
@@ -554,7 +561,14 @@ final class LeadChatModel {
     /// The conversation's images and files, read from the Mac (and this phone's own sends, known at once).
     let attachmentLoader = ChatAttachmentLoader()
     /// Files waiting in the composer, by thread.
-    private(set) var composerFiles: [String: [ComposerAttachment]] = [:]
+    private(set) var composerFiles: [String: [ComposerAttachment]] = [:] {
+        didSet { updatePins() }
+    }
+
+    private func updatePins() {
+        let draft = composerFiles.values.joined().compactMap { $0.uploaded?.id }
+        attachmentLoader.pinUnsent(Set(book.outbox.flatMap(\.attachmentIds)).union(draft))
+    }
     @ObservationIgnored private var uploadTasks: [UUID: Task<Void, Never>] = [:]
     /// Per Mac (book scope): the upload ids each composer file began, and cancellations that Mac hasn't confirmed yet.
     /// An upload is only ever cancelled on the Mac it was begun on.
@@ -1453,12 +1467,12 @@ final class LeadChatModel {
             }
             // Another book on screen now: nothing of this upload touches it (the file's uploads are cancelled on its Mac).
             guard fence.admits(ticket) else { return }
-            attachmentLoader.remember(main.id, data: prepared.data)
             await Task.yield()
             let uploadIds = await canceller(scope)?.uploads(of: id) ?? []
             guard fence.admits(ticket) else { return }
             update(id) { $0.state = .uploaded(ChatOutboxAttachment(id: main.id, kind: main.kind, mime: main.mime, bytes: main.bytes, sha256: main.sha256,
                                                                    filename: main.filename, pages: pages, uploadIds: uploadIds)) }
+            attachmentLoader.remember(main.id, data: prepared.data)
             #if DEBUG
             applyDebugActions()
             #endif
@@ -1679,12 +1693,32 @@ final class LeadChatModel {
         }
     }
 
+    @ObservationIgnored private var watchedGeneration: Int?
+
+    private func updateWatchdog() {
+        guard let gen = watchedGeneration, chat?.busy == true || live != nil else {
+            watchdog?.cancel()
+            watchdog = nil
+            freshness = ChatWatchFreshness()
+            return
+        }
+        guard watchdog == nil else { return }
+        watchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, !Task.isCancelled, self.watchedGeneration == gen else { return }
+                self.checkFreshness(gen: gen)
+            }
+        }
+    }
+
     private func checkFreshness(gen: Int) {
         guard visible, readGate.admits(gen), app?.canRunActions == true else { return }
         if freshness.needsRecovery(busy: chat?.busy == true, live: live, now: .now) { restart() }
     }
 
     private func stopWatch() {
+        watchedGeneration = nil
         watchdog?.cancel()
         watchdog = nil
         watchTask?.cancel()
@@ -1888,14 +1922,14 @@ final class LeadChatModel {
 
     private func watchLoop(gen: Int) async {
         guard !thread.isPast, !Task.isCancelled, readGate.admits(gen), visible else { return }
-        let dog = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                self?.checkFreshness(gen: gen)
+        watchedGeneration = gen
+        updateWatchdog()
+        defer {
+            if watchedGeneration == gen, !Task.isCancelled {
+                watchedGeneration = nil
+                updateWatchdog()
             }
         }
-        watchdog = dog
-        defer { dog.cancel() }
         // Quick at first, then slower while the Mac keeps refusing; any record starts it over.
         var retry = ChatWatchRetry()
         while !Task.isCancelled, readGate.admits(gen), visible {

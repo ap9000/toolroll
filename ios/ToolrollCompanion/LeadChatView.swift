@@ -1571,7 +1571,7 @@ struct LeadChatView: View {
                 .pageGutter()
                 .padding(.top, 20)
                 .environment(\.workFolds, folds)
-                .containerRelativeFrame(.horizontal, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "leadChatScroll"))
             }
             .modifier(EndAnchor(following: scrollFollow.followingBottom && !rowOpened() && !dragging, activity: scrollActivity))

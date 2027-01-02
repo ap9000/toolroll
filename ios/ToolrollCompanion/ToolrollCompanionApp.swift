@@ -21,6 +21,10 @@ struct ToolrollCompanionApp: App {
                     DirectMoveSheet(app: appState, move: move)
                 }
                 .background { TouchWatcher(ended: { appState.touched() }).accessibilityHidden(true) }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    appState.leadChat.attachmentLoader.trim(pressure: true)
+                    DiffReview.trim(pressure: true)
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     appState.phoneLocked()
                 }

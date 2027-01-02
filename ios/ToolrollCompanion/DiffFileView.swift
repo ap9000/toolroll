@@ -62,7 +62,7 @@ actor DiffFileRenderCache {
     }
 
     private var blocks: [Key: [Int: AttributedString]] = [:]
-    private var order: [Key] = []
+    private var budget = ByteBudget<Key>(limit: 2 * 1024 * 1024)
 
     fileprivate func styled(_ key: Key, rows: [DiffRow], colors: DiffCodeColors) -> AttributedString? {
         let start = key.index / 32 * 32
@@ -71,17 +71,19 @@ actor DiffFileRenderCache {
             guard rows.indices.contains(first), !Task.isCancelled else { continue }
             let block = Key(revision: key.revision, theme: key.theme, index: first)
             if blocks[block] != nil {
-                order.removeAll { $0 == block }
-                order.append(block)
+                budget.touch(block)
                 continue
             }
             var styled: [Int: AttributedString] = [:]
             for index in first..<min(first + 32, rows.count) {
                 if case .line(let line) = rows[index] { styled[index] = colors.styled(line) }
             }
-            if order.count == 8 { blocks[order.removeFirst()] = nil }
             blocks[block] = styled
-            order.append(block)
+            let cost = styled.values.reduce(256) { $0 + $1.characters.count * 8 + $1.runs.count * 128 }
+            budget.record(block, cost: cost)
+            for expired in budget.trim(pinned: [Key(revision: key.revision, theme: key.theme, index: start)]) {
+                blocks[expired] = nil
+            }
         }
         return blocks[Key(revision: key.revision, theme: key.theme, index: start)]?[key.index]
     }
@@ -164,6 +166,7 @@ struct DiffFileView: View {
     @State private var sendBackSource: String?
     @State private var sent = 0
     @State private var renderCache = DiffFileRenderCache()
+    @State private var viewerID = UUID()
     @State private var quoteSelection: QuoteRange?
     @State private var appliedDebugComment = false
     @State private var quoted = false
@@ -333,6 +336,8 @@ struct DiffFileView: View {
                 }
             }
         }
+        .onChange(of: route.file, initial: true) { _, file in review.showing(file, owner: viewerID) }
+        .onDisappear { review.showing(nil, owner: viewerID) }
         .onChange(of: route) { quoteSelection = nil; quoted = false }
         .task(id: "\(phase)-\(appState.refreshTick)-\(route.file)-\(reload)-\(showFiles)") {
             guard phase == .active, !showFiles, preview == nil, session == appState.canvasSession else { return }

@@ -278,16 +278,21 @@ final class CompanionAppState {
     }
 
     private func activity(_ event: String, _ session: MacSession) async {
-        let revision = lockRevision
+        let revision = lockRevision, life = lifecycle, generation = connectionGeneration
         guard session === sessions.active, isActive == (event != "background") else { return }
         if event == "foreground" {
             guard UIApplication.shared.isProtectedDataAvailable, await windowSafe(session),
-                  session === sessions.active, isActive, revision == lockRevision else { return }
+                  session === sessions.active, isActive, revision == lockRevision, life == lifecycle,
+                  generation == connectionGeneration, !isLoginOnlyPasskeys, supportsChangeSessions else { return }
         }
         guard !session.lockOwed else { return }
         do {
+            let previous = passkeyStatus
             let status = try await session.source.activity(event)
-            if session === sessions.active, revision == lockRevision, isActive, event != "background" { passkeyStatus = status }
+            if session === sessions.active, revision == lockRevision, isActive, event != "background",
+               life == lifecycle, generation == connectionGeneration, !session.lockOwed, passkeyStatus == previous {
+                passkeyStatus = status
+            }
         } catch {
             if event == "background", session === sessions.active {
                 oweLock()
@@ -492,6 +497,7 @@ final class CompanionAppState {
     /// Bumped whenever a mode or pairing changes: work started under an older one never publishes.
     @ObservationIgnored private var epoch = 0 {
         didSet {
+            taskMutations.removeAll()
             launchRead?.cancel()
             launchRead = nil
             launchRestore = nil
@@ -842,6 +848,7 @@ final class CompanionAppState {
     func steps(_ task: String) -> Loadable<StepCards> { store.taskBox(task).steps }
     func diff(_ task: String) -> Loadable<ResultDiff> { store.taskBox(task).diff }
     func result(_ task: String) -> Loadable<PhoneTaskResult> { store.taskBox(task).result }
+    var threadFamilies: [LiveFleetBox.Family] { store.fleet.families }
     var liveFleetTiles: [LiveFleetTile] { store.fleet.tiles }
     func liveTile(for task: String) -> LiveFleetTile? { store.taskBox(task).liveTile }
     func threadTile(run: Int) -> LiveFleetTile? { store.runBox(run).tile }
@@ -1707,19 +1714,26 @@ final class CompanionAppState {
         // Back within the grace: the socket is still open, so the checks below find it alive.
         cancelPendingDisconnect()
         if !wasActive {
+            if !isDemoMode, !isTerminal, pairing == .idle, let ticket = sessions.ticket(), let session = sessions.current(ticket) {
+                await session.client.checkAlive()
+                guard isActive, life == lifecycle, isCurrent(ticket, session) else { return }
+                if !isLoginOnlyPasskeys, supportsChangeSessions {
+                    Task {
+                        guard life == lifecycle, isActive, isCurrent(ticket, session), !isLoginOnlyPasskeys else { return }
+                        await activity("foreground", session)
+                    }
+                }
+            }
             invalidateAppBadge()
             leadChat.foreground()
             leadChat.attachmentLoader.macReachable()
-            if !isLoginOnlyPasskeys, supportsChangeSessions, let ticket = sessions.ticket(), let session = sessions.current(ticket) {
-                await activity("foreground", session)
-                guard isActive, life == lifecycle, isCurrent(ticket, session) else { return }
-            }
         }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
         if !wasActive, launchRestore == nil, lockState == .covered, unlocksAutomatically {
-            if !isLoginOnlyPasskeys, supportsChangeSessions, approvalsUnlockedUntil(now: .now) != nil, sessions.active?.lockOwed == false {
-                lockState = .open
-            } else { Task { await unlock() } }
+            Task {
+                guard life == lifecycle, isActive else { return }
+                await unlock()
+            }
         }
         guard !wasActive, !isDemoMode, pairedRecord != nil, pairing == .idle, !isTerminal,
               let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
@@ -1734,8 +1748,6 @@ final class CompanionAppState {
             appReportsConnected: connection == .connected
         ) {
         case .checkAlive:
-            await session.client.checkAlive()
-            guard stillHere() else { return }
             // A lock still owed from leaving. Covered: the unlock sends it first.
             if lockState == .open { await payOwedLock() }
             guard stillHere() else { return }
@@ -2332,14 +2344,39 @@ final class CompanionAppState {
     }
     #endif
 
-    func loadTask(_ task: String, quiet: Bool = false) async {
+    private struct TaskRead: Hashable {
+        let epoch: Int
+        let task: String
+    }
+    private struct TaskChangeStamp: Equatable {
+        let tick: Int
+        let mutation: Int
+        let refresh: Int
+    }
+    private let taskReads = CompanionReadFlights<TaskRead, TaskChangeStamp>()
+    @ObservationIgnored private var taskMutations: [String: Int] = [:]
+
+    func loadTask(_ task: String, quiet: Bool = false, changed: Bool = false) async {
+        let key = TaskRead(epoch: epoch, task: task)
+        if changed { taskMutations[task, default: 0] &+= 1 }
+        let stamp = TaskChangeStamp(tick: taskBox(task).liveTick, mutation: taskMutations[task, default: 0], refresh: refreshTick)
+        _ = await taskReads.request(key, revision: stamp) { [self] in
+            guard key.epoch == epoch else { return false }
+            await readTask(task, quiet: quiet)
+            return true
+        }.value
+    }
+
+    private func readTask(_ task: String, quiet: Bool) async {
         #if DEBUG && targetEnvironment(simulator)
         if loadWalkRead(task) { return }
         #endif
         if !isDemoMode { store.noteOpened(task, at: .now) }
+        let owner = epoch
         if readsConversations {
             // The chat is on screen first. A result and its changes are read once there is no agent working on them.
             await loadSteps(task, quiet: quiet)
+            guard owner == epoch else { return }
             let cards = store.taskBox(task).steps.value
             guard cards?.liveRun == nil || cards?.review != nil else { return }
             async let diff: Void = loadDiff(task, quiet: quiet)
@@ -2862,7 +2899,7 @@ final class CompanionAppState {
         }
         if owns(owner.ticket, owner.session) {
             await loadLiveFleet(afterAction: true)
-            await loadTask(taskId, quiet: true)
+            await loadTask(taskId, quiet: true, changed: true)
         }
         return res
     }
@@ -2878,7 +2915,7 @@ final class CompanionAppState {
         }
         if owns(owner.ticket, owner.session) {
             await loadLiveFleet(afterAction: true)
-            await loadTask(taskId, quiet: true)
+            await loadTask(taskId, quiet: true, changed: true)
         }
         return res
     }
@@ -3238,8 +3275,22 @@ final class CompanionAppState {
     var decksFollowList: Bool { usesDemoData || macFeatures?.contains(DecideDeckQuery.flag) == true }
     var showsDeck: Bool { workProject == nil || decksFollowList }
 
-    private struct DeckTicket: Equatable { let epoch: Int, demo: Bool, project: String?, order: NeedsOrder }
-    private var deckTicket: DeckTicket { DeckTicket(epoch: epoch, demo: isDemoMode, project: workProject?.id, order: needsOrder) }
+    private struct DeckTicket: Hashable {
+        let epoch: Int, demo: Bool, project: String?, order: NeedsOrder
+        let pairing: String?, generation: Int
+    }
+    private struct DeckRead: Hashable {
+        let ticket: DeckTicket
+        let pages: Int
+    }
+    private struct DeckStamp: Equatable {
+        let live, refresh, mutation: Int
+        let needs: Int?
+    }
+    @ObservationIgnored private var deckGeneration = 0
+    @ObservationIgnored private var deckMutation = 0
+    private let deckReads = CompanionReadFlights<DeckRead, DeckStamp>()
+    private var deckTicket: DeckTicket { DeckTicket(epoch: epoch, demo: isDemoMode, project: workProject?.id, order: needsOrder, pairing: chatScope, generation: deckGeneration) }
 
     /// Archived here, and not yet confirmed by the Mac.
     func isArchiving(_ card: DecideCard) -> Bool {
@@ -3274,21 +3325,31 @@ final class CompanionAppState {
 
     /// Approvals locked, so the cards say again which answers ask for the passkey.
     func reloadDecisions() async {
-        if decideDeckState.value != nil { await loadDecideDeck(quiet: true) }
+        if decideDeckState.value != nil { await loadDecideDeck(quiet: true, changed: true) }
     }
 
     @discardableResult
-    func loadDecideDeck(quiet: Bool = false) async -> Bool {
-        let started = deckTicket
+    func loadDecideDeck(quiet: Bool = false, changed: Bool = false) async -> Bool {
+        let key = DeckRead(ticket: deckTicket, pages: deckPages)
+        if changed { deckMutation &+= 1 }
+        let stamp = DeckStamp(live: liveWorkTick, refresh: refreshTick, mutation: deckMutation, needs: needsCount)
+        return await deckReads.request(key, revision: stamp) { [self] in
+            guard key.ticket == deckTicket, key.pages == deckPages else { return false }
+            return await readDecideDeck(key, stamp: stamp, quiet: quiet)
+        }.value
+    }
+
+    private func readDecideDeck(_ key: DeckRead, stamp: DeckStamp, quiet: Bool) async -> Bool {
+        let started = key.ticket
         let asked = decksFollowList ? DecideDeckQuery(project: started.project, order: started.order) : DecideDeckQuery()
         let seq = nextReadSequence()
         if !quiet { _ = store.decideDeck.setPhase(.loading) }
         do {
-            let deck = try await asked.read(pages: deckPages) { [self] page in
+            let deck = try await asked.read(pages: key.pages) { [self] page in
                 guard started == deckTicket else { throw CancellationError() }
                 return try await fetch { try await $0.decideDeck(page) }
             }
-            guard started == deckTicket else { return false }
+            guard started == deckTicket, key.pages == deckPages, stamp.mutation == deckMutation else { return false }
             // Decide deck holds approvals and questions — always apply immediately.
             let apply: @MainActor () -> Void = { [weak self] in
                 guard let self, started == self.deckTicket else { return }
@@ -3305,7 +3366,7 @@ final class CompanionAppState {
                 // Not allowed to see them any more: they go, and so does an answer still waiting.
                 clearDeck()
                 _ = store.decideDeck.setPhase(.failed(loadFailureMessage(error)))
-            } else if !quiet {
+            } else if !quiet || store.decideDeck.state.phase == .loading {
                 _ = store.decideDeck.setPhase(failurePhase(error, keeping: store.decideDeck.state))
             }
             return false
@@ -3313,6 +3374,7 @@ final class CompanionAppState {
     }
 
     private func clearDeck() {
+        deckGeneration &+= 1
         decisions.takeBack()
         deckPages = 1
         store.decideDeck.clear()
@@ -3335,7 +3397,7 @@ final class CompanionAppState {
         let result = await request.submit(using: owner.source.dismissHarnessProblem)
         guard result.ok else { return result }
         await loadInbox(.needsYou, quiet: true)
-        await loadDecideDeck(quiet: true)
+        await loadDecideDeck(quiet: true, changed: true)
         return result
     }
 
@@ -3350,7 +3412,7 @@ final class CompanionAppState {
 
     /// An act the task page also has: its own driver keeps the key while the outcome is unknown.
     private func deckOutcome(_ ok: Bool, task: String, waiting: String?, done: String, failed: String) async -> DecideOutcome {
-        await loadDecideDeck(quiet: true)
+        await loadDecideDeck(quiet: true, changed: true)
         if ok { return .done(done) }
         if waiting != nil { return .unknown }
         // The card says it. The task page's own alert is for its own acts.
@@ -3379,10 +3441,10 @@ final class CompanionAppState {
         func finish(_ done: String, _ run: () async throws -> Void) async -> DecideOutcome {
             do {
                 try await run()
-                await loadDecideDeck(quiet: true)
+                await loadDecideDeck(quiet: true, changed: true)
                 return .done(done)
             } catch {
-                await loadDecideDeck(quiet: true)
+                await loadDecideDeck(quiet: true, changed: true)
                 return deckFailure(error)
             }
         }
@@ -3438,11 +3500,11 @@ final class CompanionAppState {
                 let prepared = try await prepareFinish(.ship(task: taskId, runId: run, anyway: false))
                 guard owns(owner.ticket, owner.session) else { return .refused(DecideAnswers.takenBack) }
                 guard choice.mergesExactly(prepared.terms) else {
-                    await loadDecideDeck(quiet: true)
+                    await loadDecideDeck(quiet: true, changed: true)
                     return .refused(DecideDeckPolicy.changed)
                 }
                 let outcome = await confirmFinish(prepared)
-                await loadDecideDeck(quiet: true)
+                await loadDecideDeck(quiet: true, changed: true)
                 switch outcome {
                 case .done: return .done("Merged.")
                 case .cancelled: return .refused("Not merged.")
@@ -3567,7 +3629,7 @@ final class CompanionAppState {
                 try await session.source.directTurbo(chat, action: answer)
             })
         } catch {
-            await loadDecideDeck(quiet: true)
+            await loadDecideDeck(quiet: true, changed: true)
             return deckFailure(error)
         }
         // The answer stands whatever happens to the note, which goes to the chat on the same Mac.
@@ -3582,11 +3644,11 @@ final class CompanionAppState {
             } catch {
                 said = ApprovalKeyLedger.outcomeUnknownToPhone(error) ? "The step wasn’t allowed. Your message may not have been sent. Check the chat."
                     : "The step wasn’t allowed, but your message wasn’t sent. Send it in the chat."
-                await loadDecideDeck(quiet: true)
+                await loadDecideDeck(quiet: true, changed: true)
                 return .done(said, tell: true)
             }
         }
-        await loadDecideDeck(quiet: true)
+        await loadDecideDeck(quiet: true, changed: true)
         await loadInbox(.needsYou, quiet: true)
         return .done(said)
     }
@@ -3812,7 +3874,7 @@ final class CompanionAppState {
             return false
         case .savedOnOriginalSession:
             guard isApprovalOriginCurrent(outcome) else { return false }
-            if !outcome.demo { await loadTask(taskId, quiet: true) }
+            if !outcome.demo { await loadTask(taskId, quiet: true, changed: true) }
             return isApprovalOriginCurrent(outcome)
         case .failedOnOriginalSession(let message):
             guard isApprovalOriginCurrent(outcome) else { return false }
@@ -3912,7 +3974,7 @@ final class CompanionAppState {
             guard self.owns(owner.ticket, owner.session) else { throw CompanionMacRoutingError.notActive }
             return try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: key, typed: words))
         }
-        if owner.session != nil, owns(owner.ticket, owner.session) { await loadTask(taskId, quiet: true) }
+        if owner.session != nil, owns(owner.ticket, owner.session) { await loadTask(taskId, quiet: true, changed: true) }
         return res
     }
 
@@ -4152,7 +4214,7 @@ final class CompanionAppState {
 
     private func refreshAfterAction(_ task: String) async {
         async let status: Void = refreshPasskeyStatus()
-        async let detail: Void = loadTask(task, quiet: true)
+        async let detail: Void = loadTask(task, quiet: true, changed: true)
         async let inbox: Void = loadInbox(.needsYou, quiet: true)
         _ = await (status, detail, inbox)
     }

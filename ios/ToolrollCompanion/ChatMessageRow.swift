@@ -561,7 +561,6 @@ struct ReplyText: View {
         let streaming: Bool
     }
 
-    @State private var inline: StreamingText?
     @State private var loaded: (key: ChatMarkdownCache.Key, text: String, blocks: [ChatMarkdownCache.ParsedBlock])?
 
     init(
@@ -591,7 +590,7 @@ struct ReplyText: View {
     var body: some View {
         Group {
             if streaming {
-                plainText
+                LiveProse(text: text, font: font, spacedParagraphs: spacedParagraphs)
             } else if let blocks = resolvedBlocks {
                 ReplyBlocks(blocks: blocks, font: font, spacedParagraphs: spacedParagraphs)
             } else {
@@ -603,13 +602,7 @@ struct ReplyText: View {
         .transaction { $0.animation = nil }
         .discardingLinks()
         .task(id: parseTaskID) {
-            guard !text.isEmpty else { return }
-            if streaming {
-                guard inline?.source != text else { return }
-                let result = await StreamingParser.shared.inline(text)
-                if !Task.isCancelled { inline = result }
-                return
-            }
+            guard !streaming, !text.isEmpty else { return }
             guard let key = cacheKey else { return }
             if initialBlocks != nil || (loaded?.key == key && loaded?.text == text) { return }
             let state = Self.signposter.beginInterval("MarkdownParse")
@@ -621,7 +614,7 @@ struct ReplyText: View {
     }
 
     private var parseTaskID: ParseTaskID {
-        ParseTaskID(key: streaming ? nil : cacheKey, text: text, streaming: streaming)
+        ParseTaskID(key: cacheKey, text: streaming ? "" : text, streaming: streaming)
     }
 
     private var resolvedBlocks: [ChatMarkdownCache.ParsedBlock]? {
@@ -631,7 +624,7 @@ struct ReplyText: View {
     }
 
     private var plainText: some View {
-        Text(streaming ? inline?.display(text) ?? AttributedString(text) : AttributedString(text))
+        Text(AttributedString(text))
             .font(font)
             .foregroundStyle(ToolrollTheme.ink)
             .fixedSize(horizontal: false, vertical: true)
@@ -958,18 +951,15 @@ private struct WorkGroup: View {
     }
 }
 
-// A burst can supersede queued parses. Only the current one needs to run.
 private actor StreamingParser {
-    static let shared = StreamingParser()
+    private var markdown = StreamingMarkdown()
+    private var next = ContinuousClock.now
 
-    func inline(_ source: String) -> StreamingText? {
-        guard !Task.isCancelled else { return nil }
-        return StreamingText(source: source, parsed: CompanionText.inlineMarkdown(source))
-    }
-
-    func blocks(_ source: String) -> [ChatMarkdownCache.ParsedBlock]? {
-        guard !Task.isCancelled else { return nil }
-        return ChatMarkdownCache.parseBlocks(source)
+    func blocks(_ source: String) async throws -> [ChatMarkdownCache.ParsedBlock] {
+        if next > .now { try await Task.sleep(until: next, clock: .continuous) }
+        try Task.checkCancellation()
+        next = .now + .milliseconds(40)
+        return markdown.render(source)
     }
 }
 
@@ -988,6 +978,9 @@ struct StreamingText: Sendable {
 
 private struct LiveProse: View {
     let text: String
+    var font: Font = .body
+    var spacedParagraphs = true
+    @State private var parser = StreamingParser()
     @State private var loaded: (source: String, blocks: [ChatMarkdownCache.ParsedBlock])?
 
     // Keep finished paragraphs in place, but never display an older reply while waiting for formatting.
@@ -1008,11 +1001,11 @@ private struct LiveProse: View {
     }
 
     var body: some View {
-        ReplyBlocks(blocks: visible, spacedParagraphs: true)
+        ReplyBlocks(blocks: visible, font: font, spacedParagraphs: spacedParagraphs)
             .transaction { $0.animation = nil }
             .discardingLinks()
             .task(id: text) {
-                guard let blocks = await StreamingParser.shared.blocks(text), !Task.isCancelled else { return }
+                guard let blocks = try? await parser.blocks(text), !Task.isCancelled else { return }
                 loaded = (text, blocks)
             }
     }

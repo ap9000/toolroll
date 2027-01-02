@@ -317,7 +317,11 @@ public struct DirectChatAccessCoordinator: Sendable {
     ) -> Bool {
         guard fence.admits(pairingTicket), readGate.admits(readTicket) else { return false }
         memoryCache.store(snapshot, at: now)
-        persisted?.updateDirectTail(from: snapshot, at: now)
+        if snapshot.running {
+            persisted?.directTails[snapshot.chat.id] = nil
+        } else {
+            persisted?.updateDirectTail(from: snapshot, at: now)
+        }
         return true
     }
 
@@ -424,7 +428,7 @@ public struct DirectSnapshotMemoryCache: Sendable {
     /// Stores a bounded, non-authoritative display tail (at most `maxTurnsPerEntry` turns, `version == ""`,
     /// `running == false`, no held/waiting action state) and evicts least-recently-used threads beyond `maxEntries`.
     public mutating func store(_ snapshot: DirectSnapshot, at now: Date) {
-        let bounded = Self.boundedPreview(from: snapshot, maxTurns: maxTurnsPerEntry, maxText: maxTextCharacters)
+        let bounded = Self.boundedPreview(from: snapshot, previous: entries[snapshot.chat.id]?.snapshot, maxTurns: maxTurnsPerEntry, maxText: maxTextCharacters)
         clock &+= 1
         entries[snapshot.chat.id] = Entry(snapshot: bounded, savedAt: now, sequence: clock)
         evictIfNeeded()
@@ -481,9 +485,16 @@ public struct DirectSnapshotMemoryCache: Sendable {
         }
     }
 
-    private static func boundedPreview(from snapshot: DirectSnapshot, maxTurns: Int, maxText: Int) -> DirectSnapshot {
+    private static func boundedPreview(from snapshot: DirectSnapshot, previous: DirectSnapshot?, maxTurns: Int, maxText: Int) -> DirectSnapshot {
         let kept = snapshot.turns.suffix(maxTurns)
-        let turns: [DirectTurn] = kept.map { turn in
+        let turns: [DirectTurn] = kept.enumerated().map { index, turn in
+            if let old = previous?.turns, index < old.count {
+                let prior = old[index]
+                if prior.id == turn.id, prior.agent == turn.agent, prior.truncated == turn.truncated,
+                   prior.prompt.utf8.elementsEqual(turn.prompt.utf8), prior.reply.utf8.elementsEqual(turn.reply.utf8) {
+                    return prior
+                }
+            }
             let prompt = clip(turn.prompt, limit: maxText)
             let reply = clip(turn.reply, limit: maxText)
             return DirectTurn(
