@@ -5,6 +5,22 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.274 — 2027-01-02
+
+Clearer iPhone For you swipes and cards, paired-iPhone release deploy checks, plus the all-in-one Mac download and speed updates from 0.9.273.
+
+### Changed
+- iPhone and iPad For you cards now commit full drags after a pause and fast flicks, show recommendation, impact,
+  and alternative count inline, and use clear action labels instead of generic Open or Other.
+
+### Fixed
+- Paired iPhone release approvals now run the release deploy check in its own sandbox and record the paired-iPhone
+  login-only approval method in the run's launch note.
+
+### Action needed
+- **Switching from the Homebrew formula?** Let work finish, run `toolroll background off` if you enabled the login item, quit the app, then run `toolroll stop`.
+  Run `brew uninstall --formula --ignore-dependencies ap9000/toolroll/toolroll` before you [install or upgrade the cask](docs/guide/mac-release.md#switch-from-the-old-homebrew-formula).
+
 ## 0.9.273 — 2027-01-02
 
 All-in-one Mac download and faster native Mac, iPhone, and backend responsiveness.
