@@ -146,7 +146,6 @@ final class TerminalSurfaceController {
     @ObservationIgnored weak var store: PhoneTerminalStore?
     @ObservationIgnored var gate = TerminalInputGate()
     @ObservationIgnored var modes = TerminalOutputFilter()
-    @ObservationIgnored private var snapshot = Data()
     @ObservationIgnored private var client: CompanionRelayClient?
     @ObservationIgnored private var token = UUID()
     @ObservationIgnored private var writes: Task<Void, Never>?
@@ -210,7 +209,6 @@ final class TerminalSurfaceController {
         writerEpoch = 0
         acknowledged = nil
         awaiting = nil
-        snapshot.removeAll()
         if let id = mountedID { store?.releaseControl(sessionID: id) }
         if blank {
             view?.isHidden = true
@@ -259,10 +257,11 @@ final class TerminalSurfaceController {
             store.redemption = nil
             let redeem = ticket?.id == id && ticket?.generation == gen ? ticket?.operation : nil
             expectedGrant = redeem == nil ? nil : 2
+            let output = TerminalOutputPipeline()
             try await client.terminalWatch(gen, id: id, operation: redeem, token: run, retainRevision: revision) { [weak self] event in
                 guard let self, self.token == run, self.view === view, view.window != nil,
                       store.activeSurface === self, store.app?.appIsActive == true else { throw CancellationError() }
-                try self.receive(event, view: view, store: store, id: id)
+                try await self.receive(event, view: view, store: store, id: id, output: output, run: run)
             }
             // A retained screen needs a live authorization subscription.
             // Even a clean END leaves no authority to display it.
@@ -313,21 +312,29 @@ final class TerminalSurfaceController {
         }
     }
 
-    private func receive(_ event: TerminalEvent, view: InteractiveGhosttyView, store: PhoneTerminalStore, id: String) throws {
+    private func receive(_ event: TerminalEvent, view: InteractiveGhosttyView, store: PhoneTerminalStore, id: String,
+                         output: TerminalOutputPipeline, run: UUID) async throws {
+        let session = view.session
+        func checkAttachment() throws {
+            guard !Task.isCancelled, token == run, self.view === view, view.window != nil,
+                  store.activeSurface === self, store.app?.appIsActive == true else { throw CancellationError() }
+        }
         switch event {
         case .meta(let size, let shortened):
             modes = TerminalOutputFilter()
-            snapshot = Data()
             hostSize = size
             store.change(id) { $0.shortened = shortened }
             try view.fitHost(size)
-        case .replay(let bytes): snapshot.append(bytes)
+        case .replay(let bytes):
+            await output.appendReplay(bytes)
         case .ready:
-            let replay = modes.filter(snapshot)
-            snapshot = Data()
-            resetRecordedBytes(replay)
-            view.session.receiveReplay(replay)
-            guard view.session.waitForPendingOutput() else { throw TerminalFailure.invalid }
+            let replay = await output.finishReplay()
+            try checkAttachment()
+            resetRecordedBytes(replay.bytes)
+            session.receiveReplay(replay.bytes)
+            guard await TerminalOutputPipeline.drain({ session.waitForPendingOutput() }) else { throw TerminalFailure.invalid }
+            try checkAttachment()
+            modes = replay.modes
             store.change(id) { $0.isAlternateScreen = modes.alternate }
         case .role(let nonce, let epoch, let occupied, let until):
             attachment = nonce
@@ -367,18 +374,21 @@ final class TerminalSurfaceController {
             }
             #endif
         case .output(let bytes):
-            let alternate = modes.alternate
-            let filtered = modes.filter(bytes)
-            if alternate != modes.alternate { store.change(id) { $0.isAlternateScreen = modes.alternate } }
-            if view.session.pendingOutputByteCount + filtered.count > 512 * 1024 {
-                guard view.session.waitForPendingOutput(), view.session.pendingOutputByteCount <= 128 * 1024 else {
-                    throw CompanionRPCError(code: "overflow", message: "")
-                }
+            let filtered = await output.live(bytes)
+            try checkAttachment()
+            guard await TerminalOutputPipeline.admit(filtered.bytes.count, pending: { session.pendingOutputByteCount },
+                                                       barrier: { session.waitForPendingOutput() }) else {
+                throw CompanionRPCError(code: "overflow", message: "")
             }
-            view.feedLiveData(filtered)
+            try checkAttachment()
+            let alternate = modes.alternate
+            modes = filtered.modes
+            if alternate != modes.alternate { store.change(id) { $0.isAlternateScreen = modes.alternate } }
+            view.feedLiveData(filtered.bytes)
         case .grid(let size):
+            guard await TerminalOutputPipeline.drain({ session.waitForPendingOutput() }) else { throw TerminalFailure.invalid }
+            try checkAttachment()
             hostSize = size
-            guard view.session.waitForPendingOutput() else { throw TerminalFailure.invalid }
             if deadline == nil { try view.fitHost(size) }
             else if awaiting != size { throw TerminalFailure.stopped }
         case .accepted(let epoch, let until, let size):

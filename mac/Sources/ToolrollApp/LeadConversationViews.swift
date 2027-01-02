@@ -1,3 +1,6 @@
+import struct ToolrollCompanionChat.DomainConversation
+import struct ToolrollCompanionChat.DomainChat
+import struct ToolrollShared.LeadPin
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
@@ -21,6 +24,12 @@ struct LeadConversationMenu: View {
                             Text(LeadConversationText.menuTitle(conversation))
                         }
                     }
+                }
+            }
+            if !store.activeProfile.isDemo {
+                Button("Leads…", systemImage: "person.2") {
+                    store.choosingLead = true
+                    store.isNewLeadSheetOpen = true
                 }
             }
             if store.teamLeads.canCreateLead {
@@ -112,49 +121,147 @@ struct PastLeadConversationView: View {
 struct NewLeadSheet: View {
     @Bindable var store: WorkbenchStore
     @State private var name = ""
+    @State private var focus = ""
+    @State private var instructions = ""
+    @State private var starter: LeadStarter?
     @State private var picked: Set<String> = []
     @State private var problem: String?
     @State private var saving = false
+    @State private var request = UUID()
+    @State private var roomRequest = UUID()
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("New Lead")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.top, 20)
-            WorkspaceForm {
-                TextField("Name", text: $name, prompt: Text("Lead"))
-                Section("Projects") {
-                    ForEach(store.newLeadProjectChoices, id: \.path) { choice in
-                        Toggle(choice.name, isOn: Binding(
-                            get: { picked.contains(choice.path) },
-                            set: { on in if on { picked.insert(choice.path) } else { picked.remove(choice.path) } }
-                        ))
-                    }
-                }
-                if let problem {
-                    Text(problem).foregroundStyle(.red)
-                }
-            }
             HStack {
-                Spacer()
-                Button("Cancel") { store.isNewLeadSheetOpen = false }
-                    .keyboardShortcut(.cancelAction)
-                Button("Create") {
-                    saving = true
-                    Task { [sender = store.sender] in
-                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        problem = await store.createTeamLead(name: trimmed, projects: Array(picked).sorted(), from: sender)
-                        saving = false
-                        if problem == nil { store.isNewLeadSheetOpen = false }
+                if store.domainLead != nil {
+                    Button("Leads", systemImage: "chevron.left") {
+                        store.domainLead = nil
+                        store.choosingLead = true
+                        roomRequest = UUID()
                     }
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || picked.isEmpty)
+                Spacer()
+                Text(verbatim: store.domainLead?.name ?? (store.choosingLead ? "Leads" : "New Lead"))
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(store.domainLead != nil || store.choosingLead ? "Done" : "Cancel") { store.isNewLeadSheetOpen = false }
+                    .keyboardShortcut(.cancelAction).disabled(saving)
+            }.padding()
+            if let pin = store.domainLead, let client = store.client {
+                let projects = store.teamLeads.leads.first { $0.id == pin.id }?.projects ?? []
+                let account = store.accountMark
+                DomainConversation(leadId: pin.id, name: pin.name, projects: projects, draft: { id in
+                    Binding(get: { store.accountMark == account ? store.domainDrafts[id] ?? "" : "" },
+                            set: { if store.accountMark == account { store.domainDrafts[id] = $0 } })
+                }, load: { room in
+                    guard store.client === client, store.accountMark == account else { throw ToolrollClientError.unauthenticated }
+                    return try await client.fetchDomainChat(leadId: pin.id, conversationId: room, as: DomainChat.self)
+                }, send: { message in
+                    guard store.client === client, store.accountMark == account else { throw ToolrollClientError.unauthenticated }
+                    try await client.sendDomainMessage(conversationId: message.conversationId, text: message.text, requestId: message.idempotencyKey)
+                }, start: {
+                    guard store.client === client, store.accountMark == account else { throw ToolrollClientError.unauthenticated }
+                    return try await client.startPrivateChat(leadId: pin.id, title: pin.name, projects: projects, requestId: roomRequest.uuidString)
+                }, authorize: { room, digest in
+                    guard store.client === client, store.accountMark == account else { throw ToolrollClientError.unauthenticated }
+                    try await client.enableDomainChat(conversationId: room, terms: digest)
+                }, fallback: {
+                    store.openInBrowser(path: "/chat?" + ToolrollClient.formEncoded([("lead", pin.id)]))
+                }).id(pin.id)
+            } else if store.choosingLead {
+                picker
+            } else {
+                creation
             }
-            .padding(20)
+            if store.teamUnavailable {
+                Button("Retry loading Leads") { Task { await store.refreshTeamLeads() } }.padding()
+            }
+            if let problem { Text(verbatim: problem).foregroundStyle(.red).padding() }
         }
-        .frame(width: 420)
+        .frame(width: 530, height: 560)
         .workspaceBackground()
+        .task { await store.refreshTeamLeads() }
+    }
+
+    private var picker: some View {
+        VStack {
+            List(store.teamLeads.leads) { lead in
+                let pinned = store.pinnedLeads.contains { $0.id == lead.id }
+                HStack {
+                    Button {
+                        problem = nil
+                        store.openDomainLead(LeadPin(id: lead.id, name: lead.name))
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: lead.name).font(.headline)
+                            Text(verbatim: lead.projects.joined(separator: ", ")).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    Button(pinned ? "Unpin" : "Pin") {
+                        saving = true
+                        problem = nil
+                        Task {
+                            do { try await store.pinLead(lead.id, pinned: !pinned) }
+                            catch { problem = error.localizedDescription }
+                            saving = false
+                        }
+                    }.accessibilityLabel("\(pinned ? "Unpin" : "Pin") \(lead.name)")
+                }.padding(.vertical, 5)
+            }.disabled(saving)
+            if store.pinsUnavailable {
+                Button("Reload pins") { Task { await store.refreshLeadPins() } }
+            }
+            if store.teamLeads.canCreateLead {
+                Button("New Lead") {
+                    problem = nil
+                    store.choosingLead = false
+                    request = UUID()
+                }.padding()
+            }
+        }.task { await store.refreshLeadPins() }
+    }
+
+    private var creation: some View {
+        VStack {
+            WorkspaceForm {
+                if !store.teamLeads.starters.isEmpty && store.isLocalSession {
+                    Picker("Starter", selection: Binding(get: { starter?.name ?? "" }, set: { value in
+                        starter = store.teamLeads.starters.first { $0.name == value }
+                        name = starter?.name ?? ""
+                        focus = starter?.domainSummary ?? ""
+                        instructions = starter?.instructions ?? ""
+                    })) {
+                        Text("Custom").tag("")
+                        ForEach(store.teamLeads.starters) { Text($0.name).tag($0.name) }
+                    }
+                }
+                TextField("Name", text: $name)
+                if store.isLocalSession {
+                    TextField("Focus", text: $focus)
+                    TextField("Instructions", text: $instructions, axis: .vertical).lineLimit(2...6)
+                }
+                Section("Project access") {
+                    ForEach(store.newLeadProjectChoices, id: \.path) { choice in
+                        Toggle(isOn: Binding(get: { picked.contains(choice.path) }, set: { on in
+                            if on { picked.insert(choice.path) } else { picked.remove(choice.path) }
+                        })) { Text(verbatim: choice.path).fixedSize(horizontal: false, vertical: true) }
+                    }
+                }
+            }.disabled(saving)
+            Button("Create Lead") {
+                saving = true
+                problem = nil
+                Task { [sender = store.sender] in
+                    problem = await store.createTeamLead(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                        projects: picked.sorted(), starter: starter, focus: store.isLocalSession ? focus : nil,
+                        instructions: store.isLocalSession ? instructions : nil, requestId: request.uuidString, from: sender)
+                    saving = false
+                }
+            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || picked.isEmpty ||
+                      !picked.isSubset(of: store.teamLeads.projects))
+            .padding()
+        }
     }
 }

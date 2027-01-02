@@ -45,7 +45,7 @@ extension AccountSwitchTests {
         await store.loadSelectedTaskDetails(taskId: "totals")
         let screen = Screen(TaskCockpitView(store: store))
         defer { screen.close() }
-        let ask = state == "review" ? "Ready to accept" : "Needs attention"
+        let ask = state == "review" ? "Ready for review" : "Needs attention"
         try await until("\(ask) and the page") { screen.frame(of: ask) != nil && screen.frame(of: "Checkout layout") != nil }
         let need = try #require(screen.frame(of: ask)), card = try #require(screen.frame(of: "Checkout layout"))
         #expect(need.minY >= card.maxY)

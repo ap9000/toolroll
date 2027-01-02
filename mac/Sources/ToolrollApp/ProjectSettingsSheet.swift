@@ -289,9 +289,9 @@ struct ProjectSettingsContent: View {
 
     private func worktreeSetupSection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
         settingsSection(
-            title: "Worktree setup",
+            title: "Build setup",
             badge: nil,
-            subtitle: "Runs once in each new worktree before \(store.worktreeSetupModel.provider) (\(store.worktreeSetupModel.model)) starts."
+            subtitle: "Runs once in each new project copy before \(store.worktreeSetupModel.provider) (\(store.worktreeSetupModel.model)) starts."
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 TextField("Setup command", text: $setupCommand, axis: .vertical)
@@ -347,7 +347,7 @@ struct ProjectSettingsContent: View {
     private var standingDirectionsSection: some View {
         let activeCount = store.standingDirections.filter { $0.enabled }.count
         return settingsSection(
-            title: "Standing directions",
+            title: "Saved instructions",
             badge: activeCount == 0 ? "None" : "\(activeCount) active",
             subtitle: "These rules apply to Lead chat and every plan, build, and review."
         ) {
@@ -361,8 +361,8 @@ struct ProjectSettingsContent: View {
                 .disabled(isSavingDirection || store.directionScopes.isEmpty)
 
                 HStack(spacing: 8) {
-                    TextField("Add a standing direction…", text: $newDirectionText)
-                        .accessibilityLabel("New standing direction")
+                    TextField("Add an instruction…", text: $newDirectionText)
+                        .accessibilityLabel("New instruction")
                         .toolrollField()
                         .font(DesignTokens.typeCallout)
                         .onSubmit {

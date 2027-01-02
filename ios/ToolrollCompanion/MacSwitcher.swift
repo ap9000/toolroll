@@ -5,7 +5,6 @@ import ToolrollCompanionCore
 // on each), and the Macs list in Settings. Every act still happens on one Mac: tapping another Mac's task switches to
 // that Mac first, and the task opens there over that Mac's own connection.
 
-/// The Mac on screen. With several, a menu: switch, All Macs, or pair another.
 struct MacSwitcherMenu<Label: View>: View {
     let appState: CompanionAppState
     var showAllMacs: () -> Void
@@ -13,26 +12,9 @@ struct MacSwitcherMenu<Label: View>: View {
     @ViewBuilder var label: () -> Label
 
     var body: some View {
-        if appState.hasSeveralMacs {
+        if appState.isPaired {
             Menu {
-                Section("Macs") {
-                    ForEach(appState.macSummaries) { summary in
-                        Button {
-                            appState.switchMac(to: summary.id)
-                        } label: {
-                            if summary.id == appState.activeMacID {
-                                SwiftUI.Label(summary.label, systemImage: "checkmark")
-                            } else {
-                                Text(summary.label)
-                            }
-                            Text(MacWords.line(summary))
-                        }
-                        .accessibilityLabel("\(summary.label), \(MacWords.line(summary))")
-                    }
-                }
-                Button(action: showAllMacs) { SwiftUI.Label("All Macs", systemImage: "square.stack") }
-                Divider()
-                Button(action: pairAnother) { SwiftUI.Label("Pair another Mac", systemImage: "plus") }
+                MacSwitcherItems(appState: appState, showAllMacs: showAllMacs, pairAnother: pairAnother)
             } label: {
                 label()
             }
@@ -62,15 +44,37 @@ enum MacWords {
     static func total(_ summaries: [CompanionMacSummary]) -> String {
         let needs = summaries.reduce(0) { $0 + $1.needsCount }
         let macs = summaries.count
+        if macs == 1 { return summaries.first.map(line) ?? "" }
         if needs == 0 { return "Nothing waiting on \(macs) Macs" }
         return needs == 1 ? "1 needs you on \(macs) Macs" : "\(needs) need you on \(macs) Macs"
     }
 }
 
-/// What More in For you leads to.
-enum InboxChoice: String, Identifiable {
-    case projects, macs
-    var id: String { rawValue }
+struct MacSwitcherItems: View {
+    let appState: CompanionAppState
+    let showAllMacs: () -> Void
+    let pairAnother: () -> Void
+
+    var body: some View {
+        Section("Macs") {
+            ForEach(appState.macSummaries) { summary in
+                Button {
+                    appState.switchMac(to: summary.id)
+                } label: {
+                    if summary.id == appState.activeMacID {
+                        Label(summary.label, systemImage: "checkmark")
+                    } else {
+                        Text(summary.label)
+                    }
+                    Text(MacWords.line(summary))
+                }
+                .accessibilityLabel("\(summary.label), \(MacWords.line(summary))")
+            }
+        }
+        Button("All Macs", systemImage: "square.stack", action: showAllMacs)
+        Button("Pair another Mac", systemImage: "plus", action: pairAnother)
+            .disabled(!CompanionPairingStore.canPairMore(appState.macs.count))
+    }
 }
 
 /// One choice in a list: its name, a line under it, and a check mark on the one that's on.
@@ -123,40 +127,6 @@ struct ProjectsSheet: View {
     private func choose(_ project: WorkProject?) {
         appState.workProject = project
         dismiss()
-    }
-}
-
-/// The paired Macs: tap one to switch to it.
-struct MacsSheet: View {
-    enum Next { case allMacs, pair }
-
-    let appState: CompanionAppState
-    /// Opened by the caller once this sheet is gone.
-    @Binding var next: Next?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(appState.macSummaries) { summary in
-                        ChoiceRow(title: summary.label, detail: MacWords.line(summary), isOn: summary.id == appState.activeMacID) {
-                            appState.switchMac(to: summary.id)
-                            dismiss()
-                        }
-                    }
-                }
-                Section {
-                    Button("All Macs", systemImage: "square.stack") { next = .allMacs; dismiss() }
-                    Button("Pair another Mac", systemImage: "plus") { next = .pair; dismiss() }
-                }
-            }
-            .navigationTitle("Macs")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationBackground(ToolrollTheme.paper)
     }
 }
 

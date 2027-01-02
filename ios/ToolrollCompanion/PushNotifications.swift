@@ -90,8 +90,14 @@ final class CompanionPushCoordinator {
     func didRegisterDeviceToken(_ deviceToken: Data) {
         let hex = CompanionPushHex.hexString(from: deviceToken)
         guard !hex.isEmpty else { return }
+        if alertTokenHex != hex { appState?.resetAlertRegistration() }
         alertTokenHex = hex
         register(kind: .alert, hex: hex, activityId: nil)
+    }
+
+    func registrationFailed() {
+        alertTokenHex = nil
+        appState?.resetAlertRegistration()
     }
 
     func registerLiveActivityToken(_ activityToken: Data, activityId: String) {
@@ -260,7 +266,7 @@ final class ToolrollAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
-        // Expected on Simulator or when Push capability is unavailable; never crash or log sensitive details.
+        CompanionPushCoordinator.shared.registrationFailed()
     }
 
     // Each of these answers iOS itself, on the main thread. The async forms answer from another thread, and iOS

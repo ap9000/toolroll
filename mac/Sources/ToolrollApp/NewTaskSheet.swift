@@ -81,6 +81,7 @@ public struct NewTaskSheet: View {
 
     @Bindable private var form: NewTaskDraft
     private let initialPreset: String?
+    @State private var optionsOpen = false
     @State private var customizing: WorkflowPresetSummary?
     @FocusState private var titleFocused: Bool
 
@@ -119,6 +120,8 @@ public struct NewTaskSheet: View {
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(ToolrollPalette.ink)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 260, alignment: .leading)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(ToolrollPalette.muted)
@@ -126,10 +129,6 @@ public struct NewTaskSheet: View {
                         .padding(.horizontal, 9)
                         .frame(minHeight: 28)
                         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous)
-                                .strokeBorder(ToolrollPalette.line.opacity(0.55), lineWidth: 0.75)
-                        }
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
@@ -158,11 +157,11 @@ public struct NewTaskSheet: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.muted)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 28, height: 28)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .toolrollHoverSurface(cornerRadius: 13, isSelected: false)
+                .toolrollHoverSurface(cornerRadius: 14, isSelected: false)
                 .accessibilityLabel("Close")
                 .help("Close (Esc)")
             }
@@ -186,7 +185,7 @@ public struct NewTaskSheet: View {
                         if form.details.isEmpty {
                             Text("Add details, constraints, or paste a link…")
                                 .font(.system(size: 13))
-                                .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
+                                .foregroundStyle(DesignTokens.textSecondaryOpaque)
                                 .padding(.top, 5)
                                 .padding(.leading, 4)
                                 .allowsHitTesting(false)
@@ -205,85 +204,8 @@ public struct NewTaskSheet: View {
                 HairlineDivider()
                     .padding(.horizontal, 20)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text("How it runs")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer(minLength: 8)
-                        Text(form.runMode.summary)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(NewTaskRunMode.allCases) { mode in
-                                let selected = form.runMode == mode
-                                Button {
-                                    form.runMode = mode
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: mode.icon)
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(selected ? ToolrollPalette.tint : ToolrollPalette.muted)
-                                        Text(mode.label)
-                                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                                            .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                                            .lineLimit(1)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .frame(minHeight: DesignTokens.targetDesktop)
-                                    .background(
-                                        selected ? ToolrollPalette.tint.opacity(0.14) : ToolrollPalette.field,
-                                        in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
-                                    )
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
-                                            .strokeBorder(
-                                                selected ? ToolrollPalette.tint.opacity(0.55) : ToolrollPalette.line.opacity(0.45),
-                                                lineWidth: selected ? 1 : 0.75
-                                            )
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("newTask.mode." + mode.rawValue)
-                                .accessibilityLabel("\(mode.label). \(mode.summary)")
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                            }
-                        }
-                    }
-
-                    if form.runMode == .thread {
-                        HStack(spacing: 8) {
-                            ProviderBrandGlyph(provider: store.defaultChatProvider.rawValue, size: 18)
-                            Text("Starts a direct chat with \(store.defaultChatProvider.displayName) · \(store.directChatModelLabel(provider: store.defaultChatProvider, modelId: store.defaultChatModelId))")
-                                .font(.system(size: 12))
-                                .foregroundStyle(ToolrollPalette.muted)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
-                                .strokeBorder(ToolrollPalette.line.opacity(0.4), lineWidth: 0.75)
-                        }
-                    } else if !form.project.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Workflow")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.muted)
-                            TaskWorkflowField(form.workflows, project: form.project, source: store.taskSource,
-                                              customize: canCustomize ? { customizing = $0 } : nil)
-                        }
-                        .padding(.top, 2)
-                    }
+                DisclosureGroup("Task options", isExpanded: $optionsOpen) {
+                    taskOptions
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
@@ -333,13 +255,13 @@ public struct NewTaskSheet: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .background(ToolrollPalette.paper.opacity(0.65))
+            .background(ToolrollPalette.paper)
         }
-        .frame(width: 540)
-        .workspaceBackground()
+        .frame(minWidth: 480, idealWidth: 540, maxWidth: 540)
+        .background(ToolrollPalette.paper)
         .onAppear {
             if form.title.delivered || (!form.title.isSending && form.title.isEmpty && form.details.isEmpty) {
-                let current = store.selectedProject ?? store.activeProject
+                let current = store.composerProject
                 let choices = store.taskSource.projects
                 let project = choices.first { $0.id == current || $0.name == current }?.id ?? choices.first?.id ?? ""
                 form.reset(project: project, preset: initialPreset)
@@ -351,6 +273,7 @@ public struct NewTaskSheet: View {
                     }
                 }
             }
+            optionsOpen = form.origin != nil || initialPreset != nil || form.runMode != .auto
             form.prefill = nil
             titleFocused = true
         }
@@ -363,6 +286,46 @@ public struct NewTaskSheet: View {
         .sheet(item: $customizing, onDismiss: { Task { await loadPresets() } }) { preset in
             MacWorkflowSheet(store: store, project: form.project, workflowID: preset.workflow ?? preset.templateId)
         }
+    }
+
+    private var taskOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Mode", selection: $form.runMode) {
+                ForEach(NewTaskRunMode.allCases) { mode in
+                    Label(mode.label, systemImage: mode.icon)
+                        .tag(mode)
+                        .accessibilityIdentifier("newTask.mode." + mode.rawValue)
+                        .accessibilityHint(mode.summary)
+                }
+            }
+            .pickerStyle(.menu)
+            .fixedSize()
+            .frame(minHeight: DesignTokens.targetDesktop)
+
+            if form.runMode == .thread {
+                HStack(spacing: 8) {
+                    ProviderBrandGlyph(provider: store.defaultChatProvider.rawValue, size: 18)
+                    Text("Starts a direct chat with \(store.defaultChatProvider.displayName) · \(store.directChatModelLabel(provider: store.defaultChatProvider, modelId: store.defaultChatModelId))")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+            } else if !form.project.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Workflow")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    TaskWorkflowField(form.workflows, project: form.project, source: store.taskSource,
+                                      customize: canCustomize ? { customizing = $0 } : nil)
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.top, 8)
     }
 
     private var submitDisabled: Bool {
@@ -414,6 +377,7 @@ public struct NewTaskSheet: View {
     private func loadPresets() async {
         guard form === store.chats.newTask, !form.project.isEmpty else { return }
         await form.workflows.load(store.taskSource, project: form.project)
+        if !Task.isCancelled && !ready { optionsOpen = true }
     }
 
     private func submit(setup: SendSetup? = nil) {

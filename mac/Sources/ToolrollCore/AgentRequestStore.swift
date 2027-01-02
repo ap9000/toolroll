@@ -103,6 +103,12 @@ public enum AgentRequestStore {
         return decoded.requests
     }
 
+    public static func networkTerms(for request: AgentRequest, client: ToolrollClient) async -> AgentNetworkRequestTerms? {
+        guard request.kind == .network, request.status == .pending,
+              let page = try? await client.fetchProjectSettings(repo: request.repo) else { return nil }
+        return page.networkRequests.first { request.appliedWords(terms: $0) != nil }
+    }
+
     public static func loadPending(databasePath: String) -> [AgentRequest] {
         load(databasePath: databasePath).filter { $0.status == .pending }
     }
@@ -166,10 +172,14 @@ public enum AgentRequestStore {
 }
 
 extension AgentRequest {
-    public var appliedWords: String? {
+    public var appliedWords: String? { appliedWords(terms: nil) }
+
+    public func appliedWords(terms: AgentNetworkRequestTerms?) -> String? {
         switch kind {
         case .network:
-            return nil
+            guard status == .pending, let terms, terms.id == id, terms.repo == repo,
+                  AgentNetworkRequestTerms.isDigest(terms.digest), !terms.words.isEmpty else { return nil }
+            return terms.words.joined(separator: "\n")
         case .worktreeSetup:
             let command = (params.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return command.isEmpty ? nil : "Run \(command) in \(repo) before each build"

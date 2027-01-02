@@ -40,6 +40,15 @@ func liveRefreshTargets() {
     #expect(LiveEventsPolicy.rooms(task: "t-1", chat: true) == ["workspace", "task:t-1", "chat"])
     #expect(LiveEventsPolicy.reconnectDelay(attempt: 0) == .seconds(1))
     #expect(LiveEventsPolicy.reconnectDelay(attempt: 99) == .seconds(30))
+    var retries = TaskChatReconnect()
+    for seconds in [2, 4, 8, 16, 30, 30] {
+        retries.recovered(.page)
+        #expect(retries.nextDelay(.watch) == .seconds(seconds))
+        #expect(retries.nextDelay(.page) == .seconds(2))
+    }
+    retries.recovered(.watch)
+    #expect(retries.nextDelay(.watch) == .seconds(2))
+    #expect(retries.nextDelay(.page) == .seconds(4))
 }
 
 @Test("a run watch carrying both logs says which each record came from")
@@ -212,4 +221,42 @@ func notFoundFallsBack() async throws {
     defer { running.cancel() }
     try await seen.changes.until("the stream is up") { await seen.states == [false, true] }
     #expect(await asked.sets == [["workspace", "task:t-deleted", "chat", "agent:3"], ["workspace", "chat"]])
+}
+
+@Test("Queued watches back off until a valid event or a stable interval, then stop immediately on revocation", .timeLimit(.minutes(1)))
+func queuedWatchRecovery() async throws {
+    let clock = ManualClock(), seen = Seen()
+    let stable = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
+    let loop = LiveEventsLoop(rooms: ["workspace"], open: { _ in
+        let index = await seen.opened()
+        if index == 8 { return stable.stream }
+        return AsyncThrowingStream { stream in
+            if index == 6 { stream.yield(.tick) }
+            if index == 3 { stream.yield(.other) }
+            if index == 9 { stream.finish(throwing: CompanionRPCError(code: "standing_revoked", message: "")) }
+            else if index.isMultiple(of: 2) { stream.finish(throwing: CompanionConnectionError.closed) }
+            else { stream.finish() }
+        }
+    }, tickTimeout: .seconds(300), delay: LiveEventsPolicy.reconnectDelay,
+       now: { clock.instant }, sleep: { try await clock.sleep($0) },
+       onState: { await seen.state($0) }, onRefresh: { _ in })
+    let running = Task { await loop.run() }
+    defer { running.cancel() }
+    var elapsed = Duration.zero
+    for seconds in [1, 2, 5, 15, 30, 1, 2] {
+        let expected = elapsed + .seconds(seconds)
+        try await clock.slept.until("retry after \(seconds)s") { clock.deadlines == [expected] }
+        clock.advance(by: .seconds(seconds))
+        elapsed = expected
+    }
+    let heartbeat = elapsed + .seconds(100)
+    try await clock.slept.until("watch is open") { clock.deadlines == [heartbeat] }
+    clock.advance(by: .seconds(15))
+    stable.continuation.finish()
+    let recovered = elapsed + .seconds(16)
+    try await clock.slept.until("stable watch recovered") { clock.deadlines == [recovered] }
+    clock.advance(by: .seconds(1))
+    await running.value
+    #expect(await seen.opens == 9)
+    #expect(clock.pending == 0)
 }

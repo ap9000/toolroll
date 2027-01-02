@@ -1,7 +1,8 @@
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
-import ToolrollCompanionCore
+import ToolrollCompanionTransport
+import struct ToolrollCompanionChat.DirectTurn
 import CryptoKit
 import LocalAuthentication
 import CoreImage.CIFilterBuiltins
@@ -388,7 +389,7 @@ struct MacDevicesSheet: View {
     }
 }
 
-private struct PhoneQRSheet: View {
+struct PhoneQRSheet: View {
     let store: WorkbenchStore
     let client: ToolrollClient
     let generation: UInt64

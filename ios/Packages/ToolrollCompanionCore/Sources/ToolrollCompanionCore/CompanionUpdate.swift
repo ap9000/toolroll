@@ -217,7 +217,7 @@ public enum RestartContinuity {
         case .scheduled:
             switch status.when {
             case .at:
-                guard let rawAt = status.at, let scheduledAt = parseISO8601(rawAt), scheduledAt <= now else {
+                guard let scheduledAt = RelativeTime.date(status.at), scheduledAt <= now else {
                     return nil
                 }
                 let start = max(scheduledAt, seenAt)
@@ -252,12 +252,6 @@ public enum RestartContinuity {
         let elapsed = now.timeIntervalSince(unreachableSince)
         guard elapsed >= 0 && elapsed < window else { return nil }
         return KnownRestart(startedAt: unreachableSince, endsAt: unreachableSince.addingTimeInterval(window), showsCount: true)
-    }
-
-    private static func parseISO8601(_ raw: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
     }
 
     public static func isWithinRestartWindow(

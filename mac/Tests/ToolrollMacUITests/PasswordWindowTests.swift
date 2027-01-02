@@ -228,11 +228,20 @@ extension AccountSwitchTests {
         if place == "card waiting" { first = settings }
         if place == "merge waiting" { first = merge + "-preview" }
         AccountEngine.with { $0.holds = first }
-        try await until(button) { screen.press(button) }
-        try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } }
+        if place == "card waiting" {
+            try await until("pending network terms") { AccountEngine.with { !$0.waiting.isEmpty } }
+            #expect(!screen.press(button) && sentBy(path).isEmpty)
+        } else {
+            try await until(button) { screen.press(button) }
+            try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } }
+        }
         if account != "same" { connect(store, as: account, database: database) }
         AccountEngine.letGo()
         if account == "same" {
+            if place == "card waiting" {
+                try await until("unrestricted network warning") { screen.exposes("reach any host") }
+                try await until(button) { screen.press(button) }
+            }
             try await until("the password window") { screen.password != nil }
             AccountEngine.with { $0.replies[path] = ["ok": true, "outcome": "done", "words": "Saved.", "said": "Saved."] }
             try await until("the password") { screen.type(typed) }
@@ -404,14 +413,14 @@ extension AccountSwitchTests {
         #expect(posts.count == 1 && posts.first?.raw.contains("termsDigest=d2") == true)
     }
 
-    @Test("An unavailable Touch ID prompt falls back to the password confirmation sheet", arguments: ["merge", "banner", "task"])
+    @Test("An unavailable Touch ID prompt falls back to the password confirmation sheet", arguments: ["merge", "banner", "card", "task"])
     func touchIDCancelFallsBackToPassword(place: String) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let database = folder.appendingPathComponent("orders.db").path
         defer { try? FileManager.default.removeItem(at: folder) }
         let digest = String(repeating: "a", count: 32)
         let setting = #"{"mode":"allowlist","hosts":["api.example.com","cdn.example.com"],"loopback":"any"}"#
-        let terms = #"{"id":"r1","repo":"/shop","digest":"\#(digest)","words":["Allow"],"change":{"add":["api.example.com","cdn.example.com"],"remove":[]},"before":\#(setting),"after":\#(setting)}"#
+        let terms = #"{"id":"r1","repo":"/shop","digest":"\#(digest)","words":["Allow"],"change":{"add":["api.example.com","cdn.example.com"],"remove":["old.example.com"]},"before":\#(setting),"after":\#(setting)}"#
         let page = "<div data-agent-request=\"r1\" data-agent-request-digest=\"\(digest)\" data-agent-request-terms=\"\(terms.replacingOccurrences(of: "\"", with: "&quot;"))\"></div>"
         let settings = "/settings/project", allow = settings + "/network", merge = chatPath + "/ship", setup = "/control/setup-approve"
         AgentRequestStore.appendForTesting(databasePath: database, request: AgentRequest(
@@ -426,6 +435,9 @@ extension AccountSwitchTests {
         try #require(store.isTouchIDEnabled)
         let screen: Screen, button: String
         switch place {
+        case "card":
+            store.refreshAgentRequests(notifyNew: false)
+            (screen, button) = (Screen(CardOverlayView(store: store, controller: .shared)), "Allow")
         case "banner":
             store.refreshAgentRequests(notifyNew: false)
             (screen, button) = (Screen(AgentRequestsBannerView(store: store)), "Allow")
@@ -443,9 +455,9 @@ extension AccountSwitchTests {
             (screen, button) = (Screen(DirectChatShipSheet(store: store)), "Merge changes")
         }
         defer { screen.close() }
-        if place == "banner" {
+        if place == "banner" || place == "card" {
             try await until("hosts and local access before Allow") {
-                screen.exposes("api.example.com") && screen.exposes("cdn.example.com") && screen.exposes("Local services on this Mac")
+                screen.exposes("api.example.com") && screen.exposes("cdn.example.com") && screen.exposes("old.example.com") && screen.exposes("Local services on this Mac")
             }
         }
         try await until(button) { screen.press(button) }

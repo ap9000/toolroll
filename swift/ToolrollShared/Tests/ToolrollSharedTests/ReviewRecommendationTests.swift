@@ -1,4 +1,5 @@
 import XCTest
+import ToolrollShared
 @testable import ToolrollSharedUI
 
 final class ReviewRecommendationTests: XCTestCase {
@@ -8,34 +9,45 @@ final class ReviewRecommendationTests: XCTestCase {
         ]
         let rec = DecisionRecommendation.forResultReview(
             blockers: blockers,
-            risks: ["Browser review still needed."],
-            diffFileCount: 12
+            checkStatus: .unavailable
         )
 
         XCTAssertEqual(rec.statusTitle, "Needs changes")
-        XCTAssertEqual(rec.action, .requestChanges)
-        XCTAssertEqual(rec.headline, "Recommended: Request changes")
+        XCTAssertEqual(rec.action, .reviewError)
+        XCTAssertEqual(rec.headline, "Recommended: Review error")
         XCTAssertEqual(rec.tone, .warning)
         XCTAssertEqual(rec.unmetTags, ["visual-polish", "gemini-art"])
         XCTAssertTrue(rec.rationale.contains("2 requirements"))
     }
 
-    func testCleanResultRecommendsAcceptWithFileCount() {
-        let rec = DecisionRecommendation.forResultReview(
-            blockers: [],
-            diffFileCount: 4
-        )
-
-        XCTAssertEqual(rec.statusTitle, "Ready to accept")
-        XCTAssertEqual(rec.action, .accept)
-        XCTAssertEqual(rec.headline, "Recommended: Accept")
-        XCTAssertEqual(rec.tone, .positive)
-        XCTAssertTrue(rec.rationale.contains("4 files"))
+    func testCheckEvidenceBeforeAccepting() {
+        typealias Status = DecisionRecommendation.CheckStatus
+        let evidence: [(WorkCheck?, WorkCheck?, String?, String?, String?, Status)] = [
+            (nil, nil, "done", "done", "Quick checks passed", .passed),
+            (.failed, .stale, "done", "done", "Checks passed", .failed),
+            (nil, nil, "stuck", "stuck", nil, .failed),
+            (nil, nil, "current", "live", nil, .running),
+            (nil, nil, "skipped", "skipped", nil, .notRun),
+            (nil, .stale, "done", "done", "Checks passed", .outOfDate),
+            (.unreadable, nil, "done", "done", "Checks passed", .unavailable),
+            (nil, nil, "done", "done", "No checks configured", .unavailable),
+            (nil, nil, nil, nil, nil, .unavailable),
+        ]
+        for (row, steps, state, mark, sentence, expected) in evidence {
+            let status = Status(row: row, steps: steps, state: state, mark: mark, sentence: sentence)
+            XCTAssertEqual(status, expected)
+            for risks in [[], ["Review the screenshot"]] {
+                let rec = DecisionRecommendation.forResultReview(blockers: [], checkStatus: status, risks: risks)
+                XCTAssertEqual(rec.rationale.contains("passed"), expected == .passed)
+                XCTAssertEqual(rec.action == .accept, expected == .passed)
+            }
+        }
     }
 
     func testCaveatsSurfaceTopRiskBeforeAccept() {
         let rec = DecisionRecommendation.forResultReview(
             blockers: [],
+            checkStatus: .passed,
             risks: ["Visual layout still requires browser review."],
             notDone: ["Before/after screenshots missing."],
             mergeLabel: "Merge PR"
@@ -83,7 +95,7 @@ final class ReviewRecommendationTests: XCTestCase {
         XCTAssertEqual(repeated.headline, "Recommended: Open Live output")
     }
 
-    func testAuthAndBrowserSandboxBlockerRecommendsUnblockingBeforeRetry() {
+    func testFreeTextCannotRecommendChangingPermissions() {
         let blockers = [
             "2 requirements aren't met yet (visual-polish, gemini-art). Send it back, or accept the result with a reason."
         ]
@@ -93,13 +105,11 @@ final class ReviewRecommendationTests: XCTestCase {
         ]
         let rec = DecisionRecommendation.forResultReview(
             blockers: blockers,
-            notDone: notDone,
-            summary: "Browser socket restrictions blocked screenshots; Gemini prompted for authentication."
+            checkStatus: .unavailable,
+            notDone: notDone
         )
-        XCTAssertEqual(rec.statusTitle, "Blocked — needs setup")
-        XCTAssertEqual(rec.unblockKind, .both)
-        XCTAssertEqual(rec.action, .unblockAgents)
+        XCTAssertEqual(rec.action, .reviewError)
+        XCTAssertEqual(rec.actionLabel, "Review error")
         XCTAssertEqual(rec.unmetTags, ["visual-polish", "gemini-art"])
-        XCTAssertTrue(rec.rationale.contains("same wall"))
     }
 }

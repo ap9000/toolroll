@@ -32,6 +32,8 @@ struct ScreenFocusLightboxView: View {
     @State private var viewMode: ViewMode = .cached
     @State private var compareSubMode: CompareSubMode = .wipe
     @State private var liveTweakSnapshot: NSImage? = nil
+    @State private var referenceRequest = UUID()
+    @State private var baselineRevision: String?
     @State private var referenceCompareImage: NSImage? = nil
     @State private var referenceCompareLabel: String = "REFERENCE"
     @State private var isCompareGuideOpen: Bool = false
@@ -68,11 +70,6 @@ struct ScreenFocusLightboxView: View {
 
     private var pinsOnScreen: [CanvasPin] {
         store.canvasPins(on: board)
-    }
-
-    private var hasBeforeAfter: Bool {
-        (board.baselineImagePath != nil && board.latestImagePath != nil)
-            || (!activeLiveEdits.isEmpty && board.latestImagePath != nil)
     }
 
     private var activeLiveEdits: [ElementLiveEdit] {
@@ -189,6 +186,8 @@ struct ScreenFocusLightboxView: View {
         contextMenuAnchorFrac = nil
         pendingEdits.removeAll()
         liveTweakSnapshot = nil
+        referenceRequest = UUID()
+        baselineRevision = nil
         referenceCompareImage = nil
         referenceCompareLabel = "REFERENCE"
         visualDiff = nil
@@ -427,6 +426,16 @@ struct ScreenFocusLightboxView: View {
                                 width: renderW,
                                 height: renderH
                             )
+                            .task(id: [ObjectIdentifier(pair.before), ObjectIdentifier(pair.after)]) {
+                                visualDiff = nil
+                                if let before = pair.before.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                                   let after = pair.after.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                                    let result = await Task.detached { CanvasVisualDiff.compare(before: before, after: after) }.value
+                                    if !Task.isCancelled { visualDiff = result }
+                                }
+                            }
+                        } else if loadingPreview {
+                            ProgressView().frame(width: renderW, height: renderH)
                         } else {
                             compareEmptyGuideView(width: renderW, height: renderH)
                         }
@@ -457,14 +466,16 @@ struct ScreenFocusLightboxView: View {
                         .scaleEffect(scale, anchor: .topLeading)
                         .frame(width: renderW, height: renderH, alignment: .topLeading)
                         .clipped()
-                    } else if let imgPath = board.latestImagePath, let img = CanvasThumbnailCache.shared.image(atPath: imgPath, maxPixelDimension: 2160) {
+                    } else if let imgPath = board.latestImagePath, let img = thumbnail(imgPath) {
                         Image(nsImage: img)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(width: renderW, height: renderH)
+                    } else if loadingPreview {
+                        ProgressView().frame(width: renderW, height: renderH)
                     } else {
                         VStack(spacing: 10) {
-                            Text("Preview not captured yet")
+                            Text(board.latestImagePath == nil ? "Preview not captured yet" : "Couldn’t load the preview")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(ToolrollPalette.ink)
                             captureAction
@@ -1030,38 +1041,41 @@ struct ScreenFocusLightboxView: View {
         .buttonStyle(.plain)
     }
 
+    private func thumbnail(_ path: String) -> NSImage? {
+        CanvasThumbnailCache.shared.image(atPath: path, maxPixelDimension: 2160,
+                                          revision: path == board.latestImagePath ? board.captureKey : baselineRevision)
+    }
+
+    private var loadingPreview: Bool {
+        let paths = [board.latestImagePath, viewMode == .compare ? board.baselineImagePath : nil]
+        return paths.compactMap { $0 }.contains { path in
+            CanvasThumbnailCache.shared.waiting(for: path, pixels: 2160,
+                                                revision: path == board.latestImagePath ? board.captureKey : baselineRevision)
+        }
+    }
+
     private func resolveCompareImages() -> (before: NSImage, after: NSImage, beforeLabel: String, afterLabel: String)? {
         if let refImg = referenceCompareImage {
             if let tweaked = liveTweakSnapshot {
                 return (refImg, tweaked, referenceCompareLabel, "LIVE TWEAKS")
             }
             if let currentPath = board.latestImagePath ?? board.baselineImagePath,
-               let currentImg = CanvasThumbnailCache.shared.image(atPath: currentPath, maxPixelDimension: 2160) {
+               let currentImg = thumbnail(currentPath) {
                 return (refImg, currentImg, referenceCompareLabel, "CURRENT")
             }
         }
         if let tweaked = liveTweakSnapshot,
            let basePath = board.latestImagePath ?? board.baselineImagePath,
-           let orig = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 2160) {
+           let orig = thumbnail(basePath) {
             return (orig, tweaked, "ORIGINAL", "LIVE TWEAKS")
         }
         if let basePath = board.baselineImagePath,
            let latestPath = board.latestImagePath,
-           let baseImg = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 2160),
-           let latestImg = CanvasThumbnailCache.shared.image(atPath: latestPath, maxPixelDimension: 2160) {
+           let baseImg = thumbnail(basePath),
+           let latestImg = thumbnail(latestPath) {
             return (baseImg, latestImg, "BEFORE", "AFTER")
         }
         return nil
-    }
-
-    private func recomputeCompareDiff() {
-        if let pair = resolveCompareImages(),
-           let bCG = pair.before.cgImage(forProposedRect: nil, context: nil, hints: nil),
-           let aCG = pair.after.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            visualDiff = CanvasVisualDiff.compare(before: bCG, after: aCG)
-        } else {
-            visualDiff = nil
-        }
     }
 
     private func enterCompareMode() async {
@@ -1076,7 +1090,7 @@ struct ScreenFocusLightboxView: View {
             liveTweakSnapshot = nil
         }
 
-        recomputeCompareDiff()
+        visualDiff = nil
         viewMode = .compare
     }
 
@@ -1092,14 +1106,24 @@ struct ScreenFocusLightboxView: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.image, .png, .jpeg, .webP, .tiff]
-        guard panel.runModal() == .OK, let url = panel.url, let img = NSImage(contentsOf: url) else {
-            return
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        loadReference(url, label: "REF · \(url.deletingPathExtension().lastPathComponent.prefix(16).uppercased())",
+                      feedback: "Comparing against \(url.lastPathComponent)")
+    }
+
+    private func loadReference(_ url: URL, label: String, feedback: String) {
+        let request = UUID()
+        referenceRequest = request
+        Task {
+            let image = await CanvasThumbnailCache.shared.load(atPath: url.path, maxPixelDimension: 2160, revision: request.uuidString)
+            guard request == referenceRequest, session == store.canvasSession else { return }
+            guard let image else { flashFeedback("Couldn’t read the reference image."); return }
+            referenceCompareImage = image
+            referenceCompareLabel = label
+            visualDiff = nil
+            viewMode = .compare
+            flashFeedback(feedback)
         }
-        referenceCompareImage = img
-        referenceCompareLabel = "REF · \(url.deletingPathExtension().lastPathComponent.prefix(16).uppercased())"
-        recomputeCompareDiff()
-        viewMode = .compare
-        flashFeedback("Comparing against \(url.lastPathComponent)")
     }
 
     private func pasteReferenceCompareImage() {
@@ -1108,13 +1132,9 @@ struct ScreenFocusLightboxView: View {
             return
         }
         let pasted = ComposerClipboardHelper.extractAttachmentsFromPasteboard(forceImageCheck: true)
-        if let firstImg = pasted.first(where: { $0.kind == .image }),
-           let img = NSImage(contentsOfFile: firstImg.path) {
-            referenceCompareImage = img
-            referenceCompareLabel = "CLIPBOARD REF"
-            recomputeCompareDiff()
-            viewMode = .compare
-            flashFeedback("Comparing against pasted clipboard image")
+        if let firstImg = pasted.first(where: { $0.kind == .image }) {
+            loadReference(URL(fileURLWithPath: firstImg.path), label: "CLIPBOARD REF",
+                          feedback: "Comparing against pasted clipboard image")
         } else {
             flashFeedback("No image on clipboard — copy a mockup or screenshot first")
         }
@@ -1197,7 +1217,8 @@ struct ScreenFocusLightboxView: View {
                 if board.latestImagePath != nil {
                     Button("Lock current as before") {
                         if store.setArtboardBaselineCheckpoint(boardId: board.id) {
-                            recomputeCompareDiff()
+                            baselineRevision = UUID().uuidString
+                            visualDiff = nil
                             flashFeedback("Locked current screen as Before baseline")
                         }
                     }
@@ -1330,9 +1351,10 @@ struct ScreenFocusLightboxView: View {
                 if referenceCompareImage != nil {
                     Divider()
                     Button("Clear Reference Image", role: .destructive) {
+                        referenceRequest = UUID()
                         referenceCompareImage = nil
                         referenceCompareLabel = "REFERENCE"
-                        recomputeCompareDiff()
+                        visualDiff = nil
                         flashFeedback("Returned to Before / After baseline comparison")
                     }
                 }
@@ -1356,8 +1378,10 @@ struct ScreenFocusLightboxView: View {
 
             Button("Set as Baseline") {
                 if store.setArtboardBaselineCheckpoint(boardId: board.id) {
+                    referenceRequest = UUID()
+                    baselineRevision = UUID().uuidString
                     referenceCompareImage = nil
-                    recomputeCompareDiff()
+                    visualDiff = nil
                     flashFeedback("Locked current screen as Before baseline")
                 }
             }
@@ -2185,8 +2209,10 @@ struct ScreenFocusLightboxView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let path = store.resolvedPinScreenshotPath(pin, projectName: store.canvasProjectName),
-               let thumb = CanvasThumbnailCache.shared.image(atPath: path, maxPixelDimension: 420) {
+            if !store.activeProfile.isDemo, pin.canvasSession == session, session == store.canvasSession,
+               let root = store.canvasProjectRoot, pin.projectRoot == root, let path = pin.screenshotPath, !path.isEmpty,
+               let thumb = CanvasThumbnailCache.shared.image(atPath: path, maxPixelDimension: 420,
+                   pin: CanvasPinSource(root: root, project: store.canvasProjectName, recorded: store.projectsRead?.projects ?? [])) {
                 Image(nsImage: thumb)
                     .resizable()
                     .scaledToFill()

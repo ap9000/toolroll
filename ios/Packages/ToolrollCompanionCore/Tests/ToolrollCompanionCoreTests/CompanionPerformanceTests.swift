@@ -736,7 +736,7 @@ struct CompanionOrderingAndSafetyTests {
     }
 
     @Test("CompanionChatBookStore and CompanionSnapshotStore drop stale detached writes after newer saves or deletes")
-    func diskStoresPreventStaleOverwriteAndResurrection() throws {
+    func diskStoresPreventStaleOverwriteAndResurrection() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ordered-stores-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -757,9 +757,40 @@ struct CompanionOrderingAndSafetyTests {
         #expect(try chatStore.save(oldBook, revision: chatRev1) == false)
         #expect(chatStore.load(machineId: "mac-a", deviceId: "dev-1").drafts[ChatThread.lead.key] == "newer draft")
 
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let busy = chatStore.writeGate.enqueueLatest("busy") {
+            signal.yield()
+            signal.finish()
+            return release.wait(timeout: .now() + 5) == .success
+        }
+        for await _ in started { break }
+        let stale = chatStore.enqueue(oldBook)
+        newBook.hold(ChatThread.lead.key)
+        newBook.send(ChatOutboxEntry(key: "original", threadKey: "lead", text: "private words",
+                                     createdAt: .now, attempts: 1), from: ChatThread.lead.key)
+        newBook.send(ChatOutboxEntry(key: "retry", threadKey: "lead", text: "hello", createdAt: .now))
+        let latest = chatStore.enqueue(newBook)
+        release.signal()
+        #expect(await busy.value)
+        #expect(await stale.value)
+        #expect(await latest.value)
+        let saved = chatStore.load(machineId: "mac-a", deviceId: "dev-1")
+        #expect(saved.drafts.isEmpty)
+        #expect(saved.outbox.first?.isDropped == true)
+        #expect(saved.outbox.first?.state == .unconfirmed)
+        #expect(saved.outbox.first?.key == "original")
+        #expect(saved.nextRetry(excluding: [])?.key == "retry")
+        let data = try Data(contentsOf: dir.appendingPathComponent("chat").appendingPathComponent(
+            CompanionChatBookStore.fileName(machineId: "mac-a", deviceId: "dev-1")))
+        #expect(!String(decoding: data, as: UTF8.self).contains("private words"))
+
         // Delayed detached rev2 cannot resurrect book after delete(machineId:deviceId:).
         let chatRev2 = chatStore.nextRevision(machineId: "mac-a", deviceId: "dev-1")
+        let pending = chatStore.enqueue(newBook)
         chatStore.delete(machineId: "mac-a", deviceId: "dev-1")
+        #expect(await pending.value)
+        #expect(await !chatStore.enqueue(oldBook).value)
         #expect(try chatStore.save(newBook, revision: chatRev2) == false)
         #expect(chatStore.load(machineId: "mac-a", deviceId: "dev-1").drafts.isEmpty)
 
@@ -781,6 +812,21 @@ struct CompanionOrderingAndSafetyTests {
         let oldSnap = CompanionSnapshot(machineId: "mac-a", deviceId: "dev-1", savedAt: t0, workspaceLabel: "Old", needsCount: 4)
         let newSnap = CompanionSnapshot(machineId: "mac-a", deviceId: "dev-1", savedAt: t0.addingTimeInterval(5), workspaceLabel: "New", needsCount: 1)
 
+        let threads = CompanionThreadSnapshotStore(directory: dir.appendingPathComponent("threads"),
+                                                  tombstones: CompanionPairingTombstones(), writeGate: .init())
+        try snapStore.save(oldSnap)
+        try threads.save(.init(machineId: "mac-a", deviceId: "dev-1"))
+        let freshBooks = CompanionChatBookStore(directory: dir.appendingPathComponent("new-books"),
+                                                tombstones: .init(), writeGate: .init())
+        try freshBooks.save(newBook)
+        let restored = await CompanionLaunchSnapshot.load(machineId: "mac-a", deviceId: "dev-1",
+                                                           snapshots: snapStore, books: freshBooks, threads: threads)
+        #expect(restored?.workspace == oldSnap)
+        #expect(restored?.book == saved)
+        #expect(restored?.threads?.deviceId == "dev-1")
+        let removed = await CompanionLaunchSnapshot.load(machineId: "mac-a", deviceId: "dev-1",
+                                                          snapshots: snapStore, books: chatStore, threads: threads)
+        #expect(removed == nil)
         let snapRev1 = snapStore.nextRevision(machineId: "mac-a", deviceId: "dev-1")
         try snapStore.save(newSnap)
         #expect(try snapStore.save(oldSnap, revision: snapRev1) == false)

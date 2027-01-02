@@ -382,6 +382,17 @@ struct TaskDetailView: View {
                 Text(verbatim: sentence).font(DesignTokens.typeHeadline)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("result.ask")
+            } else if showsChat, case .watchLive(let run) = next, let cards = steps.value, chatNotice(cards) == nil {
+                HStack {
+                    Text(appState.isOffline ? "Offline · Last known progress" : "Working")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { liveSheet = LiveSheet(run: run) } label: {
+                        Label("Live output", systemImage: "waveform")
+                            .frame(minHeight: DesignTokens.targetTouch).contentShape(Rectangle())
+                    }
+                    .fixedSize()
+                }
             } else if !showsChat || steps.value?.movedToRoadmap != nil {
                 statusLine
             }
@@ -421,7 +432,7 @@ struct TaskDetailView: View {
                 .frame(maxWidth: 680)
                 .pageGutter()
             if let target = sendBackTarget {
-                SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
+                SendBackComposer(app: appState, review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
                                  current: isCurrent(target), cancel: { sendBackTarget = nil }) { await sendBack(target) }
             } else if writingRetry {
                 retryComposer
@@ -1725,10 +1736,6 @@ struct TaskDetailView: View {
                     if !showsChat, let messages = cards.messages {
                         TaskMessages(messages: messages.filter { waitingForAnswer || ($0.answer && acceptedAnswer != nil) })
                     }
-                    if showsChat, case .watchLive(let run) = next, chatNotice(cards) == nil {
-                        Button("Live output") { liveSheet = LiveSheet(run: run) }
-                            .frame(minHeight: DesignTokens.targetTouch)
-                    }
                     detailsBlock(cards)
                 }
                 .padding(.top, 12)
@@ -1928,13 +1935,16 @@ struct TaskDetailView: View {
     private func resultRecommendationBanner(_ cards: StepCards) -> some View {
         if cards.review != nil || cards.resultAsk != nil {
             let handoff = appState.result(taskId).value?.handoff
+            let check = cards.cards?.first { $0.key == .checks }
+            let run = cards.review?.run ?? cards.resultAsk?.run
+            let failed = run != nil && resultEvidence?.task == taskId && resultEvidence?.run == run
+                && resultEvidence?.checks?.failed == true
             let rec = DecisionRecommendation.forResultReview(
                 blockers: cards.review?.accept?.blockers ?? [],
-                checksFailed: cards.review?.checksFailed == true,
+                checkStatus: failed ? .failed : .init(row: row?.check, steps: cards.check, state: check?.state.rawValue,
+                                                      mark: check?.mark.rawValue, sentence: check?.sentence),
                 risks: handoff?.risks ?? [],
                 notDone: handoff?.notDone ?? [],
-                summary: writtenConclusion ?? whatChanged(cards) ?? "",
-                diffFileCount: diff.value?.files.count ?? 0,
                 canSendBack: revisionTarget(cards) != nil
             )
             DecisionRecommendationBanner(rec, compact: true)
@@ -2763,15 +2773,6 @@ struct TaskDetailView: View {
         let ask = steps.value?.resultAsk
         let review = steps.value?.review
         let hasBlockers = !(review?.accept?.blockers.isEmpty ?? true)
-        let handoff = appState.result(taskId).value?.handoff
-        let unblockKind = hasBlockers
-            ? DecisionRecommendation.detectUnblockKind(
-                blockers: review?.accept?.blockers ?? [],
-                notDone: handoff?.notDone ?? [],
-                risks: handoff?.risks ?? [],
-                summary: writtenConclusion ?? ""
-            )
-            : .none
         let act = ask?.act ?? ((review?.checksFailed == true || hasBlockers) ? "fix" : review?.cannotAccept == true ? "wait" : "accept")
         let revision = steps.value.flatMap { revisionTarget($0) }
         if !isDemoDone, let cards = steps.value {
@@ -2784,80 +2785,76 @@ struct TaskDetailView: View {
                     caption(appState.isLoginOnlyPasskeys ? "Marks the task complete without publishing." : (alwaysAsks?.caption ?? "Marks the task complete without publishing."))
                         .accessibilityIdentifier("review.effect")
                 }
-                HStack(spacing: DesignTokens.spaceSm) {
-                    Button {
-                        if let first = firstFileRoute { openRoute(.diff(first)) } else { jumpToChanges(proxy) }
-                    } label: { Image(systemName: "doc.text.magnifyingglass") }
-                    .accessibilityLabel("Review diff")
-                    .buttonStyle(RoundIconButtonStyle())
-                    .disabled(firstFileRoute == nil && (diff.value?.files.isEmpty ?? true))
-                    if act == "accept", let review, !review.cannotAccept {
+                CardActionRow {
+                    HStack(spacing: DesignTokens.spaceSm) {
                         Button {
-                            if alwaysAsks == .exception {
-                                exceptionTarget = ExceptionTarget(pin: PinnedResult(review))
-                            } else {
-                                let owner = drafts
-                                let scope = appState.chatScope
-                                Task {
-                                    guard owner === drafts, scope == appState.chatScope, steps.value?.review == review,
-                                          steps.value?.resultAsk == ask, steps.failure == nil else { return }
-                                    let intent = ApprovalIntent.accept(task: taskId, runId: review.run, receiptDigest: review.receipt, note: nil, publish: false)
-                                    if await appState.perform(intent), owner === drafts, scope == appState.chatScope {
-                                        actionSuccessCount += 1
-                                        doneToast = "Accepted"
-                                        approvedFlash = true
-                                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 300 : 900))
-                                        if owner === drafts { approvedFlash = false }
+                            if let first = firstFileRoute { openRoute(.diff(first)) } else { jumpToChanges(proxy) }
+                        } label: { Image(systemName: "doc.text.magnifyingglass") }
+                        .accessibilityLabel("Review diff")
+                        .buttonStyle(RoundIconButtonStyle())
+                        .disabled(firstFileRoute == nil && (diff.value?.files.isEmpty ?? true))
+                        if act == "accept", let review, !review.cannotAccept {
+                            Button {
+                                if alwaysAsks == .exception {
+                                    exceptionTarget = ExceptionTarget(pin: PinnedResult(review))
+                                } else {
+                                    let owner = drafts
+                                    let scope = appState.chatScope
+                                    Task {
+                                        guard owner === drafts, scope == appState.chatScope, steps.value?.review == review,
+                                              steps.value?.resultAsk == ask, steps.failure == nil else { return }
+                                        let intent = ApprovalIntent.accept(task: taskId, runId: review.run, receiptDigest: review.receipt, note: nil, publish: false)
+                                        if await appState.perform(intent), owner === drafts, scope == appState.chatScope {
+                                            actionSuccessCount += 1
+                                            doneToast = "Accepted"
+                                            approvedFlash = true
+                                            try? await Task.sleep(for: .milliseconds(reduceMotion ? 300 : 900))
+                                            if owner === drafts { approvedFlash = false }
+                                        }
                                     }
                                 }
+                            } label: {
+                                actionLabel(ask?.label ?? (!appState.isLoginOnlyPasskeys && alwaysAsks != nil ? "Accept with passkey" : "Accept result"), glyph: until == nil)
                             }
-                        } label: {
-                            actionLabel(ask?.label ?? (!appState.isLoginOnlyPasskeys && alwaysAsks != nil ? "Accept with passkey" : "Accept result"), glyph: until == nil)
-                        }
-                        .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
-                        .accessibilityIdentifier("task.complete")
-                        .disabled(appState.actionInFlight || !appState.canRunActions)
-                    } else if act == "wait" {
-                        Spacer()
-                        if let run = cards.liveRun { Button("Watch live output") { liveSheet = LiveSheet(run: run) } }
-                    } else if act == "fix", unblockKind == .agentAuth || unblockKind == .both {
-                        Button("Enable Gemini & keys") { recoverySettings = .agents }
-                            .buttonStyle(ThemeButtonStyle())
-                    } else if act == "fix", unblockKind == .projectPermissions {
-                        Button("Project permissions") { recoverySettings = .projects }
-                            .buttonStyle(ThemeButtonStyle())
-                    } else if act == "fix", !replacesSendBack, let review = revision {
-                        Button("Request changes") { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
-                            .buttonStyle(ThemeButtonStyle())
-                    } else if act == "decide", let request = cards.recovery {
-                        reviewIssueButton(request)
-                    } else if let ask, ["review", "checks"].contains(act) {
-                        Button(ask.label) {
-                            let scope = appState.chatScope
-                            Task {
-                                guard scope == appState.chatScope else { return }
-                                await appState.retryResult(cards, on: taskId)
-                            }
-                        }
                             .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
-                    } else if act == "models" {
-                        Button("Choose review model") { recoverySettings = .agents }.buttonStyle(ThemeButtonStyle())
-                    } else if act == "mac" {
-                        recoveryAction
-                    }
-                    if act != "fix", !replacesSendBack, let review = revision {
-                        CardMenu(label: "More choices") {
-                            Button("Send back", systemImage: "arrow.uturn.backward") {
-                                sendBackTarget = SendBackTarget(run: review.run, source: review.source)
+                            .accessibilityIdentifier("task.complete")
+                            .disabled(appState.actionInFlight || !appState.canRunActions)
+                        } else if act == "wait" {
+                            Spacer()
+                            if let run = cards.liveRun { Button("Watch live output") { liveSheet = LiveSheet(run: run) } }
+                        } else if act == "fix", !replacesSendBack, let review = revision {
+                            Button("Request changes") { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
+                                .accessibilityIdentifier("Send back to fix")
+                                .buttonStyle(ThemeButtonStyle())
+                        } else if act == "decide", let request = cards.recovery {
+                            reviewIssueButton(request)
+                        } else if let ask, ["review", "checks"].contains(act) {
+                            Button(ask.label) {
+                                let scope = appState.chatScope
+                                Task {
+                                    guard scope == appState.chatScope else { return }
+                                    await appState.retryResult(cards, on: taskId)
+                                }
                             }
-                            if act == "accept", case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request {
+                                .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
+                        } else if act == "models" {
+                            Button("Choose review model") { recoverySettings = .agents }.buttonStyle(ThemeButtonStyle())
+                        } else if act == "mac" {
+                            recoveryAction
+                        }
+                        if act == "accept", !replacesSendBack, revision != nil,
+                           case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request {
+                            CardMenu(label: "More choices") {
                                 Button(label, systemImage: "arrow.triangle.pull") { finishItem = FinishSheetItem(request: request) }
                             }
                         }
                     }
+                    if act != "fix", !replacesSendBack, let review = revision {
+                        Button("Request changes") { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
+                            .buttonStyle(ThemeButtonStyle(.secondary))
+                    }
                 }
                 .disabled(appState.actionInFlight || !appState.canRunActions)
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -3896,10 +3893,12 @@ private struct ResultSummaryText: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full = $0 }
                 }
             if open || full > shown + 1 {
-                Button(open ? "Less" : "More") { open.toggle() }
-                    .font(.subheadline.weight(.medium))
+                Button { open.toggle() } label: {
+                    Text(open ? "Less" : "More")
+                        .font(.subheadline.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
                     .buttonStyle(.borderless)
-                    .frame(minHeight: 32)
                     .accessibilityHint(open ? "Shortens the summary" : "Shows the whole summary")
             }
         }
@@ -4195,17 +4194,6 @@ private struct TaskNavBarChrome: ViewModifier {
                     }
                 }
         }
-    }
-}
-
-private struct QuestionAnswersBox: View {
-    let options: [QuestionAnswers.Option]
-    @Binding var note: String
-    let busy: Bool
-    let onChoose: (String) -> Void
-
-    var body: some View {
-        QuestionAnswers(options, note: $note, busy: busy, direct: true, save: onChoose)
     }
 }
 

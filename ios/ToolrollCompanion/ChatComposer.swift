@@ -1,4 +1,5 @@
 import enum ToolrollShared.MarkdownComposerPlanner
+import enum ToolrollShared.SecretText
 import enum ToolrollShared.SendSetup
 import SwiftUI
 import UIKit
@@ -166,7 +167,7 @@ struct ChatComposer: View {
     private var messageField: some View {
         let promptText = everyone == nil ? placeholder : "Message…"
         return MarkdownField(text: $text, focused: $focused, composing: $composing, placeholder: promptText,
-                             pasteImage: canAttach ? { onAttach(.paste) } : nil)
+                             pasteImage: canAttach ? { onAttach(.paste) } : nil, markingSecret: question != nil)
             .accessibilityLabel(placeholder.hasPrefix("Message") ? placeholder : "Message")
             .accessibilityIdentifier("Message")
             .markingKey(question?.mark)
@@ -215,6 +216,7 @@ private struct MarkdownField: UIViewRepresentable {
     @Binding var composing: Bool
     let placeholder: String
     let pasteImage: (() -> Void)?
+    let markingSecret: Bool
     @Environment(\.isEnabled) private var enabled
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -229,6 +231,10 @@ private struct MarkdownField: UIViewRepresentable {
         view.smartDashesType = .no
         view.smartQuotesType = .no
         view.delegate = context.coordinator
+        let inspect = UITapGestureRecognizer(target: view, action: #selector(Editor.inspect(_:)))
+        inspect.cancelsTouchesInView = false
+        inspect.delegate = context.coordinator
+        view.addGestureRecognizer(inspect)
         view.prompt.textColor = UIColor(DesignTokens.textSecondaryOpaque)
         view.prompt.adjustsFontForContentSizeCategory = true
         view.prompt.font = view.font
@@ -243,8 +249,9 @@ private struct MarkdownField: UIViewRepresentable {
         view.pasteImage = pasteImage
         view.prompt.text = placeholder
         view.textColor = UIColor(ToolrollTheme.ink)
-        if view.markedTextRange == nil, view.text != text {
+        if view.markedTextRange == nil, view.message != text || (markingSecret && view.text != text) {
             view.text = text
+            view.accessibilityCustomActions = nil
             view.undoManager?.removeAllActions(withTarget: view)
         }
         view.prompt.isHidden = !view.text.isEmpty
@@ -258,7 +265,7 @@ private struct MarkdownField: UIViewRepresentable {
         return CGSize(width: width, height: max(ceil(line), min(height, ceil(line * 6))))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var owner: MarkdownField
         init(_ owner: MarkdownField) { self.owner = owner }
         func textViewDidBeginEditing(_ view: UITextView) { owner.focused = true }
@@ -269,15 +276,92 @@ private struct MarkdownField: UIViewRepresentable {
         func textViewDidChange(_ view: UITextView) {
             (view as? Editor)?.prompt.isHidden = !view.text.isEmpty
             owner.composing = view.markedTextRange != nil
-            if !owner.composing && owner.text != view.text { owner.text = view.text }
+            let message = (view as? Editor)?.message ?? view.text ?? ""
+            if message == view.text { view.accessibilityCustomActions = nil }
+            if !owner.composing && owner.text != message { owner.text = message }
             view.invalidateIntrinsicContentSize()
         }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+
+    final class Snippet: NSTextAttachment {
+        let original: String
+
+        init(_ text: String) {
+            original = text
+            super.init(data: nil, ofType: nil)
+        }
+
+        required init?(coder: NSCoder) { nil }
     }
 
     final class Editor: UITextView {
         let prompt = UILabel()
         var pasteImage: (() -> Void)?
         private var pasting = false
+
+        var message: String {
+            guard text.contains("\u{FFFC}") else { return text }
+            return expanded(textStorage)
+        }
+
+        private func expanded(_ content: NSAttributedString) -> String {
+            let full = NSMutableString(string: content.string)
+            content.enumerateAttribute(.attachment, in: NSRange(location: 0, length: content.length), options: .reverse) { value, range, _ in
+                if let snippet = value as? Snippet { full.replaceCharacters(in: range, with: snippet.original) }
+            }
+            return full as String
+        }
+
+        @objc func inspect(_ gesture: UITapGestureRecognizer) {
+            guard text.contains("\u{FFFC}"), let range = characterRange(at: gesture.location(in: self)) else { return }
+            let index = offset(from: beginningOfDocument, to: range.start)
+            guard index >= 0, index < textStorage.length,
+                  textStorage.attribute(.attachment, at: index, effectiveRange: nil) is Snippet else { return }
+            expandSnippets()
+        }
+
+        func expandSnippets() {
+            let full = message
+            guard full != text else { return }
+            accessibilityCustomActions = nil
+            text = full
+            delegate?.textViewDidChange?(self)
+        }
+
+        private func insertSnippet(_ pasted: String) -> Bool {
+            let contents = NSMutableAttributedString(attributedString: attributedText)
+            contents.replaceCharacters(in: selectedRange, with: NSAttributedString(string: pasted))
+            let draft = expanded(contents)
+            guard !SecretText.mayHoldKey(draft), let image = UIImage(systemName: "doc.text") else { return false }
+            let chip = UIButton(type: .system)
+            var config = UIButton.Configuration.tinted()
+            config.image = image
+            config.imagePadding = 6
+            config.title = "Pasted text"
+            config.cornerStyle = .capsule
+            chip.configuration = config
+            chip.sizeToFit()
+            chip.frame.size.height = max(44, chip.frame.height)
+            guard chip.frame.width <= bounds.width else { return false }
+            chip.layoutIfNeeded()
+            let snippet = Snippet(pasted)
+            snippet.image = UIGraphicsImageRenderer(size: chip.bounds.size).image { chip.layer.render(in: $0.cgContext) }
+            snippet.accessibilityLabel = "Show pasted text"
+            let attributes = typingAttributes
+            super.insertAttributedText(NSAttributedString(attachment: snippet))
+            typingAttributes = attributes
+            if message != draft { text = draft }
+            accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Show pasted text") { [weak self] _ in
+                self?.expandSnippets()
+                return true
+            }]
+            delegate?.textViewDidChange?(self)
+            return true
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -288,11 +372,16 @@ private struct MarkdownField: UIViewRepresentable {
                 pasteImage()
                 return
             }
-            if isEditable, isFirstResponder, markedTextRange == nil, selectedRange.length > 0,
-               UIPasteboard.general.numberOfItems == 1, let pasted = UIPasteboard.general.string,
-               case let .link(edit) = MarkdownComposerPlanner.planPaste(text, selectedRange, pasted) {
-                apply(edit)
-                return
+            if isEditable, isFirstResponder, markedTextRange == nil,
+               UIPasteboard.general.numberOfItems == 1, let pasted = UIPasteboard.general.string {
+                switch MarkdownComposerPlanner.planPaste(text, selectedRange, pasted) {
+                case .link(let edit):
+                    apply(edit)
+                    return
+                case .snippet:
+                    if insertSnippet(pasted) { return }
+                case .plain: break
+                }
             }
             pasting = true
             defer { pasting = false }
@@ -515,6 +604,7 @@ struct InlineComposer: View {
     var busy = false
     var enabled = true
     var liveWatch = false
+    var autofocus = true
     var cancel: (() -> Void)?
     let submit: () -> Void
     @FocusState private var focused: Bool
@@ -568,7 +658,7 @@ struct InlineComposer: View {
         .buttonStyle(.borderless)
         .disabled(busy)
         .modifier(ComposerFill(liveWatch: liveWatch))
-        .onAppear { if cancel != nil { focused = true } }
+        .onAppear { if cancel != nil && autofocus { focused = true } }
     }
 
     private func cancelButton(_ cancel: @escaping () -> Void) -> some View {

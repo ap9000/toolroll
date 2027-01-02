@@ -89,38 +89,6 @@ public extension TurboRequest {
     /// What will run, with nothing hidden in it, and the rest of the request apart from it.
     /// A nil result is deny-only, including when a newer Mac sends an unfamiliar envelope.
     var displayInput: (step: String, more: String?)? {
-        guard !hidden, let object = try? JSONSerialization.jsonObject(with: Data(detail.utf8)) as? [String: Any],
-              object.count == 2, let tool = object["tool"] as? String, !tool.isEmpty,
-              var input = object["input"] as? [String: Any] else { return nil }
-        let step: String
-        if tool == "Bash", let command = input["command"] as? String, !command.isEmpty {
-            step = command
-            input.removeValue(forKey: "command")
-        } else if let path = input["file_path"] as? String {
-            step = "\(tool) \(path)"
-            input.removeValue(forKey: "file_path")
-        } else {
-            return ((input.isEmpty ? tool : tool + "\n" + Self.describe(input)).visibleLines, nil)
-        }
-        return (step.visibleLines, input.isEmpty ? nil : Self.describe(input).visibleLines)
-    }
-
-    private static func describe(_ value: Any) -> String {
-        func indent(_ text: String) -> String { text.replacingOccurrences(of: "\n", with: "\n  ") }
-        switch value {
-        case let fields as [String: Any]:
-            if fields.isEmpty { return "(no fields)" }
-            return fields.sorted { $0.key < $1.key }.map { label, field in
-                let nested = field is [String: Any] || field is [Any]
-                return label + (nested ? ":\n  " : ": ") + indent(describe(field))
-            }.joined(separator: "\n")
-        case let list as [Any]:
-            return list.isEmpty ? "(empty list)" : list.map { "• " + indent(describe($0)) }.joined(separator: "\n")
-        case let text as String: return text.isEmpty ? "\"\"" : text
-        case let number as NSNumber:
-            if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "true" : "false" }
-            return number.stringValue
-        default: return "null"
-        }
+        TurboInput(self).map { ($0.step, $0.more) }
     }
 }

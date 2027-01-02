@@ -1270,6 +1270,25 @@ struct ToolrollCoreTests {
         let reply = try #require(AgentChatThread.messagesFromTurns([failed]).last)
         #expect(reply.isError && !reply.text.isEmpty)
         #expect(reply.failedPatch == failed.failedPatch)
+
+        let began = try #require(DirectChatDateParser.parse("2026-11-24T20:00:00Z"))
+        let ended = try #require(DirectChatDateParser.parse("2026-11-24T20:00:00.125Z"))
+        #expect(ended.timeIntervalSince(began) == 0.125)
+        #expect(DirectChatDateParser.parse("unavailable") == nil)
+        func snapshot(_ text: String, preserving prior: AgentChatThread?) -> AgentChatThread {
+            let active = DirectChatTurnDTO(id: "stream", seq: 3, userPrompt: "Retry", status: "running",
+                                           assistantText: text, createdAt: "2026-11-24T20:00:00Z")
+            let next = DirectChatDetailResponse(room: detail.room, thread: detail.thread,
+                                                turns: detail.turns + [failed, active])
+            return AgentChatThread(detail: next, preserving: prior)
+        }
+        let streaming = snapshot("Checking", preserving: thread)
+        let listed = AgentChatThread(summary: detail.thread, preserving: streaming)
+        let next = snapshot("Checking totals", preserving: listed)
+        #expect(next.messages.prefix(4) == streaming.messages.prefix(4))
+        #expect(next.messages.last?.text == "Checking totals")
+        #expect(next.messages.last?.timestamp == began)
+        #expect(AgentChatThread(detail: detail, preserving: next).messages == thread.messages)
     }
 
     @Test("A cancel names the newest run, not the live one: a queued task with a finished run has no live run")

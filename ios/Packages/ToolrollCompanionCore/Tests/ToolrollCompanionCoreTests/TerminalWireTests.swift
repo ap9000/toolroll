@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ToolrollCompanionCore
+@testable import ToolrollCompanionTransport
 
 private let terminal = String(repeating: "0", count: 32)
 private func records() throws -> [Data] {

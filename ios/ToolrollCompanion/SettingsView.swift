@@ -3,6 +3,7 @@ import ToolrollCompanionCore
 import UserNotifications
 import ToolrollSharedUI
 import struct ToolrollShared.FastApprovals
+import struct ToolrollShared.LeadModel
 import enum ToolrollShared.CommandChoice
 
 enum SettingsPage: String {
@@ -69,8 +70,16 @@ struct SettingsView: View {
     @FocusState private var searching: Bool
     @State private var models: AgentSettings?
     @State private var modelProblem: String?
-    @State private var alerts: String?
-    @State private var policyProblem: String?
+    @State private var permission: UNAuthorizationStatus?
+    @State private var retryingAlerts = false
+    private var alerts: String? {
+        switch permission {
+        case .authorized: "On"
+        case .denied: "Off"
+        case .provisional, .ephemeral: "Quiet"
+        default: nil
+        }
+    }
     @State private var savingFast = false
     @State private var fastProblem: String?
     @State private var commandProblem: String?
@@ -89,7 +98,7 @@ struct SettingsView: View {
         switch page {
         case .general: updates ? updateRowSummary : nil
         case .agents: models?.shortName("plan").map { "\($0) plans" } ?? (models == nil ? nil : "Not set")
-        case .lead: models?.shortName("lead") ?? (models == nil ? nil : "Off")
+        case .lead: leadSummary
         case .projects: models.map { String($0.projects.count) }
         case .macs: paired ? appState.workspaceLabel : "Not paired"
         case .approvals: appState.unlockOnOpen ? DeviceUnlockName.current : "Off"
@@ -100,11 +109,18 @@ struct SettingsView: View {
         }
     }
 
+    private var leadSummary: String? {
+        guard let models else { return nil }
+        guard let name = models.shortName("lead") else { return "Off" }
+        let effort = models.roles.first { $0.role == "lead" }?.effort
+        return [name, effort.map(LeadModel.label(for:))].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private var matches: [SettingsLink] {
         let terms = search.split(whereSeparator: \.isWhitespace)
         var links = groups.joined().map { SettingsLink($0) }
         let roleNames = [("plan", "Planning", "planner planning"), ("build", "Building", "builder"),
-                         ("review", "Review", "reviewer"), ("lead", "Lead model", "chat provider conversation")]
+                         ("review", "Review", "reviewer"), ("lead", "Lead model", "chat provider conversation effort")]
         for (role, title, keywords) in roleNames {
             let hasModel = models?.groups(for: role, search: search).isEmpty == false
             links.append(SettingsLink(role == "lead" ? .lead : .agents, title, role,
@@ -224,23 +240,16 @@ struct SettingsView: View {
             .phoneTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { closeButton }
-            .task(id: appState.chatScope) { await loadModels() }
-            .task {
-                await appState.refreshPasskeyStatus()
-                await appState.refreshUpdateStatus(quiet: true)
-            }
+            .task(id: [appState.chatScope, String(appState.leadSettingsRevision)]) { await loadModels() }
+            .task { await appState.refreshPasskeyStatus() }
+            .task(id: appState.updateTick) { await appState.refreshUpdateStatus(quiet: true) }
             .onDisappear { searching = false }
         }
         .presentationDetents([.large])
         .task(id: phase) {
             guard phase == .active, paired else { return }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
-            switch settings.authorizationStatus {
-            case .authorized: alerts = "On"
-            case .denied: alerts = "Off"
-            case .provisional, .ephemeral: alerts = "Quiet"
-            default: alerts = nil
-            }
+            permission = settings.authorizationStatus
         }
     }
 
@@ -333,7 +342,7 @@ struct SettingsView: View {
         case .whatsNew:
             PhoneWhatsNew(appState: appState)
         case .agents, .lead:
-            AgentsModelsView(appState: appState, leadOnly: link.page == .lead, focus: link.anchor, modelQuery: link.modelQuery)
+            AgentsModelsView(appState: appState, project: link.project, leadOnly: link.page == .lead, focus: link.anchor, modelQuery: link.modelQuery)
                 .id(appState.chatScope)
         case .projects where link.project != "all":
             AgentsModelsView(appState: appState, project: link.project).id(appState.chatScope)
@@ -505,18 +514,56 @@ struct SettingsView: View {
         }
     }
 
+    private var alertStatus: String {
+        switch permission {
+        case nil: return "Checking notification settings…"
+        case .denied: return "Notifications are off for Toolroll."
+        case .notDetermined: return "Allow notifications on this iPhone."
+        case .authorized, .provisional, .ephemeral: break
+        @unknown default: return "Notification permission is unknown."
+        }
+        guard appState.connection == .connected else { return "Reconnect to check alert readiness." }
+        guard appState.macFeatures?.contains(PushFeature.registerFlag) == true else {
+            return "This Mac doesn’t offer push registration."
+        }
+        guard UIApplication.shared.isRegisteredForRemoteNotifications, appState.alertsRegistered else {
+            return "Alert registration isn’t confirmed yet."
+        }
+        if appState.pushPreferencePending { return "Your Mac hasn’t confirmed the alert preference." }
+        return "Device registered. Push gateway enrollment is unconfirmed."
+    }
+
+    private func retryAlerts() async {
+        retryingAlerts = true
+        defer { retryingAlerts = false }
+        let center = UNUserNotificationCenter.current()
+        if permission == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        }
+        permission = await center.notificationSettings().authorizationStatus
+        guard permission != .denied, permission != .notDetermined else { return }
+        if appState.connection != .connected { await appState.retry() }
+        guard appState.connection == .connected, !Task.isCancelled else { return }
+        UIApplication.shared.registerForRemoteNotifications()
+        await appState.syncPushTokens()
+    }
+
     @ViewBuilder private var notifications: some View {
         if paired {
             Section {
-                if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                Text(alertStatus).id("alerts")
+                if permission != nil, permission != .denied {
+                    Button(permission == .notDetermined ? "Enable notifications" : "Retry") {
+                        Task { await retryAlerts() }
+                    }
+                    .disabled(retryingAlerts)
+                }
+                if permission != .notDetermined, let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                     Link(destination: url) {
-                        LabeledContent("Notification settings", value: alerts ?? "")
-                    }.id("alerts")
+                        LabeledContent(permission == .denied ? "Enable in Settings" : "Notification settings", value: alerts ?? "")
+                    }
                 }
                 Toggle("Only when something needs me", isOn: $appState.onlyWhenNeeded)
-                if appState.pushPreferencePending {
-                    Button("Sync alerts with Mac") { Task { await appState.syncPushTokens() } }
-                }
             }
             SystemSurfacesSettingsSection()
         } else {
@@ -539,8 +586,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("Status in lists")
-        } footer: {
-            Text("These choose which states show a symbol in your lists. Needs you and Error alerts always reach this iPhone. Done and Working updates arrive as normal pushes unless Only when something needs me is on. Banners and sounds are set in Notification settings.")
         }
     }
 
@@ -599,7 +644,6 @@ struct SettingsView: View {
     }
 
     private var registered: Bool { appState.isDemoMode || appState.passkeyStatus?.registered == true }
-    private var macWindow: Int? { appState.passkeyStatus?.windowMinutes }
 
     @ViewBuilder private var approvals: some View {
         if paired, let fast = appState.passkeyStatus?.fast {
@@ -664,27 +708,6 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
             Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func addedText(_ iso: String?) -> String {
-        guard let date = RelativeTime.date(iso) else { return "iCloud Keychain" }
-        return "Added \(date.formatted(.dateTime.month(.abbreviated).day())) · iCloud Keychain"
-    }
-
-    private var passkeyCountText: String {
-        guard let status = appState.passkeyStatus else { return appState.isDemoMode ? "Demo" : appState.isOffline ? "Unavailable offline" : "Checking…" }
-        if status.count == 0 { return "None on your account yet" }
-        return status.count == 1 ? "1 on your account" : "\(status.count) on your account"
-    }
-
-    private var windowText: String {
-        guard let mins = macWindow else { return appState.isDemoMode ? "Demo" : appState.isOffline ? "—" : "Checking…" }
-        switch mins {
-        case 0: return "Every approval"
-        case 60: return "Once per hour"
-        case 480: return "Once every 8 hours"
-        default: return "Once per \(mins) min"
         }
     }
 

@@ -807,6 +807,11 @@ public struct TeamLeadsRead: Codable, Equatable, Sendable {
         public let name: String
         public init(id: String, name: String) { self.id = id; self.name = name }
     }
+    public struct Starter: Codable, Equatable, Sendable, Identifiable {
+        public let name, domainSummary, instructions, firstRunPrompt: String
+        public var id: String { name }
+    }
+    public var starters: [Starter]?
     public let leads: [Lead]
     public let canCreate: Bool
     public let projects: [Project]
@@ -1384,73 +1389,6 @@ public extension CompanionHandoff {
 }
 
 // MARK: - Reply text
-
-/// A reply split into prose and fenced code blocks. Prose keeps inline markdown (rendered link-free by CompanionText);
-/// list markers and headings are turned into plain text forms here.
-public enum ChatMarkdown {
-    public enum Block: Equatable, Sendable {
-        case prose(String)
-        case code(language: String?, text: String)
-    }
-
-    public static func blocks(_ text: String, page: Bool = false) -> [Block] {
-        var fence: PageCitations.Fence?
-        var blocks: [Block] = []
-        var prose: [String] = []
-        var code: [String]? = nil
-        var language: String? = nil
-        func flushProse() {
-            let joined = prose.joined(separator: "\n").trimmingCharacters(in: .newlines)
-            if !joined.isEmpty { blocks.append(.prose(joined)) }
-            prose = []
-        }
-        let source = page ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
-        for raw in source.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            let marker = page ? PageCitations.Fence(raw) : nil
-            let boundary = fence.map { marker?.closes($0) == true } ?? (marker != nil)
-            if page ? boundary : line.hasPrefix("```") {
-                if let open = code {
-                    blocks.append(.code(language: language, text: open.joined(separator: "\n")))
-                    code = nil
-                    language = nil
-                    fence = nil
-                } else {
-                    flushProse()
-                    fence = marker
-                    let tag = marker?.info ?? line.dropFirst(3).trimmingCharacters(in: .whitespaces)
-                    language = tag.isEmpty ? nil : tag
-                    code = []
-                }
-                continue
-            }
-            if code != nil {
-                code!.append(raw)
-            } else {
-                let shown = proseLine(raw)
-                // A heading on a Page starts a new paragraph even when the line above it touches it.
-                if page, shown != raw, line.hasPrefix("#"), prose.last?.isEmpty == false { prose.append("") }
-                prose.append(shown)
-            }
-        }
-        // An unclosed fence (a reply still streaming) shows as code so far.
-        if let open = code { blocks.append(.code(language: language, text: open.joined(separator: "\n"))) }
-        flushProse()
-        return blocks
-    }
-
-    private static func proseLine(_ raw: String) -> String {
-        let indent = raw.prefix { $0 == " " }
-        let body = raw.dropFirst(indent.count)
-        if body.hasPrefix("- ") || body.hasPrefix("* ") || body.hasPrefix("+ ") {
-            return String(indent) + "• " + body.dropFirst(2)
-        }
-        if let range = body.range(of: #"^#{1,6} "#, options: .regularExpression) {
-            return "**" + body[range.upperBound...] + "**"
-        }
-        return raw
-    }
-}
 
 /// The presenting screen owns the watch. A late disappearance of a replaced screen
 /// must not close its successor. A sheet that leaves the screen mounted changes nothing.

@@ -138,7 +138,7 @@ struct UpdateSheet: View {
         .onChange(of: appState.activeMacID) { _, active in
             if active != targetMacID { dismiss() }
         }
-        .task(id: targetMacID) {
+        .task(id: "\(targetMacID)#\(appState.updateTick)") {
             guard isTargetMacActive else { dismiss(); return }
             if appState.lastUpdateStatus == nil || appState.canRunActions {
                 await appState.refreshUpdateStatus(quiet: appState.lastUpdateStatus != nil, forMac: targetMacID)

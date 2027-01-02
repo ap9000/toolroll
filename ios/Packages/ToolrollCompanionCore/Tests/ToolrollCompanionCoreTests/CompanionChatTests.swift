@@ -1401,3 +1401,47 @@ func directChatRefusalIsTerminalUntilRetryOrGenuineAccessChange() {
     #expect(!lifecycle.isRefused)
     #expect(lifecycle.taskID(active: true, connected: true, scope: "mac-b\u{0}dev-2", connectionGeneration: 9, liveThreadsTick: 0, refreshTick: 0, pushesThreads: true) != nil)
 }
+
+@Test("A named Lead reply stays in its own conversation and a draft keeps its retry key")
+func domainConversationIdentity() throws {
+    let room = #"{"id":"private","leadId":"design","title":"Mobile","visibility":"private","projects":["Shop"]}"#
+    let json = #"{"selected":\#(room),"conversations":[\#(room)],"canSend":true,"chatAuthorization":{"enabled":false},"truncated":false,"messages":[]}"#
+    let chat = try JSONDecoder().decode(DomainChat.self, from: Data(json.utf8))
+    #expect(try chat.checked(leadId: "design", conversationId: nil).chatAuthorization?.enabled == false)
+    #expect(throws: URLError.self) { try chat.checked(leadId: "release", conversationId: nil) }
+    #expect(throws: URLError.self) { try chat.checked(leadId: "design", conversationId: "shared") }
+    let message = DomainMessage(leadId: "design", conversationId: "private", text: "Check layout", idempotencyKey: "same")
+    let encoded = try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(message))
+    #expect(encoded == ["leadId": "design", "conversationId": "private", "text": "Check layout", "idempotencyKey": "same"])
+    let create = NewDomainLead(name: "Mobile", projects: ["p1"], idempotencyKey: "once", preset: "Design", focus: "Small screens")
+    let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(create)) as? [String: Any])
+    #expect(body["projects"] as? [String] == ["p1"])
+    #expect(body["preset"] as? String == "Design")
+    #expect(body["firstRunPrompt"] == nil)
+}
+
+@Test("pendingRequests fetches past the first six consultations and rejects repeated cursors")
+func pendingRequestsPaginationAndCursorGuard() async throws {
+    func rowJSON(_ index: Int) -> String {
+        #"{"id":"adv-\#(index)","source":{"name":"Lead"},"destination":{"name":"Design"},"requestedBy":"Alex","purpose":"review","audienceNote":"Shared.","projectIds":["Shop"],"brief":{"objective":"Check \#(index)","currentState":"Ready","acceptance":[],"constraints":[],"refs":[]}}"#
+    }
+    let firstSix = (1...6).map(rowJSON).joined(separator: ",")
+    let seventh = rowJSON(7)
+    let h = try Harness()
+    _ = try await h.connect()
+    let source = LiveCompanionSource(client: h.client)
+    await h.mac.set("chat.read", .reply { params in
+        params["after"] == "adv-6"
+            ? #"{"result":[\#(seventh)]}"#
+            : #"{"result":[\#(firstSix)],"after":"adv-6"}"#
+    })
+    let all = try await source.pendingRequests()
+    #expect(all.map(\.id) == (1...7).map { "adv-\($0)" })
+
+    await h.mac.set("chat.read", .reply { params in
+        params["after"] == "adv-6"
+            ? #"{"result":[\#(seventh)],"after":"adv-6"}"#
+            : #"{"result":[\#(firstSix)],"after":"adv-6"}"#
+    })
+    await #expect(throws: URLError.self) { _ = try await source.pendingRequests() }
+}

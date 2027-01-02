@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import ToolrollCompanionCore
+@testable import ToolrollCompanionTransport
 
 // test/fixtures/companion-wire.json is the frozen contract Node and Swift both read: a change on one side that the
 // other doesn't follow fails here.

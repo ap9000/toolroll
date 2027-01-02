@@ -82,9 +82,12 @@ struct TerminalsListView: View {
                     ForEach(groups, id: \.projectID) { group in
                         Section {
                             ForEach(group.sessions) { session in
-                                NavigationLink(value: Route.terminalSession(id: session.id, direction: .fullWidth)) {
-                                    TerminalSessionRow(session: session)
+                                Button {
+                                    openRoute(.terminalSession(id: session.id, direction: .fullWidth))
+                                } label: {
+                                    TerminalSessionRow(session: session).contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                                 .themedRowSurface()
                                 .accessibilityIdentifier("terminals.row.\(session.shortID)")
@@ -337,9 +340,12 @@ struct TaskTerminalsView: View {
                 List {
                     Section {
                         ForEach(matchingSessions) { session in
-                            NavigationLink(value: Route.terminalSession(id: session.id, direction: .fullWidth)) {
-                                TerminalSessionRow(session: session)
+                            Button {
+                                openRoute(.terminalSession(id: session.id, direction: .fullWidth))
+                            } label: {
+                                TerminalSessionRow(session: session).contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                             .themedRowSurface()
                         }

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 @testable import ToolrollCompanionCore
+@testable import ToolrollCompanionTransport
 
 // Test-only Noise pieces (G1): the responder (the fake Mac's side), explicit-nonce helpers for the vectors, a nonce
 // setter, and the Mac-side derivations. None of these ship in the app's module.

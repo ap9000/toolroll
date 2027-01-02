@@ -72,7 +72,7 @@ extension AccountSwitchTests {
         let screen = Screen(WorkflowProposalSample(state: "replan", onConfirm: { confirmations.append($0) }))
         defer { screen.close() }
         var clicks = 0
-        try await until("the details") { screen.press("Why and details") }
+        try await until("the details") { screen.control("proposal.details")?.accessibilityPerformPress?() == true }
         clicks += 1
         try await until("other options") { screen.containsIdentifier("proposal.alternatives") }
         #expect(clicks == 1)

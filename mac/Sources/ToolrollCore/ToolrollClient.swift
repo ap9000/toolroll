@@ -584,6 +584,16 @@ public actor ToolrollClient {
     public struct TaskTail: Decodable, Sendable {
         public let live: Bool
         public let window: LiveWindow
+
+        public var runWindow: LiveRunWindowResponse {
+            let records = (window.records ?? []).map {
+                LiveAgentRecord(k: $0.kind.rawValue, at: $0.at, detail: $0.detail, textLines: $0.text ?? [],
+                                stepId: $0.stepId, kind: $0.stepKind, target: $0.target, once: $0.once,
+                                ok: $0.ok, out: $0.out ?? [], desc: $0.desc, subIndex: $0.stream,
+                                via: $0.via, parent: $0.parent)
+            }
+            return LiveRunWindowResponse(live: live, records: records, cursor: window.cursor, restarted: window.restarted == true)
+        }
     }
 
     public func fetchTaskTail(run: Int, cursor: String) async throws -> TaskTail {
@@ -848,6 +858,13 @@ public actor ToolrollClient {
     }
 
     private struct TeamReply: Decodable {
+        struct Result: Decodable {
+            let starters: [LeadStarter]?
+            let leadId, conversationId: String?
+            let messageId: Int?
+            let pins: [LeadPin]?
+        }
+        let result: Result?
         struct Snapshot: Decodable {
             let leads: [TeamLeadSummary]?
             let canCreateLead: Bool?
@@ -869,8 +886,17 @@ public actor ToolrollClient {
         return result.pins
     }
 
+    public static let adviceChanged = Notification.Name("ToolrollAdviceChanged")
+    private var adviceRead = 0
+
     public func adviceInbox() async throws -> AdviceInbox {
-        try await send(makeRequest(path: "/api/consultations?pending=1"), as: AdviceInbox.self, allowRedirects: false)
+        adviceRead += 1
+        let ticket = adviceRead
+        let inbox = try await send(makeRequest(path: "/api/consultations?pending=1"), as: AdviceInbox.self, allowRedirects: false)
+        if ticket == adviceRead {
+            NotificationCenter.default.post(name: Self.adviceChanged, object: self, userInfo: ["count": inbox.result.count])
+        }
+        return inbox
     }
 
     public func decideAdvice(id: String, send shouldSend: Bool) async throws {
@@ -884,26 +910,81 @@ public actor ToolrollClient {
     }
 
     public func fetchTeam() async throws -> TeamLeadsRead {
-        let reply = try await send(try makeRequest(path: "/api/team"), as: TeamReply.self)
-        guard reply.ok, let snapshot = reply.snapshot else { return TeamLeadsRead() }
-        return TeamLeadsRead(leads: snapshot.leads ?? [], canCreateLead: snapshot.canCreateLead ?? false, projects: snapshot.projects ?? [])
+        let reply = try await send(makeRequest(path: "/api/team?starters=1"), as: TeamReply.self, allowRedirects: false)
+        guard reply.ok, let snapshot = reply.snapshot else { throw ToolrollClientError.refused("Couldn’t load Leads.") }
+        return TeamLeadsRead(leads: snapshot.leads ?? [], canCreateLead: snapshot.canCreateLead ?? false,
+                             projects: snapshot.projects ?? [], starters: reply.result?.starters ?? [])
     }
 
-    public func createTeamLead(name: String, projects: [String]) async throws -> String {
-        struct Body: Encodable {
-            struct Args: Encodable { let name: String; let instructions: String; let projects: [String]; let requestId: String }
-            let operation: String
-            let args: Args
+    private struct TeamBody<Args: Encodable>: Encodable {
+        let operation: String
+        let args: Args
+    }
+
+    private func teamChange<Args: Encodable>(_ operation: String, _ args: Args) async throws -> TeamReply {
+        let body = try JSONEncoder().encode(TeamBody(operation: operation, args: args))
+        let request = try makeRequest(path: "/api/team", method: "POST", body: body, includeMutationKey: true)
+        let reply = try await send(request, as: TeamReply.self, allowRedirects: false)
+        guard reply.ok else { throw ToolrollClientError.refused(reply.message ?? "Check this conversation and try again.") }
+        return reply
+    }
+
+    public func createTeamLead(name: String, projects: [String], preset: String? = nil, focus: String? = nil,
+                               instructions: String? = nil, requestId: String = UUID().uuidString) async throws -> String {
+        struct Args: Encodable {
+            let name: String
+            let projects: [String]
+            let preset, domain_summary, instructions: String?
+            let requestId: String
         }
-        let body = try JSONEncoder().encode(Body(operation: "create-lead",
-            args: .init(name: name, instructions: "", projects: projects, requestId: UUID().uuidString.lowercased())))
-        let request = try makeRequest(path: "/api/team", method: "POST", body: body, contentType: "application/json", includeMutationKey: true)
-        let (data, response) = try await session.data(for: request)
-        let reply = try? JSONDecoder().decode(TeamReply.self, from: data)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), reply?.ok == true else {
-            throw ToolrollClientError.refused(reply?.message ?? "The lead wasn't added.")
+        let args = Args(name: name, projects: projects, preset: preset, domain_summary: focus, instructions: instructions, requestId: requestId)
+        guard let id = try await teamChange("create-lead", args).result?.leadId, !id.isEmpty else {
+            throw ToolrollClientError.refused("Check the Lead list before trying again.")
         }
-        return reply?.message ?? "Lead created."
+        return id
+    }
+
+    public func setLeadPin(_ id: String, pinned: Bool) async throws -> [LeadPin] {
+        struct Args: Encodable { let leadId: String; let pinned: Bool; let requestId: String }
+        let args = Args(leadId: id, pinned: pinned, requestId: UUID().uuidString)
+        guard let pins = try await teamChange("pin", args).result?.pins else { throw ToolrollClientError.refused("Reload pinned Leads.") }
+        return pins
+    }
+
+    private struct TeamChatReply<Chat: Decodable>: Decodable {
+        let ok: Bool
+        let snapshot: Chat?
+    }
+
+    public func fetchDomainChat<Chat: Decodable & Sendable>(leadId: String, conversationId: String?, as: Chat.Type) async throws -> Chat {
+        let fields = conversationId.map { [("conversation", $0)] } ?? [("lead", leadId)]
+        let request = try makeRequest(path: "/api/team?" + Self.formEncoded(fields))
+        let reply = try await send(request, as: TeamChatReply<Chat>.self, allowRedirects: false)
+        guard reply.ok, let snapshot = reply.snapshot else { throw ToolrollClientError.refused("Reopen this Lead.") }
+        return snapshot
+    }
+
+    public func startPrivateChat(leadId: String, title: String, projects: [String], requestId: String) async throws -> String {
+        struct Args: Encodable {
+            let leadId, title: String
+            let projects: [String]
+            let requestId: String
+            let visibility = "private"
+        }
+        let args = Args(leadId: leadId, title: title, projects: projects, requestId: requestId)
+        guard let id = try await teamChange("create-conversation", args).result?.conversationId else {
+            throw ToolrollClientError.refused("Reload this Lead to check the conversation.")
+        }
+        return id
+    }
+
+    public func enableDomainChat(conversationId: String, terms: String) async throws {
+        _ = try await teamChange("authorize", ["conversationId": conversationId, "termsDigest": terms])
+    }
+
+    public func sendDomainMessage(conversationId: String, text: String, requestId: String) async throws {
+        let reply = try await teamChange("send", ["conversationId": conversationId, "text": text, "requestId": requestId])
+        guard reply.result?.messageId != nil else { throw ToolrollClientError.refused("Check whether the message arrived.") }
     }
 
     private func sendDirectChatForm<T: Decodable>(
@@ -1395,6 +1476,31 @@ public actor ToolrollClient {
         try await send(try makeRequest(path: "/engine/models?reviewSuggestion=1&names=1"), as: ModelsReadResponse.self)
     }
 
+    public func runtimeInventory() async throws -> [CLIRuntime] {
+        guard transport.isLocalSession else { return [] }
+        let request = try makeRequest(path: "/settings/models", accept: "text/html")
+        let (data, response) = try await session.data(for: request, delegate: NoRedirectSessionDelegate.shared)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ToolrollClientError.unauthenticated }
+        return try Self.runtimeInventory(String(decoding: data, as: UTF8.self))
+    }
+
+    static func runtimeInventory(_ html: String) throws -> [CLIRuntime] {
+        struct Workspace: Decodable {
+            struct Settings: Decodable {
+                struct Inventory: Decodable { let runtimes: [CLIRuntime] }
+                let kind: String
+                let view: Inventory
+            }
+            let view: Settings
+        }
+        guard let tag = html.range(of: #"<script type="application/json" id="standing-orders-workspace-data""#),
+              let start = html[tag.upperBound...].firstIndex(of: ">"),
+              let end = html[start...].range(of: "</script>"),
+              let settings = try? JSONDecoder().decode(Workspace.self, from: Data(html[html.index(after: start)..<end.lowerBound].utf8)).view,
+              settings.kind == "settings-models" else { throw ToolrollClientError.refused("Couldn’t check CLI versions.") }
+        return settings.view.runtimes
+    }
+
     public func dismissReviewSuggestion() async throws {
         _ = try await sendFormAct(path: "/settings/models/not-now", fields: [("id", "review-default")], defaultDone: "Suggestion dismissed.")
     }
@@ -1525,12 +1631,12 @@ public actor ToolrollClient {
         }
     }
 
-    public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil) async throws -> String {
+    public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil, request: UUID = UUID()) async throws -> String {
         return try await sendFormAct(
             path: "/r/\(runId)/comment",
             fields: [
                 ("note", note),
-                ("request", UUID().uuidString.lowercased()),
+                ("request", request.uuidString.lowercased().replacingOccurrences(of: "-", with: "")),
                 ("path", filePath),
                 ("line", line.map(String.init) ?? ""),
             ],
@@ -2526,9 +2632,65 @@ public actor ToolrollClient {
         )
     }
 
-    public func sendBackResult(taskId: String, runId: Int, source: String, note: String) async throws -> String {
+    public struct RevisionComment: Decodable, Identifiable, Sendable, Equatable {
+        public let id: Int
+        public let path: String?
+        public let line: Int?
+        public let note: String
+        public let author: String
+        public struct Image: Decodable, Sendable, Equatable {
+            public let artifact: Int
+            public let caption: String?
+        }
+        public let image: Image?
+    }
+
+    public func revisionComments(taskId: String, review: TaskReview) async throws -> [RevisionComment] {
+        guard transport.isLocalSession else { return [] }
+        let request = try makeRequest(path: "/r/\(review.run)?record=1", accept: "text/html")
+        let (data, response) = try await session.data(for: request, delegate: NoRedirectSessionDelegate.shared)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, let html = String(data: data, encoding: .utf8) else {
+            throw ToolrollClientError.refused("Couldn’t load saved comments.")
+        }
+        return try Self.revisionComments(html, taskId: taskId, review: review)
+    }
+
+    static func revisionComments(_ html: String, taskId: String, review: TaskReview) throws -> [RevisionComment] {
+        struct Record: Decodable {
+            struct Seal: Decodable { let source, batch: String }
+            struct Panel: Decodable {
+                struct Request: Decodable { let comments: [RevisionComment] }
+                let request: Request?
+            }
+            struct Result: Decodable { let panel: Panel? }
+            let kind, taskId: String
+            let runId: Int
+            let comments: [RevisionComment]
+            let revisionSeal: Seal?
+            let selectedResult: Result?
+        }
+        struct Workspace: Decodable { let view: Record }
+        let changed = ToolrollClientError.refused("Couldn’t verify saved comments. Reopen this result.")
+        guard let tag = html.range(of: #"<script type="application/json" id="standing-orders-workspace-data""#),
+              let start = html[tag.upperBound...].firstIndex(of: ">"),
+              let end = html[start...].range(of: "</script>"),
+              let record = try? JSONDecoder().decode(Workspace.self, from: Data(html[html.index(after: start)..<end.lowerBound].utf8)).view,
+              record.kind == "run", record.taskId == taskId, record.runId == review.run else { throw changed }
+        let comments = record.selectedResult?.panel?.request?.comments ?? record.comments
+        let ids = comments.map(\.id)
+        if ids.isEmpty, record.comments.isEmpty, record.revisionSeal == nil { return [] }
+        guard !ids.isEmpty, ids.allSatisfy({ $0 > 0 }), Set(ids).count == ids.count,
+              ids == record.comments.map(\.id), let seal = record.revisionSeal, seal.source == review.source,
+              seal.batch == ids.map(String.init).joined(separator: ",") else { throw changed }
+        return comments
+    }
+
+    public func sendBackResult(taskId: String, runId: Int, source: String, note: String, batch: [Int] = [], request: UUID = UUID()) async throws -> String {
+        let key = request.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         if !transport.isLocalSession {
-            return try await runRemoteCli(argv: ["task", "revise", taskId, note], defaultDone: "Sent back for revision.")
+            guard batch.isEmpty else { throw ToolrollClientError.refused("Open the result on your Mac to send saved comments.") }
+            return try await runRemoteCli(argv: ["task", "revise", taskId, "--run", String(runId), "--source", source,
+                                                 "--feedback", note, "--key", key], defaultDone: "Sent back for revision.")
         }
         return try await sendFormAct(
             path: "/r/\(runId)/comment",
@@ -2536,8 +2698,8 @@ public actor ToolrollClient {
                 ("approve", "0"),
                 ("intent", "revise"),
                 ("note", note),
-                ("request", Self.leadRequestId()),
-                ("batch", ""),
+                ("request", key),
+                ("batch", batch.map(String.init).joined(separator: ",")),
                 ("source", source),
             ],
             defaultDone: "Sent back. Revision filed."
@@ -3394,64 +3556,64 @@ public actor ToolrollClient {
         }
     }
 
-    public func streamLive(rooms: [String]) async -> AsyncStream<LiveSignal> {
-        await renewAfterRestart()
-        return AsyncStream { continuation in
-            let task = Task {
-                do {
-                    let bytes = try await self.liveBytes(rooms: rooms)
-                    defer { bytes.task.cancel() }
-                    var eventName = ""
-                    var dataLines: [String] = []
-                    var lineBytes: [UInt8] = []
-                    lineBytes.reserveCapacity(512)
-                    func flushLine() {
-                        if lineBytes.last == 0x0D {
-                            lineBytes.removeLast()
-                        }
-                        let line = String(decoding: lineBytes, as: UTF8.self)
-                        lineBytes.removeAll(keepingCapacity: true)
-                        if line.isEmpty {
-                            if !eventName.isEmpty || !dataLines.isEmpty {
-                                if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
-                                    continuation.yield(sig)
-                                }
+    public struct LiveFrames: AsyncSequence, Sendable {
+        public typealias Element = LiveSignal
+        fileprivate let bytes: URLSession.AsyncBytes?
+        fileprivate let received: @Sendable () -> Void
+
+        public struct AsyncIterator: AsyncIteratorProtocol {
+            fileprivate var input: URLSession.AsyncBytes.AsyncIterator?
+            fileprivate let received: @Sendable () -> Void
+            fileprivate var finished = false
+            fileprivate var line: [UInt8] = []
+
+            public mutating func next() async -> LiveSignal? {
+                guard !finished else { return nil }
+                var event = ""
+                var data: [String] = []
+                while !Task.isCancelled {
+                    let byte = try? await input?.next()
+                    if let byte, byte != 0x0A {
+                        line.append(byte)
+                        continue
+                    }
+                    if line.last == 0x0D { line.removeLast() }
+                    let text = String(decoding: line, as: UTF8.self)
+                    line.removeAll(keepingCapacity: true)
+                    if text.hasPrefix("event:") {
+                        event = text.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                    } else if text.hasPrefix("data:") {
+                        var value = String(text.dropFirst(5))
+                        if value.hasPrefix(" ") { value.removeFirst() }
+                        data.append(value)
+                    }
+                    if text.isEmpty || byte == nil {
+                        if !event.isEmpty || !data.isEmpty {
+                            received()
+                            if let signal = SSEParser.parseFrame(event: event, data: data.joined(separator: "\n")) {
+                                finished = signal == .ended
+                                return signal
                             }
-                            eventName = ""
-                            dataLines.removeAll(keepingCapacity: true)
-                        } else if line.hasPrefix("event:") {
-                            eventName = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                        } else if line.hasPrefix("data:") {
-                            var value = String(line.dropFirst(5))
-                            if value.hasPrefix(" ") {
-                                value.removeFirst()
-                            }
-                            dataLines.append(value)
+                            event = ""
+                            data.removeAll(keepingCapacity: true)
                         }
+                        if byte == nil { finished = true; return .ended }
                     }
-                    for try await byte in bytes {
-                        if Task.isCancelled { break }
-                        if byte == 0x0A {
-                            flushLine()
-                        } else {
-                            lineBytes.append(byte)
-                        }
-                    }
-                    if !lineBytes.isEmpty {
-                        flushLine()
-                    }
-                    if !eventName.isEmpty || !dataLines.isEmpty {
-                        if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
-                            continuation.yield(sig)
-                        }
-                    }
-                } catch {
                 }
-                continuation.yield(.ended)
-                continuation.finish()
+                return nil
             }
-            continuation.onTermination = { _ in task.cancel() }
         }
+
+        public func makeAsyncIterator() -> AsyncIterator {
+            AsyncIterator(input: bytes?.makeAsyncIterator(), received: received)
+        }
+
+        public func cancel() { bytes?.task.cancel() }
+    }
+
+    public func streamLive(rooms: [String], received: @escaping @Sendable () -> Void = {}) async -> LiveFrames {
+        await renewAfterRestart()
+        return LiveFrames(bytes: try? await liveBytes(rooms: rooms), received: received)
     }
 
     nonisolated static func validateTerminalId(_ id: String) throws {

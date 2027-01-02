@@ -411,7 +411,7 @@ public struct DirectSecretView: View {
 
     @ViewBuilder private func buttons(_ choice: DirectSecretChoice) -> some View {
         let declining = entry.sending == DirectSecretChoice.decline.id
-        Button("Not now") { submit(.decline) }
+        Button("Decline") { submit(.decline) }
             .buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false, busy: declining))
         Button(choice.needsValue ? "Save securely" : "Continue") { submit(choice) }
             .buttonStyle(ThemeButtonStyle(expand: false, busy: (entry.busy || entry.named) && !declining))

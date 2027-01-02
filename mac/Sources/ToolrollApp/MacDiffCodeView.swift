@@ -735,7 +735,7 @@ private struct MacDiffInlineComposer: View {
                     .disabled(!hasText || !canQuoteSelection)
 
                 if canSaveInline, let onSave {
-                    Button("Save", action: onSave)
+                    Button("Save note", action: onSave)
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
                         .disabled(!hasText || !canQuoteSelection)
                 }

@@ -11,7 +11,7 @@ public struct AgentRequestsBannerView: View {
 
     static func visibleAddedHosts(for request: AgentRequest, terms: AgentNetworkRequestTerms?) -> [String] {
         guard request.kind == .network else { return [] }
-        return terms?.change.add ?? request.params.hosts ?? []
+        return terms?.change.add ?? []
     }
 
     static func loopbackWarning(for request: AgentRequest, terms: AgentNetworkRequestTerms?) -> String? {
@@ -45,7 +45,7 @@ public struct AgentRequestsBannerView: View {
     }
 }
 
-private struct AgentRequestRowCard: View {
+struct AgentRequestRowCard: View {
     @Bindable var store: WorkbenchStore
     let request: AgentRequest
 
@@ -63,7 +63,7 @@ private struct AgentRequestRowCard: View {
     @State private var stepUpPrompt: PasswordRequest<Approval>?
 
     private var canApprove: Bool {
-        request.kind == .network ? terms != nil : request.appliedWords != nil
+        request.appliedWords(terms: terms) != nil
     }
 
     private var isBusy: Bool {
@@ -85,14 +85,7 @@ private struct AgentRequestRowCard: View {
     private var plainTitle: String {
         switch request.kind {
         case .network:
-            let added = addedHosts
-            if added.count == 1, let host = added.first {
-                return "Allow \(host) for \(request.projectName)?"
-            }
-            if added.count > 1 {
-                return "Allow \(added.count) hosts for \(request.projectName)?"
-            }
-            return "Allow network access for \(request.projectName)?"
+            return "Change network access for \(request.projectName)?"
         case .worktreeSetup:
             let cmd = (request.params.command ?? "").lowercased()
             if cmd.contains("install") || cmd.contains("pnpm") || cmd.contains("npm") || cmd.contains("yarn") || cmd.contains("bun") || cmd.contains("pip") {
@@ -110,12 +103,10 @@ private struct AgentRequestRowCard: View {
         switch request.kind {
         case .network:
             if let terms {
-                let scopeNote = terms.after.loopback == "any"
-                    ? "Applies to future builds in \(request.projectName)."
-                    : "Applies to future builds in \(request.projectName). Local services stay blocked."
-                return trimmedWhy.isEmpty ? scopeNote : "\(trimmedWhy) \(scopeNote)"
+                let scope = "Future builds in \(terms.repo)"
+                return trimmedWhy.isEmpty ? scope : "\(scope)\n\(trimmedWhy)"
             }
-            return termsRead ? "Update Toolroll to review this request." : "Checking request details…"
+            return termsRead ? "Couldn’t load network access details." : "Checking request details…"
         case .worktreeSetup:
             let base = trimmedWhy.isEmpty
                 ? "Builds run offline, so packages need to install beforehand."
@@ -156,7 +147,15 @@ private struct AgentRequestRowCard: View {
                         .foregroundStyle(ToolrollPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if request.kind == .network && addedHosts.count > 1 {
+                    if let terms, terms.change.mode == "allowlist" {
+                        Text("Limit access to \(terms.after.hosts.isEmpty ? "no extra hosts" : terms.after.hosts.joined(separator: ", "))")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if terms?.change.local == "proxy-only" {
+                        Text("Block access to local services.")
+                    }
+                    if terms != nil && !addedHosts.isEmpty {
+                        Text("Allow access to").font(DesignTokens.typeCallout)
                         VStack(alignment: .leading, spacing: 3) {
                             ForEach(addedHosts, id: \.self) { host in
                                 Text(verbatim: host)
@@ -220,15 +219,22 @@ private struct AgentRequestRowCard: View {
 
                 Spacer()
 
-                Button("Not now") {
+                Button("Decline") {
                     store.declineAgentRequest(request)
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 .disabled(isBusy)
 
+                if request.kind == .network, termsRead, terms == nil {
+                    Button("Retry") {
+                        termsRead = false
+                        Task { await readTerms() }
+                    }
+                }
                 if canApprove {
+                    let shown = Approval(request: request, terms: terms)
                     Button {
-                        handleApproveTap()
+                        handleApproveTap(shown)
                     } label: {
                         HStack(spacing: 5) {
                             if isBusy {
@@ -321,11 +327,10 @@ private struct AgentRequestRowCard: View {
         termsRead = true
     }
 
-    private func handleApproveTap() {
-        guard !isBusy, canApprove else { return }
+    private func handleApproveTap(_ shown: Approval) {
+        guard !isBusy, canApprove, shown.request == request, shown.terms == terms else { return }
         errorMessage = nil
         let pressed = store.pressed
-        let shown = Approval(request: request, terms: terms)
         submitting = true
         Task {
             defer { submitting = false }
@@ -354,7 +359,7 @@ private struct AgentRequestRowCard: View {
         if reply.problem == AgentNetworkRequestTerms.changedRefusal {
             stepUpPrompt = nil
             terms = nil
-            errorMessage = nil
+            errorMessage = "This request changed. Review it again."
             termsRead = false
             await readTerms()
             return "This request changed. Review it again."

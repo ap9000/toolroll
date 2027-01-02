@@ -44,6 +44,42 @@ public enum TerminalKeyEventType: Int, Equatable, Sendable {
     case release = 3
 }
 
+public actor TerminalOutputPipeline {
+    private var modes = TerminalOutputFilter()
+    private var replay = Data()
+
+    public init() {}
+
+    public func appendReplay(_ bytes: Data) {
+        replay.append(modes.filter(bytes))
+    }
+
+    public func finishReplay() -> (bytes: Data, modes: TerminalOutputFilter) {
+        defer { replay = Data() }
+        return (replay, modes)
+    }
+
+    public func live(_ bytes: Data) -> (bytes: Data, modes: TerminalOutputFilter) {
+        let filtered = modes.filter(bytes)
+        return (filtered, modes)
+    }
+
+    public nonisolated static func drain(_ barrier: @escaping @Sendable () -> Bool) async -> Bool {
+        await withCheckedContinuation { completion in
+            DispatchQueue.global(qos: .userInitiated).async {
+                completion.resume(returning: barrier())
+            }
+        }
+    }
+
+    public nonisolated static func admit(_ bytes: Int, pending: @Sendable () -> Int,
+                                         barrier: @escaping @Sendable () -> Bool) async -> Bool {
+        guard pending() > 512 * 1024 - bytes else { return true }
+        guard await drain(barrier) else { return false }
+        return pending() <= 128 * 1024
+    }
+}
+
 public struct TerminalOutputFilter: Sendable {
     private static let kittyStackLimit = 16
 

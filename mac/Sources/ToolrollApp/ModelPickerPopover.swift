@@ -362,6 +362,19 @@ public struct ModelPickerPopover: View {
             }
             ScrollViewReader { proxy in
                 List {
+                    if store.versionsUnavailable {
+                        Text("Couldn’t check CLI versions. Refresh to try again.").foregroundStyle(.secondary)
+                    }
+                    ForEach(store.runtimeInventory.filter { $0.needsAttention }) { runtime in
+                        DisclosureGroup {
+                            Text(verbatim: runtime.guidance).textSelection(.enabled).font(.callout)
+                            if let checked = runtime.checkedAt { Text("Checked \(checked)").font(.caption).foregroundStyle(.secondary) }
+                        } label: {
+                            let name = runtime.name ?? runtime.tool
+                            Label(runtime.outdated ? "\(name) update · \(runtime.installed ?? "unknown") → \(runtime.latest ?? "unknown")"
+                                  : "\(name) version needs checking", systemImage: "exclamationmark.triangle")
+                        }
+                    }
                     if !store.activeProfile.isDemo {
                         Button("Add a provider…") { onDismiss(); store.addProvider() }
                     }
@@ -440,7 +453,7 @@ public struct ModelPickerPopover: View {
         .task {
             if store.modelsRead.roles.isEmpty {
                 await store.refreshModelCatalog()
-            }
+            } else { await store.loadRuntimeInventory() }
             if let taskId {
                 await store.loadPickerChoices(taskId: taskId)
             }

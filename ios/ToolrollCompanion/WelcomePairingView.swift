@@ -39,8 +39,8 @@ struct WelcomePairingView: View {
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(ToolrollTheme.muted)
 
-                            pairingStep(number: "1", text: "On your Mac, open **Settings → Phone** and choose **Pair an iPhone**")
-                            pairingStep(number: "2", text: "Scan the QR code and confirm the six-character match on both screens")
+                            pairingStep(number: "1", text: "On your Mac, open **Settings → Phone** and choose **Pair iPhone**")
+                            pairingStep(number: "2", text: "Scan or paste the code and confirm the six-character match on both screens")
                         }
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -115,13 +115,24 @@ struct WelcomePairingView: View {
                 .buttonStyle(SignalButtonStyle(compact: false))
 
                 Button {
+                    appState.notice = nil
+                    LocalNetworkAccess.requestPrompt()
+                    scanner = .paste
+                } label: {
+                    Label("Paste pairing code", systemImage: "doc.on.clipboard")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(OutlineButtonStyle())
+
+                Button {
                     appState.enterDemoMode()
                 } label: {
                     Text("Try the demo")
                         .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(OutlineButtonStyle())
+                .buttonStyle(.borderless)
             }
             .padding(.horizontal, 24)
             .padding(.top, 12)
@@ -208,7 +219,12 @@ struct PairingScannerSheet: View {
     var embedded = false
 
     var body: some View {
-        if embedded {
+        if startOnPaste {
+            NavigationStack {
+                PastePairingCodeView(deviceName: $deviceName, onSubmit: onPayload)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            }
+        } else if embedded {
             screen
         } else {
             NavigationStack { screen }
@@ -255,7 +271,6 @@ struct PairingScannerSheet: View {
         }
         .task {
             camera = await Self.cameraAccess(debugOff: debugCameraOff)
-            if startOnPaste { showPaste = true }
         }
     }
 
@@ -377,15 +392,19 @@ private struct PastePairingCodeView: View {
     let onSubmit: (String) -> Void
     @State private var text = ""
 
+    @FocusState private var enteringCode: Bool
+
     private var hasCode: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("On your Mac, open Toolroll → Settings → Phone → Pair an iPhone. Under the QR code, open **Can't scan?** and copy the code. Paste it here.")
-                    .font(.subheadline)
-                    .foregroundStyle(ToolrollTheme.body)
-                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Where’s the code?") {
+                    Text("On your Mac, open Toolroll → Settings → Phone → Pair an iPhone. Under the QR code, open **Can't scan?** and copy the code. Paste it here.")
+                        .font(.subheadline)
+                        .foregroundStyle(ToolrollTheme.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Pairing code")
@@ -400,8 +419,9 @@ private struct PastePairingCodeView: View {
                             .frame(minHeight: 84)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
+                            .focused($enteringCode)
                             .accessibilityLabel("Pairing code")
-                        if text.isEmpty {
+                        if text.isEmpty && !enteringCode {
                             Text("Paste the code from your Mac")
                                 .font(.footnote)
                                 .foregroundStyle(ToolrollTheme.subtle)
@@ -416,6 +436,7 @@ private struct PastePairingCodeView: View {
                     PasteButton(payloadType: String.self) { strings in
                         if let first = strings.first { text = first }
                     }
+                    .controlSize(.large)
                     .buttonBorderShape(.capsule)
                     .tint(ToolrollTheme.ink)
                     .labelStyle(.titleAndIcon)
@@ -438,9 +459,11 @@ private struct PastePairingCodeView: View {
                 }
                 .buttonStyle(SignalButtonStyle())
                 .disabled(!hasCode)
-                Text(hasCode ? "The code works once, for 5 minutes." : "Paste the code from your Mac to continue.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ToolrollTheme.muted)
+                if hasCode || enteringCode {
+                    Text(hasCode ? "The code works once, for 5 minutes." : "Paste the code from your Mac to continue.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)

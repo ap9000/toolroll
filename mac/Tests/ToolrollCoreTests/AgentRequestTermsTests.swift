@@ -40,6 +40,12 @@ struct AgentRequestTermsTests {
         #expect(terms.change.add == ["api.example.com"])
         #expect(terms.before.hosts.isEmpty)
         #expect(terms.after.hosts == ["api.example.com"])
+        let request = AgentRequest(id: terms.id, kind: .network, repo: terms.repo, projectName: "Site",
+                                   requester: "Agent", summary: "Ignore this", why: "", params: .init(hosts: ["wrong.test"]))
+        #expect(request.appliedWords(terms: terms) == "Allow api.example.com\nBuilds may then reach api.example.com.")
+        #expect(request.appliedWords(terms: nil) == nil)
+        let other = try #require(AgentNetworkRequestTerms.parse(projectSettingsHTML: Self.block(id: "other", json: Self.termsJSON(id: "other"))).first)
+        #expect(request.appliedWords(terms: other) == nil)
         #expect(terms.words == ["Allow api.example.com", "Builds may then reach api.example.com."])
         let snapshot = ToolrollClient.parseProjectSettingsHTML(html, repo: "/work/my-site")
         #expect(snapshot.networkRequests == parsed)

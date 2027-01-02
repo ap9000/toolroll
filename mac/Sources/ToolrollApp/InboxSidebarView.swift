@@ -35,7 +35,7 @@ public struct InboxSidebarView: View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 WorkspaceMenu(store: store)
-                Button("New task", systemImage: "square.and.pencil") { store.isNewTaskSheetOpen = true }
+                Button("New task", systemImage: "square.and.pencil") { store.openNewTask() }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .frame(width: DesignTokens.targetDesktop, height: DesignTokens.targetDesktop)
@@ -118,13 +118,15 @@ public struct InboxSidebarView: View {
                         store.selectedProject = nil
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 11, weight: .semibold))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ToolrollIconButtonStyle(size: 28))
+                    .accessibilityLabel("Clear project filter")
+                    .help("Clear project filter")
                 }
                 .foregroundStyle(ToolrollPalette.ink)
                 .padding(.horizontal, 9)
-                .frame(height: 26)
+                .frame(minHeight: 28)
                 .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
@@ -277,7 +279,7 @@ public struct InboxSidebarView: View {
                                 }
                             } header: {
                                 CollapsibleBucketHeader(
-                                    title: ThreadBucket.waiting.rawValue,
+                                    title: "Queued",
                                     count: store.queuedRows.count,
                                     isExpanded: $store.isWaitingExpanded
                                 )
@@ -544,7 +546,8 @@ public struct InboxSidebarView: View {
                 ForEach(chats) { thread in chatThreadRow(thread) }
                 ForEach(store.settledRows.prefix(store.settledDisplayLimit)) { row in settledRow(row) }
                 if store.settledRows.count > store.settledDisplayLimit {
-                    Button("Show \(store.settledRows.count - store.settledDisplayLimit) more") { store.settledDisplayLimit += 15 }
+                    let batch = min(15, store.settledRows.count - store.settledDisplayLimit)
+                    Button("Show \(batch) more") { store.settledDisplayLimit += batch }
                 }
             }
         } header: {
@@ -699,24 +702,9 @@ public struct InboxSidebarView: View {
                     Label("Project Settings…", systemImage: "folder.badge.gearshape")
                 }
                 Button {
-                    store.showWorkspacePairing()
-                } label: {
-                    Label("Connect Remote Workspace…", systemImage: "network")
-                }
-                Button {
-                    store.isAddProjectSheetOpen = true
-                } label: {
-                    Label("Add Local Project…", systemImage: "folder.badge.plus")
-                }
-                Button {
                     PermissionPanel.shared.show(store: store)
                 } label: {
                     Label("Permissions…", systemImage: "lock.shield")
-                }
-                Button {
-                    store.showPhonePairing()
-                } label: {
-                    Label("Connect a Chat App…", systemImage: "iphone")
                 }
                 Divider()
                 Button {
@@ -906,7 +894,7 @@ struct WorkspaceMenu: View {
                 Label("Connect Remote Workspace…", systemImage: "network")
             }
             Button {
-                store.showPhonePairing()
+                store.showChatIntegration()
             } label: {
                 Label("Connect a Chat App…", systemImage: "iphone")
             }
@@ -1217,68 +1205,6 @@ struct SidebarInsetRow: View {
         .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilitySummary)
-    }
-}
-
-struct SidebarCountHeader: View {
-    let title: String
-    let count: Int
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .foregroundColor(ToolrollPalette.isThemed ? ToolrollPalette.muted : nil)
-            Text("\(count)")
-                .monospacedDigit()
-                .foregroundStyle(ToolrollPalette.isThemed ? AnyShapeStyle(ToolrollPalette.muted) : AnyShapeStyle(.tertiary))
-                .contentTransition(.numericText(countsDown: true))
-                .animation(.snappy, value: count)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct ThreadTerminalStateBadge: View {
-    let state: ThreadTerminalLiveState
-
-    static func dotColor(for state: ThreadTerminalLiveState?, endedAt: String?) -> Color {
-        if let state {
-            switch state.phase {
-            case .liveAttached:
-                return state.isControlling ? ToolrollPalette.success : ToolrollPalette.live
-            case .liveDetached, .connecting:
-                return ToolrollPalette.live
-            case .exited(let code):
-                if let code, code != 0 {
-                    return ToolrollPalette.danger
-                }
-                return ToolrollPalette.muted.opacity(0.65)
-            case .disconnected:
-                return ToolrollPalette.muted
-            }
-        }
-        return endedAt == nil ? ToolrollPalette.live : ToolrollPalette.muted.opacity(0.65)
-    }
-
-    static func symbol(for state: ThreadTerminalLiveState?, endedAt: String?) -> String {
-        guard let state else { return endedAt == nil ? "terminal" : "terminal.fill" }
-        switch state.phase {
-        case .liveAttached, .liveDetached, .connecting: return "terminal"
-        case .exited(let code): return (code ?? 0) != 0 ? "exclamationmark.triangle" : "checkmark"
-        case .disconnected: return "bolt.horizontal"
-        }
-    }
-
-    var body: some View {
-        let color = Self.dotColor(for: state, endedAt: nil)
-        HStack(spacing: 3) {
-            Image(systemName: Self.symbol(for: state, endedAt: nil))
-                .font(.system(size: 9, weight: .medium))
-            Text("\(LiveTerminalPaneView.programDisplayName(state.program)) · \(state.shortLabel)")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(color)
-                .lineLimit(1)
-        }
     }
 }
 

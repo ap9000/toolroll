@@ -47,7 +47,11 @@ struct TaskRowMenuItems: View {
             Label("View Changes", systemImage: "doc.text.magnifyingglass")
         }
         Button {
-            store.askTaskLead(row)
+            Task { [sender = store.sender] in
+                await store.selectTask(row.id)
+                guard store.still(sender) != nil else { return }
+                store.askTaskLead(row)
+            }
         } label: {
             Label("Ask the Lead", systemImage: "bubble.left.and.text.bubble.right")
         }
@@ -136,28 +140,6 @@ struct ArchivedRowMenuItems: View {
             copyToPasteboard(row.id)
         } label: {
             Label("Copy Task ID", systemImage: "doc.on.doc")
-        }
-    }
-}
-
-struct CliThreadMenuItems: View {
-    let thread: LocalCliThread
-
-    var body: some View {
-        Button {
-            copyToPasteboard(thread.resumeCommand)
-        } label: {
-            Label("Copy Resume Command", systemImage: "terminal")
-        }
-        Button {
-            copyToPasteboard(thread.sessionId)
-        } label: {
-            Label("Copy Session ID", systemImage: "doc.on.doc")
-        }
-        Button {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: thread.filePath)])
-        } label: {
-            Label("Reveal in Finder", systemImage: "folder")
         }
     }
 }

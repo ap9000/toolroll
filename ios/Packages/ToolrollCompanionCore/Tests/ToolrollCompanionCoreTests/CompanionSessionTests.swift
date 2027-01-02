@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import ToolrollCompanionCore
+@testable import ToolrollCompanionTransport
 
 // Refusals, session ends, relay errors, the token, timers on a manual clock, stream caps and chunk ordering.
 

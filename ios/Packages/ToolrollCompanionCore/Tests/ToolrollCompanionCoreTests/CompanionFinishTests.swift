@@ -196,8 +196,11 @@ func preparedFinishValidation() throws {
     // Expiry is judged with a margin for the passkey sheet.
     let soon = try PreparedFinish.make(.land(task: "t-1", undo: false),
                                        challenge: challenge(verb: "land", binding: landBinding, terms: landTerms, expiresAt: "2026-11-28T10:00:05.000Z"))
-    #expect(soon.isExpired(now: try #require(PreparedFinish.date("2026-11-28T10:00:00.000Z"))))
-    #expect(!soon.isExpired(now: try #require(PreparedFinish.date("2026-11-28T09:58:00.000Z"))))
+    #expect(soon.isExpired(now: try #require(RelativeTime.date("2026-11-28T10:00:00.000Z"))))
+    #expect(!soon.isExpired(now: try #require(RelativeTime.date("2026-11-28T09:58:00Z"))))
+    let invalid = try PreparedFinish.make(.land(task: "t-1", undo: false),
+                                          challenge: challenge(verb: "land", binding: landBinding, terms: landTerms, expiresAt: "2026-02-30T10:00:05Z"))
+    #expect(invalid.isExpired(now: .distantPast))
 }
 
 @Test("the binding changed: the Mac refuses, the phone says look again, drops the key and never fetches a new challenge")

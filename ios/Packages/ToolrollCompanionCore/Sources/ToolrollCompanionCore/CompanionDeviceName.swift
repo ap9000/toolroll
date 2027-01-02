@@ -2,7 +2,7 @@ import Foundation
 
 /// The default "Name this iPhone": the marketing model name from the hardware identifier (iOS 16+ hides the
 /// user-assigned name without a special entitlement). The person can edit it before pairing; the Mac can rename.
-public enum CompanionDeviceName {
+extension CompanionDeviceName {
     /// Hardware identifiers (`utsname.machine`) of iPhones that run iOS 17 or later.
     static let models: [String: String] = [
         "iPhone11,2": "iPhone XS", "iPhone11,4": "iPhone XS Max", "iPhone11,6": "iPhone XS Max", "iPhone11,8": "iPhone XR",
@@ -40,16 +40,5 @@ public enum CompanionDeviceName {
             String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
         return machine.isEmpty ? nil : machine
-    }
-
-    /// What `pair.ready` sends: trimmed, control and bidi-override characters dropped, at most 48 characters. Nil when
-    /// nothing is left.
-    public static func sanitized(_ name: String) -> String? {
-        let cleaned = String(String.UnicodeScalarView(name.unicodeScalars.filter { scalar in
-            !CharacterSet.controlCharacters.contains(scalar) && !(0x202A...0x202E).contains(scalar.value)
-                && !(0x2066...0x2069).contains(scalar.value)
-        })).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return nil }
-        return String(cleaned.prefix(CompanionWire.maxDeviceNameLength))
     }
 }

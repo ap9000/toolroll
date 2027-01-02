@@ -188,11 +188,7 @@ public struct HomeDecisionLabel: View {
                     .frame(minHeight: lead ? 32 : 26)
                     #endif
                     .foregroundStyle(pair.text)
-                if #available(iOS 26, macOS 26, *), theme.style == .glass, !env.accessibilityReduceTransparency {
-                    label.glassEffect(.regular.tint(pair.fill), in: theme.outline)
-                } else {
-                    label.background(pair.fill, in: theme.outline)
-                }
+                label.background(pair.fill, in: theme.outline)
             }
         }
         .foregroundStyle(ink)

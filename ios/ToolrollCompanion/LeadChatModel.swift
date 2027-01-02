@@ -458,6 +458,52 @@ final class LeadChatModel {
     private(set) var teamLeads: TeamLeadsRead?
     private(set) var pinnedLeads: [LeadPin] = []
     private(set) var leadLoadProblem: String?
+    var domainLead: LeadPin?
+    private var recentLeadIDs: [String] = []
+    private(set) var changingPin = false
+
+    var pinnedShortcuts: [LeadPin] {
+        let available = pinnedLeads.filter { !$0.personal || personalThread(for: $0) != nil }
+        let recent = recentLeadIDs.compactMap { id in available.first { $0.id == id } }
+        return recent + available.filter { !recentLeadIDs.contains($0.id) }
+    }
+
+    func pickLead(_ pin: LeadPin) {
+        guard app?.chatScope == bookIdentity else { return }
+        recentLeadIDs.removeAll { $0 == pin.id }
+        recentLeadIDs.insert(pin.id, at: 0)
+        if let thread = personalThread(for: pin) {
+            domainLead = nil
+            if thread != self.thread { open(thread) }
+        } else if !pin.personal { domainLead = pin }
+    }
+
+    func domainDraft(_ id: String, scope: String) -> Binding<String> {
+        let key = "domain:" + id
+        return Binding(get: { self.bookIdentity == scope ? self.book.drafts[key] ?? "" : "" }, set: { value in
+            guard self.bookIdentity == scope, self.app?.chatScope == scope else { return }
+            self.saveDraft { $0.setDraft(value, for: key) }
+        })
+    }
+
+    func changePin(_ pin: LeadPin, pinned: Bool, scope: String?) async {
+        guard !changingPin, let app, let scope, scope == bookIdentity else { return }
+        changingPin = true
+        let key = UUID().uuidString.lowercased()
+        defer { if scope == bookIdentity { changingPin = false } }
+        do {
+            let pins = try await app.chatFetch(scope: scope) {
+                try await $0.setLeadPin(leadId: pin.id, pinned: pinned, idempotencyKey: key)
+            }
+            guard scope == bookIdentity else { return }
+            leadRead &+= 1
+            pinnedLeads = pins.pins
+            leadLoadProblem = nil
+        } catch {
+            guard scope == bookIdentity else { return }
+            leadLoadProblem = (error as? CompanionRPCError)?.message ?? "Couldn’t update pinned Leads"
+        }
+    }
     @ObservationIgnored private var leadRead = 0
 
     func personalThread(for pin: LeadPin) -> ChatThread? {
@@ -493,7 +539,6 @@ final class LeadChatModel {
     }
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
-    @ObservationIgnored private var bookSaveRevision: UInt64 = 0
     // A protected file may be unavailable during a switch. Keep only what could go to disk.
     @ObservationIgnored private var failedSaves: [String: (book: CompanionChatBook, revision: UInt64)] = [:]
     @ObservationIgnored private var prewarmTask: Task<Void, Never>?
@@ -546,10 +591,11 @@ final class LeadChatModel {
         return fence.admits(owner.ticket) && thread == owner.thread
     }
 
-    func attach(_ app: CompanionAppState) {
+    func attach(_ app: CompanionAppState, restored: CompanionLaunchSnapshot? = nil) {
         self.app = app
         attachmentLoader.attach(app)
-        ensureBook()
+        guard app.launchRestore == nil else { return }
+        ensureBook(restored: restored)
         #if DEBUG
         // DEBUG only, for screenshots: `--lead-tab` opens the Lead tab; `--lead-task <id>` a task's thread;
         // `--lead-draft <text>` fills the composer; `--lead-send <text>` sends it once the conversation has loaded.
@@ -663,10 +709,10 @@ final class LeadChatModel {
         let retry = pending?.state == .sending ? pending : nil
         let entry = retry ?? ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: target,
                                                text: words, createdAt: now(), attachments: [], setup: setup)
-        if retry == nil { book.send(entry); flushSave() }
+        if retry == nil { book.send(entry) }
         let ticket = fence.ticket()
         var saved: ChatOutboxEntry.State?
-        await deliver(entry.key) { saved = $0 }
+        if let attempt = beginDelivery(entry.key) { await deliver(attempt) { saved = $0 } }
         guard fence.admits(ticket) else { return "The connection changed. Check Lead." }
         switch saved ?? book.outbox.first(where: { $0.key == entry.key })?.state {
         case .notSent(let reason): return reason
@@ -818,13 +864,15 @@ final class LeadChatModel {
         leadLoadProblem = team == nil ? "Couldn’t load Leads" : pins == nil ? "Couldn’t load pinned Leads" : nil
     }
 
-    /// Adds a lead with a name and projects; returns the Mac's words, or throws its refusal.
-    func addLead(name: String, projects: [String]) async throws -> String? {
-        guard let app else { return nil }
-        let key = UUID().uuidString.lowercased()
-        let created = try await app.chatFetch(scope: bookIdentity) { try await $0.createTeamLead(name: name, projects: projects, idempotencyKey: key) }
+    func addLead(_ request: NewDomainLead, scope: String?) async throws -> LeadPin? {
+        guard let app, let scope, scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
+        let created = try await app.chatFetch(scope: scope) { try await $0.createTeamLead(request) }
+        guard scope == bookIdentity, created.ok, let id = created.leadId else { throw CompanionMacRoutingError.notActive }
+        let starter = teamLeads?.starters?.first { $0.name == request.preset }
+        if let prompt = starter?.firstRunPrompt { domainDraft(id, scope: scope).wrappedValue = prompt }
         await loadTeamLeads()
-        return created.said
+        guard scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
+        return app.usesDemoData ? nil : LeadPin(id: id, name: request.name)
     }
 
     // MARK: Attachments
@@ -1543,6 +1591,9 @@ final class LeadChatModel {
         earlierConversations = []
         justMoved = nil
         teamLeads = nil
+        domainLead = nil
+        recentLeadIDs = []
+        changingPin = false
         pinnedLeads = []
         leadLoadProblem = nil
         if thread.isPast { open(.lead) }
@@ -1596,6 +1647,9 @@ final class LeadChatModel {
         earlierConversations = []
         justMoved = nil
         teamLeads = nil
+        domainLead = nil
+        recentLeadIDs = []
+        changingPin = false
         pinnedLeads = []
         leadLoadProblem = nil
         stream = ChatStreamState(threadKey: "lead")
@@ -1973,8 +2027,7 @@ final class LeadChatModel {
         notice = nil
         sentCount += 1
         messageTick += 1
-        flushSave()
-        Task { await deliver(entry.key) }
+        if let attempt = beginDelivery(entry.key) { Task { await deliver(attempt) } }
         return true
     }
 
@@ -1989,8 +2042,7 @@ final class LeadChatModel {
         notice = nil
         sentCount += 1
         messageTick += 1
-        flushSave()
-        Task { await deliver(entry.key) }
+        if let attempt = beginDelivery(entry.key) { Task { await deliver(attempt) } }
     }
 
     /// Retry after a refusal: a new tap, so a new key (the refused one is never reused).
@@ -2003,8 +2055,7 @@ final class LeadChatModel {
         book.send(entry)
         sentCount += 1
         messageTick += 1
-        flushSave()
-        Task { await deliver(entry.key) }
+        if let attempt = beginDelivery(entry.key) { Task { await deliver(attempt) } }
     }
 
     /// Puts a refused message back in the composer to change it.
@@ -2032,19 +2083,53 @@ final class LeadChatModel {
         flushSave()
     }
 
-    private func deliver(_ key: String, saved: ((ChatOutboxEntry.State) -> Void)? = nil) async {
-        guard let app, !inFlight.contains(key), let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
+    private struct DeliveryAttempt {
+        let entry: ChatOutboxEntry
+        let target: ChatThread
+        let ticket: CompanionSessionFence.Ticket
+        let receipt: Task<Bool, Never>
+    }
+
+    private func beginDelivery(_ key: String) -> DeliveryAttempt? {
+        guard let ticket = fence.ticket(), !inFlight.contains(key),
+              let index = book.outbox.firstIndex(where: { $0.key == key && $0.state == .sending }) else { return nil }
         let entry = book.outbox[index]
-        guard entry.state == .sending else { return }
-        let ticket = fence.ticket()
         inFlight.insert(key)
+        book.outbox[index].attempts += 1
+        return DeliveryAttempt(entry: entry, target: ChatThread(key: entry.threadKey) ?? thread,
+                               ticket: ticket, receipt: enqueueSave())
+    }
+
+    private func deliver(_ attempt: DeliveryAttempt, saved: ((ChatOutboxEntry.State) -> Void)? = nil) async {
+        let entry = attempt.entry, ticket = attempt.ticket, target = attempt.target
+        let key = entry.key
         defer {
             if fence.admits(ticket) { inFlight.remove(key) }
         }
-        book.outbox[index].attempts += 1
-        // Its words aren't saved. After a restart this says whether it may have gone out.
-        if entry.heldKey { flushSave() }
-        let target = ChatThread(key: entry.threadKey) ?? thread
+        let durable = await attempt.receipt.value
+        guard let app else { return }
+        guard fence.admits(ticket), bookIdentity == app.chatScope,
+              book.outbox.contains(where: { $0.key == key && $0.state == .sending }) else { return }
+        guard durable else {
+            if entry.attempts == 0 {
+                update(key) { $0.state = .notSent(reason: "Couldn’t save this message. Try again.") }
+            } else {
+                update(key) { $0.state = .unconfirmed }
+            }
+            errorCount += 1
+            enqueueSave()
+            return
+        }
+        guard app.appIsActive, app.canRunActions, !Task.isCancelled else {
+            inFlight.remove(key)
+            scheduleRetries()
+            return
+        }
+        guard entry.withinRetryHorizon(now: now()) else {
+            update(key) { $0.state = .unconfirmed }
+            enqueueSave()
+            return
+        }
         // This send belongs to this book's Mac: it goes out only while that Mac is on screen, and its answer lands only in
         // this book. An answer that comes after a switch is dropped; the send stays in its own book (saved on the
         // switch) and its retry, with the same key, gets the same message back when that Mac is on screen again.
@@ -2083,7 +2168,7 @@ final class LeadChatModel {
                 errorCount += 1
             }
         }
-        flushSave()
+        enqueueSave()
     }
 
     private func update(_ key: String, _ change: (inout ChatOutboxEntry) -> Void) {
@@ -2133,15 +2218,15 @@ final class LeadChatModel {
             guard self.app?.appIsActive == true, self.app?.canRunActions == true else { return }
             // A suspension can outlast the Mac's idempotency window.
             if self.book.expireRetries(now: self.now()) { self.scheduleSave() }
-            await self.deliver(key)
+            if let attempt = self.beginDelivery(key) { await self.deliver(attempt) }
         }
     }
 
     // MARK: Keeping the book
 
     /// The book for the current pairing (or an in-memory one in the demo), loaded once per pairing.
-    private func ensureBook() {
-        guard let app else { return }
+    private func ensureBook(restored: CompanionLaunchSnapshot? = nil) {
+        guard let app, app.launchRestore == nil else { return }
         let identity = app.isTerminal ? nil : app.chatScope
         guard identity != bookIdentity else { return }
         let switching = bookIdentity != nil
@@ -2199,10 +2284,11 @@ final class LeadChatModel {
                 book = failed.book
                 flushSave()
             } else {
-                book = store.load(machineId: record.machineId, deviceId: record.deviceId)
+                book = restored?.book ?? store.load(machineId: record.machineId, deviceId: record.deviceId)
             }
             if book.expireRetries(now: now()) { scheduleSave() }
-            if let loaded = threadSnapshotStore.load(machineId: record.machineId, deviceId: record.deviceId) {
+            let list = restored == nil ? threadSnapshotStore.load(machineId: record.machineId, deviceId: record.deviceId) : restored?.threads
+            if let loaded = list {
                 threadSnapshot = loaded
                 threadSnapshotRevision = 0
                 directAccess.hydrate(from: loaded)
@@ -2231,32 +2317,36 @@ final class LeadChatModel {
 
     /// What was saved of a box goes at once when it holds something like a key.
     private func saveDraft(_ change: (inout CompanionChatBook) -> Void) {
+        guard app?.launchRestore == nil else { return }
         let held = book.held
         change(&book)
-        if book.held == held { scheduleSave() } else { flushSave() }
+        if book.held == held { scheduleSave() } else { enqueueSave() }
     }
 
     private func scheduleSave() {
         saveTask?.cancel()
         guard bookIdentity != nil, bookIdentity != "demo", !book.machineId.isEmpty, !book.deviceId.isEmpty else { return }
-        let revision = store.nextRevision(machineId: book.machineId, deviceId: book.deviceId)
-        bookSaveRevision = revision
         let ticket = fence.ticket()
         saveTask = Task { [weak self, sleep] in
             do { try await sleep(.milliseconds(600)) } catch { return }
-            guard !Task.isCancelled, let self, self.fence.admits(ticket),
-                  self.bookSaveRevision == revision,
-                  self.bookIdentity != nil, self.bookIdentity != "demo",
-                  !self.book.machineId.isEmpty else { return }
-            let snapshot = self.book
-            let store = self.store
-            let saved = await Task.detached(priority: .utility) {
-                (try? store.save(snapshot, revision: revision)) == true
-            }.value
-            guard saved, !Task.isCancelled, self.fence.admits(ticket), self.bookSaveRevision == revision else { return }
-            if let scope = self.bookIdentity { self.failedSaves[scope] = nil }
+            guard !Task.isCancelled, let self, self.fence.admits(ticket) else { return }
+            self.enqueueSave()
+        }
+    }
+
+    @discardableResult
+    private func enqueueSave() -> Task<Bool, Never> {
+        saveTask?.cancel()
+        guard let scope = bookIdentity else { return Task { false } }
+        if scope == "demo" { return Task { true } }
+        let ticket = fence.ticket()
+        let receipt = store.enqueue(book)
+        saveTask = Task { [weak self] in
+            guard await receipt.value, !Task.isCancelled, let self, self.fence.admits(ticket) else { return }
+            self.failedSaves[scope] = nil
             self.saveTask = nil
         }
+        return receipt
     }
 
     private func flushSave() {
@@ -2264,7 +2354,6 @@ final class LeadChatModel {
         saveTask = nil
         guard let scope = bookIdentity, scope != "demo", !book.machineId.isEmpty, !book.deviceId.isEmpty else { return }
         let revision = store.nextRevision(machineId: book.machineId, deviceId: book.deviceId)
-        bookSaveRevision = revision
         do {
             try store.save(book, revision: revision)
             failedSaves[scope] = nil

@@ -397,7 +397,7 @@ struct BrowserSessionView: View {
                         .onSubmit { send(.navigate(urlDraft)) }
                 }
                 .padding(.horizontal, 10)
-                .frame(minHeight: 38)
+                .frame(minHeight: 44)
                 .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
 
@@ -491,7 +491,8 @@ struct BrowserSessionView: View {
                     Image(systemName: secureInput ? "lock.fill" : "lock.open")
                         .font(.subheadline)
                         .foregroundStyle(secureInput ? appearance.tintText : ToolrollTheme.muted)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .disabled(sending)
                 .accessibilityLabel(secureInput ? "Secure password input on" : "Switch to secure password input")
@@ -519,7 +520,8 @@ struct BrowserSessionView: View {
                         Image(systemName: "key.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(appearance.tintText)
-                            .frame(width: 38, height: 38)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
                     }

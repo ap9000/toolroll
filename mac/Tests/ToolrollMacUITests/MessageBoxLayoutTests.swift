@@ -30,6 +30,7 @@ extension AccountSwitchTests {
         let screen = Screen(WorkHomeView(store: store))
         defer { screen.close() }
         try await until("The message box") { screen.containsIdentifier("work.prompt") && screen.containsIdentifier("setup.menu") }
+        #expect(screen.frame(of: "Start voice dictation") == nil)
         if lead {
             try await until("Lead model") { screen.exposes("GPT-6.3 Astra") }
             try expectOneLine(["Work", store.leadChat.leadName], in: screen)
@@ -37,7 +38,7 @@ extension AccountSwitchTests {
             let projectPill = try place("composer.project", in: screen)
             let send = try place("home.send", in: screen)
             #expect(projectPill.minY > send.maxY)
-            let controls = ["home.send", "composer.attach", "Start voice dictation", "Send to"]
+            let controls = ["home.send", "composer.attach", "Send to"]
             try expectOneLine(controls + ["setup.menu"], in: screen)
             try checkPrompt(lines, in: screen)
             store.preferredOrchestrationMode = "chat"
@@ -46,7 +47,7 @@ extension AccountSwitchTests {
             try expectOneLine(controls + ["Chat model"], in: screen)
             try checkPrompt(lines, in: screen)
         } else {
-            let controls = ["home.send", "composer.attach", "Start voice dictation", "setup.menu"]
+            let controls = ["home.send", "composer.attach", "setup.menu"]
             try expectOneLine(controls, in: screen)
             let words = try place("work.prompt", in: screen), send = try place("home.send", in: screen)
             #expect(words.minY > send.maxY)
@@ -64,26 +65,33 @@ extension AccountSwitchTests {
         store.openLeadCanvas()
         store.activeProject = Self.longName
         store.leadChat = LeadChatResponse(leadName: Self.longLead, canSend: true, busy: false, messages: store.leadChat.messages)
-        let screen = Screen(WorkHomeView(store: store).frame(width: width))
+        let screen = Screen(WorkHomeView(store: store))
+        screen.window.setContentSize(NSSize(width: width, height: 900))
         defer { screen.close() }
         try await until("The line") { screen.containsIdentifier("composer.project") && screen.containsIdentifier("lead.model") }
         let names = ["shelf.summary", "composer.project", "lead.model"]
         try expectOneLine(names, in: screen)
         let places = try names.map { try place($0, in: screen) }
         let edge = screen.window.convertToScreen(screen.window.contentView!.frame)
-        let left = edge.midX - width / 2, right = edge.midX + width / 2
+        #expect(edge.width == width)
+        let left = edge.minX, right = edge.maxX
         #expect(places[0].minX >= left - 1 && places[2].maxX <= right + 1)
         #expect(places[0].maxX <= places[1].minX && places[1].maxX <= places[2].minX)
         #expect(places[1].width <= 201)
         #expect(MainWorkbenchView.mainPanelMinWidth >= 440)
         #expect(places[0].width >= 130 && places[1].width >= 96)
 
-        let line = ["composer.attach", "work.prompt", "composer.mode", "Start voice dictation", "home.send"]
+        let line = ["composer.attach", "work.prompt", "composer.mode", "Start voice dictation"]
         try expectOneLine(line, in: screen)
         let row = try line.map { try place($0, in: screen) }
-        #expect(row[0].minX >= left - 1 && row[4].maxX <= right + 1)
+        #expect(row[0].minX >= left - 1 && row[3].maxX <= right + 1)
         for (one, next) in zip(row, row.dropFirst()) { #expect(one.maxX <= next.minX + 1) }
         #expect(row[1].width >= 119 && row[2].width >= 96)
+        #expect(!screen.containsIdentifier("home.send"))
+        store.workDraftText = "Keep the selected project when I switch tabs."
+        try await until("Send replaces dictation") {
+            screen.containsIdentifier("home.send") && screen.frame(of: "Start voice dictation") == nil
+        }
         #expect(screen.exposes("Ask \(Self.longLead)"))
 
         store.preferredOrchestrationMode = "chat"

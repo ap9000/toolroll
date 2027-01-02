@@ -316,7 +316,7 @@ struct ToolrollMacApp: App {
             CommandGroup(after: .newItem) {
                 Button("New Lead conversation") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
-                    store.isSetupOpen = false
+                    if store.isSetupOpen { store.completeSetup() }
                     Task { [sender = store.sender] in await store.newLeadConversation(from: sender) }
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -409,11 +409,7 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.control, .shift])
 
-                Button("New work") {
-                    ToolrollWindowCoordinator.shared.showMainWindow()
-                    store.isSetupOpen = false
-                    store.openNewWorkCanvas()
-                }
+                Button("New Task") { store.openNewTask() }
                 .keyboardShortcut(store.shortcut(.newTask))
 
                 Button("Activity") { store.isActivityOpen.toggle() }
@@ -441,12 +437,18 @@ struct ToolrollMacApp: App {
 
                 Divider()
 
-                Button("Home") { store.isSetupOpen = false; store.openWorkHome() }
-                    .keyboardShortcut(store.shortcut(.home))
+                Button("Home") {
+                    if store.isSetupOpen { store.completeSetup() }
+                    store.openWorkHome()
+                }
+                .keyboardShortcut(store.shortcut(.home))
                 Button("Library") { store.openInBrowser(path: "/library") }
                     .keyboardShortcut(store.shortcut(.library))
-                Button("Chat") { store.isSetupOpen = false; store.openLeadCanvas() }
-                    .keyboardShortcut(store.shortcut(.chat))
+                Button("Chat") {
+                    if store.isSetupOpen { store.completeSetup() }
+                    store.openLeadCanvas()
+                }
+                .keyboardShortcut(store.shortcut(.chat))
                 Button("Agents", action: store.toggleAgents)
                     .keyboardShortcut(store.shortcut(.agents))
                 SettingsLink { Text("Settings…") }
@@ -546,7 +548,7 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("d", modifiers: [.command, .option])
 
-                Button("Toggle Artifact Window") {
+                Button(store.isInspectorVisible && store.inspectorTab == .artifact ? "Hide files" : "Show files") {
                     store.toggleInspector(tab: .artifact)
                 }
 
@@ -639,7 +641,7 @@ struct ToolrollMacApp: App {
                 .keyboardShortcut("p", modifiers: [.command, .shift])
 
                 Button("Connect a chat app…") {
-                    store.showPhonePairing()
+                    store.showChatIntegration()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
 

@@ -1,3 +1,5 @@
+import { createCompanionWork } from "./work.js";
+import { createTeamRuntime } from "../team-runtime.js";
 import { consultationFixture } from "../../test/consultation.js";
 import { proposeConsultation, listConsultations } from "../lead-consultation.js";
 import { connectJobChat } from "../task-setup.js";
@@ -110,15 +112,27 @@ test("a paired phone reviews and confirms only its own saved advice request, onc
     const other = pairPhone("dev-b", "lee", ctx.store);
     const { chat } = harness({ repos }, ctx.store);
     const row = proposeConsultation(ctx, input);
+    const second = proposeConsultation(ctx, { ...input, requestId: "follow-up", brief: { ...input.brief, objective: "Check shipping" } });
+    const extra = Array.from({ length: 6 }, (_, i) =>
+      proposeConsultation(ctx, { ...input, requestId: `more-${i}`, brief: { ...input.brief, objective: `Extra ${i}` } }));
     const request = { advice: row.id, idempotencyKey: KEY(1) };
     const pending = { pendingAdvice: true };
     expect(chat.chatRead(other, pending)).toEqual({ result: [] });
     expect(() => chat.chatCardConfirm(other, request)).toThrow();
-    expect(chat.chatRead(phone, pending)).toEqual({ result: [row] });
+    const page1 = chat.chatRead(phone, pending) as { result: typeof row[]; after?: string };
+    expect(page1.result).toHaveLength(6);
+    expect(page1.after).toBe(page1.result.at(-1)!.id);
+    const page2 = chat.chatRead(phone, { ...pending, after: page1.after }) as { result: typeof row[]; after?: string };
+    expect(page2.result).toHaveLength(2);
+    expect(page2.after).toBeUndefined();
+    expect([...page1.result, ...page2.result].map(item => item.id).sort()).toEqual([row, second, ...extra].map(item => item.id).sort());
+    expect(() => chat.chatRead(phone, { ...pending, after: "missing-cursor" })).toThrow();
     expect(() => chat.chatCardConfirm(phone, { ...request, destination: "other" })).toThrow();
     expect(chat.chatCardConfirm(phone, request)).toMatchObject({ ok: true });
     expect(chat.chatCardConfirm(phone, request)).toMatchObject({ ok: true });
-    expect(chat.chatRead(phone, pending)).toEqual({ result: [] });
+    const afterConfirm1 = chat.chatRead(phone, pending) as { result: typeof row[]; after?: string };
+    const afterConfirm2 = chat.chatRead(phone, { ...pending, after: afterConfirm1.after }) as { result: typeof row[]; after?: string };
+    expect([...afterConfirm1.result, ...afterConfirm2.result].map(item => item.id).sort()).toEqual([second, ...extra].map(item => item.id).sort());
     expect(listConsultations({ ...ctx, thread: security.threadId })).toEqual([{ ...row, status: "dispatched" }]);
     revokePairedDeviceRecord(ctx.store.handle, "dev-a", clock(), "removed");
     expect(() => chat.chatCardConfirm(phone, request)).toThrow();
@@ -358,26 +372,66 @@ describe("threads and who reads them (F8)", () => {
   });
 
   test("New Lead from the phone: only the phone's projects, as the account, through the leads' own create", async () => {
-    const asked: { actor: { name: string; generation: number }; request: { operation: string; args: Record<string, unknown> } }[] = [];
-    const queue = new PersonalQueue(store);
+    const repos = [REPO, "/repo/hidden"];
+    let visible = [REPO];
+    const team = createTeamRuntime({ store, clock, repos: () => repos, evidenceRoot: "", provider: () => ({ config: CONFIG, key: null }) });
+    await team.close();
     const chat = createCompanionChat({
-      runtime: { store, clock, managedRepos: () => [REPO, "/repo/hidden"], visible: repo => repo === REPO, chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
-      queue: { queue, kick: () => undefined }, liveTurns, nowMs: () => clockAt, watchPollMs: 60_000,
-      team: async (actor, request) => {
-        asked.push({ actor, request });
-        if (request.operation === "create-lead") return { version: 1, ok: true, code: "ok", message: "Lead created.", result: { leadId: "lead-2" } };
-        return { version: 1, ok: true, code: "ok", message: "Thread loaded.", snapshot: { leads: [{ id: "lead-1", name: "Launch", projects: [REPO] }, { id: "lead-x", name: "Hidden", projects: ["/repo/hidden"] }],
-          canCreateLead: true, projects: [REPO, "/repo/hidden"] } as never };
-      },
+      runtime: { store, clock, managedRepos: () => repos, visible: repo => repo !== null && visible.includes(repo), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
+      queue: { queue: new PersonalQueue(store), kick: () => undefined }, liveTurns, team: team.execute,
     });
     const phone = await unlockedPhone();
-    const id = phoneProjects({ store, clock, managedRepos: () => [REPO], visible: (repo: string) => repo === REPO } as never, phone)[0]!.id;
-    expect(await chat.teamLeads!(phone, {})).toEqual({ leads: [{ id: "lead-1", name: "Launch", projects: ["chat"] }], canCreate: true, projects: [{ id, name: "chat" }] });
+    const work = createCompanionWork({ runtime: { store, clock, evidenceRoot: "", managedRepos: () => repos,
+      visible: repo => repo !== null && visible.includes(repo), runVisible: () => false, familyOf: task => store.taskFamilyOf(task, [REPO], false) } });
+    const { projects, starters } = await chat.teamLeads!(phone, {}) as { projects: { id: string }[]; starters: { name: string }[] };
+    expect(projects).toHaveLength(1);
+    expect(starters.map(item => item.name)).toEqual(["Main", "Design", "Release", "Security", "Support"]);
+    const id = projects[0]!.id;
     await expect(chat.teamLeadCreate!(phone, { name: "Ops", projects: ["p0000000000000000"], idempotencyKey: KEY(1) })).rejects.toMatchObject({ code: "not_found" });
     await expect(chat.teamLeadCreate!(phone, { name: " ", projects: [id], idempotencyKey: KEY(1) })).rejects.toMatchObject({ code: "invalid_params" });
-    expect(await chat.teamLeadCreate!(phone, { name: "Ops", projects: [id], idempotencyKey: KEY(2) })).toEqual({ ok: true, leadId: "lead-2", said: "Lead created." });
-    expect(asked.at(-1)).toMatchObject({ actor: { name: "alex", generation: store.accountOf("alex")!.generation },
-      request: { operation: "create-lead", args: { name: "Ops", instructions: "", projects: [REPO] } } });
+    const input = { name: "Ops", preset: "Release", focus: "Builds", instructions: "Check tests", projects: [id], idempotencyKey: KEY(2) };
+    const made = await chat.teamLeadCreate!(phone, input) as { leadId: string };
+    expect(await chat.teamLeadCreate!(phone, input)).toEqual(made);
+    const actor = { name: "alex", generation: store.accountOf("alex")!.generation };
+    const leadId = made.leadId;
+    expect(team.domain.snapshot(actor).leads).toMatchObject([{ id: leadId, projects: [REPO], domain_summary: "Builds", instructions: "Check tests", avatar_shape: "capsule" }]);
+    expect(counts().messages).toBe(0);
+    const changePin = (pinned: boolean, key: number) => work.call(phone, "lead.pins.set", { leadId, pinned, idempotencyKey: KEY(key) });
+    expect(await changePin(true, 11)).toMatchObject({ pins: [{ leadId }] });
+    expect((await team.execute(actor, { operation: "pins", args: {} })).result).toMatchObject({ pins: [{ leadId }] });
+    const mixed = await team.execute(actor, { operation: "create-lead", args: { name: "Mixed", projects: repos } });
+    const hidden = (mixed.result as { leadId: string }).leadId;
+    const subset = await team.execute(actor, { operation: "create-conversation",
+      args: { leadId: hidden, projects: [REPO], title: "Subset", visibility: "private" } });
+    const outside = { leadId: hidden, conversationId: (subset.result as { conversationId: string }).conversationId };
+    expect(await chat.teamLeads!(phone, {})).toMatchObject({ leads: [{ id: leadId }] });
+    await expect(chat.chatRead(phone, outside)).rejects.toMatchObject({ code: "not_found" });
+    await expect(chat.chatSend(phone, { ...outside, text: "Hello", idempotencyKey: KEY(7) })).rejects.toMatchObject({ code: "not_found" });
+    const room = await team.execute(actor, { operation: "create-conversation", args: { leadId, projects: [REPO], title: "Ship", visibility: "private" } });
+    const { conversationId } = room.result as { conversationId: string };
+    const read = { leadId, conversationId };
+    const message = { ...read, text: "What changed?", idempotencyKey: KEY(3) };
+    await expect(chat.chatSend(phone, message)).rejects.toMatchObject({ code: "grant-needed" });
+    const view = await team.execute(actor, { operation: "show", args: { conversationId } });
+    expect((await team.execute(actor, { operation: "authorize", args: { conversationId, termsDigest: view.snapshot!.chatAuthorization!.termsDigest } })).ok).toBe(true);
+    const receipt = await chat.chatSend(phone, message);
+    expect(await chat.chatSend(phone, message)).toEqual(receipt);
+    expect(await chat.chatRead(phone, { leadId })).toMatchObject({ selected: { id: conversationId }, messages: [{ text: message.text }] });
+    expect(team.domain.snapshot(actor, conversationId).messages).toHaveLength(1);
+    for (const wrong of [{ leadId: KEY(4) }, { conversationId: KEY(5) }]) {
+      await expect(chat.chatRead(phone, { ...read, ...wrong })).rejects.toThrow();
+      await expect(chat.chatSend(phone, { ...message, ...wrong })).rejects.toThrow();
+    }
+    visible = [];
+    await expect(changePin(false, 12)).rejects.toThrow();
+    await expect(chat.chatRead(phone, read)).rejects.toThrow();
+    await expect(chat.chatSend(phone, message)).rejects.toThrow();
+    visible = repos;
+    expect(await changePin(false, 12)).toMatchObject({ pins: [] });
+    store.saveApprover("alex", "c".repeat(64), clock());
+    await expect(changePin(true, 13)).rejects.toThrow();
+    await expect(chat.chatRead(phone, read)).rejects.toThrow();
+    await expect(chat.chatSend(phone, message)).rejects.toThrow();
   });
 
   test("a read never opens a thread or starts a session", () => {

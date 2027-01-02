@@ -121,7 +121,15 @@ private struct RootView: View {
 
     var body: some View {
         Group {
-            if appState.pairing != .idle {
+            if appState.launchRestore == .unreadable {
+                ContentUnavailableView {
+                    Label("Can’t open saved drafts", systemImage: "doc")
+                } actions: {
+                    Button("Try again") { appState.restoreLaunchData() }
+                }
+            } else if appState.launchRestore == .loading {
+                PrivacyCover()
+            } else if appState.pairing != .idle {
                 PairingProgressView(appState: appState).readableColumn()
             } else if appState.connection == .unpaired {
                 WelcomePairingView(appState: appState).readableColumn()
@@ -490,18 +498,6 @@ struct SessionTitle<Title: View>: View {
                 } else { title(false) }
             }
         } else { title(false) }
-    }
-}
-
-struct SessionIndicator: View {
-    @Environment(CompanionAppState.self) private var app
-
-    var body: some View {
-        if !app.isLoginOnlyPasskeys, let until = app.approvalsUnlockedUntil(now: .now) {
-            TimelineView(SessionTicks(until: until)) { tick in
-                SessionMenu(until: until, now: tick.date)
-            }
-        }
     }
 }
 

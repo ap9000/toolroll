@@ -9,6 +9,9 @@
 /* Begin PBXBuildFile section */
 		AA0000010000000000000001 /* ToolrollCompanionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* ToolrollCompanionApp.swift */; };
 		AA0000020000000000000001 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000001 /* AppState.swift */; };
+		AA00007A0000000000000001 /* UpdateCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00007A0000000000000001 /* UpdateCoordinator.swift */; };
+		AA00007B0000000000000001 /* RoadmapStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00007B0000000000000001 /* RoadmapStore.swift */; };
+		AA00007C0000000000000001 /* WorkflowStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00007C0000000000000001 /* WorkflowStore.swift */; };
 		AA0000030000000000000001 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* Theme.swift */; };
 		AA0000040000000000000001 /* WelcomePairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* WelcomePairingView.swift */; };
 		AA0000050000000000000001 /* WorkInboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000001 /* WorkInboxView.swift */; };
@@ -147,6 +150,9 @@
 /* Begin PBXFileReference section */
 		BB0000010000000000000001 /* ToolrollCompanionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolrollCompanionApp.swift; sourceTree = "<group>"; };
 		BB0000020000000000000001 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		BB00007A0000000000000001 /* UpdateCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCoordinator.swift; sourceTree = "<group>"; };
+		BB00007B0000000000000001 /* RoadmapStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoadmapStore.swift; sourceTree = "<group>"; };
+		BB00007C0000000000000001 /* WorkflowStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowStore.swift; sourceTree = "<group>"; };
 		BB0000030000000000000001 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		BB0000040000000000000001 /* WelcomePairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomePairingView.swift; sourceTree = "<group>"; };
 		BB0000050000000000000001 /* WorkInboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkInboxView.swift; sourceTree = "<group>"; };
@@ -300,6 +306,9 @@
 			children = (
 				BB0000010000000000000001 /* ToolrollCompanionApp.swift */,
 				BB0000020000000000000001 /* AppState.swift */,
+				BB00007A0000000000000001 /* UpdateCoordinator.swift */,
+				BB00007B0000000000000001 /* RoadmapStore.swift */,
+				BB00007C0000000000000001 /* WorkflowStore.swift */,
 				BB0000030000000000000001 /* Theme.swift */,
 				BB0000040000000000000001 /* WelcomePairingView.swift */,
 				BB0000050000000000000001 /* WorkInboxView.swift */,
@@ -604,6 +613,9 @@
 			files = (
 				AA0000010000000000000001 /* ToolrollCompanionApp.swift in Sources */,
 				AA0000020000000000000001 /* AppState.swift in Sources */,
+				AA00007A0000000000000001 /* UpdateCoordinator.swift in Sources */,
+				AA00007B0000000000000001 /* RoadmapStore.swift in Sources */,
+				AA00007C0000000000000001 /* WorkflowStore.swift in Sources */,
 				AA0000030000000000000001 /* Theme.swift in Sources */,
 				AA0000040000000000000001 /* WelcomePairingView.swift in Sources */,
 				AA0000050000000000000001 /* WorkInboxView.swift in Sources */,

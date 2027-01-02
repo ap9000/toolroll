@@ -3,7 +3,6 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.ChatReplyWords
-import struct ToolrollShared.FeedbackNote
 import ToolrollSharedUI
 import UniformTypeIdentifiers
 
@@ -51,7 +50,6 @@ struct CardOverlayView: View {
     @FocusState private var focusedArea: OverlayFocus?
     @State private var isDropTargeted: Bool = false
     @State private var showSendBackField: Bool = false
-    @State private var notes: [String: String] = [:]
     @State private var editingReview: TaskReview?
     @State private var actionStatus: String? = nil
     @State private var actionBusy: Bool = false
@@ -63,9 +61,7 @@ struct CardOverlayView: View {
     @State private var attachCardContext: Bool = true
     @GestureState private var dragOffsetX: CGFloat = 0
     @State private var transitionForward: Bool = true
-    @State private var showRequestDetails: Bool = false
     @State private var confirmIrreversible: OverlayIrreversibleConfirmation? = nil
-    @State private var stepUpPrompt: PasswordRequest<AgentRequest>? = nil
 
     private var stack: [CardOverlayItem] {
         CardOverlayTargetPicker.buildStack(
@@ -144,12 +140,10 @@ struct CardOverlayView: View {
         }
         .onChange(of: store.accountMark) {
             syncOpeningState()
-            notes.removeAll()
             editingReview = nil
             explicitProject = nil
             actionBusy = false
             confirmIrreversible = nil
-            stepUpPrompt = nil
         }
         .onChange(of: stack.map(\.id)) { _, ids in
             if let current = controller.currentItemId, !ids.contains(current) {
@@ -157,7 +151,6 @@ struct CardOverlayView: View {
                 controller.currentItemId = ids.first
                 showSendBackField = false
                 attachCardContext = true
-                showRequestDetails = false
             }
         }
         .alert(
@@ -180,24 +173,6 @@ struct CardOverlayView: View {
             if let pending = confirmIrreversible {
                 Text(pending.option.consequence.isEmpty ? "This choice cannot be undone once sent." : pending.option.consequence)
             }
-        }
-        .sheet(item: store.whileCurrent($stepUpPrompt)) { prompt in
-            StepUpConfirmationSheet(
-                store: store,
-                pressed: prompt.pressed,
-                title: plainRequestTitle(prompt.subject),
-                message: prompt.message,
-                confirmLabel: "Allow",
-                onTouchID: store.isTouchIDEnabled ? {
-                    guard let pw = await store.unlockPasswordWithTouchID(reason: plainRequestTitle(prompt.subject)) else {
-                        return "Cancelled."
-                    }
-                    return await store.readAndApproveAgentRequest(prompt.subject, typedPassword: pw, on: prompt.pressed).problem
-                } : nil,
-                onSubmitPassword: { pw in
-                    await store.readAndApproveAgentRequest(prompt.subject, typedPassword: pw, on: prompt.pressed).problem
-                }
-            )
         }
     }
 
@@ -346,7 +321,7 @@ struct CardOverlayView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .toolrollGlassCapsule(interactive: false)
+            .background(ToolrollPalette.paper, in: Capsule())
             .shadow(color: floatingShadowColor, radius: 24, y: 8)
 
             Spacer(minLength: 4)
@@ -364,7 +339,7 @@ struct CardOverlayView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .toolrollGlassCapsule(interactive: true)
+                .background(ToolrollPalette.paper, in: Capsule())
                 .shadow(color: floatingShadowColor, radius: 24, y: 8)
             }
             .buttonStyle(.plain)
@@ -384,7 +359,7 @@ struct CardOverlayView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .toolrollGlassCapsule(interactive: true)
+                .background(ToolrollPalette.paper, in: Capsule())
                 .shadow(color: floatingShadowColor, radius: 24, y: 8)
             }
             .buttonStyle(.plain)
@@ -397,7 +372,12 @@ struct CardOverlayView: View {
         VStack(alignment: .leading, spacing: 12) {
             switch item.kind {
             case .agentRequest(let req):
-                agentRequestBody(req)
+                ScrollView {
+                    AgentRequestRowCard(store: store, request: req)
+                        .id(store.accountMark)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 340)
             case .waitingTask(let row):
                 waitingTaskBody(row)
             case .finishedTask(let row):
@@ -413,123 +393,8 @@ struct CardOverlayView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .toolrollGlassPanel(cornerRadius: 16, interactive: false)
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: floatingShadowColor, radius: 24, y: 8)
-    }
-
-    private func plainRequestTitle(_ req: AgentRequest) -> String {
-        switch req.kind {
-        case .network:
-            let hosts = req.params.hosts ?? []
-            if hosts.count == 1, let first = hosts.first {
-                return "Allow \(first) for \(req.projectName)?"
-            }
-            return "Allow network access for \(req.projectName)?"
-        case .worktreeSetup:
-            return "Install packages before builds start?"
-        case .liveView:
-            return (req.params.showCommands ?? true)
-                ? "Show live commands for \(req.projectName)?"
-                : "Hide live commands for \(req.projectName)?"
-        }
-    }
-
-    private func agentRequestBody(_ req: AgentRequest) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                StatusGlyph(tone: .needs)
-                Text("Permission")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Text("·")
-                    .foregroundStyle(ToolrollPalette.muted)
-                Text(req.projectName)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-                Spacer()
-            }
-
-            Text(plainRequestTitle(req))
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !req.why.isEmpty {
-                Text(req.why)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if req.kind == .worktreeSetup, let cmd = req.params.command, !cmd.isEmpty {
-                Text(cmd)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-
-            if showRequestDetails {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Requested by \(req.requester)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    if let applied = req.appliedWords {
-                        Text(applied)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(ToolrollPalette.muted)
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    showRequestDetails.toggle()
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: showRequestDetails ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                        Text("Details")
-                            .font(.system(size: 11))
-                    }
-                    .foregroundStyle(ToolrollPalette.muted)
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button("Not now") {
-                    store.declineAgentRequest(req)
-                }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                .disabled(actionBusy)
-
-                Button {
-                    guard !actionBusy else { return }
-                    let pressed = store.pressed
-                    if store.requireApprovalConfirmation && !store.isTouchIDEnabled {
-                        stepUpPrompt = PasswordRequest(subject: req, message: "Enter your password to allow this change.", pressed: pressed)
-                        return
-                    }
-                    actionBusy = true
-                    actionStatus = "Allowing…"
-                    Task {
-                        let reply = await store.readAndApproveAgentRequest(req, on: pressed)
-                        actionBusy = false
-                        stepUpPrompt = store.passwordRequest(req, after: reply, on: pressed)
-                        actionStatus = stepUpPrompt == nil ? reply.problem : nil
-                    }
-                } label: {
-                    Text("Allow")
-                }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .disabled(actionBusy)
-            }
-        }
     }
 
     private func waitingTaskBody(_ row: WorkRow) -> some View {
@@ -647,41 +512,19 @@ struct CardOverlayView: View {
                 }
 
                 if action != .reviewPlan {
-                    Button(showSendBackField ? "Cancel" : "Send back") {
-                        if showSendBackField {
-                            showSendBackField = false
-                        } else {
-                            beginSendBack(row)
-                        }
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    .disabled(actionBusy)
+                    Button("Request changes") { beginSendBack(row) }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                        .disabled(actionBusy)
                 }
             }
-
-            if showSendBackField, let review = editingReview {
-                let draft = Binding(get: { notes[row.id] ?? "" }, set: { notes[row.id] = $0 })
-                let feedback = FeedbackNote(draft.wrappedValue)
-                HStack(spacing: 6) {
-                    TextField("Tell the builder what to change…", text: draft, axis: .vertical)
-                        .lineLimit(1...4)
-                        .disabled(actionBusy)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .onSubmit { submitSendBack(for: row, review: review) }
-
-                    Button("Send") {
-                        submitSendBack(for: row, review: review)
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .disabled(!feedback.canSend)
-                }
-                .disabled(actionBusy)
-                FeedbackCount(feedback)
+        }
+        .opacity(showSendBackField ? 0 : 1)
+        .disabled(showSendBackField)
+        .accessibilityHidden(showSendBackField)
+        .sheet(isPresented: $showSendBackField) {
+            if let review = editingReview, let task = store.stepCards?.task.id {
+                RevisionFeedbackEditor(store: store, root: row.id, task: task, review: review)
+                    .id(store.accountMark)
             }
         }
     }
@@ -703,30 +546,6 @@ struct CardOverlayView: View {
             }
             editingReview = review
             showSendBackField = true
-        }
-    }
-
-    private func submitSendBack(for row: WorkRow, review: TaskReview) {
-        let note = notes[row.id] ?? ""
-        guard FeedbackNote(note).canSend, !actionBusy else { return }
-        guard store.selectedTaskId == row.id, store.stepCards?.review == review else {
-            showSendBackField = false
-            actionStatus = "The result changed. Review it before sending your note."
-            return
-        }
-        let card = activeItem?.id
-        actionBusy = true
-        actionStatus = "Sending back…"
-        let sending = store.sendBackFromCard(row.id, review: review, note: note) {
-            if notes[row.id] == note { notes[row.id] = nil }
-            if activeItem?.id == card { showSendBackField = false }
-        }
-        Task { [account = store.accountMark] in
-            await sending.value
-            guard store.accountMark == account else { return }
-            actionBusy = false
-            guard activeItem?.id == card else { return }
-            actionStatus = notes[row.id] == nil ? nil : "Couldn’t send your note. Review the result and try again."
         }
     }
 
@@ -772,14 +591,15 @@ struct CardOverlayView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Previous card")
                 .help("Previous card (← or ⌘[)")
 
                 if stack.count <= 8 {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 0) {
                         ForEach(Array(stack.enumerated()), id: \.element.id) { idx, entry in
                             let selected = idx == currentIndex
                             Button {
@@ -788,6 +608,8 @@ struct CardOverlayView: View {
                                 Capsule()
                                     .fill(selected ? ToolrollPalette.tint : (entry.isDecision ? ToolrollPalette.muted.opacity(0.55) : ToolrollPalette.live.opacity(0.55)))
                                     .frame(width: selected ? 16 : 6, height: 6)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Card \(idx + 1) of \(stack.count): \(entry.title)")
@@ -807,7 +629,8 @@ struct CardOverlayView: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Next card")
@@ -815,7 +638,7 @@ struct CardOverlayView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .toolrollGlassCapsule(interactive: true)
+            .background(ToolrollPalette.paper, in: Capsule())
             .shadow(color: floatingShadowColor, radius: 24, y: 8)
 
             Button {
@@ -831,7 +654,7 @@ struct CardOverlayView: View {
                 .foregroundStyle(ToolrollPalette.muted)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .toolrollGlassCapsule(interactive: true)
+                .background(ToolrollPalette.paper, in: Capsule())
                 .shadow(color: floatingShadowColor, radius: 24, y: 8)
             }
             .buttonStyle(.plain)
@@ -1037,6 +860,7 @@ struct CardOverlayView: View {
             TextField(
                 "Message \(store.leadChat.leadName)…",
                 text: $store.workDraftText,
+                prompt: Text("Message \(store.leadChat.leadName)…").foregroundColor(DesignTokens.textSecondaryOpaque),
                 axis: .vertical
             )
             .accessibilityLabel("Message \(store.leadChat.leadName)")
@@ -1053,37 +877,33 @@ struct CardOverlayView: View {
 
                 Spacer()
 
-                VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
-
-                Button {
-                    sendOverlayMessage()
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(store.workDraft.isSending ? "Sending…" : store.workDraft.problem == nil ? "Send" : "Retry")
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 10, weight: .bold))
-                            .accessibilityHidden(true)
+                if !store.workDraft.isSending && (store.workDraft.isEmpty || VoiceDictationController.shared.isListening) {
+                    VoiceMicButton(compact: false)
+                } else {
+                    Button {
+                        sendOverlayMessage()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(store.workDraft.isSending ? "Sending…" : store.workDraft.problem == nil ? "Send" : "Retry")
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 10, weight: .bold))
+                                .accessibilityHidden(true)
+                        }
+                        .font(.system(size: 11.5, weight: .semibold))
                     }
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .sendSetupMenu { _ = sendOverlayMessage(setup: $0) }
+                    .disabled(
+                        store.workDraft.isEmpty || store.workDraft.isSending
+                            || (!store.leadChat.canSend && !store.activeProfile.isDemo)
+                    )
                 }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .sendSetupMenu { _ = sendOverlayMessage(setup: $0) }
-                .disabled(
-                    store.workDraft.isEmpty || store.workDraft.isSending
-                        || (!store.leadChat.canSend && !store.activeProfile.isDemo)
-                )
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .toolrollGlassPanel(cornerRadius: 16, interactive: false)
-        .overlay {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(ToolrollPalette.tint, lineWidth: 2)
-            }
-        }
-        .shadow(color: floatingShadowColor, radius: 24, y: 8)
+        .composerSurface(dropping: isDropTargeted)
+        .shadow(color: floatingShadowColor, radius: 6, y: 2)
         .onComposerPaste(isActive: controller.isVisible && !store.activeProfile.isDemo && focusedArea == .composer) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }

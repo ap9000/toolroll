@@ -16,12 +16,14 @@ public struct LeadInformationView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let activity = card.activity {
-                WorkInProgress(activity: activity, open: open)
+                WorkInProgress(activity: activity, asOf: RelativeTime.date(card.asOf), open: open)
             } else {
-                Text(verbatim: card.title)
-                    .font(.headline)
-                    .foregroundStyle(DesignTokens.textPrimary)
-                    .accessibilityAddTraits(.isHeader)
+                InformationHeading(asOf: RelativeTime.date(card.asOf)) {
+                    Text(verbatim: card.title)
+                        .font(.headline)
+                        .foregroundStyle(DesignTokens.textPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 ForEach(card.blocks.indices, id: \.self) { index in
                     block(card.blocks[index])
                 }
@@ -34,15 +36,6 @@ public struct LeadInformationView: View {
                     }
                 }
                 .padding(.top, 2)
-            }
-            if let date = RelativeTime.date(card.asOf) {
-                TimelineView(.everyMinute) { context in
-                    if card.activity == nil || context.date.timeIntervalSince(date) > 300 {
-                        Text("Updated \(RelativeTime.ago(date, now: context.date))")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(DesignTokens.textSecondaryOpaque)
             }
         }
         .font(.body)
@@ -91,25 +84,7 @@ public struct LeadInformationView: View {
         case let .facts(title, items):
             VStack(alignment: .leading, spacing: 6) {
                 heading(title)
-                if !items.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(items.indices, id: \.self) { index in
-                            fact(items[index].label, items[index].value)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                            if index < items.count - 1 {
-                                Divider()
-                                    .overlay(DesignTokens.separator.opacity(0.5))
-                                    .padding(.leading, 12)
-                            }
-                        }
-                    }
-                    .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
-                            .strokeBorder(DesignTokens.separator.opacity(0.4), lineWidth: 0.5)
-                    )
-                }
+                facts(items)
             }
         case let .notes(title, origin, items, more):
             VStack(alignment: .leading, spacing: 6) {
@@ -127,9 +102,7 @@ public struct LeadInformationView: View {
                         }
                     }
                 }
-                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
                 remainder(more)
             }
         case let .table(title, origin, columns, rows, more):
@@ -150,30 +123,16 @@ public struct LeadInformationView: View {
             VStack(alignment: .leading, spacing: 8) {
                 heading(title)
                 plot(style, points)
-                    .padding(12)
-                    .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
-                            .strokeBorder(DesignTokens.separator.opacity(0.4), lineWidth: 0.5)
-                    )
                 if !points.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(points.indices, id: \.self) { index in
-                            fact(points[index].label, points[index].shown)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                            if index < points.count - 1 {
-                                Divider()
-                                    .overlay(DesignTokens.separator.opacity(0.5))
-                                    .padding(.leading, 12)
-                            }
-                        }
+                    DisclosureGroup {
+                        facts(points.map { ChatCardFact(label: $0.label, value: $0.shown) })
+                    } label: {
+                        Text("View data")
+                            #if os(iOS)
+                            .frame(minHeight: 44)
+                            #endif
                     }
-                    .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
-                            .strokeBorder(DesignTokens.separator.opacity(0.4), lineWidth: 0.5)
-                    )
+                    .font(.subheadline.weight(.medium))
                 }
             }
         case .other:
@@ -183,6 +142,16 @@ public struct LeadInformationView: View {
 
     @ViewBuilder private func remainder(_ count: Int) -> some View {
         if count > 0 { Text("\(count) more not shown").font(.caption).foregroundStyle(DesignTokens.textSecondaryOpaque) }
+    }
+
+    private func facts(_ items: [ChatCardFact]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(items.indices, id: \.self) { index in
+                if index > 0 { Divider() }
+                fact(items[index].label, items[index].value)
+                    .padding(.vertical, 8)
+            }
+        }
     }
 
     private func fact(_ label: String, _ value: String) -> some View {
@@ -253,8 +222,29 @@ public struct LeadInformationView: View {
     }
 }
 
+private struct InformationHeading<Heading: View>: View {
+    let asOf: Date?
+    @ViewBuilder let heading: () -> Heading
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { heading(); freshness }
+            VStack(alignment: .leading, spacing: 4) { heading(); freshness }
+        }
+    }
+
+    @ViewBuilder private var freshness: some View {
+        if let asOf {
+            Text("As of \(asOf.formatted(date: Calendar.current.isDateInToday(asOf) ? .omitted : .abbreviated, time: .shortened))")
+                .font(.caption)
+                .foregroundStyle(DesignTokens.textSecondaryOpaque)
+        }
+    }
+}
+
 private struct WorkInProgress: View {
     let activity: CardActivity
+    let asOf: Date?
     let open: (ChatCardButton) -> Void
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.toolrollThemeColors) private var colors
@@ -264,16 +254,27 @@ private struct WorkInProgress: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    if activity.running > 0 {
-                        ActiveWorkRing(size: 18, lineWidth: 2.2, color: DesignTokens.statusWorking)
+                InformationHeading(asOf: asOf) {
+                    HStack(spacing: 10) {
+                        if activity.running > 0 {
+                            ActiveWorkRing(size: 18, lineWidth: 2.2, color: DesignTokens.statusWorking)
+                            Text("\(activity.running) running")
+                        } else {
+                            Text("\(activity.queued) queued")
+                                .accessibilityValue("0 running")
+                        }
                     }
-                    Text("\(activity.running) running")
-                        .font(.title2.bold())
-                        .foregroundStyle(DesignTokens.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
+                    .font(.title2.bold())
+                    .foregroundStyle(DesignTokens.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
                 }
-                if !(activity.counts.failure + activity.counts.detail).isEmpty { counts(activity.counts).font(.subheadline) }
+                if activity.running == 0 && activity.ready == nil {
+                    if activity.failed > 0 {
+                        Text("\(activity.failed) failed").font(.subheadline).foregroundStyle(DesignTokens.textFailed)
+                    }
+                } else if !(activity.counts.failure + activity.counts.detail).isEmpty {
+                    counts(activity.counts).font(.subheadline)
+                }
             }
             if let unblock = activity.unblock {
                 VStack(alignment: .leading, spacing: 8) {
@@ -287,9 +288,8 @@ private struct WorkInProgress: View {
                         .accessibilityLabel("\(unblock.label), \(unblock.title)")
                         .accessibilityIdentifier("lead-unblock")
                 }
-                .padding(12)
+                .padding(.leading, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
                 .overlay(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(DesignTokens.statusNeeds)
@@ -298,42 +298,30 @@ private struct WorkInProgress: View {
                 }
             }
             if !activity.computers.isEmpty {
+                Divider()
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(activity.computers.indices, id: \.self) { index in
                         computer(activity.computers[index])
                     }
                 }
-                .padding(12)
-                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
-                        .strokeBorder(DesignTokens.separator.opacity(0.4), lineWidth: 0.5)
-                )
             }
             if !activity.projects.isEmpty || !activity.idle.isEmpty {
+                Divider()
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(activity.projects.indices, id: \.self) { index in
                         let project = activity.projects[index]
                         row(project.name, counts(project.counts))
-                            .padding(.horizontal, 12)
                             .padding(.vertical, 10)
                             .accessibilityElement(children: .combine)
                         if index < activity.projects.count - 1 || !activity.idle.isEmpty {
                             Divider()
                                 .overlay(DesignTokens.separator.opacity(0.5))
-                                .padding(.leading, 12)
                         }
                     }
                     if !activity.idle.isEmpty {
                         idleProjects
-                            .padding(.horizontal, 12)
                     }
                 }
-                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
-                        .strokeBorder(DesignTokens.separator.opacity(0.4), lineWidth: 0.5)
-                )
             }
         }
     }
@@ -454,7 +442,6 @@ private struct InformationTable: View {
     let columns: [ChatCardColumn]
     let rows: [[String]]
     @State private var expanded = false
-    @Environment(\.toolrollThemeColors) private var colors
 
     var body: some View {
         #if os(macOS)
@@ -486,8 +473,6 @@ private struct InformationTable: View {
                 .accessibilityLabel(Text(verbatim: zip(columns, rows[index]).map { "\($0.label) \($1)" }.joined(separator: ", ")))
             }
         }
-        .padding(12)
-        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
     }
     #endif
 
@@ -510,22 +495,15 @@ private struct InformationTable: View {
                                 .foregroundStyle(DesignTokens.textSecondaryOpaque)
                         }
                     }
-                    .padding(.horizontal, 12)
                     .padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
                     if index < shownCount - 1 {
                         Divider()
                             .overlay(DesignTokens.separator.opacity(0.5))
-                            .padding(.leading, 12)
                     }
                 }
             }
-            .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
-                    .strokeBorder(DesignTokens.separator.opacity(0.4), lineWidth: 0.5)
-            )
             if rows.count > 5 && !expanded {
                 InformationButton(label: "Show all \(rows.count)") { expanded = true }
             }

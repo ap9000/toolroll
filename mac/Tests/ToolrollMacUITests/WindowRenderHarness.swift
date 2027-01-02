@@ -857,7 +857,7 @@ private func checkReviewActions(in host: NSView, picture: NSBitmapImageRep) thro
         return try #require(picture.colorAt(x: Int((box.minX + DesignTokens.spaceXs) * scale), y: Int(y * scale)))
     }
     let primary = try fill("Accept")
-    for title in ["Change", "View diff"] {
+    for title in ["Request changes", "View diff"] {
         let secondary = try fill(title)
         #expect(primary != secondary, "Accept has the same fill as \(title)")
     }

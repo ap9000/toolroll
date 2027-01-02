@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import ToolrollCore
 
@@ -44,7 +45,14 @@ struct LiveStreamTests {
         let port = StubRegistry.register(server)
         let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
         var signals: [LiveSignal] = []
-        for await signal in await client.streamLive(rooms: ["workspace", "task:t-1", "agent:42"]) { signals.append(signal) }
+        let receipts = OSAllocatedUnfairLock(initialState: 0)
+        let stream = await client.streamLive(rooms: ["workspace", "task:t-1", "agent:42"]) {
+            receipts.withLock { $0 += 1 }
+        }
+        for await signal in stream {
+            signals.append(signal)
+            if signal != .ended { #expect(receipts.withLock { $0 } == signals.count) }
+        }
         #expect(signals == [.hello, .change(room: "workspace"), .tick, .change(room: "task:t-1"), .gone(room: "agent:42"), .ended])
         #expect(signals.compactMap(LiveRoomRoute.of) == [.workList, .task("t-1"), .run(42)])
         let request = try #require(server.requests.first)

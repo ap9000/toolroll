@@ -241,11 +241,6 @@ public struct AgentChatView: View {
                 HairlineDivider()
             }
 
-            if store.showBackgroundServiceBanner && !store.directChatBackgroundOn && store.canManageBackgroundService {
-                backgroundServiceBanner
-                HairlineDivider()
-            }
-
             if let gitError = store.chatGitBindingErrors[thread.id] {
                 gitRepairBanner(gitError)
                 HairlineDivider()
@@ -454,11 +449,7 @@ public struct AgentChatView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(ToolrollPalette.line.opacity(0.45), lineWidth: 0.75)
-                    }
+                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .pageColumn()
                 }
 
@@ -771,36 +762,6 @@ public struct AgentChatView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .monospacedDigit()
         }
-    }
-
-    private var backgroundServiceBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "bolt.horizontal.circle")
-                .font(.system(size: 11.5))
-                .foregroundStyle(ToolrollPalette.live)
-            Text("Keep chats running if you close Toolroll by turning on the background service.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
-                .lineLimit(1)
-            Spacer()
-            Button(store.isUpdatingBackgroundService ? "Enabling…" : "Turn On Background") {
-                Task { _ = await store.setBackgroundServiceEnabled(true) }
-            }
-            .buttonStyle(KitButtonStyle(.ghost, compact: true))
-            .disabled(store.isUpdatingBackgroundService)
-            Button {
-                store.dismissBackgroundServiceBanner()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .workspaceStrip(ToolrollPalette.raised)
     }
 
     private func gitRepairBanner(_ errorText: String) -> some View {
@@ -2027,20 +1988,7 @@ public struct AgentChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background {
-            let corner = currentAttachments.isEmpty && question == nil ? DesignTokens.radiusComposer : DesignTokens.radiusXl
-            ZStack {
-                RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .fill(ToolrollPalette.field.opacity(0.72))
-            }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: currentAttachments.isEmpty && question == nil ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous)
-                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : Color.primary.opacity(0.12), lineWidth: isComposerDropTargeted ? 1.5 : 0.75)
-        )
-        .shadow(color: Color.black.opacity(0.24), radius: 18, x: 0, y: 6)
+        .composerSurface(dropping: isComposerDropTargeted)
         .onComposerPaste(isActive: !store.activeProfile.isDemo && replyFocused) { incoming in
             addChatAttachments(incoming, to: store.chats)
         }

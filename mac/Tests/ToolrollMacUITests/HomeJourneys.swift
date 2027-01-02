@@ -104,8 +104,10 @@ extension AccountSwitchTests {
             try await confirmMerge(screen)
             taps += 1
         default:
-            try await press("agent.run-41")
             if action == "steer" {
+                try await press("home.agents.toggle")
+                try await until("Open the task controls") { screen.press("Steer or stop Show live output") }
+                taps += 1
                 try await until("steering field") {
                     screen.containsIdentifier("agent.note") && (screen.window.firstResponder as? NSTextView)?.isFieldEditor == true
                 }
@@ -122,7 +124,12 @@ extension AccountSwitchTests {
             #expect(fields.contains { $0.name == "digest" && $0.value == "sha256:9f82a10c4e2b" })
             #expect(fields.contains { $0.name == "note" && $0.value?.replacingOccurrences(of: "+", with: " ") == "Allow two days" })
         }
-        #expect(taps == (action == "approve" || action == "answer" ? 1 : 2))
+        let expectedTaps = switch action {
+        case "approve", "answer", "stop": 1
+        case "steer": 3
+        default: 2
+        }
+        #expect(taps == expectedTaps)
         #expect(store.selectedTaskId == nil)
     }
 
@@ -159,7 +166,7 @@ extension AccountSwitchTests {
         let screen = Screen(WorkHomeView(store: opened()).frame(width: 900, height: 900))
         defer { screen.close() }
         screen.window.appearance = NSAppearance(named: look)
-        try await until("Message box") { screen.containsIdentifier("home.send") }
+        try await until("Message box") { screen.containsIdentifier("work.prompt") }
         let view = try #require(screen.window.contentView)
         view.layoutSubtreeIfNeeded()
         let picture = try windowBitmap(view, sessions: []), side = picture.pixelsWide / 90

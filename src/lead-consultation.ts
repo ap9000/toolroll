@@ -318,10 +318,9 @@ export function listConsultations(ctx: Context) {
   return ctx.display ? ctx.store.readAtOnce(read) : ctx.store.transact(read);
 }
 
-/** Present one complete brief at a time, never a truncated approval. */
 export function pendingAdvice(store: Store, who: VerifiedApprover, now: Date) {
   return listConsultations({ store, who, now, display: true })
-    .filter(row => row.status === "proposed" && row.requestedBy === who.name).slice(0, 1);
+    .filter(row => row.status === "proposed" && row.requestedBy === who.name);
 }
 
 /** Inline only in the signed-in browser projection. A page visit never creates storage or changes a receipt. */

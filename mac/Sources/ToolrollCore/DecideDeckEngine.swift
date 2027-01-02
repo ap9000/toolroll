@@ -55,71 +55,28 @@ public enum DecideDeckPolicy {
                 opensPrompt: "card"
             )
         }
-        if choice.destructive || choice.tone == "danger" {
-            return DecideSwipeVerdict(
-                allowed: false,
-                blockCode: "destructive",
-                reason: choice.reason ?? "Destructive actions can't run from a swipe. Open the card.",
-                opensPrompt: "card"
-            )
-        }
-        if card.isPaid {
-            return DecideSwipeVerdict(
-                allowed: false,
-                blockCode: "paid",
-                reason: card.reason ?? "Paid actions require reviewing the card first.",
-                opensPrompt: "card"
-            )
-        }
-        if card.hasSecurityFinding {
-            return DecideSwipeVerdict(
-                allowed: false,
-                blockCode: "security-finding",
-                reason: card.reason ?? "Security and trust-boundary findings require reviewing the card.",
-                opensPrompt: "card"
-            )
-        }
-        if card.alreadyAnswered {
-            return DecideSwipeVerdict(
-                allowed: false,
-                blockCode: "already-answered",
-                reason: card.reason ?? "This was already answered elsewhere.",
-                opensPrompt: "card"
-            )
-        }
-        if card.hasUnansweredRequiredQuestion {
-            return DecideSwipeVerdict(
-                allowed: false,
-                blockCode: "unanswered-required",
-                reason: card.reason ?? "Answer the required question before proceeding.",
-                opensPrompt: "card"
-            )
-        }
-        if card.requiresAuth != "none" || choice.requiresAuth != "none" || choice.opensPrompt == "password" || choice.opensPrompt == "passkey" {
+        switch DecisionEligibility.evaluate(card, choice: choice, selection: direction == .right ? .primary : .alternateSwipe) {
+        case .direct:
+            return DecideSwipeVerdict(allowed: true)
+        case .note:
+            return DecideSwipeVerdict(allowed: true, opensPrompt: "note")
+        case .authenticate:
             return DecideSwipeVerdict(
                 allowed: false,
                 blockCode: "auth-required",
-                reason: choice.reason ?? card.reason ?? "This action needs your password. Open the card.",
+                reason: choice.reason ?? card.reason ?? "Open the card to confirm your identity.",
                 opensPrompt: choice.opensPrompt == "none" ? "card" : choice.opensPrompt
             )
-        }
-        if choice.opensPrompt == "note" {
-            return DecideSwipeVerdict(
-                allowed: true,
-                blockCode: nil,
-                reason: nil,
-                opensPrompt: "note"
-            )
-        }
-        if choice.opensPrompt == "card" || !choice.swipeAllowed || (direction == .right && !card.swipeAllowed) {
+        case .review:
             return DecideSwipeVerdict(
                 allowed: false,
-                blockCode: choice.blockCode ?? card.blockCode ?? "blocked",
+                blockCode: choice.blockCode ?? card.blockCode ?? "needs-review",
                 reason: choice.reason ?? card.reason ?? "Open the card to decide.",
                 opensPrompt: "card"
             )
+        case .blocked(let code, let reason):
+            return DecideSwipeVerdict(allowed: false, blockCode: code, reason: reason, opensPrompt: "card")
         }
-        return DecideSwipeVerdict(allowed: true, blockCode: nil, reason: nil, opensPrompt: "none")
     }
 }
 

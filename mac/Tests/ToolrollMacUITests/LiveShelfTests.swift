@@ -4,6 +4,8 @@ import Testing
 import os
 import ToolrollCore
 import struct ToolrollShared.ShelfMemory
+import struct ToolrollShared.TaskChat
+import struct ToolrollShared.TaskConversation
 import ToolrollSharedUI
 @testable import ToolrollApp
 
@@ -106,10 +108,10 @@ private func checkShelfJourney(animated: Bool) async throws {
     try await press(summary)
     #expect(!store.primaryShelf.selection.expanded)
     #expect(store.workDraftText == draft)
-    try await until("the folded height after leaving the project") { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
+    try await until("the folded height after leaving the project") { abs(scroll.documentVisibleRect.height - fullHeight) < 1 && atEnd(scroll) }
     scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.documentVisibleRect.minY - 250))
     scroll.reflectScrolledClipView(scroll.contentView)
-    try await until("Jump to latest after scrolling up") { shelfFrame("Jump to latest", in: screen.window.contentView) != nil }
+    try await until("Scroll to end after scrolling up") { shelfFrame("Scroll to end", in: screen.window.contentView) != nil }
     let reading = scroll.documentVisibleRect.minY
     let readingHeight = scroll.documentVisibleRect.height
     try await press(summary)
@@ -121,7 +123,7 @@ private func checkShelfJourney(animated: Bool) async throws {
     try await press("Fold shelf")
     try await until("the original height while reading earlier messages") { abs(scroll.documentVisibleRect.height - readingHeight) < 1 }
     #expect(abs(scroll.documentVisibleRect.minY - reading) < 1)
-    try await press("Jump to latest")
+    try await press("Scroll to end")
     try await until("the full height after jumping to the latest message") { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
     try await press(summary)
     try await press("toolroll, Start workflow on preset task creation")
@@ -253,6 +255,94 @@ extension AccountSwitchTests {
         #expect(!store.primaryShelf.selection.expanded)
         #expect(!ShelfMemory(preferences).open)
         #expect(!launch().primaryShelf.selection.expanded)
+    }
+
+    @Test("A terminal follows pushes while the first detail is slow and reconciles once after a burst")
+    func chatInvalidations() async throws {
+        let room = "direct-chat:" + chat
+        let summary = DirectChatSummaryDTO(id: chat, title: "Totals", project: "Shop", branch: "tax",
+                                           provider: .claude, modelId: "sonnet", posture: .defaultFor(.claude),
+                                           running: false, createdAt: "2026-12-01T10:00:00Z", updatedAt: "2026-12-01T10:00:01Z",
+                                           sessionView: .init(driver: "terminal", open: true))
+        func detail(_ text: String) throws -> [String: Any] {
+            let turn = DirectChatTurnDTO(id: "1", seq: 1, userPrompt: "Check", status: "running",
+                                         assistantText: text, createdAt: summary.createdAt)
+            return ["data": try JSONEncoder().encode(DirectChatDetailResponse(room: room, thread: summary,
+                                                                             turns: [turn], sessionView: summary.sessionView))]
+        }
+        let store = opened([chatPath: try detail("First"),
+                            "/engine/direct-chats": ["data": try JSONEncoder().encode(DirectChatsListResponse(threads: [summary]))]])
+        store.selectedChatThreadId = chat
+        AccountEngine.with { $0.holds = chatPath }
+        defer { AccountEngine.letGo(); store.client = nil }
+        let first = Task { await store.receiveLiveStreamSignal(.change(room: room), reconnecting: false) }
+        try await until("first detail") { AccountEngine.with { !$0.waiting.isEmpty } }
+        for _ in 0..<30 { await store.receiveLiveStreamSignal(.turn(room: room), reconnecting: false) }
+        await store.receiveLiveStreamSignal(.tick, reconnecting: false)
+        for text in ["Checking", "Checking tax"] {
+            let turn = LiveLeadTurn(room: "chat", turnId: 1, text: text)
+            await store.receiveLiveStreamSignal(.leadTurn(room: "chat", turn: turn), reconnecting: false)
+        }
+        #expect(store.liveLeadTurn?.text == "Checking tax")
+        #expect(AccountEngine.with { $0.waiting.count } == 1)
+        let last = try detail("Last")
+        AccountEngine.with { $0.replies[chatPath] = last }
+        AccountEngine.letGo()
+        await first.value
+        try await until("last detail") { store.selectedChatThread?.messages.last?.text == "Last" }
+        await store.refreshDirectChats()
+        #expect(AccountEngine.with { $0.reads.filter { $0.hasPrefix(chatPath + "?") }.count } == 2)
+        #expect(store.sessionView(for: chat)?.open == true)
+        #expect(store.polling?.interval(attempt: 0) == .seconds(15))
+        for policy in [WorkbenchStore.ChatPolling(connected: false, pending: []),
+                       WorkbenchStore.ChatPolling(connected: true, pending: [chat])] {
+            #expect(policy.interval(attempt: 0) == .milliseconds(450))
+            #expect(policy.interval(attempt: 12) == .seconds(2))
+        }
+    }
+
+    @Test("One main window advances the log and conversation without loading a hidden diff")
+    func sharedRunWindow() async throws {
+        let path = "/agents/live/run/7"
+        let suite = UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let store = WorkbenchStore(profileStore: ProfileStore(fileURL: file), demoMode: false, preferences: preferences)
+        AccountEngine.with { $0 = .init(replies: [path: ["live": true, "window": ["ok": true, "cursor": "a", "records": []]]]) }
+        store.isLocalSession = true
+        connect(store, as: "alice")
+        defer { store.client = nil }
+        store.isInspectorVisible = false
+        store.workspaceMode = .workbench
+        store.isSetupOpen = false
+        store.selectedTaskId = "totals"
+        store.selectedLiveRunId = 7
+        let steps = #"{"version":1,"task":{"id":"totals","title":"Totals"},"liveRun":7,"cards":[]}"#
+        store.stepCards = try JSONDecoder().decode(StepCardsResponse.self, from: Data(steps.utf8))
+        await store.pollLiveRunIncremental(runId: 7, includeDiff: false)
+        let page = TaskConversation(task: "totals", root: "totals", live: .init(run: 7, cursor: "a"))
+        store.taskChat.take(TaskChat(page))
+        AccountEngine.with {
+            $0.reads = []
+            $0.replies[path] = ["live": true, "window": ["ok": true, "cursor": "b", "records": [["k": "text", "t": ["Checking tax"]]]]]
+        }
+        await store.receiveLiveStreamSignal(.change(room: "agent:7"), reconnecting: false)
+        try await until("both readers advance") { store.taskChat.cursor == "b" && store.liveRunRecords.last?.textLines == ["Checking tax"] }
+        #expect(store.taskChat.chat.tail.last?.text == ["Checking tax"])
+        #expect(AccountEngine.with { $0.reads.filter { $0.contains("file=main") }.count } == 1)
+        await store.refreshLiveRunDiff(runId: 7, force: true)
+        let diff = path + "/diff"
+        #expect(!AccountEngine.with { $0.reads.contains(diff) })
+        AccountEngine.with {
+            $0.replies[diff] = ["task": "totals", "run": 7, "live": true, "files": [["path": "tax.swift", "file": 0]],
+                                "path": "tax.swift", "hunks": []]
+        }
+        store.inspectorTab = .diff
+        store.isInspectorVisible = true
+        try await until("open live file") { store.selectedDiffFile?.path == "tax.swift" }
+        await store.refreshLiveRunDiff(runId: 7)
+        #expect(AccountEngine.with { $0.reads.filter { $0.hasPrefix(diff) } } == [diff, diff + "?file=0"])
     }
 
     @Test("The workbench follows a run while the Lead draft stays open")
