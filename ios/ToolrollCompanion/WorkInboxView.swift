@@ -84,9 +84,11 @@ struct WorkInboxView: View {
     @State private var confirmRemove = false
     @State private var pairedFromHere = false
     @State private var showAllMacs = false
-    /// Projects or Macs, from More; what the Macs sheet leads to opens once it's gone.
-    @State private var choosing: InboxChoice?
-    @State private var afterChoosing: MacsSheet.Next?
+    @State private var showProjects = false
+    @State private var showAdvice = false
+    @State private var adviceCount = 0
+    @State private var adviceFailed = false
+    @State private var adviceRead = UUID()
     @State private var watchTarget: LiveWatchTarget?
     /// Which "Up first" lists are open.
     @State private var folds = ForYouFolds()
@@ -123,7 +125,7 @@ struct WorkInboxView: View {
     @ViewBuilder
     private var navScopeControl: some View {
         let shortTitle = appState.workProject?.name ?? (appState.isDemoMode ? "Demo" : headerTitle)
-        if canFilterProjects || appState.hasSeveralMacs {
+        if canFilterProjects || appState.isPaired {
             Menu {
                 titleMenuItems
             } label: {
@@ -267,6 +269,7 @@ struct WorkInboxView: View {
                 .refreshable {
                     guard !appState.isTerminal else { return }
                     await appState.loadInbox(filter.view)
+                    await loadAdvice()
                     if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
                     if shouldRefreshRunning { await appState.loadInbox(.running, quiet: true) }
                     await appState.loadDecideDeck(quiet: appState.decideDeckState.value != nil)
@@ -318,15 +321,15 @@ struct WorkInboxView: View {
             }
             .onChange(of: SystemRouter.shared.generation) { _, _ in
                 showAllMacs = false
-                choosing = nil
-                afterChoosing = nil
+                showProjects = false
+                showAdvice = false
                 showActivity = false
             }
             .systemInboxRoutes(filter: $filter, path: $path)
             .onChange(of: path) { SystemRouter.shared.cancelAlert() }
             .onChange(of: filter) { rowPosition.clear(); SystemRouter.shared.cancelAlert() }
             .cancelAlertOnPresentation(watchTarget != nil || showSettings || showCanvas || showBrowser || showWorkflows ||
-                      showNewTask || showActivity || showScanner || showAllMacs || choosing != nil)
+                      showNewTask || showActivity || showScanner || showAllMacs || showProjects || showAdvice)
             .onChange(of: appState.needsOrder) { _, _ in
                 // Changing the order reloads Needs you in AppState. All also uses that order.
                 if filter == .all { Task { await appState.loadInbox(.all) } }
@@ -339,9 +342,10 @@ struct WorkInboxView: View {
             .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")#\(appState.leadChat.tab == .work)") {
                 guard appState.leadChat.tab == .work, !appState.isTerminal else { return }
                 if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
+                async let advice: Void = loadAdvice()
                 async let deck = appState.loadDecideDeck(quiet: appState.decideDeckState.value != nil)
                 await appState.loadInbox(filter.view, quiet: page.value != nil)
-                _ = await deck
+                _ = await (deck, advice)
                 if shouldRefreshRunning {
                     await appState.loadInbox(.running, quiet: true)
                 }
@@ -403,18 +407,15 @@ struct WorkInboxView: View {
                     appState.startPairing(payload: payload)
                 }
             }
-            .sheet(item: $choosing, onDismiss: {
-                switch afterChoosing {
-                case .allMacs: showAllMacs = true
-                case .pair: showScanner = true
-                case nil: break
-                }
-                afterChoosing = nil
-            }) { choice in
-                switch choice {
-                case .projects: ProjectsSheet(appState: appState)
-                case .macs: MacsSheet(appState: appState, next: $afterChoosing)
-                }
+            .sheet(isPresented: $showProjects) { ProjectsSheet(appState: appState) }
+            .sheet(isPresented: $showAdvice, onDismiss: { Task { await loadAdvice() } }) {
+                let scope = appState.chatScope
+                AdviceReview {
+                    try await appState.chatFetch(scope: scope) { try await $0.adviceInbox() }
+                } decide: { id, send in
+                    guard scope == appState.chatScope, appState.canRunActions else { throw CompanionMacRoutingError.notActive }
+                    try await appState.chatFetch(scope: scope) { try await $0.decideAdvice(id: id, send: send) }
+                }.id(scope)
             }
             .navigationDestination(isPresented: $showAllMacs) {
                 AllMacsView(appState: appState) { showAllMacs = false }
@@ -492,7 +493,10 @@ struct WorkInboxView: View {
     private func reloadQuietly(fromLive: Bool = false) async {
         await workReload.request {
             await appState.loadLists(quiet: true)
-            if !isStatusNarrowed { await appState.loadDecideDeck(quiet: true) }
+            if !isStatusNarrowed {
+                await appState.loadDecideDeck(quiet: true)
+                await loadAdvice()
+            }
             if !fromLive || filter != .needsYou { await appState.loadInbox(filter.view, quiet: true) }
             if !fromLive && filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
             if shouldRefreshRunning { await appState.loadInbox(.running, quiet: true) }
@@ -677,19 +681,16 @@ struct WorkInboxView: View {
         return nil
     }
 
-    // Rows that open a sheet, not menus in this menu: a refresh redraws an open menu, and that closes a menu inside it.
     @ViewBuilder private var titleMenuItems: some View {
         if canFilterProjects {
-            Button { promptFocused = false; choosing = .projects } label: {
+            Button { promptFocused = false; showProjects = true } label: {
                 Label("Projects", systemImage: "folder")
                 Text(appState.workProject?.name ?? "All projects")
             }
         }
-        if appState.hasSeveralMacs {
-            Button { promptFocused = false; choosing = .macs } label: {
-                Label("Macs", systemImage: "desktopcomputer")
-                Text(appState.workspaceLabel)
-            }
+        if appState.isPaired {
+            MacSwitcherItems(appState: appState, showAllMacs: { promptFocused = false; showAllMacs = true },
+                             pairAnother: { promptFocused = false; showScanner = true })
         }
     }
 
@@ -1177,34 +1178,68 @@ struct WorkInboxView: View {
     @ViewBuilder private func decisions(_ display: Display, page: InboxPage) -> some View {
         let heads = page.waitingRows.prefix(page.groups?.groups.count ?? 0).map(NeedsEntry.task)
         let entries = heads + (display.sections.first(where: \.waiting)?.entries ?? [])
+        let hasAdvice = !selection.active && !appState.isOffline && (adviceCount > 0 || adviceFailed)
+        if hasAdvice {
+            Button {
+                promptFocused = false
+                showAdvice = true
+            } label: {
+                HStack {
+                    Label(adviceFailed ? "Check advice requests" : "Advice requests", systemImage: "person.2.wave.2")
+                    Spacer()
+                    if appState.workProject != nil { Text("Workspace").foregroundStyle(.secondary) }
+                    if !adviceFailed { Text("\(adviceCount)").monospacedDigit() }
+                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("work.advice")
+        }
         if showsStack(page) {
             let cards = appState.decideDeckState.value.map { shownCards($0, page: page) }
-            Section {
-                if let cards {
-                    DecisionStack(app: appState, cards: cards, open: open) { card in
-                        DecisionMenu(content: menu(for: card, page: page))
-                    }
-                    .disabled(appState.isOffline)
-                } else {
-                    ProgressView().frame(maxWidth: .infinity, minHeight: 200)
-                }
-            } header: {
-                if let cards {
-                    DecisionHeading(app: appState, cards: cards)
-                        .textCase(nil)
-                        .listRowInsets(EdgeInsets())
+            if cards?.isEmpty != true || !hasAdvice {
+                Section {
+                    if let cards {
+                        DecisionStack(app: appState, cards: cards, open: open) { card in
+                            DecisionMenu(content: menu(for: card, page: page))
+                        }
                         .disabled(appState.isOffline)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+                    }
+                } header: {
+                    if let cards {
+                        DecisionHeading(app: appState, cards: cards)
+                            .textCase(nil)
+                            .listRowInsets(EdgeInsets())
+                            .disabled(appState.isOffline)
+                    }
                 }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
             if let deck = appState.decideDeckState.value {
                 let left = appState.decisions.rows(entries, beside: deck.cards)
                 if !left.isEmpty { workSection(WorkSection(name: "Needs you", waiting: true, entries: left), below: nil) }
             }
         } else {
             if !entries.isEmpty { workSection(WorkSection(name: "Needs you", waiting: true, entries: entries), below: nil) }
+        }
+    }
+
+    private func loadAdvice() async {
+        guard !isStatusNarrowed, !appState.isOffline, !appState.isTerminal, let scope = appState.chatScope else { return }
+        let read = UUID()
+        adviceRead = read
+        do {
+            let inbox = try await appState.chatFetch(scope: scope) { try await $0.adviceInbox() }
+            guard !Task.isCancelled, scope == appState.chatScope, read == adviceRead else { return }
+            adviceCount = inbox.result.count
+            adviceFailed = false
+        } catch {
+            guard !Task.isCancelled, scope == appState.chatScope, read == adviceRead else { return }
+            adviceFailed = true
         }
     }
 
@@ -1389,25 +1424,12 @@ struct WorkInboxView: View {
             Text(emptyTitle)
                 .font(.headline)
                 .foregroundStyle(ToolrollTheme.ink)
-            if let detail = emptyDetail {
-                Text(detail)
-                    .font(.subheadline)
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .multilineTextAlignment(.center)
-            }
-            if filter != .all || appState.workProject != nil {
-                VStack(spacing: 0) {
-                    if filter != .all {
-                        Button("Show all work") { filter = .all }
-                            .buttonStyle(.borderless)
-                            .frame(minHeight: 44)
-                    }
-                    if appState.workProject != nil {
-                        Button("Show all projects") { appState.workProject = nil }
-                            .buttonStyle(.borderless)
-                            .frame(minHeight: 44)
-                    }
-                }
+            if appState.workProject != nil {
+                Button("Show all projects") { appState.workProject = nil }
+                    .buttonStyle(.borderless).controlSize(.large)
+            } else if filter != .all {
+                Button("Show all work") { filter = .all }
+                    .buttonStyle(.borderless).controlSize(.large)
             }
         }
         .padding(24)
@@ -1424,20 +1446,6 @@ struct WorkInboxView: View {
         case .archived: return "Nothing archived"
         case .done: return "Nothing finished yet"
         }
-    }
-
-    private var emptyDetail: String? {
-        if let project = appState.workProject {
-            switch filter {
-            case .needsYou: return "Nothing is waiting on you in \(project.name)."
-            case .all: return "No tasks in \(project.name)."
-            case .running: return "Nothing is running in \(project.name)."
-            case .queued: return "Nothing is queued in \(project.name)."
-            case .archived: return nil
-            case .done: return "Nothing has finished in \(project.name)."
-            }
-        }
-        return filter == .needsYou ? "Nothing is waiting on you." : nil
     }
 
     @ViewBuilder
@@ -1613,6 +1621,26 @@ private struct HomeWorkComposer: View {
     @State private var receipt: String?
     @State private var receiptProject: String?
 
+    private var command: (destination: String, text: String)? {
+        let raw = chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.hasPrefix("/") else { return nil }
+        let parts = raw.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard let name = parts.first?.lowercased(), ["goal", "task", "swarm", "workflow"].contains(name) else { return nil }
+        let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        return (name == "goal" ? "task" : name, rest)
+    }
+
+    private var recipient: String? {
+        guard !chat.homeDraft.isEmpty else { return nil }
+        switch command?.destination ?? mode {
+        case "lead": return app.workProject == nil ? nil : "Workspace Lead"
+        case "task" where mode != "task":
+            let project = app.workProject ?? form?.projects.first(where: { $0.id == form?.project }) ?? app.workProjectChoices.first
+            return project.map { "Task · " + $0.name }
+        default: return nil
+        }
+    }
+
     var body: some View {
         let lanes = PhoneLiveShelf(app: app).feed.agents
         let scope = app.chatScope
@@ -1660,17 +1688,15 @@ private struct HomeWorkComposer: View {
                     let matches = SlashCommandItem.filter(SlashCommandItem.homeCommands(includeWorkspace: false), query: q)
                     if !matches.isEmpty {
                         SlashCommandMenu(items: matches, onSelect: { item in
-                            switch item.name {
-                            case "swarm": mode = "swarm"
-                            case "goal": mode = "task"
-                            case "workflow": mode = "workflow"
-                            case "task": mode = "task"
-                            default: break
-                            }
+                            mode = item.name == "goal" ? "task" : item.name
                             chat.homeDraft = ""
                             promptFocused = true
                         })
                     }
+                }
+                if let recipient {
+                    Text(verbatim: recipient).font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if !slim { projectPicker.disabled(sending) }
                 if mode == "workflow", let form, let project = form.project {
@@ -1679,7 +1705,7 @@ private struct HomeWorkComposer: View {
                         .disabled(sending)
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
-                    let promptLabel = mode == "lead" ? "Ask the Lead…" : (mode == "swarm" || mode == "crew") ? "Describe the swarm…" : "Describe the task…"
+                    let promptLabel = mode == "lead" ? (app.workProject == nil ? "Ask the Lead…" : "Ask the Workspace Lead…") : (mode == "swarm" || mode == "crew") ? "Describe the swarm…" : "Describe the task…"
                     TextField(
                         text: $chat.homeDraft,
                         prompt: Text(promptLabel).foregroundStyle(DesignTokens.textSecondaryOpaque),
@@ -1725,16 +1751,11 @@ private struct HomeWorkComposer: View {
         .onChange(of: scope) { plan = nil }
         .onAppear { app.shelfHosts += 1 }
         .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
-        .task(id: [mode, String(canStartWork)]) {
+        .task(id: [mode, String(canStartWork), app.workProject?.id]) {
+            guard !sending else { return }
             problem = nil
             guard mode != "lead", canStartWork else { return }
-            let model = form ?? NewTaskModel(scope: scope, cached: app.workProjectChoices, selected: app.workProject?.id)
-            if !model.verified { await model.load(app: app) }
-            guard !Task.isCancelled else { return }
-            model.plainTask = mode == "task"
-            form = model
-            if case .unavailable(let why) = model.phase { problem = why }
-            else if !model.verified { problem = model.refreshFailure ?? "Couldn’t load projects. Choose Task again." }
+            _ = await taskForm(scope, project: app.workProject?.id, plain: mode == "task")
         }
         .pageGutter().padding(.vertical, DesignTokens.spaceXs)
     }
@@ -1766,6 +1787,7 @@ private struct HomeWorkComposer: View {
                 .padding(.horizontal, 10)
                 .frame(minHeight: 32)
                 .background(DesignTokens.surfaceRaised, in: Capsule())
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Swarm roster")
@@ -1804,6 +1826,20 @@ private struct HomeWorkComposer: View {
         }
     }
 
+    private func taskForm(_ scope: String?, project: String?, plain: Bool) async -> NewTaskModel? {
+        guard canStartWork, scope == app.chatScope else { return nil }
+        let model = form ?? NewTaskModel(scope: scope, cached: app.workProjectChoices, selected: project)
+        if !model.verified { await model.load(app: app) }
+        guard !Task.isCancelled, scope == app.chatScope, project == app.workProject?.id else { return nil }
+        model.plainTask = plain
+        form = model
+        if case .unavailable(let why) = model.phase { problem = why }
+        else if !model.verified { problem = model.refreshFailure ?? "Couldn’t load projects. Choose Task again." }
+        else if let project, model.project != project { problem = "Choose an available project." }
+        else { return model }
+        return nil
+    }
+
     private func send(_ scope: String?) {
         guard !sending, scope == app.chatScope else { return }
         sending = true
@@ -1811,37 +1847,20 @@ private struct HomeWorkComposer: View {
         receipt = nil
         receiptProject = nil
         problem = nil
-        let raw = chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        var text = chat.homeDraft
-        if raw.hasPrefix("/") {
-            let parts = raw.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace)
-            let cmd = parts.first.map { String($0).lowercased() } ?? ""
-            let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            switch cmd {
-            case "swarm":
-                mode = "swarm"
-                if rest.isEmpty { chat.homeDraft = ""; sending = false; promptFocused = true; return }
-                text = rest
-                chat.homeDraft = rest
-            case "goal", "task":
-                mode = "task"
-                if rest.isEmpty { chat.homeDraft = ""; sending = false; promptFocused = true; return }
-                text = rest
-                chat.homeDraft = rest
-            case "workflow":
-                mode = "workflow"
-                chat.homeDraft = rest
-                if rest.isEmpty { sending = false; promptFocused = true; return }
-                text = rest
-            default:
-                break
-            }
+        let command = self.command
+        let destination = command?.destination ?? mode
+        let text = command?.text ?? chat.homeDraft
+        if command != nil {
+            mode = destination
+            chat.homeDraft = text
+            if text.isEmpty { sending = false; promptFocused = true; return }
         }
+        let project = app.workProject?.id
         Task {
             defer { sending = false }
             guard scope == app.chatScope else { return }
-            if mode == "lead" || mode == "swarm" || mode == "crew" {
-                let isSwarm = mode == "swarm" || mode == "crew"
+            if destination == "lead" || destination == "swarm" || destination == "crew" {
+                let isSwarm = destination == "swarm" || destination == "crew"
                 let finalText: String
                 if isSwarm, let directive = swarmRoster.promptDirective(), !text.contains(directive) {
                     finalText = "\(directive)\n\n\(text)"
@@ -1852,11 +1871,13 @@ private struct HomeWorkComposer: View {
                 guard problem == nil else { return }
                 plan = nil
                 receipt = ""
-            } else if let form {
+            } else {
+                guard canStartWork, app.canRunActions else { problem = "Can’t start tasks here."; return }
+                guard let form = await taskForm(scope, project: project, plain: destination == "task"),
+                      scope == app.chatScope, app.canRunActions, mode == destination else { return }
                 let words = HomeTaskPrompt(text)
                 form.title = words.title
                 form.details = words.details
-                form.plainTask = mode == "task"
                 guard form.plainTask || form.preset != nil, let made = await form.file(app: app) else {
                     problem = form.problem ?? "Check the project and task details."
                     return
@@ -2035,7 +2056,7 @@ struct MacNoticeCard: View {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(ToolrollTheme.muted)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -2230,7 +2251,6 @@ struct OfflineCard: View {
     let appState: CompanionAppState
     let hint: CompanionUnreachableHint
     let pairAgain: () -> Void
-    @State private var showDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2244,21 +2264,18 @@ struct OfflineCard: View {
                     .foregroundStyle(ToolrollTheme.body)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(hints, id: \.self) { line in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("•").foregroundStyle(ToolrollTheme.muted)
-                        Text(line).fixedSize(horizontal: false, vertical: true)
-                    }
+            Text(CompanionConnectionPolicy.hintMessage(hint))
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.body)
+                .fixedSize(horizontal: false, vertical: true)
+            if hint == .generic || hint == .macOffline {
+                DisclosureGroup("Connection options") {
+                    Text(
+                        "Away from its Wi‑Fi? Turn on the hosted relay on your Mac, or use Tailscale.",
+                        comment: "Remote connection options"
+                    ).font(.footnote)
                 }
-            }
-            .font(.footnote)
-            .foregroundStyle(ToolrollTheme.body)
-            if showDetails {
-                Text(CompanionConnectionPolicy.hintMessage(hint))
-                    .font(.footnote)
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 44)
             }
             HStack(spacing: 10) {
                 if appState.isReconnecting {
@@ -2273,9 +2290,6 @@ struct OfflineCard: View {
                         .buttonStyle(SignalButtonStyle(compact: true))
                         .accessibilityHint("Tries to reach your Mac again.")
                 }
-                Button(showDetails ? "Hide" : "Details") { withAnimation(interactionSpring) { showDetails.toggle() } }
-                    .buttonStyle(PillButtonStyle())
-                    .frame(minHeight: 44)
             }
         }
         .padding(16)
@@ -2284,23 +2298,11 @@ struct OfflineCard: View {
     }
 
     private var savedLine: Text {
-        let tail = "Approvals are paused until your Mac is back. Nothing is queued."
+        let tail = "Approvals are paused. Nothing is queued."
         guard let saved = appState.lastUpdated else { return Text(tail) }
-        return Text("Showing what you last saw at ")
+        return Text("Last updated at ")
             + Text(saved.formatted(date: .omitted, time: .shortened))
             + Text(". " + tail)
-    }
-
-    private var hints: [String] {
-        switch hint {
-        case .generic, .macOffline, .noPath:
-            return [
-                "Is your Mac awake and Toolroll open?",
-                "Away from its Wi‑Fi? Turn on the hosted relay on your Mac, or use Tailscale.",
-            ]
-        default:
-            return [CompanionConnectionPolicy.hintMessage(hint)]
-        }
     }
 }
 

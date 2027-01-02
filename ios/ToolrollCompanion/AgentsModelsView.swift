@@ -21,6 +21,7 @@ struct AgentsModelsView: View {
     private let onPick: ((ChatThread) -> Void)?
     @State private var didJump = false
     @State private var modelQuery: String
+    @State private var resettingLead = false
     @State private var signingIn: AgentSettings.Agent?
 
     init(appState: CompanionAppState, chat: LeadChatModel? = nil, project: String = "all", leadOnly: Bool = false, focus: String? = nil, modelQuery: String = "", onPick: ((ChatThread) -> Void)? = nil) {
@@ -44,7 +45,11 @@ struct AgentsModelsView: View {
                     guard !didJump, let focus, let settings else { return }
                     didJump = true
                     if settings.canChange || (appState.isDemoMode && focus == "lead"), let role = settings.roles.first(where: { $0.role == focus }) {
-                        editing = role
+                        if focus == "lead", chat == nil, settings.offersLeadEffort, modelQuery.isEmpty {
+                            proxy.scrollTo(focus, anchor: .center)
+                        } else {
+                            editing = role
+                        }
                     } else if settings.canChange && (focus == "add" || focus.hasPrefix("install-")) {
                         showSetup = true
                     } else {
@@ -108,8 +113,8 @@ struct AgentsModelsView: View {
                     inventory(settings)
                 } else if let settings, loadedPairing == appState.chatScope, settings.project == project {
                     scopePicker(settings).id("scope")
-                    if chat == nil { ToolDiagnosticsSection(settings.toolDiagnostics) }
                     if chat?.thread.taskId == nil { roleRows(settings) }
+                    if chat == nil && !leadOnly { ToolDiagnosticsSection(settings.toolDiagnostics) }
                     if leadOnly {
                         Section {
                             if appState.offersTaskWorkflows {
@@ -118,8 +123,10 @@ struct AgentsModelsView: View {
                                     try await appState.chatFetch(scope: scope) { try await $0.workProjects() }.projects
                                 }.id(scope).id("leadSetup")
                             }
-                            NavigationLink("Agents & Models…") {
-                                AgentsModelsView(appState: appState, project: project).id(appState.chatScope)
+                            if chat != nil {
+                                NavigationLink("Agents & Models…") {
+                                    AgentsModelsView(appState: appState, project: project).id(appState.chatScope)
+                                }
                             }
                         }
                     } else if settings.canChange {
@@ -179,7 +186,7 @@ struct AgentsModelsView: View {
                 Text("All projects").tag("all")
                 ForEach(data.projects) { item in Text(item.name).tag(item.id) }
             }
-            .disabled(checking)
+            .disabled(checking || resettingLead)
             .accessibilityIdentifier("models.scope")
         }
     }
@@ -189,7 +196,11 @@ struct AgentsModelsView: View {
         return Group {
             Section {
                 ForEach(data.roles.filter { $0.role == "lead" }) { choice in
-                    modelRow(choice, data: data)
+                    if chat == nil, data.offersLeadEffort, data.canChange || appState.isDemoMode {
+                        leadPicker(choice, data: data)
+                    } else {
+                        modelRow(choice, data: data)
+                    }
                 }
             } footer: {
                 if let notice = data.notice { Text(notice) }
@@ -200,6 +211,47 @@ struct AgentsModelsView: View {
                     ForEach(tasks) { choice in modelRow(choice, data: data) }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func leadPicker(_ choice: AgentSettings.Choice, data: AgentSettings) -> some View {
+        LabeledContent("Lead") {
+            PhoneLeadModel(app: appState, project: data.project, pairing: loadedPairing,
+                           working: appState.leadChat.isWorking)
+                .id(appState.leadScope(data.project))
+                .disabled(checking || resettingLead)
+        }
+        .id(choice.role)
+        if choice.overridden {
+            Button("Reset to defaults") {
+                guard !resettingLead, loadedPairing == appState.chatScope, data.project == project else { return }
+                resettingLead = true
+                Task { await resetLead(data, pairing: loadedPairing) }
+            }
+            .disabled(checking || resettingLead || !appState.canRunActions)
+        } else if data.project != "all" {
+            Text("Using defaults").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func resetLead(_ data: AgentSettings, pairing: String?) async {
+        defer { resettingLead = false }
+        let change = ModelChange(settings: data, role: "lead", provider: nil, model: nil)
+        do {
+            if appState.isDemoMode, data.digest == "demo" {
+                _ = try await appState.saveSampleLead(change)
+            } else {
+                let (reviewed, challenge) = try await appState.prepareModel(change, pairing: pairing)
+                guard project == data.project, pairing == appState.chatScope else { return }
+                _ = try await appState.setModel(reviewed, challenge: challenge, pairing: pairing)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard project == data.project, pairing == appState.chatScope else { return }
+            problem = (error as? CompanionRPCError)?.message ?? (error as? ApprovalLocalRefusal)?.message
+                ?? "Couldn’t confirm the reset. Reload to check the saved model."
         }
     }
 

@@ -80,12 +80,39 @@ struct ToolrollCommands: Commands {
     }
 }
 
+@MainActor
+private final class DetailHistory {
+    static let shared = DetailHistory()
+    var paths: [String: [String: [Route]]] = [:]
+    var lastTask: [String: String] = [:]
+
+    func prune(_ app: CompanionAppState) {
+        let paired = Set(app.macs.map(\.scope))
+        paths = paths.filter { paired.contains($0.key) }
+        lastTask = lastTask.filter { paired.contains($0.key) }
+    }
+
+    func remember(_ path: [Route], task: String, scope: String) {
+        lastTask[scope] = task
+        let safe = path.prefix { route in
+            switch route {
+            case .task: true
+            case .diff(let file): !file.isLiveRun
+            default: false
+            }
+        }
+        paths[scope, default: [:]][task] = safe.isEmpty ? nil : Array(safe)
+    }
+}
+
 struct IPadRootView: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     @State private var selection: IPadSelection?
     @State private var filter: WorkFilter = .needsYou
     @State private var path: [Route] = []
+    @State private var restoration: Task<Void, Never>?
+    private let history = DetailHistory.shared
     @State private var sidebarFrame = CGRect.zero
     @State private var detailFrame = CGRect.zero
     @State private var columns: NavigationSplitViewVisibility = .all
@@ -112,6 +139,19 @@ struct IPadRootView: View {
         NavigationSplitView(columnVisibility: $columns) {
             IPadSidebar(
                 appState: appState, chat: chat, selection: Binding(get: { selection }, set: { if let next = $0 { router.cancelAlert(); select(next) } }), filter: $filter,
+                forYou: {
+                    router.cancelAlert()
+                    if let scope = appState.chatScope, let task = history.lastTask[scope],
+                       appState.inbox(filter.view).value?.rows.contains(where: { $0.id == task }) == true {
+                        select(.task(task))
+                    } else {
+                        restoration?.cancel()
+                        restoration = nil
+                        filter = .needsYou
+                        selection = nil
+                        chat.tab = .work
+                    }
+                },
                 newTask: { dismissKeyboard(); showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { dismissKeyboard(); showSettings = true },
                 jump: { showJump = true }, pairAnother: { dismissKeyboard(); showScanner = true }, pairAgain: { dismissKeyboard(); showScanner = true },
                 remove: { confirmRemove = true },
@@ -175,7 +215,22 @@ struct IPadRootView: View {
             Text("This \(CompanionDeviceName.current) forgets the pairing and its keys. Your Mac already removed it.")
         }
         .onChange(of: commands.generation) { _, _ in router.cancelAlert(); handle(commands.last) }
-        .onChange(of: path) { router.cancelAlert() }
+        .onChange(of: path) { _, routes in
+            router.cancelAlert()
+            if case .task(let task) = selection, let scope = appState.chatScope, restoration == nil {
+                history.remember(routes, task: task, scope: scope)
+            }
+        }
+        .onChange(of: appState.macs.map(\.scope), initial: true) { history.prune(appState) }
+        .onDisappear { restoration?.cancel() }
+        .onChange(of: appState.isTerminal) {
+            if appState.isTerminal {
+                restoration?.cancel()
+                if let scope = appState.chatScope { history.paths[scope] = nil; history.lastTask[scope] = nil }
+                selection = nil
+                path = []
+            }
+        }
         .onChange(of: filter) { router.cancelAlert() }
         .cancelAlertOnPresentation(showSettings || showNewTask || showCanvas || showBrowser || showJump || showScanner || watchTarget != nil)
         .onChange(of: router.generation) { _, _ in takeRoutes() }
@@ -195,6 +250,8 @@ struct IPadRootView: View {
             applyDebugScreen()
         }
         .environment(\.openRoute, { route in
+            restoration?.cancel()
+            restoration = nil
             if case .diff = path.last { path.removeLast() }
             path.append(route)
         })
@@ -266,12 +323,41 @@ struct IPadRootView: View {
                 )
             }
         case nil:
-            IPadEmptyDetail(appState: appState, newTask: { dismissKeyboard(); showNewTask = true })
+            IPadEmptyDetail(appState: appState, reviewNext: {
+                if let row = appState.inbox(.needsYou).value?.waitingRows.first { select(.task(row.id), fresh: true) }
+                else { select(.deck) }
+            }, newTask: { dismissKeyboard(); showNewTask = true })
         }
     }
 
-    private func select(_ next: IPadSelection) {
-        path = []
+    private func select(_ next: IPadSelection, fresh: Bool = false) {
+        guard !appState.isTerminal else { return }
+        restoration?.cancel()
+        restoration = nil
+        if case .task(let task) = next {
+            guard let scope = appState.chatScope else { return }
+            let saved = fresh ? [] : history.paths[scope]?[task] ?? []
+            history.lastTask[scope] = task
+            if fresh { history.paths[scope]?[task] = nil }
+            if case .diff(let file) = saved.last {
+                let base = Array(saved.dropLast())
+                path = base
+                restoration = Task {
+                    await appState.loadDiff(file.task, quiet: true)
+                    guard !Task.isCancelled, appState.chatScope == scope, selection == next, path == base else { return }
+                    restoration = nil
+                    let read = appState.diff(file.task)
+                    guard read.failure == nil, let latest = read.value, latest.run == file.run, latest.current == true,
+                          latest.files.contains(where: { $0.file == file.file && $0.path == file.path && !$0.binary }) else {
+                        history.remember(base, task: task, scope: scope)
+                        return
+                    }
+                    path = saved
+                }
+            } else {
+                path = saved
+            }
+        }
         selection = next
         switch next {
         case .threads:
@@ -322,7 +408,7 @@ struct IPadRootView: View {
             columns = .all
             if selection == .allMacs { selection = nil }
         case .running: filter = .running
-        case .task(let id): select(.task(id))
+        case .task(let id): select(.task(id), fresh: true)
         default: break
         }
     }
@@ -361,6 +447,7 @@ private struct IPadSidebar: View {
     @Bindable var chat: LeadChatModel
     @Binding var selection: IPadSelection?
     @Binding var filter: WorkFilter
+    let forYou: () -> Void
     let newTask: () -> Void
     let canvas: () -> Void
     let browser: () -> Void
@@ -391,6 +478,7 @@ private struct IPadSidebar: View {
                 if appState.isTerminal {
                     terminalCard
                 } else {
+                    primaryDestinations
                     if appState.hasSeveralMacs { allMacsRow }
                     Button {
                         selection = .roadmap
@@ -410,6 +498,7 @@ private struct IPadSidebar: View {
                         .foregroundStyle(selection == .roadmap ? appearance.onTint : ToolrollTheme.ink)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
+                        .frame(minHeight: 44)
                         .background(
                             selection == .roadmap ? appearance.tint : ToolrollTheme.surface,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -436,6 +525,7 @@ private struct IPadSidebar: View {
                         .foregroundStyle(selection == .deck ? appearance.onTint : ToolrollTheme.ink)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
+                        .frame(minHeight: 44)
                         .background(
                             selection == .deck ? appearance.tint : ToolrollTheme.surface,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -462,7 +552,12 @@ private struct IPadSidebar: View {
                         .padding(.vertical, 4)
                     }
                     rows
-                    leadSection.padding(.top, 14)
+                    if !chat.recents.isEmpty {
+                        SectionLabel("Recent chats").padding(.top, 14)
+                        ForEach(chat.recents) { recent in
+                            threadRow(recent.thread, title: recent.title, symbol: "text.bubble")
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 14)
@@ -547,7 +642,7 @@ private struct IPadSidebar: View {
                                 .font(.footnote)
                                 .foregroundStyle(ToolrollTheme.muted)
                                 .lineLimit(1)
-                            if appState.hasSeveralMacs {
+                            if appState.isPaired {
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(ToolrollTheme.muted)
@@ -626,13 +721,26 @@ private struct IPadSidebar: View {
 
     @ViewBuilder
     private var filterPicker: some View {
-        Picker("Show", selection: $filter) {
-            ForEach(WorkFilter.allCases.filter { $0 != .archived && ($0 != .queued || filter == .queued) }) { item in
-                Text(label(item)).tag(item)
+        let options = WorkFilter.allCases.filter { $0 != .archived && ($0 != .queued || filter == .queued) }
+        ViewThatFits(in: .horizontal) {
+            Picker("Show", selection: $filter) {
+                ForEach(options) { item in Text(label(item)).tag(item) }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            Menu {
+                Picker("Show", selection: $filter) {
+                    ForEach(options) { item in Text(label(item)).tag(item) }
+                }
+            } label: {
+                HStack {
+                    Text(label(filter))
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
         }
-        .pickerStyle(.segmented)
-        .accessibilityLabel("Show")
     }
 
     private func label(_ item: WorkFilter) -> String {
@@ -781,17 +889,17 @@ private struct IPadSidebar: View {
 
     // MARK: Lead
 
-    private var leadSection: some View {
+    private var primaryDestinations: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SectionLabel("Lead").padding(.horizontal, 4)
+            sidebarRow(selected: selection == nil, action: forYou) {
+                Label("For you", systemImage: "tray").font(.subheadline.weight(.medium))
+                Spacer(minLength: 0)
+            }
             threadRow(.lead, title: "Lead", symbol: "bubble.left.and.bubble.right")
             sidebarRow(selected: selection == .threads) { chat.showThreadList() } content: {
                 Label(Vocabulary.Phone.threads, systemImage: "bubble.left.and.bubble.right")
                     .font(.subheadline.weight(.medium)).foregroundStyle(ToolrollTheme.ink)
                 Spacer(minLength: 0)
-            }
-            ForEach(chat.recents) { recent in
-                threadRow(recent.thread, title: recent.title, symbol: "text.bubble")
             }
         }
     }
@@ -870,17 +978,20 @@ extension CompanionConnectionState {
 
 private struct IPadEmptyDetail: View {
     let appState: CompanionAppState
+    let reviewNext: () -> Void
     let newTask: () -> Void
 
     var body: some View {
         VStack(spacing: 10) {
             BrandMark(size: 44)
             Text(title).font(.title3.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
-            Text("Pick a task or a conversation. ⌘K jumps to anything.")
-                .font(.subheadline)
-                .foregroundStyle(ToolrollTheme.muted)
-                .multilineTextAlignment(.center)
+            if (appState.needsCount ?? 0) > 0 {
+                Button("Review next", action: reviewNext).buttonStyle(ThemeButtonStyle())
+            } else if appState.canRunActions || appState.isDemoMode {
+                Button("New task", action: newTask).buttonStyle(ThemeButtonStyle())
+            }
         }
+        .frame(maxWidth: 320)
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ToolrollTheme.paper.ignoresSafeArea())
@@ -888,7 +999,7 @@ private struct IPadEmptyDetail: View {
 
     private var title: String {
         if let count = appState.needsCount, count > 0 { return count == 1 ? "1 thing needs you" : "\(count) things need you" }
-        return "Nothing waiting on you"
+        return appState.needsCount == nil ? "For you" : "Nothing waiting on you"
     }
 }
 

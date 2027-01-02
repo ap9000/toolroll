@@ -144,7 +144,9 @@ private struct DiffStyledText: View {
 struct DiffFileView: View {
     let appState: CompanionAppState
     @State private var route: DiffRoute
-    @AppStorage("diff.wrapLines") private var wrapLines = false
+    @AppStorage("diff.wrapLines") private var preferredWrap: Bool?
+    @Environment(\.horizontalSizeClass) private var widthClass
+    private var wrapLines: Bool { preferredWrap ?? (widthClass == .compact) }
     @ScaledMetric(relativeTo: .footnote) private var gutterWidth: CGFloat = 28
     @ScaledMetric(relativeTo: .footnote) private var charWidth: CGFloat = 8
     @Environment(\.colorScheme) private var colorScheme
@@ -284,7 +286,7 @@ struct DiffFileView: View {
                     .accessibilityHint("Jump to another changed file")
                 }
                 Menu {
-                    Picker("Long lines", selection: $wrapLines) {
+                    Picker("Long lines", selection: Binding(get: { wrapLines }, set: { preferredWrap = $0 })) {
                         Label("Scroll sideways", systemImage: "arrow.left.and.right").tag(false)
                         Label("Wrap long lines", systemImage: "text.alignleft").tag(true)
                     }
@@ -300,23 +302,24 @@ struct DiffFileView: View {
         .scrollDismissesKeyboard(.interactively)
         .composerBar {
             if let target = commenting {
-                LineCommentComposer(key: target.key, quote: target.quote, initial: review.draft(for: target.key)?.note ?? "",
+                LineCommentComposer(app: appState, review: review, key: target.key, quote: target.quote, initial: review.draft(for: target.key)?.note ?? "",
                                     atLimit: preview == nil && !review.canAddComment(for: target.key),
                                     cancel: { commenting = nil }) { note in
-                    guard session == appState.canvasSession else { return }
+                    guard session == appState.canvasSession else { return false }
                     if preview != nil {
                         let quote = DiffReviewEngine.messageQuote(path: target.key.path, start: target.key.line,
                                                                   old: target.key.side == "old", lines: [target.quote])
-                        guard addToThread?(quote, note) == true else { addFailed = true; return }
+                        guard addToThread?(quote, note) == true else { addFailed = true; return false }
                         confirmQuote()
                     } else {
-                        guard review.setComment(note, for: target.key, quote: target.quote) else { return }
+                        guard review.setComment(note, for: target.key, quote: target.quote) else { return false }
                     }
                     commenting = nil
+                    return true
                 }
                 .id(target.key)
             } else if let source = sendBackSource {
-                SendBackComposer(review: review, current: list?.current == true && list?.source == source,
+                SendBackComposer(app: appState, review: review, current: list?.current == true && list?.source == source,
                                  cancel: { sendBackSource = nil }) { await send(source: source) }
             } else if let selection = quoteSelection {
                 quoteSelectionBar(selection)
@@ -617,8 +620,8 @@ struct DiffFileView: View {
         let commented = line.key.flatMap { review.draft(for: $0) } != nil
         let number = quoteSelection?.old == true ? line.oldLine : line.newLine
         let selectedForQuote = number.map { quoteSelection?.range.contains($0) == true } ?? false
-        return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if dynamicTypeSize.isAccessibilitySize {
+        return HStack(alignment: .top, spacing: 6) {
+            if dynamicTypeSize.isAccessibilitySize || widthClass == .compact {
                 Text((line.newLine ?? line.oldLine).map(String.init) ?? "")
                     .frame(width: gutterWidth, alignment: .trailing)
                     .foregroundStyle(gutterColor(line.kind))
@@ -648,7 +651,7 @@ struct DiffFileView: View {
         .typesettingLanguage(Locale.Language(identifier: "zxx"))
         .padding(.horizontal, 10)
         .padding(.vertical, 2.5)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: canComment ? DesignTokens.targetTouch : nil, alignment: .leading)
         .background(Rectangle().fill(selectedForQuote ? ToolrollTheme.changedMark : background(line.kind)))
         .contentShape(Rectangle())
         .contextMenu { quoteActions(line) }
@@ -810,9 +813,11 @@ struct DiffFileView: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(ToolrollTheme.ink)
                         Spacer(minLength: 8)
-                        Button("Send back") { sendBackSource = list?.source }
+                        Button("Review feedback") { sendBackSource = list?.source }
+                            .accessibilityIdentifier("Send back")
                             .buttonStyle(.borderedProminent)
-                            .frame(maxWidth: 170)
+                            .controlSize(.large)
+                            .layoutPriority(1)
                             .disabled(list?.source == nil)
                     }
                     .padding(.horizontal, 16)

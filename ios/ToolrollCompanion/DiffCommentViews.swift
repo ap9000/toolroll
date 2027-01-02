@@ -9,17 +9,29 @@ struct LineCommentComposer: View {
     let initial: String
     let atLimit: Bool
     let cancel: () -> Void
-    let onSave: (String) -> Void
+    let onSave: (String) -> Bool
+    private let persist: (String) -> Void
     @State private var note: String
 
-    init(key: DiffLineKey, quote: String, initial: String, atLimit: Bool, cancel: @escaping () -> Void, onSave: @escaping (String) -> Void) {
+    init(app: CompanionAppState, review: DiffReview, key: DiffLineKey, quote: String, initial: String, atLimit: Bool, cancel: @escaping () -> Void, onSave: @escaping (String) -> Bool) {
         self.key = key
         self.quote = quote
         self.initial = initial
         self.atLimit = atLimit
         self.cancel = cancel
         self.onSave = onSave
-        _note = State(initialValue: initial)
+        guard !review.task.isEmpty, let scope = app.chatScope else {
+            _note = State(initialValue: initial)
+            persist = { _ in }
+            return
+        }
+        let task = review.task
+        let id = AnswerDraftID(task: "line-edit\u{0}" + task, run: review.run, kind: .message,
+                               id: key.line, digest: key.side + ":" + Data(key.path.utf8).base64EncodedString())
+        app.loadAnswers()
+        let saved = app.answerDrafts[id]
+        _note = State(initialValue: saved ?? initial)
+        persist = { app.saveAnswer($0, for: id, scope: scope, page: task) }
     }
 
     var body: some View {
@@ -38,10 +50,10 @@ struct LineCommentComposer: View {
                     .font(.footnote).foregroundStyle(ToolrollTheme.danger).padding(.horizontal, 12)
             }
             FeedbackCount(feedback).padding(.horizontal, DesignTokens.spaceMd)
-            InlineComposer(text: $note, prompt: "What should change here?",
+            InlineComposer(text: Binding(get: { note }, set: { note = $0; persist($0) }), prompt: "What should change here?",
                            action: initial.isEmpty || !trimmed.isEmpty ? "Save" : "Delete", label: "Comment",
                            enabled: !atLimit && !feedback.tooLong && (!initial.isEmpty || !trimmed.isEmpty), cancel: cancel) {
-                onSave(trimmed)
+                if onSave(trimmed) { persist("") }
             }
         }
         .composerDock()
@@ -51,6 +63,7 @@ struct LineCommentComposer: View {
 /// Every comment before they go back, and an optional note for the whole result. One send makes one revision, which
 /// plans afresh and waits for its plan's approval.
 struct SendBackComposer: View {
+    let app: CompanionAppState
     @Bindable var review: DiffReview
     let current: Bool
     let cancel: () -> Void
@@ -65,8 +78,10 @@ struct SendBackComposer: View {
 
     var body: some View {
         if let draft = editing {
-            LineCommentComposer(key: draft.key, quote: draft.quote, initial: draft.note, atLimit: !review.canAddComment(for: draft.key), cancel: { editing = nil }) { note in
-                if review.setComment(note, for: draft.key, quote: draft.quote) { editing = nil }
+            LineCommentComposer(app: app, review: review, key: draft.key, quote: draft.quote, initial: draft.note, atLimit: !review.canAddComment(for: draft.key), cancel: { editing = nil }) { note in
+                guard review.setComment(note, for: draft.key, quote: draft.quote) else { return false }
+                editing = nil
+                return true
             }
         } else {
             summary
@@ -139,8 +154,9 @@ struct SendBackComposer: View {
                     .font(DesignTokens.typeFootnote).foregroundStyle(.secondary).padding(.horizontal, DesignTokens.spaceMd)
             }
             FeedbackCount(review.feedback).padding(.horizontal, DesignTokens.spaceMd)
-            InlineComposer(text: Binding(get: { review.overallNote }, set: { review.type($0) }), prompt: grouped.isEmpty ? "What should change?" : "Optional note",
-                           action: "Send back", busy: review.sending, enabled: current && review.canSend, cancel: cancel) {
+            InlineComposer(text: Binding(get: { review.overallNote }, set: { review.type($0) }), prompt: grouped.isEmpty ? "What should change?" : "Add note",
+                           action: "Send back", fieldIdentifier: grouped.isEmpty ? nil : "Optional note",
+                           busy: review.sending, enabled: current && review.canSend, autofocus: grouped.isEmpty, cancel: cancel) {
                 Task { await onSend() }
             }
         }

@@ -117,7 +117,7 @@ private struct SubagentsRowButton: View {
         if let action {
             Button(action: action) {
                 label
-                    .frame(minHeight: 28)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -488,7 +488,8 @@ struct ThreadsView: View {
     @State private var subagentsTarget: SubagentsTarget?
     @State private var watchingTarget: WorkInboxView.LiveWatchTarget?
     @State private var showNewTask = false
-    private var phone: Bool { !sidebar && UIDevice.current.userInterfaceIdiom == .phone }
+    @Environment(\.horizontalSizeClass) private var widthClass
+    private var phone: Bool { !sidebar && widthClass == .compact }
     @State private var expandedBuckets: Set<ThreadBucket> = [.needsYou, .running]
     @State private var search = ""
     @State private var threadsReload = LiveRead()

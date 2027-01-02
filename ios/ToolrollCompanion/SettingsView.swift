@@ -3,6 +3,7 @@ import ToolrollCompanionCore
 import UserNotifications
 import ToolrollSharedUI
 import struct ToolrollShared.FastApprovals
+import struct ToolrollShared.LeadModel
 import enum ToolrollShared.CommandChoice
 
 enum SettingsPage: String {
@@ -98,7 +99,7 @@ struct SettingsView: View {
         switch page {
         case .general: updates ? updateRowSummary : nil
         case .agents: models?.shortName("plan").map { "\($0) plans" } ?? (models == nil ? nil : "Not set")
-        case .lead: models?.shortName("lead") ?? (models == nil ? nil : "Off")
+        case .lead: leadSummary
         case .projects: models.map { String($0.projects.count) }
         case .macs: paired ? appState.workspaceLabel : "Not paired"
         case .approvals: appState.unlockOnOpen ? DeviceUnlockName.current : "Off"
@@ -109,11 +110,18 @@ struct SettingsView: View {
         }
     }
 
+    private var leadSummary: String? {
+        guard let models else { return nil }
+        guard let name = models.shortName("lead") else { return "Off" }
+        let effort = models.roles.first { $0.role == "lead" }?.effort
+        return [name, effort.map(LeadModel.label(for:))].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private var matches: [SettingsLink] {
         let terms = search.split(whereSeparator: \.isWhitespace)
         var links = groups.joined().map { SettingsLink($0) }
         let roleNames = [("plan", "Planning", "planner planning"), ("build", "Building", "builder"),
-                         ("review", "Review", "reviewer"), ("lead", "Lead model", "chat provider conversation")]
+                         ("review", "Review", "reviewer"), ("lead", "Lead model", "chat provider conversation effort")]
         for (role, title, keywords) in roleNames {
             let hasModel = models?.groups(for: role, search: search).isEmpty == false
             links.append(SettingsLink(role == "lead" ? .lead : .agents, title, role,
@@ -233,7 +241,7 @@ struct SettingsView: View {
             .phoneTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { closeButton }
-            .task(id: appState.chatScope) { await loadModels() }
+            .task(id: [appState.chatScope, String(appState.leadSettingsRevision)]) { await loadModels() }
             .task {
                 await appState.refreshPasskeyStatus()
                 await appState.refreshUpdateStatus(quiet: true)
@@ -337,7 +345,7 @@ struct SettingsView: View {
         case .whatsNew:
             PhoneWhatsNew(appState: appState)
         case .agents, .lead:
-            AgentsModelsView(appState: appState, leadOnly: link.page == .lead, focus: link.anchor, modelQuery: link.modelQuery)
+            AgentsModelsView(appState: appState, project: link.project, leadOnly: link.page == .lead, focus: link.anchor, modelQuery: link.modelQuery)
                 .id(appState.chatScope)
         case .projects where link.project != "all":
             AgentsModelsView(appState: appState, project: link.project).id(appState.chatScope)
