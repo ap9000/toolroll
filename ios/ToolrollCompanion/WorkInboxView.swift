@@ -286,7 +286,7 @@ struct WorkInboxView: View {
                     DecisionUndoBar(desk: appState.decisions)
                     if !appState.isTerminal && !selection.active {
                         HomeWorkComposer(app: appState, chat: appState.leadChat, canStartWork: canStartWork,
-                                         promptFocused: $promptFocused, openRun: openWorkflowRun)
+                                         hasDecision: hasDecision(shown.page), promptFocused: $promptFocused, openRun: openWorkflowRun)
                             .id([appState.chatScope, appState.workProject?.id])
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                     }
@@ -1151,6 +1151,11 @@ struct WorkInboxView: View {
         return deck.value != nil || (deck.failure == nil && !appState.isOffline)
     }
 
+    private func hasDecision(_ page: InboxPage?) -> Bool {
+        guard let page, showsStack(page), let deck = appState.decideDeckState.value else { return false }
+        return !appState.decisions.shown(shownCards(deck, page: page), now: .now).isEmpty
+    }
+
     @ViewBuilder private func decisions(_ display: Display, page: InboxPage) -> some View {
         let heads = page.waitingRows.prefix(page.groups?.groups.count ?? 0).map(NeedsEntry.task)
         let entries = heads + (display.sections.first(where: \.waiting)?.entries ?? [])
@@ -1573,6 +1578,7 @@ private struct HomeWorkComposer: View {
     let app: CompanionAppState
     @Bindable var chat: LeadChatModel
     let canStartWork: Bool
+    let hasDecision: Bool
     @Binding var promptFocused: Bool
     @FocusState private var focused: Bool
     let openRun: (String) -> Void
@@ -1613,7 +1619,7 @@ private struct HomeWorkComposer: View {
         let lanes = PhoneLiveShelf(app: app).feed.agents
         let scope = app.chatScope
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-            HomeAgents(lanes, compact: promptFocused, open: { lane in
+            HomeAgents(lanes, compact: promptFocused || hasDecision, open: { lane in
                 switch lane.thread {
                 case .task(let id):
                     openRun("/t/" + id)

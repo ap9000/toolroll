@@ -4,8 +4,6 @@ import ToolrollCompanionCore
 import ToolrollShared
 import ToolrollSharedUI
 
-/// The decisions on For you: what was answered and can still be taken back, and what was put off. It outlives the
-/// screen, so an answer is sent (or taken back) whatever is on screen when its time is up.
 @MainActor
 @Observable
 final class DecisionDesk {
@@ -20,13 +18,9 @@ final class DecisionDesk {
     private var later = DecideLater()
     private var read = DecideRead()
     @ObservationIgnored private var top: DecideCard?
-    /// The card picked from the list, on top until it is answered or put off.
     private var front: String?
-    /// The card whose answer is on its way.
     private(set) var sending: String?
-    /// Why nothing happened, said once above the card.
     private(set) var problem: String?
-    /// What was just answered, so its row doesn't show again before the list is read.
     @ObservationIgnored private var sent: [String: Date] = [:]
 
     init(_ app: CompanionAppState) { self.app = app }
@@ -37,7 +31,6 @@ final class DecisionDesk {
 
     static func forget(_ scope: String) { UserDefaults.standard.removeObject(forKey: key(scope)) }
 
-    /// Another Mac's cards are never answered from here: a held answer is dropped with nothing sent.
     func follow(_ next: String?) {
         guard next != scope else { return }
         scope = next
@@ -56,18 +49,13 @@ final class DecisionDesk {
     }
 
     private func save() {
-        // The demo starts over each time.
         guard let scope, app?.isDemoMode != true, let data = try? JSONEncoder().encode(later) else { return }
         UserDefaults.standard.set(data, forKey: Self.key(scope))
     }
 
-    // MARK: Whether Undo can be reached
-
-    /// What a swipe has when it begins, so one that ends after the cards left the screen holds nothing.
     var visit: Int { answers.visit }
     var onScreen: Bool { answers.onScreen }
 
-    /// Every screen with the cards says here when it comes and goes (`DecisionsOnScreen`), and nothing else does.
     func show(_ screen: String, _ on: Bool) {
         if on { answers.show(screen); look() } else if !answers.leave(screen).isEmpty { cameBack() }
     }
@@ -79,9 +67,6 @@ final class DecisionDesk {
         say(why)
     }
 
-    // MARK: While approvals are unlocked
-
-    /// The unlocked time began, moved or ended. When it ends, what was held in it comes back and the cards are read again.
     func followUnlock() {
         expiry?.cancel()
         expiry = nil
@@ -93,15 +78,10 @@ final class DecisionDesk {
         }
     }
 
-    /// `asked`: the person locked approvals, so nothing held is sent. Otherwise only an answer given while they were
-    /// unlocked stops.
     func lock(asked: Bool = false) {
         if !answers.lock(asked: asked).isEmpty { cameBack(DecideAnswers.locked) }
     }
 
-    // MARK: What is on the stack
-
-    /// The card on top. When its terms change under the person, the line over it says so until they act.
     func onTop(_ card: DecideCard?) {
         top = card
         look()
@@ -120,16 +100,13 @@ final class DecisionDesk {
         return [picked] + left.filter { $0.id != front }
     }
 
-    /// Puts a card on top. It answers nothing.
     func bringForward(_ card: DecideCard) {
         problem = nil
         front = card.id
     }
 
-    /// Something is put off, so the figures need the cards to tell what to leave out.
     var hasPutOff: Bool { later.next(after: Date()) != nil }
 
-    /// What was put off or answered here leaves the line, the tab and the app icon together, and comes back to all three.
     func recount() {
         guard let app else { return }
         let now = Date(), asking = app.showsDeck ? latest.filter { $0.source == "needs-you" } : []
@@ -144,7 +121,6 @@ final class DecisionDesk {
         }
     }
 
-    /// What waits without a card stays a row.
     func rows(_ entries: [NeedsEntry], beside cards: [DecideCard]) -> [NeedsEntry] {
         entries.without(cards).filter { entry in
             let id = if case .ask(let need) = entry { need.id } else { entry.id }
@@ -176,17 +152,12 @@ final class DecisionDesk {
         if let words { UIAccessibility.post(notification: .announcement, argument: words) }
     }
 
-    // MARK: Answering
-
     private var latest: [DecideCard] { app?.decideDeckState.value?.cards ?? [] }
 
-    /// An older Mac doesn't say what was opened, so nothing is marked.
     func isUnread(_ card: DecideCard) -> Bool { card.isUnread && app?.decksFollowList == true }
 
-    /// The card can take an answer now: it has none held, none on its way and none that arrived.
     func takesAnswer(_ card: DecideCard) -> Bool { answers.takesAnswer(card) }
 
-    /// The card as the Mac last sent it, if it still asks the same.
     private func asked(_ card: DecideCard) -> DecideCard? { latest.first { $0.asks(sameAs: card) } }
 
     func hold(_ card: DecideCard, _ choice: DecideChoice, note: String? = nil, since: Int? = nil, wasUnlocked: Bool = false) {
@@ -206,7 +177,6 @@ final class DecisionDesk {
         if timer == nil { timer = Task { [weak self] in await self?.count() } }
     }
 
-    /// Undo bars on screen say so here, so nothing is sent that couldn't be taken back.
     func undoShows(in bar: UIView) { bars.add(bar) }
 
     private var undoVisible: Bool {
@@ -224,7 +194,6 @@ final class DecisionDesk {
                 if Task.isCancelled { return }
             }
             let visible = undoVisible
-            // Something over the bar, such as a sheet closing, may take a moment. Longer, and Undo is out of reach.
             unseen = visible ? 0 : unseen + 1
             if unseen > 4 { takeBack(); return }
             while let due = answers.due(now: now, latest: latest, scope: app?.chatScope, undoVisible: visible) {
@@ -240,7 +209,6 @@ final class DecisionDesk {
         }
     }
 
-    /// The cards can't be answered any more: access ended, or another Mac or mode is starting.
     func takeBack() {
         if !answers.takeBack().isEmpty { cameBack() }
     }
@@ -255,13 +223,11 @@ final class DecisionDesk {
         await inTurn(act.card, scope: act.scope) { [weak self] app in
             guard let self, self.visit == visit else { return .refused(DecideAnswers.takenBack) }
             if act.unlocked && app.approvalsUnlockedUntil(now: .now) == nil { return .refused(DecideAnswers.locked) }
-            // Another answer may have been on its way first.
             guard self.latest.first(where: { $0.id == act.id })?.stands(as: act.card) == true else { return .refused(DecideDeckPolicy.changed(act.card)) }
             return await app.executeDeckChoice(card: act.card, choice: act.choice, scope: act.scope, note: act.note)
         }
     }
 
-    /// A choice that asks for the passkey is confirmed there, and changes are typed out and sent, so neither is held first.
     @discardableResult
     func confirm(_ card: DecideCard, _ choice: DecideChoice, note: String? = nil) async -> Bool {
         guard answers.takesAnswer(card) else { return false }
@@ -275,15 +241,12 @@ final class DecisionDesk {
         await inTurn(now, scope: scope) { await $0.declineFromDeck(card: now, scope: scope) }
     }
 
-    /// The phone sends one change, then the next, each to the Mac it was given to.
     @discardableResult
     private func inTurn(_ card: DecideCard, scope from: String, _ act: @escaping @MainActor (CompanionAppState) async -> DecideOutcome) async -> Bool {
         let before = line, round = answers.round, lost = answers.lost
         let turn = Task { () -> Bool in
             _ = await before?.value
-            // Another Mac came on screen, even if this one is back: nothing is sent, and nothing is said about it.
             guard let app, onScreen(from, round) else { return false }
-            // The one before it may have gone through. That stays on screen, and this one isn't sent.
             guard lost == answers.lost else {
                 answers.finish(card, sent: false)
                 recount()
@@ -300,7 +263,6 @@ final class DecisionDesk {
         return await turn.value
     }
 
-    /// The Mac an act was given to is on screen, and has been since.
     private func onScreen(_ from: String, _ round: Int) -> Bool {
         follow(app?.chatScope)
         return from == scope && round == answers.round
@@ -326,7 +288,6 @@ final class DecisionDesk {
 }
 
 private extension UIView {
-    /// All of it on screen: no sheet or page over it, and not scrolled out of the one it is on.
     var isOnTop: Bool {
         guard let window, !bounds.isEmpty, var top = window.rootViewController else { return false }
         while let next = top.presentedViewController { top = next }
@@ -347,7 +308,6 @@ private extension DecideCard {
 }
 
 private extension DecideChoice {
-    /// The bar with Undo, while nothing has been sent.
     func heldWords(_ card: DecideCard) -> String {
         switch actKind {
         case "approve-plan": "Plan approved"
@@ -368,7 +328,6 @@ private extension DecideCard {
     var stateWords: String { kind == "plan" && chip == "Plan" ? "Plan ready" : chip }
 }
 
-/// What a person does with a card, wherever it is shown.
 @MainActor
 struct DecisionActs {
     let app: CompanionAppState
@@ -377,7 +336,6 @@ struct DecisionActs {
 
     private var desk: DecisionDesk { app.decisions }
 
-    /// The right button. It does what the swipe does, except for a chat's step, which only the button answers.
     func main(_ card: DecideCard) {
         guard let choice = card.mainChoice else {
             act(card, DecideDeckPolicy.resolveIntent(card: card, direction: .right))
@@ -391,14 +349,15 @@ struct DecisionActs {
         case .none: break
         case .commit(let choice): desk.hold(card, choice, note: note)
         case .passkey(let choice, _): Task { await desk.confirm(card, choice, note: note) }
-        case .changes, .menu, .note: sheet(card)
+        case .changes:
+            if card.hasOptions { sheet(card) } else { desk.putOff(card) }
+        case .menu, .note: sheet(card)
         case .openCard: open(card)
         case .blocked(let reason, _): desk.say(reason)
         }
     }
 }
 
-/// In an inset list the first cell has rounded corners, even with a clear background.
 struct DecisionHeading: View {
     let app: CompanionAppState
     let cards: [DecideCard]
@@ -432,13 +391,11 @@ struct DecisionHeading: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// What needs the person, or the new ideas when nothing does.
     private func listed(_ shown: [DecideCard]) -> [DecideCard] {
         let asking = shown.filter { $0.source == "needs-you" }
         return asking.isEmpty ? shown : asking
     }
 
-    /// The line over the cards. With several, a tap lists them.
     @ViewBuilder private func count(_ shown: [DecideCard]) -> some View {
         let words = Text(verbatim: heading(shown)).font(DesignTokens.typeHeadline).foregroundStyle(DesignTokens.textPrimary)
         if listed(shown).count > 1 {
@@ -450,12 +407,11 @@ struct DecisionHeading: View {
             .accessibilityHint("Lists them")
             .accessibilityIdentifier("decisions.count")
         } else {
-            words.frame(minHeight: DesignTokens.targetTouch)
+            words.padding(.vertical, DesignTokens.spaceXs)
                 .accessibilityAddTraits(.isHeader).accessibilityIdentifier("decisions.count")
         }
     }
 
-    /// The same figure as the badges', never less than the cards on screen.
     private func needs(_ asking: [DecideCard]) -> Int { max(app.needsCount ?? 0, asking.count) }
 
     private func heading(_ shown: [DecideCard]) -> String {
@@ -472,13 +428,13 @@ struct DecisionStack<Menu: ViewModifier>: View {
     let open: (DecideCard) -> Void
     let menu: (DecideCard) -> Menu
     @State private var offset: CGFloat = 0
-    /// The card as it was when a finger touched it. An answer counts for these words only.
     @State private var touched: DecideCard?
     @State private var leaving = false
     @State private var sheet: DecideCard?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var desk: DecisionDesk { app.decisions }
+    @Environment(\.isEnabled) private var enabled
     private var acts: DecisionActs { DecisionActs(app: app, open: open) { sheet = $0 } }
 
     var body: some View {
@@ -501,11 +457,9 @@ struct DecisionStack<Menu: ViewModifier>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            // Outside what comes and goes with the cards, so the last one leaves nothing behind for the next.
             .onChange(of: shown.first?.id) { _, _ in settle() }
             .onChange(of: shown.first, initial: true) { _, card in desk.onTop(card) }
             .task(id: "\(shown.count)#\(cards.count)") {
-                // The next ones are here before the last card is answered.
                 if shown.count < 5 { await app.loadMoreDecisions() }
             }
         }
@@ -521,20 +475,21 @@ struct DecisionStack<Menu: ViewModifier>: View {
     private func stage(_ card: DecideCard, next: Bool) -> some View {
         let mark = offset == 0 ? nil : DecideDeckPolicy.bookmark(card: card, dx: offset, dy: 0, requestShown: card.request?.displayInput != nil)
         return DecisionCard(card: card, unread: desk.isUnread(card), busy: !desk.takesAnswer(card), main: { press(card) { acts.main($0) } },
-                            aside: { touched = nil; if !leaving { sheet = card } }, open: { touched = nil; if !leaving { open(card) } },
+                            aside: { press(card) { acts.act($0, .changes) } }, open: { touched = nil; if !leaving { open(card) } },
                             later: { touched = nil; if !leaving { desk.putOff(card) } })
             .modifier(menu(card))
             .background {
-                CardPan(enabled: !reduceMotion && !leaving && desk.takesAnswer(card), touched: { touched = card }) { x in
+                CardPan(enabled: enabled && !leaving && desk.takesAnswer(card), touched: { touched = card }) { x in
                     offset = x
                 } ended: { size, speed in
                     release(card, size: size, speed: speed)
                 }
                 .accessibilityHidden(true)
             }
-            .rotationEffect(.degrees(min(6, max(-6, offset / 24))))
+            .rotationEffect(.degrees(reduceMotion ? 0 : min(3, max(-3, offset / 50))))
             .offset(x: offset)
             .background { if let mark { behind(mark) } }
+            .sensoryFeedback(.impact(weight: .light), trigger: mark?.solid == true) { _, solid in solid }
             .background(alignment: .bottom) {
                 if next, offset == 0 {
                     RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
@@ -554,18 +509,22 @@ struct DecisionStack<Menu: ViewModifier>: View {
     private func behind(_ mark: DecideDragBookmark) -> some View {
         let right = mark.direction == .right
         return VStack(spacing: DesignTokens.spaceSm) {
-            Image(systemName: mark.blocked ? "hand.tap" : right ? "checkmark" : "pencil").font(.title2)
-            Text(verbatim: mark.label).font(DesignTokens.typeCallout.weight(.semibold)).multilineTextAlignment(.center)
+            Image(systemName: mark.symbol)
+                .font(.title2.weight(.semibold))
+                .scaleEffect(reduceMotion || mark.solid ? 1 : 0.85)
+                .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0.25), value: mark.solid)
+            Text(verbatim: mark.label)
+                .font(DesignTokens.typeFootnote.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(right && !mark.blocked ? DesignTokens.tintAction : DesignTokens.textPrimary)
-        .opacity(0.35 + mark.progress * 0.65)
-        .frame(maxWidth: 110)
+        .opacity(0.4 + mark.progress * 0.6)
+        .frame(width: min(150, max(84, abs(offset) - 12)))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: right ? .leading : .trailing)
         .accessibilityHidden(true)
-        .sensoryFeedback(.impact(weight: .light), trigger: mark.solid) { _, solid in solid }
     }
 
-    /// A tap counts for the words that were there when the finger came down.
     private func press(_ card: DecideCard, _ act: (DecideCard) -> Void) {
         defer { touched = nil }
         guard !leaving else { return }
@@ -573,31 +532,36 @@ struct DecisionStack<Menu: ViewModifier>: View {
     }
 
     private func release(_ card: DecideCard, size: CGSize, speed: CGFloat) {
-        let words = touched ?? card
+        let original = touched
         touched = nil
-        guard desk.onScreen, !leaving, words.id == card.id else { withAnimation(interactionSpring) { offset = 0 }; return }
+        guard enabled, desk.onScreen, !leaving, let words = original, words.id == card.id else {
+            withAnimation(reduceMotion ? nil : interactionSpring) { offset = 0 }
+            return
+        }
         let latest = app.decideDeckState.value?.cards ?? []
         let intent = DecideDeckPolicy.release(shown: words, latest: latest, dx: size.width, dy: size.height,
                                               speed: speed, requestShown: words.request?.displayInput != nil)
-        // What happens next is about the card as it is now, with the same words.
         let now = latest.first { $0.asks(sameAs: words) } ?? words
         guard case .commit(let choice) = intent else {
-            withAnimation(interactionSpring) { offset = 0 }
+            withAnimation(reduceMotion ? nil : interactionSpring) { offset = 0 }
             acts.act(now, intent)
             return
         }
         let visit = desk.visit
         let unlocked = app.approvalsUnlockedUntil(now: .now) != nil
+        if reduceMotion {
+            settle()
+            desk.hold(now, choice, since: visit, wasUnlocked: unlocked)
+            return
+        }
         leaving = true
         withAnimation(.easeOut(duration: DesignTokens.motionQuick)) { offset = 600 } completion: {
-            // Another card came on screen meanwhile.
             guard leaving else { return }
             settle()
             desk.hold(now, choice, since: visit, wasUnlocked: unlocked)
         }
     }
 
-    /// The next card starts straight, with nothing left of the last one's touch.
     private func settle() {
         offset = 0
         touched = nil
@@ -605,12 +569,10 @@ struct DecisionStack<Menu: ViewModifier>: View {
     }
 }
 
-/// Every decision in the line's number, one row each. A tap puts that one on top of the cards and answers nothing.
 private struct DecisionList: View {
     let app: CompanionAppState
     let title: String
     let cards: [DecideCard]
-    /// How many the Mac has beyond the ones it sent.
     let more: Int
     let pick: (DecideCard) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -665,7 +627,6 @@ private struct DecisionList: View {
     }
 }
 
-/// One decision: whose it is, what it asks, up to three facts and two buttons.
 private struct DecisionCard: View {
     let card: DecideCard
     let unread: Bool
@@ -675,58 +636,64 @@ private struct DecisionCard: View {
     let open: () -> Void
     let later: () -> Void
 
-    private var canAct: Bool {
-        guard let choice = card.mainChoice else { return !card.otherChoices.isEmpty && !card.alreadyAnswered && card.blockCode != "viewer-only" }
-        switch DecideDeckPolicy.press(card: card, choice: choice, requestShown: card.request?.displayInput != nil) {
-        case .openCard, .blocked, .none: return false
-        default: return true
-        }
-    }
-
-    private var mainLabel: String { canAct ? card.mainChoice?.label.visible ?? "Choose" : "Open" }
+    private var primary: () -> Void { card.canAct ? main : open }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.spaceLg) {
+        VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
             Button(action: open) { words }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens the details")
                 .accessibilityIdentifier("decision.card")
                 .accessibilityActions {
-                    Button(mainLabel, action: canAct ? main : open)
+                    Button(card.mainLabel, action: primary)
                     Button(card.asideLabel, action: aside)
-                    Button("Decide later", action: later)
+                    if card.hasOptions { Button("Decide later", action: later) }
                 }
-            if canAct, card.mainChoice?.asksPasskey == true, let why = card.passkeyReason {
+            if card.canAct, card.mainChoice?.asksPasskey == true, let why = card.passkeyReason {
                 quiet("\(DeviceUnlockName.current): \(why)").accessibilityIdentifier("decision.passkey")
             }
             CardActionRow {
-                Button(card.asideLabel, action: aside)
+                Button(action: aside) { Text(verbatim: card.asideLabel).lineLimit(1).minimumScaleFactor(0.8) }
                     .buttonStyle(ThemeButtonStyle(.secondary, compact: false))
+                    .environment(\.inlineCardActions, false)
                     .accessibilityIdentifier("decision.aside")
-                Button(action: canAct ? main : open) {
-                    if canAct, card.mainChoice?.asksPasskey == true { Label(mainLabel, systemImage: "faceid") } else { Text(verbatim: mainLabel) }
+                Button(action: primary) {
+                    HStack(spacing: DesignTokens.spaceSm) {
+                        if card.canAct, card.mainChoice?.asksPasskey == true { Image(systemName: "faceid") }
+                        if card.canAct, card.mainChoice?.actKind == "answer-decision" {
+                            ViewThatFits(in: .horizontal) {
+                                Text(verbatim: card.mainLabel).fixedSize()
+                                Text("Use answer")
+                            }
+                        } else {
+                            Text(verbatim: card.mainLabel)
+                        }
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .accessibilityLabel(card.mainLabel)
                 }
                 .buttonStyle(ThemeButtonStyle(compact: false, busy: busy))
                 .accessibilityIdentifier("decision.main")
             }
             .disabled(busy)
         }
-        .padding(DesignTokens.spaceXl)
+        .padding(DesignTokens.spaceLg)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
     }
 
     private var words: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
             HStack(spacing: DesignTokens.spaceSm) {
                 AgentMark(id: card.provider, size: 20)
-                (Text(verbatim: card.project.map { $0 + " · " } ?? "").foregroundStyle(DesignTokens.textSecondary)
+                (Text(verbatim: card.project.map { $0 + " · " } ?? "").foregroundStyle(DesignTokens.textSecondaryOpaque)
                     + Text(verbatim: card.stateWords).foregroundStyle(DesignTokens.textNeeds))
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel([unread ? "Unread" : nil, card.project, card.stateWords].compactMap { $0 }.joined(separator: ", "))
                 Spacer(minLength: DesignTokens.spaceSm)
-                Text(verbatim: card.shortAge).foregroundStyle(DesignTokens.textSecondary)
+                Text(verbatim: card.shortAge).foregroundStyle(DesignTokens.textSecondaryOpaque)
             }
             .font(DesignTokens.typeCallout)
             Text(verbatim: card.headline)
@@ -735,7 +702,6 @@ private struct DecisionCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel(card.spokenHeadline)
             if let step = card.request?.displayInput {
-                // All of it, with its own line breaks: what is read here is what runs.
                 Text(verbatim: step.step)
                     .font(DesignTokens.typeMono)
                     .foregroundStyle(DesignTokens.textPrimary)
@@ -751,28 +717,42 @@ private struct DecisionCard: View {
                 quote(by: (one.count ?? 1) > 1 ? "\(one.attribution.visible) (\(one.count ?? 1) reports)" : one.attribution.visible, [one.text.visibleLines])
             }
             if let said = card.said { quote(by: said.by, said.lines) }
+            if let recommendation = card.recommendation {
+                VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+                    quiet(recommendation.by)
+                    ForEach(Array(recommendation.lines.enumerated()), id: \.offset) { index, text in
+                        Text(verbatim: text)
+                            .font(index == 0 ? DesignTokens.typeBody.weight(.semibold) : DesignTokens.typeCallout)
+                            .foregroundStyle(DesignTokens.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let hint = card.alternativesHint { quiet(hint) }
+                }
+                .padding(.leading, DesignTokens.spaceMd)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) { Capsule().fill(DesignTokens.tintAction).frame(width: 3) }
+                .accessibilityElement(children: .combine)
+            }
             ForEach(Array(card.brief.enumerated()), id: \.offset) { _, fact in
                 line(fact.text, icon: fact.kind.icon, spoken: fact.spoken)
             }
-            if !canAct, let reason = card.mainChoice?.reason ?? card.reason { line(reason, icon: "info.circle") }
+            if !card.canAct, let reason = card.mainChoice?.reason ?? card.reason { line(reason.visible, icon: "info.circle") }
             if let commitment = card.commitment { quiet(commitment) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    /// Never cut off, whatever the text size.
     private func quiet(_ text: String) -> some View {
-        Text(verbatim: text).font(DesignTokens.typeFootnote).foregroundStyle(DesignTokens.textSecondary)
+        Text(verbatim: text).font(DesignTokens.typeFootnote).foregroundStyle(DesignTokens.textSecondaryOpaque)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Words that aren't Toolroll's: behind a bar, under the name of whoever wrote them.
     private func quote(by: String, _ lines: [String], mono: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-            Text(verbatim: by).font(DesignTokens.typeFootnote).foregroundStyle(DesignTokens.textSecondary)
+            quiet(by)
             ForEach(Array(lines.enumerated()), id: \.offset) { _, text in
-                Text(verbatim: text).font(mono ? DesignTokens.typeMono : DesignTokens.typeCallout).foregroundStyle(DesignTokens.textPrimary)
+                Text(verbatim: text).font(mono ? DesignTokens.typeMono : .subheadline).foregroundStyle(DesignTokens.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -785,7 +765,7 @@ private struct DecisionCard: View {
 
     private func line(_ text: String, icon: String, spoken: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.spaceMd) {
-            Image(systemName: icon).foregroundStyle(DesignTokens.textSecondary).fixedSize().frame(minWidth: DesignTokens.spaceXl).accessibilityHidden(true)
+            Image(systemName: icon).foregroundStyle(DesignTokens.textSecondaryOpaque).fixedSize().frame(minWidth: DesignTokens.spaceXl).accessibilityHidden(true)
             Text(verbatim: text).foregroundStyle(DesignTokens.textPrimary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel(spoken ?? text)
         }
@@ -796,7 +776,6 @@ private struct DecisionCard: View {
 private extension DecideFact.Kind {
     var icon: String {
         switch self {
-        case .recommended: "star"
         case .does: "checklist"
         case .risk: "exclamationmark.triangle"
         case .checks: "checkmark.circle"
@@ -805,10 +784,8 @@ private extension DecideFact.Kind {
     }
 }
 
-/// Everything but the main answer. Opening it answers nothing.
 private struct DecisionSheet: View {
     let app: CompanionAppState
-    /// The card as it was when the sheet opened.
     let opened: DecideCard
     let acts: DecisionActs
     @State private var sending = false
@@ -816,7 +793,6 @@ private struct DecisionSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var desk: DecisionDesk { app.decisions }
-    /// As the Mac last sent it while it asks the same, so who may answer and whether it needs the passkey are current.
     private var card: DecideCard { app.decideDeckState.value?.cards.first { $0.asks(sameAs: opened) } ?? opened }
     private var note: Binding<String> {
         Binding(get: { desk.answers.drafts[card.id] ?? "" }, set: { desk.answers.drafts[card.id] = $0 })
@@ -949,7 +925,6 @@ private struct DecisionSheet: View {
     }
 }
 
-/// Takes the place of the message box's top edge while an answer can still be taken back. Each has its own Undo.
 struct DecisionUndoBar: View {
     let desk: DecisionDesk
     @Environment(\.dynamicTypeSize) private var size
@@ -990,7 +965,6 @@ struct DecisionUndoBar: View {
         .background { UndoMark(desk: desk).accessibilityHidden(true) }
     }
 
-    /// Tells the desk where Undo is.
     private struct UndoMark: UIViewRepresentable {
         let desk: DecisionDesk
         func makeUIView(context: Context) -> UIView {
@@ -1003,10 +977,8 @@ struct DecisionUndoBar: View {
     }
 }
 
-/// A screen with the cards and Undo on it. The desk hears from here, and only from here, whether they can be seen.
 struct DecisionsOnScreen: ViewModifier {
     let desk: DecisionDesk
-    /// Its tab is open, with no page over it.
     var open = true
     @State private var id = UUID().uuidString
     @State private var appeared = false
@@ -1027,7 +999,6 @@ struct DecisionsOnScreen: ViewModifier {
     }
 }
 
-/// The same cards on a page of their own: iPad's detail pane, and a question opened from the Lead's chat.
 struct DecideDeckView: View {
     let appState: CompanionAppState
     let onOpenTask: (String) -> Void
@@ -1078,7 +1049,6 @@ struct DecideDeckView: View {
 }
 
 extension DecideCard {
-    /// Opens what this card is about. False when it leads nowhere on this phone.
     @MainActor @discardableResult
     func open(in app: CompanionAppState, task: (String) -> Void, flow: (String) -> Void) -> Bool {
         if let arrival = taskArrival {
@@ -1092,7 +1062,6 @@ extension DecideCard {
     }
 }
 
-/// A sideways drag over the card. It gives way at once to anything more upright, so the list still scrolls from here.
 private struct CardPan: UIViewRepresentable {
     let enabled: Bool
     let touched: () -> Void
@@ -1106,31 +1075,36 @@ private struct CardPan: UIViewRepresentable {
         var moved: (CGFloat) -> Void = { _ in }
         var ended: (CGSize, CGFloat) -> Void = { _, _ in }
 
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            pan.view?.removeGestureRecognizer(pan)
-            guard window != nil else { return }
-            pan.delegate = self
-            pan.maximumNumberOfTouches = 1
-            var next = superview
-            while let view = next, !(view is UICollectionViewCell || view is UIScrollView) { next = view.superview }
-            // A recycled card must never receive another row's swipe.
-            guard !(next is UICollectionView) else { return }
-            next?.addGestureRecognizer(pan)
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            attach()
         }
 
-        /// The list's own cell would cut the card off as it moves.
-        private func lift(_ up: Bool) {
-            var next = superview
-            while let view = next, !(view is UIScrollView) {
-                if up { view.clipsToBounds = false }
-                if view is UICollectionViewCell { view.layer.zPosition = up ? 1 : 0 }
-                next = view.superview
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            attach()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            attach()
+        }
+
+        func attach() {
+            var host = window == nil ? nil : superview
+            while let view = host, !(view is UICollectionViewCell || view is UIScrollView) {
+                host = view.superview
             }
+            guard pan.view !== host else { return }
+            pan.view?.removeGestureRecognizer(pan)
+            pan.delegate = self
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            host?.addGestureRecognizer(pan)
         }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard enabled, let host = recognizer.view, isDescendant(of: host),
+            guard enabled, window != nil, let host = recognizer.view, isDescendant(of: host),
                   let hit = touch.view, hit.isDescendant(of: host),
                   bounds.contains(touch.location(in: self)) else { return false }
             touched()
@@ -1140,31 +1114,26 @@ private struct CardPan: UIViewRepresentable {
         override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard recognizer === pan else { return super.gestureRecognizerShouldBegin(recognizer) }
             let speed = pan.velocity(in: window)
-            if enabled, abs(speed.x) > abs(speed.y) * 1.3 { return true }
-            // The touch scrolls the list instead, so what it touched counts for nothing.
+            if enabled, abs(speed.x) > abs(speed.y) * DecideDeckPolicy.horizontalBias { return true }
             ended(.zero, 0)
             return false
         }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            other is UIPanGestureRecognizer && other.view is UIScrollView
+            other is UITapGestureRecognizer || (other is UIPanGestureRecognizer && other.view is UIScrollView)
         }
 
         @objc private func drag() {
             let move = pan.translation(in: window)
             switch pan.state {
             case .began:
-                lift(true)
                 moved(move.x)
             case .changed:
-                // It turned into a scroll: the card goes back and answers nothing.
-                if abs(move.y) > abs(move.x), abs(move.y) > 24 { pan.isEnabled = false; pan.isEnabled = true } else { moved(move.x) }
+                if abs(move.y) * DecideDeckPolicy.horizontalBias > abs(move.x), abs(move.y) > 24 { pan.isEnabled = false; pan.isEnabled = true } else { moved(move.x) }
             case .ended:
                 ended(CGSize(width: move.x, height: move.y), pan.velocity(in: window).x)
-                lift(false)
             case .cancelled, .failed:
                 ended(.zero, 0)
-                lift(false)
             default: break
             }
         }
@@ -1181,6 +1150,7 @@ private struct CardPan: UIViewRepresentable {
         view.touched = touched
         view.moved = moved
         view.ended = ended
+        view.attach()
     }
 
     static func dismantleUIView(_ view: Anchor, coordinator: ()) {

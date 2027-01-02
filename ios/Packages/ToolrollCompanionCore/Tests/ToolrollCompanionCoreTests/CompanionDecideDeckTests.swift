@@ -51,6 +51,7 @@ final class CompanionDecideDeckTests: XCTestCase {
         provider: String? = nil,
         risk: String? = nil,
         size: String? = nil,
+        hasSecurityFinding: Bool = false,
         alreadyAnswered: Bool = false,
         seen: Bool? = nil
     ) -> DecideCard {
@@ -77,7 +78,7 @@ final class CompanionDecideDeckTests: XCTestCase {
             otherChoices: otherChoices,
             upChoice: upChoice,
             isPaid: false,
-            hasSecurityFinding: false,
+            hasSecurityFinding: hasSecurityFinding,
             alreadyAnswered: alreadyAnswered,
             hasUnansweredRequiredQuestion: false,
             seen: seen,
@@ -161,7 +162,6 @@ final class CompanionDecideDeckTests: XCTestCase {
             if case .commit = DecideDeckPolicy.resolveIntent(card: card, direction: .right) { XCTFail(card.id) }
         }
 
-        // 1. Destructive choice blocked
         let destructive = makeCard(
             id: "decision:1",
             kind: "question",
@@ -178,7 +178,15 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertEqual(DecideDeckPolicy.bookmark(card: destructive, dx: 120, dy: 0)?.blocked, true)
         XCTAssertEqual(DecideDeckPolicy.bookmark(card: destructive, dx: 120, dy: 0)?.solid, false)
 
-        // 2. Paid work blocked
+        let finding = makeCard(id: "task:security", mainChoice: offered, hasSecurityFinding: true)
+        for card in [destructive, finding] {
+            for (dx, speed) in [(DecideDeckPolicy.commitHorizontal, 0.0), (DecideDeckPolicy.flickMinDistance, DecideDeckPolicy.flickSpeed)] {
+                guard case .blocked(_, true) = DecideDeckPolicy.release(shown: card, latest: [card], dx: dx, dy: 0, speed: speed) else {
+                    return XCTFail("A dangerous swipe got through on " + card.id)
+                }
+            }
+        }
+
         let paid = makeCard(
             id: "task:paid",
             swipeAllowed: false,
@@ -190,7 +198,6 @@ final class CompanionDecideDeckTests: XCTestCase {
             XCTFail("expected paid work to be blocked")
         }
 
-        // 3. Closing a security finding is blocked from the sheet too
         let archive = makeChoice(id: "archive", label: "Archive", actKind: "roadmap-archive", tone: "neutral", swipeAllowed: false, blockCode: "security-finding", reason: "Security findings can't be closed by swipe.")
         let secRoadmap = makeCard(
             id: "roadmap:RM-SEC",
@@ -206,7 +213,6 @@ final class CompanionDecideDeckTests: XCTestCase {
             XCTFail("expected security finding archive to be blocked")
         }
 
-        // 4. Already answered blocked
         let answered = makeCard(
             id: "decision:2",
             kind: "question",
@@ -219,7 +225,6 @@ final class CompanionDecideDeckTests: XCTestCase {
             XCTFail("expected already-answered card to be blocked")
         }
 
-        // 5. No recommended answer: right opens the choices, left the sheet. Neither answers.
         let unanswered = makeCard(
             id: "decision:3",
             kind: "question",
@@ -235,7 +240,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertEqual(DecideDeckPolicy.resolveIntent(card: unanswered, direction: .right), .menu(unanswered.otherChoices))
         XCTAssertEqual(DecideDeckPolicy.resolveIntent(card: unanswered, direction: .left), .changes)
 
-        // 6. Passkey-gated card opens passkey prompt instead of silent commit
         let gated = makeCard(
             id: "task:gated",
             swipeAllowed: false,
@@ -259,7 +263,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         var answers = onScreen()
         func due(_ after: Double) -> DecideAnswers.Due? { answers.due(now: start.addingTimeInterval(after), latest: all, scope: "mac", undoVisible: true) }
         XCTAssertTrue(answers.hold(one, choice, scope: "mac", now: start))
-        // A second swipe or a tap on the same card adds nothing, and another card's answer sends nothing early.
         XCTAssertFalse(answers.hold(one, choice, scope: "mac", now: start.addingTimeInterval(0.1)))
         XCTAssertFalse(answers.begin(one))
         XCTAssertTrue(answers.hold(two, choice, scope: "mac", now: start.addingTimeInterval(0.5)))
@@ -270,18 +273,15 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertNil(due(4))
         guard case .send(let sent)? = due(4.5) else { return XCTFail("its time was up") }
         XCTAssertEqual(sent.id, two.id)
-        // On its way, and once it arrived, it takes no other.
         XCTAssertFalse(answers.takesAnswer(two))
         answers.drafts[two.id] = "Sent with the answer."
         answers.finish(two, sent: true)
         XCTAssertNil(answers.drafts[two.id])
         XCTAssertFalse(answers.takesAnswer(two))
         XCTAssertEqual(answers.visibleCards(from: all), [one])
-        // A refusal opens it again.
         XCTAssertTrue(answers.begin(one))
         answers.finish(one, sent: false)
         XCTAssertTrue(answers.takesAnswer(one))
-        // The same answer tried again is the same act; another note isn't.
         let act = { (note: String?) in DecideAct(scope: "mac", card: one, choice: choice, note: note) }
         XCTAssertEqual(act(nil), act(nil))
         XCTAssertNotEqual(act(nil), act("Smaller"))
@@ -319,24 +319,72 @@ final class CompanionDecideDeckTests: XCTestCase {
                             otherChoices: [makeChoice(id: "b", label: "Drop", actKind: "answer-decision")])
         XCTAssertEqual(DecideDeckPolicy.resolveIntent(card: card, direction: .left), .changes)
         XCTAssertEqual(DecideDeckPolicy.bookmark(card: card, dx: -120, dy: 0)?.label, card.asideLabel)
-        XCTAssertEqual(card.asideLabel, "Other")
+        XCTAssertEqual(card.asideLabel, "Options")
     }
 
-    func testOnlyALongMovingDragOnTheCardStillShownAnswers() {
+    func testDistanceOrFlickAnswersOnlyTheCardStillShown() {
         let approve = makeChoice(id: "approve", label: "Approve", actKind: "approve-plan")
         let card = makeCard(id: "task:one", mainChoice: approve)
         func release(_ latest: [DecideCard], dx: Double = 120, dy: Double = 0, speed: Double = 400) -> DecideSwipeIntent {
             DecideDeckPolicy.release(shown: card, latest: latest, dx: dx, dy: dy, speed: speed)
         }
         XCTAssertEqual(release([card]), .commit(approve))
-        XCTAssertEqual(release([card], dx: 90), .none)
-        XCTAssertEqual(release([card], speed: 20), .none)
-        XCTAssertEqual(release([card], speed: -400), .none)
+        let distance = DecideDeckPolicy.commitHorizontal
+        let flick = DecideDeckPolicy.flickMinDistance
+        let fast = DecideDeckPolicy.flickSpeed
+        XCTAssertEqual(release([card], dx: distance, speed: 0), .commit(approve))
+        XCTAssertEqual(release([card], dx: -distance, speed: 0), .changes)
+        XCTAssertEqual(release([card], dx: distance - 1, speed: 0), .none)
+        XCTAssertEqual(release([card], dx: flick, speed: DecideDeckPolicy.commitSpeed), .none)
+        XCTAssertEqual(release([card], dx: distance - 1, speed: fast - 1), .none)
+        XCTAssertEqual(release([card], dx: flick, speed: fast), .commit(approve))
+        XCTAssertEqual(release([card], dx: -flick, speed: -fast), .changes)
+        XCTAssertEqual(release([card], dx: flick - 1, speed: fast), .none)
+        XCTAssertEqual(release([card], dx: flick, speed: -fast), .none)
+        XCTAssertEqual(release([card], speed: -121), .none)
+        XCTAssertEqual(release([card], dx: -distance, speed: 121), .none)
         XCTAssertEqual(release([card], dy: 300), .none)
-        XCTAssertEqual(release([card], dx: 100, dy: 90), .none, "more down than across")
+        XCTAssertEqual(release([card], dx: 100, dy: 70), .commit(approve))
+        XCTAssertEqual(release([card], dx: 100, dy: 80), .none)
         let edited = makeCard(id: "task:one", title: "Another plan", mainChoice: approve)
-        XCTAssertEqual(release([edited]), .blocked(reason: "The plan changed. Review it again.", danger: false))
-        XCTAssertEqual(release([]), .blocked(reason: "The plan changed. Review it again.", danger: false))
+        XCTAssertEqual(release([edited], speed: 0), .blocked(reason: "The plan changed. Review it again.", danger: false))
+        XCTAssertEqual(release([], dx: flick, speed: fast), .blocked(reason: "The plan changed. Review it again.", danger: false))
+    }
+
+    func testCardActionsDistinguishAnsweringFromReview() {
+        let changes = makeChoice(id: "back", label: "Send back", actKind: "replan", opensPrompt: "note")
+        for (kind, action, label) in [("plan", "approve-plan", "Approve"), ("result", "accept-result", "Accept")] {
+            let direct = makeChoice(id: action, label: label, actKind: action)
+            let card = makeCard(id: kind, kind: kind, mainChoice: direct, otherChoices: [changes])
+            XCTAssertEqual(card.mainLabel, label)
+            XCTAssertEqual(card.asideLabel, "Changes")
+            let review = makeChoice(id: action, label: label, actKind: action, swipeAllowed: false, blockCode: "needs-review", opensPrompt: "card")
+            let gated = makeCard(id: kind, kind: kind, swipeAllowed: false, mainChoice: review, otherChoices: [changes])
+            XCTAssertEqual(gated.mainLabel, "Review " + kind)
+            XCTAssertEqual(DecideDeckPolicy.bookmark(card: gated, dx: 100, dy: 0)?.label, gated.mainLabel)
+            guard case .openCard = DecideDeckPolicy.release(shown: gated, latest: [gated], dx: 100, dy: 0, speed: 0) else {
+                return XCTFail("Expected review for " + kind)
+            }
+        }
+        let open = makeChoice(id: "open", label: "Review the release", actKind: "open", swipeAllowed: false, opensPrompt: "card")
+        let release = makeCard(id: "release", kind: "release", swipeAllowed: false, mainChoice: open, href: "/releases")
+        XCTAssertEqual(release.mainLabel, "Review release")
+        XCTAssertEqual(release.asideLabel, "Later")
+        XCTAssertEqual(DecideDeckPolicy.bookmark(card: release, dx: 100, dy: 0)?.label, release.mainLabel)
+        guard case .openCard = DecideDeckPolicy.release(shown: release, latest: [release], dx: 48, dy: 0, speed: DecideDeckPolicy.flickSpeed) else {
+            return XCTFail("The release needs its own review")
+        }
+        let answer = makeChoice(id: "one", label: "Whole order", actKind: "answer-decision", consequence: "Matches the receipt.")
+        let item = makeChoice(id: "two", label: "Each item", actKind: "answer-decision")
+        for kind in ["question", "decision"] {
+            let question = makeCard(id: "q", kind: kind, title: "When should we round?", mainChoice: answer, otherChoices: [item], summary: "Matches the receipt.")
+            XCTAssertEqual(question.mainLabel, kind == "question" ? "Whole order" : "Review answer")
+            XCTAssertEqual(question.asideLabel, "Options")
+            XCTAssertEqual(question.recommendation?.lines, ["Whole order", "Matches the receipt."])
+            XCTAssertEqual(question.alternativesHint, "1 other option")
+            XCTAssertNil(question.said)
+            XCTAssertTrue(question.brief.isEmpty)
+        }
     }
 
     func testAStepIsAllowedOnlyByItsButtonWithTheWholeRequestShown() {
@@ -352,7 +400,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         let lint = #"{"tool":"Bash","input":{"command":"echo ok\nrm -rf build"}}"#
         let card = step(lint)
         XCTAssertEqual(card.request?.displayInput?.step, "echo ok\nrm -rf build")
-        // Its description and anything hidden in it stay apart from what runs.
         let dressed = step(#"{"tool":"Bash","input":{"command":"rm \u202e-rf","description":"Runs the tests"}}"#).request?.displayInput
         XCTAssertEqual(dressed?.step, "rm ⟦U+202E⟧-rf")
         XCTAssertEqual(dressed?.more, "description: Runs the tests")
@@ -372,7 +419,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         let card = makeCard(id: "task:one"), other = makeCard(id: "task:two")
         var later = DecideLater()
         later.add(card, now: evening, calendar: calendar)
-        // It survives a restart, and nothing the card says is saved.
         let saved = try JSONEncoder().encode(later)
         XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains(card.title))
         later = try JSONDecoder().decode(DecideLater.self, from: saved)
@@ -390,7 +436,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         let locked = makeChoice(id: "approve", label: "Approve", actKind: "approve-plan", swipeAllowed: false, blockCode: "auth-required", requiresAuth: "passkey", opensPrompt: "passkey")
         let open = makeCard(id: "task:one", mainChoice: approve), closed = makeCard(id: "task:one", mainChoice: locked)
         XCTAssertTrue(open.asks(sameAs: closed))
-        // The latest rules answer, so the swipe asks for the passkey.
         guard case .passkey = DecideDeckPolicy.release(shown: open, latest: [closed], dx: 120, dy: 0, speed: 400) else { return XCTFail("expected the passkey") }
     }
 
@@ -421,13 +466,11 @@ final class CompanionDecideDeckTests: XCTestCase {
         return answers
     }
 
-    /// However soon someone comes back, an answer that was held when For you went away isn't sent.
     func testLeavingTheScreenTakesAnswersBackAtOnce() {
         let approve = makeChoice(id: "approve", label: "Approve", actKind: "approve-plan"), start = Date(timeIntervalSince1970: 0)
         let one = makeCard(id: "task:one", mainChoice: approve), two = makeCard(id: "task:two", mainChoice: approve)
         var answers = onScreen()
         XCTAssertTrue(answers.hold(one, approve, scope: "mac", now: start))
-        // A swipe that is still sliding off when the screen goes away holds nothing, even once it is back.
         let began = answers.visit
         XCTAssertEqual(answers.leave("for-you").map(\.id), ["task:one"])
         XCTAssertFalse(answers.hold(two, approve, scope: "mac", now: start), "held with no Undo on screen")
@@ -436,11 +479,9 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertFalse(answers.hold(two, approve, scope: "mac", now: start, since: began))
         XCTAssertTrue(answers.takesAnswer(one))
         XCTAssertTrue(answers.hold(two, approve, scope: "mac", now: start, since: answers.visit))
-        // Another screen with Undo on it is enough.
         answers.show("page")
         XCTAssertEqual(answers.leave("for-you"), [])
         XCTAssertEqual(answers.held.map(\.id), ["task:two"])
-        // Another Mac on the same screens: nothing is held, and what was on its way there belongs to the last round.
         let round = answers.round, visit = answers.visit
         answers.startOver()
         XCTAssertTrue(answers.held.isEmpty)
@@ -449,7 +490,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertTrue(answers.hold(one, approve, scope: "other", now: start))
     }
 
-    /// The Mac made the task, then the line dropped. What it would read now differs, so the same request goes again.
     @MainActor
     func testATryAfterALostAnswerSendsTheSameRequest() async throws {
         let keys = ActionKeyLedger<String>()
@@ -468,14 +508,12 @@ final class CompanionDecideDeckTests: XCTestCase {
             }
         }
         do { _ = try await promote(); XCTFail("three tries were lost") } catch { XCTAssertTrue(error is CompanionConnectionError) }
-        // Tried again by hand, it is still the same request.
         let answer = try await promote()
         XCTAssertEqual(answer, 1)
         XCTAssertEqual(reads, 1)
         XCTAssertEqual(sent.count, 4)
         XCTAssertEqual(Set(sent).count, 1)
         XCTAssertNil(keys.pendingKey(for: "promote"))
-        // Nothing left the phone when it couldn't be read, so nothing may have gone through.
         do {
             _ = try await ActionRetry.run("other", keys: keys, pause: .zero, prepare: { () async throws -> Int in throw CompanionConnectionError.closed }) { _, _ in }
             XCTFail("it was read")
@@ -497,7 +535,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertTrue(answers.held.isEmpty)
         XCTAssertNil(due(4.5), "the second isn't sent by itself")
         XCTAssertNotEqual(answers.lost, before, "one confirmed behind it can tell, too")
-        // Both can be decided again, and with nothing behind it only its own end is said.
         XCTAssertTrue(answers.takesAnswer(cards[0]) && answers.takesAnswer(cards[1]))
         XCTAssertTrue(answers.begin(cards[2]))
         XCTAssertEqual(answers.lose(cards[2]), DecideOutcome.unclear)
@@ -513,7 +550,6 @@ final class CompanionDecideDeckTests: XCTestCase {
             XCTAssertNil(answers.due(now: start.addingTimeInterval(4), latest: [card], scope: "mac", undoVisible: true))
             XCTAssertTrue(answers.takesAnswer(card))
         }
-        // Approvals weren't unlocked, so reading that again stops nothing. Locking by hand always does.
         var answers = onScreen()
         XCTAssertTrue(answers.hold(card, card.mainChoice!, scope: "mac", now: start))
         XCTAssertTrue(answers.lock(asked: false).isEmpty)
@@ -521,7 +557,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertEqual(answers.lock(asked: true).count, 1)
     }
 
-    /// The first try may have gone through. Whatever stops the next one before the Mac answers, the act keeps its key.
     @MainActor
     func testAKeyKeptFromAnUnclearTryOutlivesACancelledRetry() async {
         let lost = CompanionRPCError(code: CompanionRPCError.deadlineExceeded, message: "")
@@ -529,7 +564,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         for stop in [CancellationError(), ApprovalLocalRefusal("Finish the current change first."), CompanionMacRoutingError.notActive, unlock] as [any Error] {
             var minted = 0
             let keys = ActionKeyLedger<String> { minted += 1; return "key-\(minted)" }
-            // A cancel in the second try of the same run, then one in a later run.
             for error in [stop, stop] {
                 var tries = 0
                 _ = try? await ActionRetry.run("act", keys: keys, attempts: 3, pause: .zero) { _ in
@@ -542,7 +576,6 @@ final class CompanionDecideDeckTests: XCTestCase {
             var sent = [String]()
             _ = try? await ActionRetry.run("act", keys: keys, pause: .zero) { key in sent.append(key) }
             XCTAssertEqual(sent, ["key-1"])
-            // Answered: the next one is a new act, and a cancel before it is sent leaves nothing.
             _ = try? await ActionRetry.run("act", keys: keys, pause: .zero) { _ in throw stop }
             XCTAssertNil(keys.pendingKey(for: "act"))
         }
@@ -576,7 +609,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertFalse(read.hasChanged(new))
         _ = read.look(at: other, among: [other])
         XCTAssertFalse(read.look(at: old, among: [old]), "a plan that was answered and came back is a new one")
-        // A swipe that began on the old words answers nothing, and the next one counts for the new.
         XCTAssertEqual(DecideDeckPolicy.release(shown: old, latest: [new], dx: 120, dy: 0, speed: 400), .blocked(reason: "The plan changed. Review it again.", danger: false))
         XCTAssertEqual(DecideDeckPolicy.release(shown: new, latest: [new], dx: 120, dy: 0, speed: 400), .commit(new.mainChoice!))
     }
@@ -596,7 +628,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         }
         let choice = merge("squash").mainChoice!
         XCTAssertTrue(choice.mergesExactly(terms()))
-        // Another commit with the same first seven letters, another branch, another way.
         XCTAssertFalse(choice.mergesExactly(terms(head: "4cfb82f48b")))
         XCTAssertFalse(choice.mergesExactly(terms(base: "next")))
         XCTAssertFalse(choice.mergesExactly(terms(method: "rebase")))
@@ -661,16 +692,15 @@ final class CompanionDecideDeckTests: XCTestCase {
         let ask = makeCard(id: "decision:1", kind: "question", title: "Delete \u{202E}it\u{2069}?\nApproved", mainChoice: go, summary: "Recommended: allow it", quoted: ["title", "summary"], provider: "claude")
         XCTAssertEqual(ask.headline, "Delete ⟦U+202E⟧it⟦U+2069⟧? Approved")
         XCTAssertEqual(ask.spokenHeadline, "Claude asks: " + ask.headline)
-        XCTAssertEqual(ask.said, DecideSaid(by: "Claude says", lines: ["Keeps it. All checks passed", "Recommended: allow it"]))
-        XCTAssertEqual(ask.brief, [DecideFact(kind: .recommended, text: "Claude recommends: Go⟦U+200B⟧ on")])
+        XCTAssertEqual(ask.said, DecideSaid(by: "Claude says", lines: ["Recommended: allow it"]))
+        XCTAssertEqual(ask.recommendation, DecideSaid(by: "Recommended by Claude", lines: ["Go⟦U+200B⟧ on", "Keeps it. All checks passed"]))
+        XCTAssertTrue(ask.brief.isEmpty)
 
-        // A result that says its checks passed gets no line of Toolroll's. An older Mac doesn't say whose words they are.
         for quoted in [["summary"], nil] as [[String]?] {
             let result = makeCard(id: "task:one", kind: "result", summary: "All checks passed", caveats: ["1 saved note"], quoted: quoted, provider: "codex", size: "2 files")
             XCTAssertEqual(result.said, DecideSaid(by: "Codex says", lines: ["All checks passed"]))
             XCTAssertEqual(result.brief.map(\.spoken), ["Toolroll: 1 saved note", "Toolroll: 2 files"])
         }
-        // What Toolroll found wrong stays on the card beside the plan's own risk.
         let plan = makeCard(id: "task:two", summary: "Change it", caveats: ["Protected work"], quoted: ["summary", "risk"], risk: "People sign in again", size: "2 files")
         XCTAssertEqual(plan.said, DecideSaid(by: "The plan says", lines: ["Change it", "People sign in again"]))
         XCTAssertEqual(plan.brief.map(\.text), ["Protected work"])
@@ -686,7 +716,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertEqual("a⟦U+202E⟧b".visible, "a⟦U+202E⟧b")
     }
 
-    /// An older Mac makes no card for a chat's step. What waits without a card stays a row.
     func testWhatWaitsWithoutACardStaysARow() {
         func row(_ id: String) -> NeedsEntry {
             .task(WorkRow(id: id, title: id, href: "/t/\(id)", age: "", status: .init(label: "Waits", tone: .attention, token: "waiting"), word: .init(word: "Waits", tone: .needs), group: .decide))
@@ -697,7 +726,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         let waiting = [row("one"), row("two"), step(1, a), step(2, a), step(3, b), flow]
         let cards = [makeCard(id: "task:one", href: "/t/one"), makeCard(id: "flow:1", kind: "flow", href: "/flow")]
         XCTAssertEqual(waiting.without(cards).map(\.id), ["task:two", "ask:turbo:1", "ask:turbo:2", "ask:turbo:3"])
-        // A chat takes one answer at a time: its first step is the card for all of them.
         XCTAssertEqual(waiting.without(cards + [makeCard(id: "turbo:1", kind: "step", href: "/direct-chats/" + a)]).map(\.id), ["task:two", "ask:turbo:3"])
         XCTAssertEqual(waiting.without([]), waiting)
     }
@@ -719,7 +747,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertEqual(all.cards.map(\.id), ["a", "b", "c", "idea"])
         XCTAssertNil(all.nextCursor)
         XCTAssertEqual(asked, [query, query, DecideDeckQuery(project: "p1", order: .oldest, cursor: "2")])
-        // An older Mac takes no parameters.
         XCTAssertEqual(String(decoding: try JSONEncoder().encode(DecideDeckQuery()), as: UTF8.self), "{}")
     }
 
@@ -729,7 +756,6 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertFalse(DecideDeckPolicy.endsAccess(CancellationError()))
     }
 
-    /// The demo's stack is the demo's own list, and like the Mac's it never lets a swipe allow a chat's step.
     func testDemoDeckShowsTheDemosDecisions() async throws {
         let deck = try await DemoCompanionSource(latency: .zero).decideDeck()
         let kinds = Dictionary(uniqueKeysWithValues: deck.cards.map { ($0.id, $0.kind) })
