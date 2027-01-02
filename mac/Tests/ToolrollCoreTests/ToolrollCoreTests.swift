@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SQLite3
 import Testing
 @testable import ToolrollCore
 
@@ -1641,6 +1642,16 @@ struct ToolrollCoreTests {
 
     @Test("LocalDaemonBootstrapper enriches Finder PATH, prefers bundled daemon > CLI > npx, and surfaces install command")
     func localDaemonBootstrapperResolutionAndArgs() {
+        let launcher = "/Applications/Toolroll.app/Contents/Resources/bin/toolroll"
+        let external = "/opt/homebrew/bin/toolroll"
+        for available in [[launcher], [launcher, external], [external], []] {
+            let found = BackgroundServiceBridge.locateToolrollBinary(
+                bundleResourcePath: "/Applications/Toolroll.app/Contents/Resources",
+                isExecutable: { available.contains($0) }
+            )
+            #expect(found == available.first)
+        }
+
         let enriched = LocalDaemonBootstrapper.enrichedPATH(base: "/usr/bin:/bin", home: "/Users/alex")
         let dirs = enriched.split(separator: ":").map(String.init)
         #expect(Array(dirs.prefix(4)) == ["/Users/alex/.local/bin", "/Users/alex/.bun/bin", "/Users/alex/.gemini/bin", "/opt/homebrew/bin"])
@@ -1730,6 +1741,138 @@ struct ToolrollCoreTests {
         )
         #expect(npxSpec?.executable == "/opt/homebrew/bin/npx")
         #expect(npxSpec?.arguments == ["--yes", "toolroll", "up", "--laptop", "--no-open"])
+
+        for draining in [false, true] {
+            for managed in [false, true] {
+                for work: Int? in [nil, 0, 1] {
+                    let action = LocalDaemonBootstrapper.bundledAction(
+                        running: "0.9.271", bundled: "0.9.272", managed: managed, draining: draining, active: work
+                    )
+                    let idle: BundledDaemonAction = work == nil ? .checkIdle : work == 0 ? .restart : .connect
+                    #expect(action == (draining ? .wait : managed ? idle : .connect))
+                }
+            }
+        }
+        for version in ["", "unknown", "0.9.272", "0.10.0"] {
+            #expect(LocalDaemonBootstrapper.bundledAction(
+                running: version, bundled: "0.9.272", managed: true, draining: false, active: 0
+            ) == .connect)
+        }
+
+        #expect(LocalDaemonBootstrapper.shouldRefreshBundledDaemon(
+            runningVersion: "0.9.271", bundledVersion: "0.9.272", activeWorkCount: 0, isManagedBundledService: true
+        ) == true)
+        #expect(LocalDaemonBootstrapper.shouldRefreshBundledDaemon(
+            runningVersion: "0.9.271", bundledVersion: "0.9.272", activeWorkCount: 1, isManagedBundledService: true
+        ) == false)
+        #expect(LocalDaemonBootstrapper.shouldRefreshBundledDaemon(
+            runningVersion: "0.9.271", bundledVersion: "0.9.272", activeWorkCount: 0, isManagedBundledService: false
+        ) == false)
+        #expect(LocalDaemonBootstrapper.shouldRefreshBundledDaemon(
+            runningVersion: "0.9.272", bundledVersion: "0.9.272", activeWorkCount: 0, isManagedBundledService: true
+        ) == false)
+    }
+
+    @Test("A bundled restart rechecks work, controller identity and the drain under the database lock")
+    func bundledRestartAdmission() throws {
+        let temporary = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(temporary) }
+        let root = URL(fileURLWithPath: String(cString: temporary)).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("orders.db").path
+        let target = LocalConsoleDescriptor(origin: "http://127.0.0.1:9876", databasePath: path, account: "alice")
+        let epoch = String(repeating: "a", count: 32)
+        let console = LoginConsole(target: target, secret: "", pid: 42, port: 9876, socket: "", build: "1.0.0", epoch: epoch)
+        var db: OpaquePointer?
+        try #require(sqlite3_open(path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        func write(_ sql: String) throws {
+            try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        }
+        try write("""
+            CREATE TABLE console_instance(id, pid, key_epoch);
+            INSERT INTO console_instance VALUES(1,42,'\(epoch)');
+            CREATE TABLE service_lifecycle(component, pid, state, drain_until);
+            INSERT INTO service_lifecycle VALUES('console:9876',42,'started',NULL);
+            \(Self.serviceSchema)
+            ATTACH DATABASE '\(path).terminals.sqlite' AS terminals;
+            CREATE TABLE terminals.live_terminal(console_pid);
+            """)
+        try #require(ComputerUseConsole.owned(path, S_IFREG, 0o022))
+        try #require(ComputerUseConsole.owned(path + ".terminals.sqlite", S_IFREG, 0o022))
+        var stops = 0
+        func refresh() -> Bool {
+            LocalDaemonBootstrapper.withIdleDaemon(console, bundled: "1.1.0", managed: true) {
+                stops += 1
+                return sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_BUSY
+            }
+        }
+        #expect(refresh())
+        for sql in ["INSERT INTO run VALUES(NULL)", "INSERT INTO chat_turn VALUES('running')",
+                    "INSERT INTO terminals.live_terminal VALUES(42)", "UPDATE service_lifecycle SET state='draining'",
+                    "UPDATE builder_service SET desired='stopped'", "UPDATE console_instance SET key_epoch='other'"] {
+            try write(sql)
+            #expect(!refresh())
+            try write("""
+                DELETE FROM run; DELETE FROM chat_turn; DELETE FROM terminals.live_terminal;
+                UPDATE service_lifecycle SET state='started'; UPDATE builder_service SET desired='running';
+                UPDATE console_instance SET key_epoch='\(epoch)';
+                """)
+        }
+        #expect(stops == 1)
+        #expect(refresh())
+    }
+
+    @Test("ToolrollCLIShim installs safely, refuses DMG mounts, symlinks, and foreign files")
+    func toolrollCLIShimSafetyAndIdempotency() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("toolroll-cli-shim-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("home").path
+        let app = root.appendingPathComponent("Applications/Toolroll.app")
+        let launcher = app.appendingPathComponent("Contents/Resources/bin/toolroll")
+        try fm.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\necho ok\n".write(to: launcher, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
+
+        let dmgRefusal = ToolrollCLIShim.install(bundleURL: URL(fileURLWithPath: "/Volumes/Toolroll 0.9.272/Toolroll.app"), home: home, envPATH: "/usr/bin")
+        #expect(dmgRefusal == .refused("Move Toolroll.app to Applications first, then install the CLI."))
+
+        let first = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "/usr/bin")
+        let expectedPath = "\(home)/.local/bin/toolroll"
+        #expect(first == .installed(path: expectedPath, pathAlreadyConfigured: false, shadowedBy: nil))
+        #expect(ToolrollCLIShim.isInstalled(home: home) == true)
+
+        let second = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "\(home)/.local/bin:/usr/bin")
+        #expect(second == .installed(path: expectedPath, pathAlreadyConfigured: true, shadowedBy: nil))
+
+        let earlierBin = root.appendingPathComponent("homebrew-bin")
+        try fm.createDirectory(at: earlierBin, withIntermediateDirectories: true)
+        let earlierCLI = earlierBin.appendingPathComponent("toolroll")
+        try "#!/bin/sh\necho old\n".write(to: earlierCLI, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: earlierCLI.path)
+        let shadowed = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "\(earlierBin.path):\(home)/.local/bin:/usr/bin")
+        #expect(shadowed == .installed(path: expectedPath, pathAlreadyConfigured: true, shadowedBy: earlierCLI.path))
+
+        try "#!/bin/sh\necho foreign\n".write(toFile: expectedPath, atomically: true, encoding: .utf8)
+        let foreign = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "/usr/bin")
+        if case .refused(let reason) = foreign {
+            #expect(reason.contains("wasn’t created by Toolroll"))
+        } else {
+            Issue.record("Expected refusal on foreign file, got \(foreign)")
+        }
+
+        try fm.removeItem(atPath: expectedPath)
+        try fm.createSymbolicLink(atPath: expectedPath, withDestinationPath: "/usr/bin/true")
+        let symlink = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "/usr/bin")
+        if case .refused(let reason) = symlink {
+            #expect(reason.contains("symlink already exists"))
+        } else {
+            Issue.record("Expected refusal on symlink, got \(symlink)")
+        }
     }
 
     @Test("DiffReviewEngine parses unified git diffs with line numbers and formats multi-file line-range review batches")

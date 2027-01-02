@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { assertIsolated, isolatedEnvironment } from "../scripts/isolated-env.mjs";
 import { refuseTrial, verifyUpdateSettings } from "../mac/scripts/verify-update.mjs";
+import { expectedBundledPaths, normalizeTargetArches, verifyBundledDaemon } from "../mac/scripts/bundle-daemon.mjs";
 import { renderHomebrewCask } from "../mac/scripts/render-homebrew-cask.mjs";
 import { changelogWith } from "./release-main.js";
 
@@ -20,8 +21,12 @@ describe("renderHomebrewCask", () => {
     expect(cask).toContain(`sha256 "${sha}"`);
     expect(cask).toContain('url "https://github.com/ap9000/toolroll/releases/download/v#{version}/Toolroll-#{version}-macos.dmg"');
     expect(cask).toContain('depends_on macos: ">= :sonoma"');
-    expect(cask).toContain('depends_on formula: "ap9000/toolroll/toolroll"');
+    expect(cask).toContain('conflicts_with formula: "ap9000/toolroll/toolroll"');
+    expect(cask).toContain("brew uninstall --formula --ignore-dependencies ap9000/toolroll/toolroll");
+    expect(cask).not.toContain('depends_on formula:');
     expect(cask).toContain('app "Toolroll.app"');
+    expect(cask).toContain('binary "#{appdir}/Toolroll.app/Contents/Resources/bin/toolroll"');
+    expect(cask).toContain('binary "#{appdir}/Toolroll.app/Contents/Resources/bin/standing-orders"');
     expect(cask).not.toContain(".config/nightorders");
   });
 
@@ -173,6 +178,76 @@ describe("macOS release signing contract", () => {
     expect(signed.filter(line => line.includes("--deep"))).toEqual([]);
     expect(signed.filter(line => line.includes(" --entitlements "))).toEqual([signed[5]]);
     expect(signed[0]).toContain("--preserve-metadata=entitlements");
+  });
+
+  it("signs bundled daemon Mach-O binaries before Sparkle and applies Node JIT entitlements to daemon/node", () => {
+    const { result } = runStep({ run: `
+      mkdir -p bin/Sparkle.framework bin/x_GhosttyTerminal.bundle/terminfo/67
+      touch bin/x_GhosttyTerminal.bundle/Info.plist bin/x_GhosttyTerminal.bundle/terminfo/67/ghostty
+      printf '#!/bin/sh\n' > bin/ToolrollApp; chmod +x bin/ToolrollApp
+      export BIN="$PWD/bin" SIGNED="$PWD/signed-bundled" TOOLROLL_SIGN_IDENTITY="Developer ID Application: Example (EXAMPLE123)"
+      ${standIns({
+        swift: 'case "$*" in *--show-bin-path*) echo "$BIN";; esac',
+        node: `case "$2" in
+          --list-mach-o) exec "${process.execPath}" "$@" ;;
+          --resources)
+            res="$3"
+            mkdir -p "$res/daemon/dist" "$res/daemon/modules"
+            for name in node dist/toolroll-engine modules/pty.node modules/unexpected; do
+              printf '\\376\\355\\372\\317' > "$res/daemon/$name"
+            done
+            touch "$res/daemon/fake.dylib"
+            ln -s modules/pty.node "$res/daemon/alias.node"
+            ln -s . "$res/daemon/cycle"
+            ;;
+        esac`,
+        ditto: 'cp -R "$1" "$2"', xattr: ":",
+        codesign: 'case "$*" in *--sign*) echo "$*" >> "$SIGNED";; esac',
+      })}
+      bash "${join(import.meta.dirname, "../mac/build-app.sh")}" --version 1.2.3 --output "$PWD/Bundled.app"
+    ` }, {});
+    expect(result.status, result.stderr).toBe(0);
+    const signed = readFileSync(join(root, "signed-bundled"), "utf8").trim().split("\n");
+    expect(signed.map(line => line.slice(line.lastIndexOf("/") + 1))).toEqual([
+      "toolroll-engine",
+      "pty.node",
+      "unexpected",
+      "node",
+      "Downloader.xpc",
+      "Installer.xpc",
+      "Autoupdate",
+      "Updater.app",
+      "Sparkle.framework",
+      "Bundled.app",
+    ]);
+    expect(signed.filter(line => line.includes("--deep"))).toEqual([]);
+    expect(signed[3]).toContain("entitlements-node.plist");
+    expect(signed[9]).toContain("entitlements.plist");
+  });
+
+  it("verifies required bundled daemon files and manifest architectures", () => {
+    expect(normalizeTargetArches({ universal: true })).toEqual(["arm64", "x64"]);
+    expect(normalizeTargetArches({ arch: "x86_64" })).toEqual(["x64"]);
+    const res = mkdtempSync(join(root, "daemon-verify-"));
+    for (const file of expectedBundledPaths(res, ["arm64", "x64"])) {
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, file.endsWith("manifest.json") ? JSON.stringify({ version: "0.9.273", nodeVersion: "v24.24.0", arches: ["arm64", "x64"] }) : "ok");
+    }
+    const run = (file: string, args: string[], options: { env: { PATH: string } }) => {
+      expect(options.env.PATH).toBe("/usr/bin:/bin");
+      if (file.endsWith("/lipo") && args[0]?.endsWith("/node")) expect(args.slice(1)).toEqual(["-verify_arch", "arm64", "x86_64"]);
+      if (file.endsWith("/toolroll-engine")) return "toolroll-engine 0.1.0 schema 243";
+      return file.endsWith("/node") ? "v24.24.0" : "0.9.273";
+    };
+    expect(verifyBundledDaemon(res, ["arm64", "x64"], run).version).toBe("0.9.273");
+    for (const broken of ["lipo", "toolroll-engine", "toolroll"]) {
+      expect(() => verifyBundledDaemon(res, ["arm64", "x64"], (file: string, ...args: [string[], { env: { PATH: string } }]) => {
+        if (file.endsWith("/" + broken)) throw Error("Cannot run " + broken);
+        return run(file, ...args);
+      })).toThrow("Cannot run " + broken);
+    }
+    rmSync(join(res, "daemon/node"));
+    expect(() => verifyBundledDaemon(res, ["arm64", "x64"])).toThrow(/Bundled daemon is incomplete/);
   });
 
   it("never releases an update trial, however it was built", () => {

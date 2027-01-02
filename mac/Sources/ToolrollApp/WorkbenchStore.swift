@@ -4558,6 +4558,17 @@ public final class WorkbenchStore {
             self.isSignInSheetOpen = true
         }
         self.client = fresh
+        Task { [weak self, weak fresh] in
+            while await LocalDaemonBootstrapper.refreshPending(database: creds.databasePath) {
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                guard let self, let fresh, self.client === fresh, !self.isUpdatingBackgroundService else { return }
+                if await LocalDaemonBootstrapper.retryBundledRefresh(database: creds.databasePath) {
+                    guard self.client === fresh else { return }
+                    await self.startLocalEngine(silent: true, allowNpxFallback: false)
+                    return
+                }
+            }
+        }
         await fresh.onSessionRenewed { [weak self, weak fresh] renewed in
             Task { @MainActor in
                 guard let fresh, self?.client === fresh else { return }
@@ -4688,6 +4699,8 @@ public final class WorkbenchStore {
                     return
                 }
                 let generation = self.terminalStore.sessionGeneration
+                guard await LocalDaemonBootstrapper.prepareLocalConnection(), !Task.isCancelled,
+                      self.client == nil, generation == self.terminalStore.sessionGeneration else { continue }
                 if let creds = await LocalConsoleConnector.discoverAndConnect() {
                     guard !Task.isCancelled, !self.activeProfile.isDemo, self.client == nil,
                           generation == self.terminalStore.sessionGeneration else { continue }
@@ -4713,6 +4726,8 @@ public final class WorkbenchStore {
         if silent && activeProfile.isDemo { return false }
         leavePreviewForLocalWorkspace()
         let generation = terminalStore.sessionGeneration
+        guard await LocalDaemonBootstrapper.prepareLocalConnection(), !Task.isCancelled,
+              generation == terminalStore.sessionGeneration, !activeProfile.isDemo else { return false }
         let discovered = await LocalConsoleConnector.discoverAndConnect()
         guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
         if let creds = discovered {

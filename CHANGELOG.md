@@ -5,6 +5,17 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+Toolroll for Mac now includes everything you need to run locally.
+
+### New
+- **All-in-one Mac download.** Drag Toolroll from the DMG to Applications. To use it in Terminal, choose **Toolroll → Install “toolroll” CLI…**.
+
+### Action needed
+- **Switching from the Homebrew formula?** Let work finish, run `toolroll background off` if you enabled the login item, quit the app, then run `toolroll stop`.
+  Run `brew uninstall --formula --ignore-dependencies ap9000/toolroll/toolroll` before you [install or upgrade the cask](docs/guide/mac-release.md#switch-from-the-old-homebrew-formula).
+
 ## 0.9.272 — 2027-01-01
 
 Native Domain Leads on Mac and iPhone, faster 1–2 tap iOS reviews, clearer Mac approvals, and faster Apple launches and scrolling.
