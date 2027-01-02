@@ -304,7 +304,15 @@ extension AccountSwitchTests {
     @Test("One main window advances the log and conversation without loading a hidden diff")
     func sharedRunWindow() async throws {
         let path = "/agents/live/run/7"
-        let store = opened([path: ["live": true, "window": ["ok": true, "cursor": "a", "records": []]]])
+        let suite = UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let store = WorkbenchStore(profileStore: ProfileStore(fileURL: file), demoMode: false, preferences: preferences)
+        AccountEngine.with { $0 = .init(replies: [path: ["live": true, "window": ["ok": true, "cursor": "a", "records": []]]]) }
+        store.isLocalSession = true
+        connect(store, as: "alice")
+        defer { store.client = nil }
         store.isInspectorVisible = false
         store.workspaceMode = .workbench
         store.isSetupOpen = false

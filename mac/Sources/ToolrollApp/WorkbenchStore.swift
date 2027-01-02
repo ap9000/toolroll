@@ -1119,6 +1119,7 @@ public final class WorkbenchStore {
                 resetRunReads()
                 directReads.reset()
                 liveInvalidations.reset()
+                disconnectReads.reset()
                 pickerReads.reset()
                 pickerReadProject = nil
                 appliedChatRead.removeAll()
@@ -1152,6 +1153,7 @@ public final class WorkbenchStore {
     deinit { sseTask?.cancel() }
     private var sseRooms: [String] = []
     private let liveInvalidations = LiveInvalidations()
+    private let disconnectReads = LiveShelfFeed()
     private let liveClock: @Sendable () -> Date
     private var demoApprovedTasks: Set<String> = []
 
@@ -10254,8 +10256,13 @@ public final class WorkbenchStore {
                 if self?.sseConnected == true { backoffSeconds = 1 }
                 self?.sseConnected = false
                 if let self, self.mountedShelves > 0 {
-                    self.enqueueLiveRead(.fleet)
-                    self.enqueueLiveRead(.workList)
+                    self.disconnectReads.request { [weak self] in
+                        guard let self, self.client === client, !self.sseConnected else { return }
+                        await self.refreshLiveFleet()
+                        guard !Task.isCancelled, self.client === client else { return }
+                        if let rows = await self.rowsInOrder(client) { self.applyWorkRows(rows) }
+                        if self.client === client, self.isLocalSession { await self.refreshDirectChats() }
+                    }
                 }
                 try? await Task.sleep(nanoseconds: backoffSeconds * 1_000_000_000)
                 backoffSeconds = min(backoffSeconds * 2, 16)
