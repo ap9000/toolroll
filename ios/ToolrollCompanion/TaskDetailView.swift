@@ -4197,17 +4197,6 @@ private struct TaskNavBarChrome: ViewModifier {
     }
 }
 
-private struct QuestionAnswersBox: View {
-    let options: [QuestionAnswers.Option]
-    @Binding var note: String
-    let busy: Bool
-    let onChoose: (String) -> Void
-
-    var body: some View {
-        QuestionAnswers(options, note: $note, busy: busy, direct: true, save: onChoose)
-    }
-}
-
 private struct TaskRetryComposerView: View {
     @Bindable var drafts: TaskDetailDrafts
     let current: Bool

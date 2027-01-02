@@ -80,7 +80,6 @@ struct SettingsView: View {
         default: nil
         }
     }
-    @State private var policyProblem: String?
     @State private var savingFast = false
     @State private var fastProblem: String?
     @State private var commandProblem: String?
@@ -242,10 +241,8 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { closeButton }
             .task(id: [appState.chatScope, String(appState.leadSettingsRevision)]) { await loadModels() }
-            .task {
-                await appState.refreshPasskeyStatus()
-                await appState.refreshUpdateStatus(quiet: true)
-            }
+            .task { await appState.refreshPasskeyStatus() }
+            .task(id: appState.updateTick) { await appState.refreshUpdateStatus(quiet: true) }
             .onDisappear { searching = false }
         }
         .presentationDetents([.large])
@@ -647,7 +644,6 @@ struct SettingsView: View {
     }
 
     private var registered: Bool { appState.isDemoMode || appState.passkeyStatus?.registered == true }
-    private var macWindow: Int? { appState.passkeyStatus?.windowMinutes }
 
     @ViewBuilder private var approvals: some View {
         if paired, let fast = appState.passkeyStatus?.fast {
@@ -712,27 +708,6 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
             Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func addedText(_ iso: String?) -> String {
-        guard let date = RelativeTime.date(iso) else { return "iCloud Keychain" }
-        return "Added \(date.formatted(.dateTime.month(.abbreviated).day())) · iCloud Keychain"
-    }
-
-    private var passkeyCountText: String {
-        guard let status = appState.passkeyStatus else { return appState.isDemoMode ? "Demo" : appState.isOffline ? "Unavailable offline" : "Checking…" }
-        if status.count == 0 { return "None on your account yet" }
-        return status.count == 1 ? "1 on your account" : "\(status.count) on your account"
-    }
-
-    private var windowText: String {
-        guard let mins = macWindow else { return appState.isDemoMode ? "Demo" : appState.isOffline ? "—" : "Checking…" }
-        switch mins {
-        case 0: return "Every approval"
-        case 60: return "Once per hour"
-        case 480: return "Once every 8 hours"
-        default: return "Once per \(mins) min"
         }
     }
 

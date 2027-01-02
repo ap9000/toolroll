@@ -42,8 +42,7 @@ struct RoadmapSearch: ViewModifier {
 private struct RoadmapLoad: Equatable {
     let scope: String?
     let request: CompanionRoadmapBoardRequest
-    let live: Int
-    let refresh: Int
+    let tick: Int
 }
 
 private struct RoadmapUpdates: ViewModifier {
@@ -53,7 +52,7 @@ private struct RoadmapUpdates: ViewModifier {
     @State private var opened = false
 
     func body(content: Content) -> some View {
-        let load = RoadmapLoad(scope: app.chatScope, request: request, live: app.liveRoadmapTick, refresh: app.refreshTick)
+        let load = RoadmapLoad(scope: app.chatScope, request: request, tick: app.roadmapTick)
         content
             .task(id: load) {
                 guard !Task.isCancelled, app.chatScope == load.scope else { return }
@@ -109,14 +108,7 @@ struct RoadmapView: View {
     let appState: CompanionAppState
 
     @State private var layout: RoadmapLayoutMode = .list
-    @State private var groupBy: RoadmapGroupBy = .column
-    @State private var sort: RoadmapOrdering = .manual
-    @State private var includeArchived = false
-    @State private var showCompleted: Bool = true
-    @State private var selectedRepo: String? = nil
-    @State private var selectedPriority: Int? = nil
-    @State private var searchText: String = ""
-    @State private var query: String?
+    private var filters: RoadmapStore.Filters { appState.roadmap.phoneFilters }
     @State private var collapsedGroups: Set<String> = []
     @State private var selectedBoardColumn: String = "inbox"
     @State private var path: [RoadmapRoute] = []
@@ -130,19 +122,7 @@ struct RoadmapView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.toolrollAppearance) private var appearance
 
-    private var boardRequest: CompanionRoadmapBoardRequest {
-        CompanionRoadmapBoardRequest(
-            repo: selectedRepo,
-            q: query,
-            priorities: selectedPriority.map { [$0] },
-            includeArchived: includeArchived,
-            groupBy: groupBy,
-            sort: sort,
-            orderCompletedByRecency: true,
-            showCompleted: showCompleted,
-            showSubItems: includeArchived ? true : nil
-        )
-    }
+    private var boardRequest: CompanionRoadmapBoardRequest { filters.request(phone: true) }
 
     private var state: Loadable<RoadmapBoardResponse> { appState.roadmapBoardState }
 
@@ -161,6 +141,7 @@ struct RoadmapView: View {
     }
 
     var body: some View {
+        @Bindable var filters = filters
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 headerBar
@@ -224,7 +205,7 @@ struct RoadmapView: View {
             case .terminals, .taskTerminal, .terminalSession: path.append(.terminal(route))
             }
         })
-        .modifier(RoadmapSearch(text: searchText, query: $query))
+        .modifier(RoadmapSearch(text: filters.searchText, query: $filters.query))
         .modifier(RoadmapUpdates(app: appState, request: boardRequest) {
             syncPendingFromAppState()
         })
@@ -234,12 +215,12 @@ struct RoadmapView: View {
         .onChange(of: appState.pendingRoadmapItemId) { _, _ in syncPendingFromAppState() }
         .sheet(isPresented: $showDisplaySheet) {
             RoadmapDisplaySheet(
-                groupBy: $groupBy,
-                sort: $sort,
-                showCompleted: $showCompleted,
-                includeArchived: $includeArchived,
-                selectedRepo: $selectedRepo,
-                selectedPriority: $selectedPriority,
+                groupBy: $filters.groupBy,
+                sort: $filters.sort,
+                showCompleted: $filters.showCompleted,
+                includeArchived: $filters.includeArchived,
+                selectedRepo: $filters.selectedRepo,
+                selectedPriority: $filters.selectedPriority,
                 projects: state.value?.projects ?? []
             )
         }
@@ -324,7 +305,8 @@ struct RoadmapView: View {
     }
 
     private var headerBar: some View {
-        VStack(spacing: 10) {
+        @Bindable var filters = filters
+        return VStack(spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) { boardTitle.fixedSize(); Spacer(minLength: 0); boardActions.fixedSize() }
                 VStack(alignment: .leading, spacing: 0) { boardTitle; boardActions }
@@ -334,13 +316,13 @@ struct RoadmapView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.muted)
-                TextField("Search roadmap", text: $searchText)
+                TextField("Search roadmap", text: $filters.searchText)
                     .font(.subheadline)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("roadmap.search")
-                if !searchText.isEmpty {
+                if !filters.searchText.isEmpty {
                     Button {
-                        searchText = ""
+                        filters.searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.footnote)
@@ -360,7 +342,7 @@ struct RoadmapView: View {
     }
 
     private var hasActiveFilters: Bool {
-        selectedRepo != nil || selectedPriority != nil || groupBy != .column || sort != .manual || !showCompleted || includeArchived
+        filters.selectedRepo != nil || filters.selectedPriority != nil || filters.groupBy != .column || filters.sort != .manual || !filters.showCompleted || filters.includeArchived
     }
 
     private func noticeBanner(_ text: String) -> some View {
@@ -635,7 +617,7 @@ struct RoadmapView: View {
 
     private func ordered(_ cards: [RoadmapCard]) -> [RoadmapCard] {
         let lists = appState.lists
-        let visible = cards.filter { !appState.usesDemoData || includeArchived || !lists["roadmap:" + $0.id].hidden }
+        let visible = cards.filter { !appState.usesDemoData || filters.includeArchived || !lists["roadmap:" + $0.id].hidden }
         return lists.ordered(visible) { "roadmap:" + $0.id }
     }
 
@@ -716,14 +698,7 @@ struct IPadRoadmapView: View {
     var onOpenTask: (String) -> Void
 
     @State private var layout: RoadmapLayoutMode = .board
-    @State private var groupBy: RoadmapGroupBy = .column
-    @State private var sort: RoadmapOrdering = .manual
-    @State private var showCompleted: Bool = true
-    @State private var selectedRepo: String? = nil
-    @State private var selectedPriority: Int? = nil
-    @State private var columnFilter: [String]? = nil
-    @State private var searchText: String = ""
-    @State private var query: String?
+    private var filters: RoadmapStore.Filters { appState.roadmap.tabletFilters }
 
     @State private var selectedItemId: String? = nil
     @State private var showInspector: Bool = true
@@ -745,18 +720,7 @@ struct IPadRoadmapView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.toolrollAppearance) private var appearance
 
-    private var boardRequest: CompanionRoadmapBoardRequest {
-        CompanionRoadmapBoardRequest(
-            repo: selectedRepo,
-            q: query,
-            columns: columnFilter,
-            priorities: selectedPriority.map { [$0] },
-            groupBy: groupBy,
-            sort: sort,
-            orderCompletedByRecency: true,
-            showCompleted: showCompleted
-        )
-    }
+    private var boardRequest: CompanionRoadmapBoardRequest { filters.request(phone: false) }
 
     private var state: Loadable<RoadmapBoardResponse> { appState.roadmapBoardState }
 
@@ -774,6 +738,7 @@ struct IPadRoadmapView: View {
     }
 
     var body: some View {
+        @Bindable var filters = filters
         VStack(spacing: 0) {
             iPadToolbar
             Divider().background(ToolrollTheme.border)
@@ -836,24 +801,24 @@ struct IPadRoadmapView: View {
         .onKeyPress { press in
             handleKeyPress(press)
         }
-        .modifier(RoadmapSearch(text: searchText, query: $query))
+        .modifier(RoadmapSearch(text: filters.searchText, query: $filters.query))
         .modifier(RoadmapUpdates(app: appState, request: boardRequest) {
             syncPendingFromAppState()
             if selectedItemId == nil {
                 selectedItemId = orderedCards.first?.id
             }
-            if !showQuickAdd && searchText.isEmpty { boardFocused = true }
+            if !showQuickAdd && filters.searchText.isEmpty { boardFocused = true }
         })
         .cancelAlertOnPresentation(showQuickAdd || showDisplaySheet)
         .onChange(of: appState.pendingRoadmapDraft) { _, _ in syncPendingFromAppState() }
         .onChange(of: appState.pendingRoadmapItemId) { _, _ in syncPendingFromAppState() }
         .sheet(isPresented: $showDisplaySheet) {
             RoadmapDisplaySheet(
-                groupBy: $groupBy,
-                sort: $sort,
-                showCompleted: $showCompleted,
-                selectedRepo: $selectedRepo,
-                selectedPriority: $selectedPriority,
+                groupBy: $filters.groupBy,
+                sort: $filters.sort,
+                showCompleted: $filters.showCompleted,
+                selectedRepo: $filters.selectedRepo,
+                selectedPriority: $filters.selectedPriority,
                 projects: state.value?.projects ?? []
             )
         }
@@ -926,15 +891,16 @@ struct IPadRoadmapView: View {
     }
 
     private var iPadToolbar: some View {
-        HStack(spacing: 12) {
+        @Bindable var filters = filters
+        return HStack(spacing: 12) {
             Text("Roadmap")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
                 .accessibilityIdentifier("ipad.roadmap.title")
 
-            if let columnFilter, !columnFilter.isEmpty {
+            if filters.columnFilter?.isEmpty == false {
                 Button {
-                    self.columnFilter = nil
+                    filters.columnFilter = nil
                 } label: {
                     Label("Clear column filter", systemImage: "xmark.circle")
                         .font(.caption.weight(.medium))
@@ -954,13 +920,13 @@ struct IPadRoadmapView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(ToolrollTheme.muted)
-                TextField("Search (/)", text: $searchText)
+                TextField("Search (/)", text: $filters.searchText)
                     .font(.subheadline)
                     .focused($searchFocused)
                     .frame(width: 180)
                     .autocorrectionDisabled()
-                if !searchText.isEmpty {
-                    Button { searchText = "" } label: {
+                if !filters.searchText.isEmpty {
+                    Button { filters.searchText = "" } label: {
                         Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(ToolrollTheme.muted)
                     }
                 }
@@ -1247,13 +1213,13 @@ struct IPadRoadmapView: View {
         case .search:
             searchFocused = true
         case .goInbox:
-            if let id = state.value?.columns.first(where: { $0.role == "inbox" })?.id { columnFilter = [id] }
+            if let id = state.value?.columns.first(where: { $0.role == "inbox" })?.id { filters.columnFilter = [id] }
         case .goNext:
-            if let id = state.value?.columns.first(where: { $0.role == "next_up" })?.id { columnFilter = [id] }
+            if let id = state.value?.columns.first(where: { $0.role == "next_up" })?.id { filters.columnFilter = [id] }
         case .goDone:
-            if let id = state.value?.columns.first(where: { $0.role == "done" })?.id { columnFilter = [id] }
+            if let id = state.value?.columns.first(where: { $0.role == "done" })?.id { filters.columnFilter = [id] }
         case .goMine:
-            columnFilter = nil
+            filters.columnFilter = nil
         case .create:
             showQuickAdd = true
         case .status:

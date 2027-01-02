@@ -501,18 +501,6 @@ struct SessionTitle<Title: View>: View {
     }
 }
 
-struct SessionIndicator: View {
-    @Environment(CompanionAppState.self) private var app
-
-    var body: some View {
-        if !app.isLoginOnlyPasskeys, let until = app.approvalsUnlockedUntil(now: .now) {
-            TimelineView(SessionTicks(until: until)) { tick in
-                SessionMenu(until: until, now: tick.date)
-            }
-        }
-    }
-}
-
 /// Pinned slim strip for screens using native iOS 26 navigationTitle/navigationSubtitle where the bar
 /// has no custom `.principal` slot, disappearing automatically the moment the session locks or expires.
 struct SessionIndicatorBar: View {
