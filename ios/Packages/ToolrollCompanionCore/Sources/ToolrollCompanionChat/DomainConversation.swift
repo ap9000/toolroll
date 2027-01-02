@@ -1,4 +1,5 @@
 import SwiftUI
+import ToolrollCompanionTransport
 
 public struct DomainConversation: View {
     private let leadId, name: String

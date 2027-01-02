@@ -48,7 +48,8 @@ let package = Package(
         .executableTarget(
             name: "ToolrollApp",
             dependencies: [
-                .product(name: "ToolrollCompanionCore", package: "ToolrollCompanionCore"),
+                .product(name: "ToolrollCompanionTransport", package: "ToolrollCompanionCore"),
+                .product(name: "ToolrollCompanionChat", package: "ToolrollCompanionCore"),
                 "ToolrollCore",
                 "ToolrollRoadmapUI",
                 "Sparkle",

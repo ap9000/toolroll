@@ -242,47 +242,32 @@ public enum DecideDeckPolicy {
         switch choice.actKind {
         case "deny-step": return .commit(choice)
         case "allow-step":
-            guard requestShown, card.request?.displayInput != nil, choice.opensPrompt != "card", choice.digest == card.request?.digest else {
-                return .openCard(href: card.href, reason: choice.reason ?? "Read the whole request first.")
+            guard requestShown else { return .openCard(href: card.href, reason: "Read the whole request first.") }
+            switch DecisionEligibility.evaluate(card, choice: choice, selection: .stepButton) {
+            case .direct: return .commit(choice)
+            case .authenticate: return .passkey(choice, reason: "Needs your passkey.")
+            default: return .openCard(href: card.href, reason: choice.reason ?? "Read the whole request first.")
             }
-            return choice.requiresAuth == "none" ? .commit(choice) : .passkey(choice, reason: "Needs your passkey.")
         default: return evaluateChoice(card: card, choice: choice)
         }
     }
 
     public static func evaluateChoice(card: DecideCard, choice: DecideChoice) -> DecideSwipeIntent {
-        let danger = choice.destructive || choice.blockCode == "destructive" || choice.blockCode == "security-finding"
-        if choice.destructive {
-            return .blocked(
-                reason: choice.reason ?? "Destructive choices can't be decided by swipe. Open the card.",
-                danger: true
-            )
-        }
-        if choice.actKind == "open", card.blockCode != "viewer-only", !card.alreadyAnswered {
-            return .openCard(href: card.href, reason: choice.reason ?? "Open the card to finish this decision.")
-        }
-        if !choice.swipeAllowed {
-            if choice.blockCode == "auth-required", choice.opensPrompt == "passkey" || choice.requiresAuth == "passkey" {
+        let selection: DecisionEligibility.Selection = card.mainChoice == choice ? .primary : .alternative
+        switch DecisionEligibility.evaluate(card, choice: choice, selection: selection) {
+        case .direct: return .commit(choice)
+        case .note: return .note(choice)
+        case .authenticate:
+            if (choice.swipeAllowed || choice.blockCode == "auth-required"),
+               choice.opensPrompt == "passkey" || choice.requiresAuth == "passkey" {
                 return .passkey(choice, reason: choice.reason ?? "Needs your passkey — release to open the passkey prompt.")
             }
-            if choice.blockCode == "auth-required", choice.opensPrompt == "card" {
-                return .openCard(href: card.href, reason: choice.reason ?? "Open this card to confirm.")
-            }
-            return .blocked(
-                reason: choice.reason ?? card.reason ?? "This choice can't be decided by swipe. Open the card.",
-                danger: danger
-            )
-        }
-        if choice.opensPrompt == "note" {
-            return .note(choice)
-        }
-        if choice.opensPrompt == "passkey" {
-            return .passkey(choice, reason: choice.reason ?? "Needs your passkey — release to open the passkey prompt.")
-        }
-        if choice.opensPrompt == "card" || choice.actKind == "open" {
+            return .openCard(href: card.href, reason: choice.reason ?? "Open this card to confirm.")
+        case .review:
             return .openCard(href: card.href, reason: choice.reason ?? "Open the card to finish this decision.")
+        case .blocked(let code, let reason):
+            return .blocked(reason: reason, danger: code == "destructive" || code == "security-finding")
         }
-        return .commit(choice)
     }
 
     public static func bookmark(card: DecideCard, dx: Double, dy: Double, requestShown: Bool = false) -> DecideDragBookmark? {
@@ -500,41 +485,6 @@ public struct DecideFact: Equatable, Sendable {
 
     /// VoiceOver can't see where a line stands, so it says whose it is.
     public var spoken: String { kind == .recommended ? text : "Toolroll: " + text }
-}
-
-public extension String {
-    /// Someone else's words on one line, with nothing hidden in them: a character that hides or turns text around is
-    /// named, as in ⟦U+202E⟧ (src/plain-words.ts visibleWords).
-    var visible: String {
-        split(whereSeparator: { $0 == " " || $0 == "\u{A0}" || $0 == "\t" || $0 == "\u{B}" || $0 == "\u{C}" || $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
-            .joined(separator: " ").naming(lines: false)
-    }
-
-    /// The same, with its own line breaks.
-    var visibleLines: String { replacingOccurrences(of: "\r\n", with: "\n").naming(lines: true) }
-
-    private func naming(lines: Bool) -> String {
-        let all = Array(unicodeScalars)
-        var out = String.UnicodeScalarView()
-        for (at, one) in all.enumerated() {
-            let kind = one.properties.generalCategory
-            guard kind == .control || kind == .format || kind == .lineSeparator || kind == .paragraphSeparator || one.properties.isDefaultIgnorableCodePoint else {
-                out.append(one)
-                continue
-            }
-            let before = at > 0 ? all[at - 1] : nil
-            let keeps: Bool = switch one.value {
-            case 0x09, 0x0A: lines
-            // The marks that pick an emoji's look and join several into one.
-            case 0xFE0E, 0xFE0F: before?.properties.isEmoji == true
-            case 0x200D: before.map { $0.value == 0xFE0F || ($0.value > 0xFF && $0.properties.isEmoji) } == true
-                && at + 1 < all.count && all[at + 1].value > 0xFF && all[at + 1].properties.isEmoji
-            default: false
-            }
-            if keeps { out.append(one) } else { out.append(contentsOf: "⟦U+\(String(format: "%04X", one.value))⟧".unicodeScalars) }
-        }
-        return String(out)
-    }
 }
 
 /// Which decisions to read. A Mac without `flag` takes none of these and sends its first page over every project.

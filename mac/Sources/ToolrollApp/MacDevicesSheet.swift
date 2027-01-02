@@ -1,7 +1,8 @@
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
-import ToolrollCompanionCore
+import ToolrollCompanionTransport
+import struct ToolrollCompanionChat.DirectTurn
 import CryptoKit
 import LocalAuthentication
 import CoreImage.CIFilterBuiltins

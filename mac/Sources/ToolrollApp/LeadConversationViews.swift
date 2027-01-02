@@ -1,5 +1,5 @@
-import struct ToolrollCompanionCore.DomainConversation
-import struct ToolrollCompanionCore.DomainChat
+import struct ToolrollCompanionChat.DomainConversation
+import struct ToolrollCompanionChat.DomainChat
 import struct ToolrollShared.LeadPin
 import SwiftUI
 import ToolrollCore

@@ -3,6 +3,7 @@ import Foundation
 import Testing
 import struct ToolrollShared.CanvasPageDraft
 @testable import ToolrollCompanionCore
+@testable import ToolrollCompanionTransport
 
 // Every async operation takes its Mac's session (a ticket) when it starts. These races hold an operation at a
 // suspension point the test controls, change which Mac is on screen (or remove one), then let it finish.

@@ -1,5 +1,5 @@
 import AppKit
-import struct ToolrollCompanionCore.ChatSource
+import struct ToolrollCompanionChat.ChatSource
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI

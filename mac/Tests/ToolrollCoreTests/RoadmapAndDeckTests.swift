@@ -401,6 +401,7 @@ struct RoadmapAndDeckTests {
         #expect(DecideDeckPreferences.isEnabled(defaults: defaults) == true)
 
         func card(
+            kind: String = "approve-plan",
             swipeAllowed: Bool = true,
             requiresAuth: String = "none",
             isPaid: Bool = false,
@@ -413,7 +414,7 @@ struct RoadmapAndDeckTests {
         ) -> DecideCard {
             DecideCard(
                 id: "c-1",
-                kind: "approve-plan",
+                kind: kind,
                 source: "task",
                 title: "Test card",
                 age: "1m",
@@ -446,6 +447,9 @@ struct RoadmapAndDeckTests {
         }
 
         #expect(DecideDeckPolicy.evaluate(card: card(), direction: .right).allowed == true)
+        for kind in ["step", "gate-review", "release", "finding", "unknown"] {
+            #expect(!DecideDeckPolicy.evaluate(card: card(kind: kind), direction: .right).allowed)
+        }
         #expect(DecideDeckPolicy.evaluate(card: card(destructive: true), direction: .right).blockCode == "destructive")
         #expect(DecideDeckPolicy.evaluate(card: card(tone: "danger"), direction: .right).blockCode == "destructive")
         #expect(DecideDeckPolicy.evaluate(card: card(isPaid: true), direction: .right).blockCode == "paid")

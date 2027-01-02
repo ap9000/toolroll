@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ToolrollCompanionCore
+@testable import ToolrollCompanionTransport
 
 /// Records what the pairing link writes, in write order.
 private final class RecordingSocket: CompanionSocket, @unchecked Sendable {

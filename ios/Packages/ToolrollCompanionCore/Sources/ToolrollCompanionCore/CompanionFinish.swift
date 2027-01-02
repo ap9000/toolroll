@@ -88,14 +88,8 @@ public struct PreparedFinish: Equatable, Sendable {
 
     /// The challenge ran out (with a margin for the passkey sheet): the person looks again before anything is signed.
     public func isExpired(now: Date, margin: TimeInterval = 10) -> Bool {
-        guard let at = Self.date(challenge.expiresAt) else { return false }
+        guard let at = RelativeTime.date(challenge.expiresAt) else { return true }
         return now.addingTimeInterval(margin) >= at
-    }
-
-    static func date(_ raw: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
     }
 }
 

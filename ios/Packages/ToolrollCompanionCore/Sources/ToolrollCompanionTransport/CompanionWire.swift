@@ -3,6 +3,7 @@ import Foundation
 // The frozen wire contract as the phone sees it (test/fixtures/companion-wire.json; Node reads the same file).
 
 public enum CompanionWire {
+    package static let secretFeature = "chat.direct.secret.v1"
     public static let protocolVersion = 1
     /// Every msg2 payload (pair and session, every status) is JSON padded with a `pad` field to exactly this many
     /// plaintext bytes, so a refusal looks like any other answer on the wire.

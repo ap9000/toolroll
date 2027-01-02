@@ -76,8 +76,8 @@ func turboDirectRead() throws {
     let pending = try #require(read.guardrails?.pending)
     let edit = try #require(pending.first?.displayInput)
     #expect(edit.step == "Edit src/app.ts")
-    #expect(edit.more?.contains("old_string: x") == true)
-    #expect(edit.more?.contains("new_string: y") == true)
-    #expect(edit.more?.contains("replace_all: true") == true)
+    #expect(edit.more?.contains("Before: x") == true)
+    #expect(edit.more?.contains("After: y") == true)
+    #expect(edit.more?.contains("Replace all: true") == true)
     #expect(pending.last?.displayInput == nil)
 }

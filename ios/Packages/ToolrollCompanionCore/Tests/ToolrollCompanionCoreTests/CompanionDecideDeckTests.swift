@@ -154,6 +154,13 @@ final class CompanionDecideDeckTests: XCTestCase {
     }
 
     func testNeverBySwipeAloneRules() {
+        let offered = makeChoice(id: "approve", label: "Approve", actKind: "approve-plan")
+        for card in [makeCard(id: "future", kind: "unknown", mainChoice: offered),
+                     makeCard(id: "gate", kind: "gate-review", mainChoice: offered),
+                     makeCard(id: "blocked", swipeAllowed: false, mainChoice: offered)] {
+            if case .commit = DecideDeckPolicy.resolveIntent(card: card, direction: .right) { XCTFail(card.id) }
+        }
+
         // 1. Destructive choice blocked
         let destructive = makeCard(
             id: "decision:1",

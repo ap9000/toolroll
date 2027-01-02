@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ToolrollCompanionCore
+@testable import ToolrollCompanionTransport
 
 /// Builds pairing codes for tests. Placeholder addresses and ids only.
 enum PairingFixtures {

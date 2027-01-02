@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import ToolrollCompanionCore
+@testable import ToolrollCompanionTransport
 
 // An in-memory phone socket wired to a fake Mac that speaks Noise IKpsk2, the padded msg2, the pairing exchange and the
 // 13-byte framing. Placeholder addresses and ids only.

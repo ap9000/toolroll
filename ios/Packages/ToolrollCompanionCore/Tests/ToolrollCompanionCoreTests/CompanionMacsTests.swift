@@ -3,6 +3,7 @@ import Foundation
 import Security
 import Testing
 @testable import ToolrollCompanionCore
+@testable import ToolrollCompanionTransport
 
 // Several Macs on one iPhone: the one-Mac layout migrates automatically and losslessly; each Mac's keys, data and
 // connection are its own; removing one leaves the others whole; nothing addressed to one Mac reaches another.
