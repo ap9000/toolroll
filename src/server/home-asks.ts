@@ -68,7 +68,7 @@ export function releaseAsks(store: Store, now: Date, access: WorkSummaryAccess, 
   const shown = (repo: string) => (access.repos === null || access.repos.includes(repo)) && (project === null || repo === project);
   // Only what is still held: the newest held-or-allowed act per task is the held one (release-auto.ts autoPublishHeld's
   // own rule, read in one statement). Each is then a release this person may see in this scope, before anything heavier.
-  const marked = store.handle.prepare(`SELECT a.task_id, a.at, a.detail FROM action_ledger a WHERE a.action = $held AND a.task_id IS NOT NULL
+  const marked = store.handle.prepare(`SELECT a.task_id, a.at, a.detail FROM action_ledger a INDEXED BY work_completion WHERE a.action = $held AND a.task_id IS NOT NULL
     AND a.id = (SELECT MAX(b.id) FROM action_ledger b WHERE b.task_id = a.task_id AND b.action IN ($held, $allowed)) ORDER BY a.at DESC, a.id DESC`)
     .all({ $held: PUBLISH_HELD_ACTION, $allowed: PUBLISH_ALLOWED_ACTION });
   const candidates = marked.flatMap(row => {

@@ -85,6 +85,7 @@ import { toolDiagnostics } from "../harness-problems.js";
 import { agentInventoryOf } from "./welcome.js";
 import { acpModelsHere } from "../welcome-facts.js";
 import { acpChatModels } from "../agent-thread/acp-chat.js";
+import { conditionalReads } from "./conditional-read.js";
 import type { ServerRuntime } from "./runtime.js";
 import { pastConversation, pastConversations, pastIdOf } from "./past-conversations.js";
 import { SESSION_COOKIE, sessionWithinLifetime, type Who } from "./session.js";
@@ -143,6 +144,7 @@ function liveQueryOf(url: URL): { file: "main" | "sub"; cursor: string | null } 
 }
 
 export function createEngineHandlers(runtime: ServerRuntime) {
+  const conditional = conditionalReads(runtime);
   const { store, clock, evidenceRoot } = runtime;
   const finishGit = recentGitReads();
   /** This console's key for LiveSession cursors: random, in memory only (a restart makes old cursors start over). */
@@ -512,6 +514,8 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (family === null || (!taskRecovery && family.problem !== null)) return refusal(response, 404, "task");
     const includeQuestion = who.via === "cookie" && who.role === "approver";
     const canRecover = taskRecovery && includeQuestion;
+    const read = conditional(ctx, [family.root.id, family.current.id, family.current.repo]);
+    if (!remoteStillSees(ctx, "steps") || read.hit(() => openingFor(store, who.name, "task:" + family.current.id, ctx.now, null, null).opening)) return;
     const payload = stepCardsOf({ store, family, now: clock(), access: runtime.workAccess(), evidenceRoot, viewer: who.name, withChoices,
       taskRecovery, canRecover, includeQuestion, localRunner: who.via === "cookie" ? runtime.options.localRunner : undefined });
     // Installed terminals compare a 32-character refresh key, then post the full digest from /approval.
@@ -539,7 +543,12 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       if (finish) payload.finish = finish;
     }
     if (payload.review !== null) payload.review.buildNow = who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true));
-    return remoteStillSees(ctx, "steps") ? sendChecked(response, 200, "stepCards", payload) : undefined;
+    if (!remoteStillSees(ctx, "steps")) return;
+    // Approval documents, result files, live checks and recovery offers must be inspected on every visit.
+    const plain = !withChoices && !taskRecovery && !features.includes("task.finish.v1") && family.problem === null && family.versions.length === 1
+      && family.current.state === "queued" && payload.latestRun === null && payload.scopeDigest === null
+      && !payload.held && !payload.waiting && !payload.planQueued && !payload.recovery && !payload.review && !payload.approval;
+    read.reply(checkEngineResponse("stepCards", payload), plain, payload.opening);
   }
 
   const conversations = conversationReader(cursorKey);
@@ -974,12 +983,16 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const principal = runtime.leadPrincipal(who, "read");
     const enabled = runtime.chatEnablement(chatProject, () => who.via === "cookie" && requestedTask === null &&
       principal?.allProjects === true && store.isInstanceOperator(who.name));
+    const chatRead = (session: number | null) => conditional(ctx, [session, principal?.history, principal?.ceilingDigest, principal?.repos, chatProject, leadName,
+      enabled.ok ? [enabled.billing, enabled.credentialKey] : [enabled.code, enabled.why]]);
     if (principal === null) {
-      return sendChecked(response, 200, "leadChat", {
+      const read = chatRead(null);
+      if (read.hit()) return;
+      return read.reply(checkEngineResponse("leadChat", {
         version: ENGINE_API_VERSION, room, session: null, leadName, canSend: false,
         problem: "Only approvers can chat with the Lead.", recovery: "people",
         project: chatProject, busy: false, pendingProposals: 0, queued: [], messages: [],
-      });
+      }), true);
     }
     const found = enabled.ok ? store.activeLeadSession(who.name, enabled.credentialKey) : null;
     const notStarted = enabled.ok && enabled.billing === "subscription" && (found === null || !principal.acceptsCeiling(found.ceilingDigest));
@@ -987,14 +1000,21 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const session = notStarted ? NOT_STARTED_SESSION
       : found !== null && !ceilingStale && found.approverGeneration === principal.generation ? found.id : null;
     const canSend = !remote && session !== null && past === null && !focus;
+    const read = chatRead(session);
+    const stands = () => {
+      const current = runtime.leadPrincipal(who, "read");
+      return proveCaller() && current?.history === principal.history && current.ceilingDigest === principal.ceilingDigest ? current : null;
+    };
+    if (!stands()) return remoteStands(ctx) ? refusal(response, 403, "session") : undefined;
+    if (read.hit()) return;
     const rows = runtime.leadConversationRows(who, principal, focus, now, chatProject, past?.thread ?? null);
     // A task's own cards carry no crew chat: that belongs to the Lead conversation.
     const leadId = focus || rows.thread === null ? null : "lead:"+rows.thread;
     const crew = leadId === null ? undefined : conversation(store,leadId,who.name,page,now,
       repo => principal.repos.includes(repo) && runtime.visible(repo), run => runtime.runVisible(run));
     // Re-proved after reading: a revoked session/token or changed standing receives nothing read.
-    const current = runtime.leadPrincipal(who, "read");
-    if (!proveCaller() || current?.history !== principal.history || current.ceilingDigest !== principal.ceilingDigest) return remoteStands(ctx) ? refusal(response, 403, "session") : undefined;
+    const current = stands();
+    if (!current) return remoteStands(ctx) ? refusal(response, 403, "session") : undefined;
     const setup = enabled.ok ? null : chatRecovery(enabled.code, enabled.why, principal.allProjects);
     const problem = setup ? setup.problem : remote
       ? "Remote chat is read-only. Send messages in the browser."
@@ -1004,7 +1024,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
           ? "Start a Lead conversation in the browser first."
           : notStarted ? null : rows.failure ?? null;
     const earlier = remote || focus ? [] : pastConversations(store, runtime, who.name).map(one => ({ id: one.id, title: one.title, place: one.place, at: one.at }));
-    return sendChecked(response, 200, "leadChat", { ...leadChatOf({
+    return read.reply(checkEngineResponse("leadChat", { ...leadChatOf({
       room,
       session,
       leadName,
@@ -1022,7 +1042,8 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       queue: rows.queue,
     }), ...(leadId && {leadId}), ...(crew && {crew}), ...(!canSend && !past && !focus ? setup ?? { recovery: "chat" } : {}),
       ...(!past && !focus ? leadOpening(store, who.name, now, rows.messages.at(-1)) : {}),
-      earlier, past: past === null ? null : { id: past.thread.id, title: past.thread.scope.kind === "lead" ? "Earlier conversation" : `Earlier conversation · ${past.place ?? ""}`, endedAt: past.thread.closedAt ?? "" } });
+      earlier, past: past === null ? null : { id: past.thread.id, title: past.thread.scope.kind === "lead" ? "Earlier conversation" : `Earlier conversation · ${past.place ?? ""}`, endedAt: past.thread.closedAt ?? "" } }),
+      !past && !focus && !crew && !rows.messages.length && !rows.pending && !rows.ask && !rows.proposals.length && !rows.queue.size);
   }
 
   /**

@@ -12,7 +12,8 @@
  */
 import { createHash } from "node:crypto";
 import { assignmentOf, finishAutomatically, notGreenReason } from "./assignment.js";
-import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting } from "./auto-finish-setting.js";
+import { ownerMode } from "./owner-mode.js";
+import { AUTO_FINISH_ACTION, autoFinishSetting } from "./auto-finish-setting.js";
 import { dataVersionThisTurn, writesSoFar } from "./sqlite-telemetry.js";
 import { AUTO_FINISH_ACTOR } from "./result-completion.js";
 import { isDatabaseBusy, type Store } from "./store.js";
@@ -49,7 +50,9 @@ export type AutoFinishReport = { finished: string[]; kept: { taskId: string; why
 export function finishGreenResults(store: Store, now: Date, repos: readonly string[], root?: string, finished: string[] = []): AutoFinishReport {
   // Publish each committed id even if a later transaction in the same beat hits a busy writer.
   const report: AutoFinishReport = { finished, kept: [] };
-  const projects = [...new Set(repos)].filter(repo => autoFinishApplies(store, repo, now)).sort();
+  // Mode is installation-wide. This only selects candidates. finishAutomatically rechecks both inside each write.
+  if (repos.length === 0 || ownerMode(store, now) !== "fast") return report;
+  const projects = [...new Set(repos)].filter(repo => autoFinishSetting(store, repo).on).sort();
   if (projects.length === 0) return report;
   const key = `auto-finish:${createHash("sha256").update(JSON.stringify(projects)).digest("hex").slice(0, 16)}`;
   sweepIfMoved(store, key, now, () => {

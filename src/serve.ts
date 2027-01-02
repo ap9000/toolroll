@@ -171,7 +171,7 @@ import { findFirstTasks,firstRunSteps,signInCommandFor,type FirstRunStep,type Fi
 import { installMethod } from "./install-method.js";
 import { createIntegrationMonitor } from "./integrations.js";
 import { logEvent } from "./log.js";
-import { LEAD_MESSAGE_MAX_CHARS, leadFailureText } from "./lead.js";
+import { LEAD_MESSAGE_MAX_CHARS, leadFailureText, runLeadTurn } from "./lead.js";
 import { livePin, reconcileStaleChatPricePin, type CatalogSeams } from "./model-catalog.js";
 import { modeTermsFromJson } from "./modes.js";
 import { envValue } from "./names.js";
@@ -803,7 +803,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         if (wave != null && (viewer.admitsWave === undefined || viewer.admitsWave(wave))) {
           try {
             const activity = wave.activityFor(viewer.localOwner === true);
-            return { at, revision, cursor, delta: { kind: "task-now", taskId: wave.taskId, rootId: wave.rootId, runId: wave.runId, activity } satisfies LiveDelta };
+            return { at, revision, cursor, entityId: wave.rootId, delta: { kind: "task-now", taskId: wave.taskId, rootId: wave.rootId, runId: wave.runId, activity } satisfies LiveDelta };
           } catch { /* fall back to resync below */ }
         }
         return { at, revision, cursor, delta: { kind: "resync" } satisfies LiveDelta };
@@ -2589,7 +2589,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * Settings page's. */
   const SNAPSHOT_PAGES = new Set(["spend", "people.page", "kit.page", "subagent.page", "routine.page", "sweep.page"]);
   /** Pages that wear the chrome (the sidebar's states and the Tasks count). */
-  const CHROME_PAGES = new Set(["home", "work", "board", "agents", "agents.live", "task.page", "run.page", "chat.page", "review", "tasks", "inbox",
+  const CHROME_PAGES = new Set(["home", "work", "board", "agents", "task.page", "run.page", "chat.page", "review", "tasks", "inbox",
     "next", "done", "projects.page", "flows.page", "flow.page", "settings.page", "decision.page", "menu"]);
   /** Query parameters that route `/chat` away from the personal landing views (team chat, thread lenses, past view). */
   const CHAT_LANDING_EXCLUDED_PARAMS = ["project", "room", "team", "conversation", "lead", "proposal", "task", "past"] as const;
@@ -2782,7 +2782,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key, codexHome: join(providerHome, ".codex") } : null; },
         fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
         // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
-        ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });
+        ...(reads === null ? {} : { observe: job => reads.leadObservations(job), runTurn: turn => runLeadTurn(turn, reads) }) });
     };
     // Safety fallback sweep (10 s) for commitments and non-worker transitions; worker done receipts wake immediately via WakeHub below.
     leadMaintenance = startMaintenance({ intervalMs: 10_000, shouldStop: () => leadClosing,

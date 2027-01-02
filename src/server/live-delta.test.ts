@@ -613,6 +613,7 @@ describe("workspace deltas and per-viewer access", () => {
       await ws.until(all => wsChanges(all).length > before);
       const delta = wsChanges(ws.events).at(-1)!.data["delta"] as LiveDelta;
       expect(delta.kind).toBe("task-state");
+      expect(wsChanges(ws.events).at(-1)!.data["entityId"]).toBe("t-n6-01");
       // Must NOT accept as unchanged workspace: Crew is truncated and cancelling `t-n6-01` moves it to position 0!
       expect(applyLiveDelta(openWs, delta, { room: "workspace", at: String(wsChanges(ws.events).at(-1)!.data["at"]) })).toEqual({ patched: false });
 
@@ -693,7 +694,9 @@ describe("workspace deltas and per-viewer access", () => {
       // Every workspace change caused by the read receipt (including its request audit rows) must be `noop`, never `resync`.
       for (const frame of wsChanges(alexStream.events).slice(beforeWs)) {
         expect(frame.data["delta"]).toEqual({ kind: "noop" });
+        expect(frame.data["entityId"]).toBeUndefined();
       }
+      expect(chatFrame["entityId"]).toBe(`lead:${alexThread.id}`);
       expect(chatFrame["delta"]).toEqual({
         kind: "chat-read",
         threadId: alexThread.id,
@@ -784,6 +787,7 @@ describe("task room live-now deltas, localLive separation, and redaction", () =>
       const second = taskChanges(page.events)[1]!.data;
       expect(readLiveCursor(second)).toBe(2);
       expect(isLiveDelta(second["delta"])).toBe(true);
+      expect(second["entityId"]).toBe("t-watch");
       expect(second["delta"]).toMatchObject({
         kind: "task-now",
         taskId: "t-watch",
@@ -905,6 +909,7 @@ describe("chat room chat-message deltas and revocation", () => {
       const chatDeltaFrame = chatChanges(alexPage.events)[0]!.data;
       expect(readLiveCursor(chatDeltaFrame)).toBe(2);
       expect(isLiveDelta(chatDeltaFrame["delta"])).toBe(true);
+      expect(chatDeltaFrame["entityId"]).toBe(`lead:${thread.id}`);
       expect(chatDeltaFrame["delta"]).toMatchObject({
         kind: "chat-message",
         sessionId,

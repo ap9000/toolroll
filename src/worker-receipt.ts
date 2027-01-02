@@ -369,7 +369,7 @@ function pendingWorkerDoneIntents(
   limit = 50,
 ): PendingWorkerDoneIntent[] {
   if (repos.length === 0) return [];
-  const rows = store.handle.prepare(`SELECT p.id, p.run_id, p.outcome FROM action_ledger p
+  const rows = store.handle.prepare(`SELECT p.id, p.run_id, p.outcome FROM action_ledger p INDEXED BY action_ledger_run
     WHERE p.action = ? AND p.source = 'work' AND p.run_id IS NOT NULL
       AND p.repo IN (SELECT value FROM json_each(?))
       AND NOT EXISTS (
@@ -392,7 +392,7 @@ export function hasFreshPendingWorkerDoneReceipts(
   repos: readonly string[],
 ): boolean {
   if (repos.length === 0) return false;
-  const row = store.handle.prepare(`SELECT 1 AS hit FROM action_ledger p
+  const row = store.handle.prepare(`SELECT 1 AS hit FROM action_ledger p INDEXED BY action_ledger_run
     WHERE p.action = ? AND p.source = 'work' AND p.run_id IS NOT NULL
       AND p.repo IN (SELECT value FROM json_each(?))
       AND NOT EXISTS (

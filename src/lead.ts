@@ -111,7 +111,11 @@ import {
   type SubscriptionLeadSessionFactory,
 } from "./subscription-chat.js";
 import { LEAD_REPLY_LIMITS, NO_LEAD_CONTEXT, leadContextData, leadContextDelta, localTimeOf, type ContextView, type LeadChannel } from './lead-context.js';
-import type { LeadContextBundle } from './contracts/lead-context.js';
+import { LEAD_CONTEXT_COUNTS, type LeadContextBundle } from './contracts/lead-context.js';
+import type { ReadExecutor } from "./read-executor.js";
+import { pageKey, providePages, outsideWorkReads, withWorkReads } from "./work-reads.js";
+import { workspaceRevisionOf } from "./workspace-revision.js";
+import { SNAPSHOT_MAX_AGE_MS } from "./work-snapshots.js";
 import { autoResolveHarnessProblemsOnSuccess } from "./harness-problems.js";
 import { formatLiveBudgetStatus } from "./agent-limits.js";
 import { shortenAsk } from './text-limits.js';
@@ -652,11 +656,11 @@ function failureForHandoffRefusal(refused: LeadRefusal): LeadFailure {
   return "provider-error";
 }
 
-export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome> {
-  return runLeadTurnOnce(input);
+export async function runLeadTurn(input: LeadTurnInput, reader?: ReadExecutor): Promise<LeadTurnOutcome> {
+  return runLeadTurnOnce(input, undefined, reader);
 }
 
-async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHandoff): Promise<LeadTurnOutcome> {
+async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHandoff, reader?: ReadExecutor): Promise<LeadTurnOutcome> {
   const { store, who, session, thread, config } = input;
   const clock = input.clock ?? (() => new Date());
   const fetcher = input.fetcher ?? fetch;
@@ -718,6 +722,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   if (!isVerifiedApprover(who) || !reproveApprover(store, who).ok || who.generation !== session.approverGeneration) return refuse("standing");
   // Ruling 9: the session and the thread are bound to the ceiling this surface holds.
   if (!who.acceptsCeiling(session.ceilingDigest) || !who.acceptsHistory(thread.ceilingDigest)) return refuse("ceiling-changed");
+  // Automatic updates read the catch-up list on the background lane, before the channel's fresh proof.
+  // Only that one page can be reused, for its exact access key and while its revision and placement still stand.
+  const access = { principal: "operator" as const, repos: who.repos, viewer: who.name, includeUnplaced: false };
+  const options = { view: "all" as const, limit: Math.min(50, LEAD_CONTEXT_COUNTS.tasks * 3) + 1 };
+  const ahead = reader && !input.alone
+    ? await reader.snapshot({ now: clock().toISOString(), chrome: null, pages: [{ access, options }] }, undefined, "background")
+    : null;
+  if (ahead && !reproveApprover(store, who).ok) return refuse("standing");
   // Sprint 8: the lead and project chats run on a provider and model the organisation policy allows, or not at all.
   const disallowed = store.agentPolicyRefusal(config.provider, config.model);
   if (disallowed !== null) return refuse("policy", disallowed);
@@ -842,7 +854,18 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   });
   const carryQuickState = handoff !== undefined && (handoff.carriedStepsCompleted > 0 || handoff.hasJoinedMessage);
   // Names in the bundle are deliberate (the lead's, the person's first name, project labels); everything else is scrubbed.
-  const freshContext = carryQuickState || input.alone ? null : buildContextSnapshot(now, handoff?.operatorMessageId ?? input.queuedMessageId);
+  const initialContext = () => buildContextSnapshot(now, handoff?.operatorMessageId ?? input.queuedMessageId);
+  const freshContext = carryQuickState || input.alone ? null : !ahead ? initialContext() : outsideWorkReads(() => withWorkReads(() => {
+    if (ahead.pages[0]) {
+      const revision = workspaceRevisionOf(store.handle);
+      const age = now.getTime() - Date.parse(ahead.now);
+      if (age >= 0 && age < SNAPSHOT_MAX_AGE_MS && now.getTime() < ahead.expiresAt &&
+          revision.current() === ahead.revision && revision.placement() === ahead.placement) {
+        providePages(store, new Map([[pageKey(access, options), ahead.pages[0]]]));
+      }
+    }
+    return initialContext();
+  }));
   // What is saved is checked for secrets before it is hidden, packed or escaped: later its shape may be gone.
   let savedSecret = false;
   const readable = (text: string) => { savedSecret ||= scanForSecrets(text).length > 0; return redactForLead(text, view); };

@@ -289,8 +289,10 @@ function statusOf(row: WorktreeRow, statuses: ReturnType<typeof taskStatuses>): 
 /** The let-go checkouts whose task is complete or cancelled, and when it finished. Not a release candidate's that
  * stays: a deploy runs from it. */
 export function finishedCheckouts(store: Store, now: Date, repo?: string): { row: WorktreeRow; taskId: string | null; finishedAt: string }[] {
+  const rows = store.listWorktrees().filter(row => row.releasedAt !== null && row.runner === null && (repo === undefined || row.repo === repo));
+  if (!rows.length) return [];
   const statuses = taskStatuses(store, now);
-  return store.listWorktrees().filter(row => row.releasedAt !== null && row.runner === null && (repo === undefined || row.repo === repo)).flatMap(row => {
+  return rows.flatMap(row => {
     const status = statusOf(row, statuses);
     if (status === undefined || status.finishedAt === null || status.keep !== null) return [];
     return [{ row, taskId: status.taskId, finishedAt: status.finishedAt }];
@@ -874,7 +876,8 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   const cleanup = store.checkoutCleanup();
   if (!options.manual && cleanup === "never") return { removed: [], kept: [], freed: 0 };
   // `only`: the checkouts a person saw in the preview; nothing they didn't see goes.
-  const rows = store.listWorktrees().filter(row => existsSync(row.path) && (options.repo === undefined || row.repo === options.repo) && (options.only === undefined || options.only.has(row.path)));
+  const rows = store.listWorktrees().filter(row => (options.repo === undefined || row.repo === options.repo) && (options.only === undefined || options.only.has(row.path)) && existsSync(row.path));
+  if (!rows.length && options.lowDisk === undefined) return { removed: [], kept: [], freed: 0 };
   let statuses = taskStatuses(store, now());
   const days = options.idle === undefined ? null : idleDays(store);
   const lowDiskActive = !options.manual && options.lowDisk !== undefined && options.lowDisk.thresholdBytes > 0;

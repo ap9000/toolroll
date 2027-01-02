@@ -64,7 +64,7 @@ function safeCount(store: Pick<Store, "handle">, sql: string, ...args: (string |
 function registeredTailscaleLogins(store: Pick<Store, "handle">): string[] {
   try {
     const row = store.handle.prepare(
-      "SELECT detail FROM action_ledger WHERE repo IS NULL AND task_id IS NULL AND action = ? ORDER BY id DESC LIMIT 1",
+      "SELECT detail FROM action_ledger INDEXED BY work_completion WHERE repo IS NULL AND task_id IS NULL AND action = ? ORDER BY id DESC LIMIT 1",
     ).get(TAILSCALE_LOGIN_ACTION);
     if (row === undefined || typeof row["detail"] !== "string") return [];
     const parsed = JSON.parse(row["detail"]) as unknown;
@@ -148,7 +148,7 @@ export function liveInstallOwner(
  */
 function hasSoloDeclaration(store: Pick<Store, "handle">): boolean {
   const row = store.handle.prepare(
-    `SELECT outcome, detail FROM action_ledger
+    `SELECT outcome, detail FROM action_ledger INDEXED BY work_completion
      WHERE action = ? AND source = 'access' AND repo IS NULL AND task_id IS NULL AND run_id IS NULL
      ORDER BY id DESC LIMIT 1`,
   ).get(INSTALL_MODE_ACTION);
@@ -238,7 +238,7 @@ function readOwnerModeSetting(store: Pick<Store, "handle">, now: Date): OwnerMod
       return { mode: "secure", explicit: false, updatedBy: null, updatedAt: null, reason: "other-access", owner: null, otherAccess: true };
     }
     const pw = store.handle.prepare(
-      "SELECT outcome FROM action_ledger WHERE repo IS NULL AND task_id IS NULL AND action = ? ORDER BY id DESC LIMIT 1",
+      "SELECT outcome FROM action_ledger INDEXED BY work_completion WHERE repo IS NULL AND task_id IS NULL AND action = ? ORDER BY id DESC LIMIT 1",
     ).get(PASSWORDLESS_ACTION);
     if (pw !== undefined) {
       if (pw["outcome"] !== "on") {

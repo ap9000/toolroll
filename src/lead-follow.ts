@@ -365,7 +365,7 @@ function noteDeliveryStatus(store: Store, grant: Grant, status: string, now: Dat
   if (lastDeliveryStatus(store, grant) !== status) store.recordAction({ at: now.toISOString(), actor: grant.actor, repo: null, taskId: null, runId: null, action: `lead delivery status:${grant.id}`, outcome: status, source: 'work' });
 }
 
-const enabledGrants = (store: Store): Grant[] => store.handle.prepare("SELECT a.* FROM action_ledger a WHERE a.action=? AND a.source='work' AND a.id=(SELECT MAX(b.id) FROM action_ledger b WHERE b.actor=a.actor AND b.action=a.action AND b.source=a.source) ORDER BY a.id")
+const enabledGrants = (store: Store): Grant[] => store.handle.prepare("SELECT a.id,a.at,a.actor,a.outcome FROM action_ledger a INDEXED BY work_completion WHERE a.action=? AND a.source='work' AND a.id=(SELECT MAX(b.id) FROM action_ledger b WHERE b.actor=a.actor AND b.action=a.action AND b.source=a.source) ORDER BY a.id")
   .all(CONFIG).map(readGrant).filter((one): one is Grant => one !== null && one.enabled);
 
 const failureStatus = (error: unknown) =>
