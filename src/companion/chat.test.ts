@@ -113,15 +113,26 @@ test("a paired phone reviews and confirms only its own saved advice request, onc
     const { chat } = harness({ repos }, ctx.store);
     const row = proposeConsultation(ctx, input);
     const second = proposeConsultation(ctx, { ...input, requestId: "follow-up", brief: { ...input.brief, objective: "Check shipping" } });
+    const extra = Array.from({ length: 6 }, (_, i) =>
+      proposeConsultation(ctx, { ...input, requestId: `more-${i}`, brief: { ...input.brief, objective: `Extra ${i}` } }));
     const request = { advice: row.id, idempotencyKey: KEY(1) };
     const pending = { pendingAdvice: true };
     expect(chat.chatRead(other, pending)).toEqual({ result: [] });
     expect(() => chat.chatCardConfirm(other, request)).toThrow();
-    expect(chat.chatRead(phone, pending)).toEqual({ result: expect.arrayContaining([row, second]) });
+    const page1 = chat.chatRead(phone, pending) as { result: typeof row[]; after?: string };
+    expect(page1.result).toHaveLength(6);
+    expect(page1.after).toBe(page1.result.at(-1)!.id);
+    const page2 = chat.chatRead(phone, { ...pending, after: page1.after }) as { result: typeof row[]; after?: string };
+    expect(page2.result).toHaveLength(2);
+    expect(page2.after).toBeUndefined();
+    expect([...page1.result, ...page2.result].map(item => item.id).sort()).toEqual([row, second, ...extra].map(item => item.id).sort());
+    expect(() => chat.chatRead(phone, { ...pending, after: "missing-cursor" })).toThrow();
     expect(() => chat.chatCardConfirm(phone, { ...request, destination: "other" })).toThrow();
     expect(chat.chatCardConfirm(phone, request)).toMatchObject({ ok: true });
     expect(chat.chatCardConfirm(phone, request)).toMatchObject({ ok: true });
-    expect(chat.chatRead(phone, pending)).toEqual({ result: [second] });
+    const afterConfirm1 = chat.chatRead(phone, pending) as { result: typeof row[]; after?: string };
+    const afterConfirm2 = chat.chatRead(phone, { ...pending, after: afterConfirm1.after }) as { result: typeof row[]; after?: string };
+    expect([...afterConfirm1.result, ...afterConfirm2.result].map(item => item.id).sort()).toEqual([second, ...extra].map(item => item.id).sort());
     expect(listConsultations({ ...ctx, thread: security.threadId })).toEqual([{ ...row, status: "dispatched" }]);
     revokePairedDeviceRecord(ctx.store.handle, "dev-a", clock(), "removed");
     expect(() => chat.chatCardConfirm(phone, request)).toThrow();
