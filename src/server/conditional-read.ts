@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { writesSoFar } from "../sqlite-telemetry.js";
 import { WORK_READ_REUSE_MS } from "../work-reads.js";
 import type { HandlerContext } from "./handler-context.js";
 import type { ServerRuntime } from "./runtime.js";
@@ -36,7 +37,8 @@ export function conditionalReads(runtime: ServerRuntime) {
       ctx.project, runtime.workAccess(), runtime.liveCeiling(), runtime.identities.generation(), scope]);
     const version = runtime.workRevision;
     const current = () => version.current() + "/" + version.placement();
-    const revision = snapshot ? null : current();
+    const writesBefore = snapshot ? 0 : writesSoFar();
+    let revision: string | null = null;
     const now = ctx.now.getTime();
     const send = (tag: string, body: string) => {
       if (unchanged(request, response, tag)) return respond(response, 304, "application/json", "");
@@ -47,9 +49,11 @@ export function conditionalReads(runtime: ServerRuntime) {
         const saved = snapshot && rows.get(snapshot);
         if (saved?.key === key) { send(saved.tag, saved.body); return true; }
         const prior = recent.get(key);
-        if (!prior || prior.revision !== revision) return false;
+        if (!prior) return false;
+        const rev = revision ?? (revision = current());
+        if (prior.revision !== rev) return false;
         const at = runtime.clock().getTime();
-        if (!(at >= prior.at && at < prior.expiresAt) || opening?.() !== prior.opening || current() !== revision) return false;
+        if (!(at >= prior.at && at < prior.expiresAt) || opening?.() !== prior.opening || current() !== rev) return false;
         send(prior.tag, prior.body);
         return true;
       },
@@ -57,9 +61,12 @@ export function conditionalReads(runtime: ServerRuntime) {
         const body = JSON.stringify(value);
         const etag = readTag(key, body);
         if (snapshot && body.length <= 128 * 1024) rows.set(snapshot, { key, tag: etag, body });
-        if (reusable && revision !== null && body.length <= 64 * 1024 && revision === current()) {
-          if (recent.size >= 32) recent.delete(recent.keys().next().value!);
-          recent.set(key, { tag: etag, body, revision, opening, at: now, expiresAt: Math.min(version.expiresAt(ctx.now), now + WORK_READ_REUSE_MS) });
+        if (reusable && !snapshot && body.length <= 64 * 1024 && writesBefore === writesSoFar()) {
+          const rev = current();
+          if (revision === null || revision === rev) {
+            if (recent.size >= 32) recent.delete(recent.keys().next().value!);
+            recent.set(key, { tag: etag, body, revision: rev, opening, at: now, expiresAt: Math.min(version.expiresAt(ctx.now), now + WORK_READ_REUSE_MS) });
+          }
         }
         send(etag, body);
       },
