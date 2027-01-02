@@ -1589,7 +1589,7 @@ private struct DiffInspectorView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(ToolrollPalette.muted)
 
-                Button("Send comments") {
+                Button(store.stepCards?.review == nil ? "Send comments" : "Save and review") {
                     guard !sendingBatch else { return }
                     sendingBatch = true
                     Task { [sender = store.sender, key = reviewKey] in
@@ -1598,7 +1598,7 @@ private struct DiffInspectorView: View {
                     }
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .disabled(store.busyLabel != nil || store.activeProfile.isDemo)
+                .disabled(sendingBatch || saving || store.busyLabel != nil || store.activeProfile.isDemo)
             }
         }
         .padding(.horizontal, 12)

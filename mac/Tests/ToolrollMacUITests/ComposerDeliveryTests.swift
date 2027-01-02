@@ -131,13 +131,16 @@ struct ComposerDeliveryTests {
         #expect(shop != orders)
         store.selectedProject = "/shop"
         let scoped = try await failedKey(overlay.sendOverlayMessage())
-        #expect(scoped != shop)
-        store.activeProject = "Billing"
-        let sameScope = try await failedKey(store.submitLeadDraft($store.workDraft, project: store.activeProject))
-        #expect(sameScope == scoped)
-        store.selectedProject = "/billing"
-        let billing = try await failedKey(overlay.sendOverlayMessage())
-        #expect(billing != sameScope)
+        #expect(scoped == shop)
+        store.activeProject = "/billing"
+        let billing = try await failedKey(store.submitLeadDraft($store.workDraft, project: store.composerProject))
+        #expect(billing != scoped)
+        #expect(store.leadDestination("Check totals", project: nil).path == "/billing")
+        #expect(store.leadProjectPath == "/billing")
+        store.selectedProject = "/orders"
+        let filtered = try await failedKey(overlay.sendOverlayMessage())
+        #expect(filtered == billing)
+        #expect(store.leadProjectPath == "/billing")
     }
 
     @Test("A task filing in progress cannot be submitted twice and an offline draft stays editable")

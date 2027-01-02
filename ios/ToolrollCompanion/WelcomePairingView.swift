@@ -39,7 +39,7 @@ struct WelcomePairingView: View {
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(ToolrollTheme.muted)
 
-                            pairingStep(number: "1", text: "On your Mac, open **Settings → Phone** and choose **Pair an iPhone**")
+                            pairingStep(number: "1", text: "On your Mac, open **Settings → Phone** and choose **Pair iPhone**")
                             pairingStep(number: "2", text: "Scan the QR code and confirm the six-character match on both screens")
                         }
                         .padding(16)

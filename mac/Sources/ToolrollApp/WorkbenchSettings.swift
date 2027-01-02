@@ -87,7 +87,12 @@ extension WorkbenchStore {
     }
 
     func showPhonePairing() {
-        showSettings(.notifications)
+        showSettings(.phone)
+        isPhonePairSheetOpen = isLocalSession && !activeProfile.isDemo && client != nil
+    }
+
+    func showChatIntegration() {
+        showSettings(.integrations)
         isPhonePairSheetOpen = true
     }
 }
@@ -149,8 +154,15 @@ struct WorkbenchSettings: View {
             PairWorkspaceSheet(store: store).id(store.client.map(ObjectIdentifier.init))
         }
         .sheet(isPresented: $store.isPhonePairSheetOpen) {
-            PhonePairSheet(store: store)
-                .id(store.client.map(ObjectIdentifier.init))
+            if store.settingsPane == .phone {
+                if let client = store.client, store.isLocalSession, !store.activeProfile.isDemo {
+                    PhoneQRSheet(store: store, client: client, generation: store.terminalStore.sessionGeneration)
+                        .id(ObjectIdentifier(client))
+                }
+            } else {
+                PhonePairSheet(store: store)
+                    .id(store.client.map(ObjectIdentifier.init))
+            }
         }
         .workspaceTheme()
     }
@@ -272,7 +284,6 @@ struct WorkbenchSettings: View {
             }
             Section {
                 Toggle("Only when something needs me", isOn: $store.onlyWhenNeeded)
-                Button("Connect a chat app…") { store.isPhonePairSheetOpen = true }
                 Button("Manage permissions…") { PermissionPanel.shared.show(store: store) }
             }
         }
@@ -745,6 +756,11 @@ private struct PhoneAccessSettings: View {
 
     var body: some View {
         WorkspaceForm {
+            if store.isLocalSession {
+                Button("Pair iPhone") { store.isPhonePairSheetOpen = true }
+            } else {
+                Text("Open Toolroll on your Mac to pair an iPhone.")
+            }
             if let problem {
                 Text(problem)
                 Button("Refresh") { refresh = UUID() }
@@ -759,7 +775,7 @@ private struct PhoneAccessSettings: View {
                 if !access.enabled {
                     Text("Terminal access is unavailable on this Mac.")
                 } else if access.rows.isEmpty {
-                    Text("Turn on phone access and pair your iPhone in the web console under Settings → Phone.")
+                    Text("No iPhones have terminal access.")
                 } else {
                     let groups = Dictionary(grouping: access.rows, by: \.device)
                     ForEach(groups.keys.sorted(), id: \.self) { device in

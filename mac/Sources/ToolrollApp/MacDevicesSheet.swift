@@ -388,7 +388,7 @@ struct MacDevicesSheet: View {
     }
 }
 
-private struct PhoneQRSheet: View {
+struct PhoneQRSheet: View {
     let store: WorkbenchStore
     let client: ToolrollClient
     let generation: UInt64

@@ -1928,13 +1928,16 @@ struct TaskDetailView: View {
     private func resultRecommendationBanner(_ cards: StepCards) -> some View {
         if cards.review != nil || cards.resultAsk != nil {
             let handoff = appState.result(taskId).value?.handoff
+            let check = cards.cards?.first { $0.key == .checks }
+            let run = cards.review?.run ?? cards.resultAsk?.run
+            let failed = run != nil && resultEvidence?.task == taskId && resultEvidence?.run == run
+                && resultEvidence?.checks?.failed == true
             let rec = DecisionRecommendation.forResultReview(
                 blockers: cards.review?.accept?.blockers ?? [],
-                checksFailed: cards.review?.checksFailed == true,
+                checkStatus: failed ? .failed : .init(row: row?.check, steps: cards.check, state: check?.state.rawValue,
+                                                      mark: check?.mark.rawValue, sentence: check?.sentence),
                 risks: handoff?.risks ?? [],
                 notDone: handoff?.notDone ?? [],
-                summary: writtenConclusion ?? whatChanged(cards) ?? "",
-                diffFileCount: diff.value?.files.count ?? 0,
                 canSendBack: revisionTarget(cards) != nil
             )
             DecisionRecommendationBanner(rec, compact: true)
@@ -2763,15 +2766,6 @@ struct TaskDetailView: View {
         let ask = steps.value?.resultAsk
         let review = steps.value?.review
         let hasBlockers = !(review?.accept?.blockers.isEmpty ?? true)
-        let handoff = appState.result(taskId).value?.handoff
-        let unblockKind = hasBlockers
-            ? DecisionRecommendation.detectUnblockKind(
-                blockers: review?.accept?.blockers ?? [],
-                notDone: handoff?.notDone ?? [],
-                risks: handoff?.risks ?? [],
-                summary: writtenConclusion ?? ""
-            )
-            : .none
         let act = ask?.act ?? ((review?.checksFailed == true || hasBlockers) ? "fix" : review?.cannotAccept == true ? "wait" : "accept")
         let revision = steps.value.flatMap { revisionTarget($0) }
         if !isDemoDone, let cards = steps.value {
@@ -2820,12 +2814,6 @@ struct TaskDetailView: View {
                     } else if act == "wait" {
                         Spacer()
                         if let run = cards.liveRun { Button("Watch live output") { liveSheet = LiveSheet(run: run) } }
-                    } else if act == "fix", unblockKind == .agentAuth || unblockKind == .both {
-                        Button("Enable Gemini & keys") { recoverySettings = .agents }
-                            .buttonStyle(ThemeButtonStyle())
-                    } else if act == "fix", unblockKind == .projectPermissions {
-                        Button("Project permissions") { recoverySettings = .projects }
-                            .buttonStyle(ThemeButtonStyle())
                     } else if act == "fix", !replacesSendBack, let review = revision {
                         Button("Request changes") { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
                             .buttonStyle(ThemeButtonStyle())

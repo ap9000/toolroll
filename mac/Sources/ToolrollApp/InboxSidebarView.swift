@@ -35,7 +35,7 @@ public struct InboxSidebarView: View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 WorkspaceMenu(store: store)
-                Button("New task", systemImage: "square.and.pencil") { store.isNewTaskSheetOpen = true }
+                Button("New task", systemImage: "square.and.pencil") { store.openNewTask() }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .frame(width: DesignTokens.targetDesktop, height: DesignTokens.targetDesktop)
@@ -714,7 +714,7 @@ public struct InboxSidebarView: View {
                     Label("Permissions…", systemImage: "lock.shield")
                 }
                 Button {
-                    store.showPhonePairing()
+                    store.showChatIntegration()
                 } label: {
                     Label("Connect a Chat App…", systemImage: "iphone")
                 }
@@ -906,7 +906,7 @@ struct WorkspaceMenu: View {
                 Label("Connect Remote Workspace…", systemImage: "network")
             }
             Button {
-                store.showPhonePairing()
+                store.showChatIntegration()
             } label: {
                 Label("Connect a Chat App…", systemImage: "iphone")
             }

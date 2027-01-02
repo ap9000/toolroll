@@ -1525,12 +1525,12 @@ public actor ToolrollClient {
         }
     }
 
-    public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil) async throws -> String {
+    public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil, request: UUID = UUID()) async throws -> String {
         return try await sendFormAct(
             path: "/r/\(runId)/comment",
             fields: [
                 ("note", note),
-                ("request", UUID().uuidString.lowercased()),
+                ("request", request.uuidString.lowercased().replacingOccurrences(of: "-", with: "")),
                 ("path", filePath),
                 ("line", line.map(String.init) ?? ""),
             ],
@@ -2526,9 +2526,65 @@ public actor ToolrollClient {
         )
     }
 
-    public func sendBackResult(taskId: String, runId: Int, source: String, note: String) async throws -> String {
+    public struct RevisionComment: Decodable, Identifiable, Sendable, Equatable {
+        public let id: Int
+        public let path: String?
+        public let line: Int?
+        public let note: String
+        public let author: String
+        public struct Image: Decodable, Sendable, Equatable {
+            public let artifact: Int
+            public let caption: String?
+        }
+        public let image: Image?
+    }
+
+    public func revisionComments(taskId: String, review: TaskReview) async throws -> [RevisionComment] {
+        guard transport.isLocalSession else { return [] }
+        let request = try makeRequest(path: "/r/\(review.run)?record=1", accept: "text/html")
+        let (data, response) = try await session.data(for: request, delegate: NoRedirectSessionDelegate.shared)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, let html = String(data: data, encoding: .utf8) else {
+            throw ToolrollClientError.refused("Couldn’t load saved comments.")
+        }
+        return try Self.revisionComments(html, taskId: taskId, review: review)
+    }
+
+    static func revisionComments(_ html: String, taskId: String, review: TaskReview) throws -> [RevisionComment] {
+        struct Record: Decodable {
+            struct Seal: Decodable { let source, batch: String }
+            struct Panel: Decodable {
+                struct Request: Decodable { let comments: [RevisionComment] }
+                let request: Request?
+            }
+            struct Result: Decodable { let panel: Panel? }
+            let kind, taskId: String
+            let runId: Int
+            let comments: [RevisionComment]
+            let revisionSeal: Seal?
+            let selectedResult: Result?
+        }
+        struct Workspace: Decodable { let view: Record }
+        let changed = ToolrollClientError.refused("Couldn’t verify saved comments. Reopen this result.")
+        guard let tag = html.range(of: #"<script type="application/json" id="standing-orders-workspace-data""#),
+              let start = html[tag.upperBound...].firstIndex(of: ">"),
+              let end = html[start...].range(of: "</script>"),
+              let record = try? JSONDecoder().decode(Workspace.self, from: Data(html[html.index(after: start)..<end.lowerBound].utf8)).view,
+              record.kind == "run", record.taskId == taskId, record.runId == review.run else { throw changed }
+        let comments = record.selectedResult?.panel?.request?.comments ?? record.comments
+        let ids = comments.map(\.id)
+        if ids.isEmpty, record.comments.isEmpty, record.revisionSeal == nil { return [] }
+        guard !ids.isEmpty, ids.allSatisfy({ $0 > 0 }), Set(ids).count == ids.count,
+              ids == record.comments.map(\.id), let seal = record.revisionSeal, seal.source == review.source,
+              seal.batch == ids.map(String.init).joined(separator: ",") else { throw changed }
+        return comments
+    }
+
+    public func sendBackResult(taskId: String, runId: Int, source: String, note: String, batch: [Int] = [], request: UUID = UUID()) async throws -> String {
+        let key = request.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         if !transport.isLocalSession {
-            return try await runRemoteCli(argv: ["task", "revise", taskId, note], defaultDone: "Sent back for revision.")
+            guard batch.isEmpty else { throw ToolrollClientError.refused("Open the result on your Mac to send saved comments.") }
+            return try await runRemoteCli(argv: ["task", "revise", taskId, "--run", String(runId), "--source", source,
+                                                 "--feedback", note, "--key", key], defaultDone: "Sent back for revision.")
         }
         return try await sendFormAct(
             path: "/r/\(runId)/comment",
@@ -2536,8 +2592,8 @@ public actor ToolrollClient {
                 ("approve", "0"),
                 ("intent", "revise"),
                 ("note", note),
-                ("request", Self.leadRequestId()),
-                ("batch", ""),
+                ("request", key),
+                ("batch", batch.map(String.init).joined(separator: ",")),
                 ("source", source),
             ],
             defaultDone: "Sent back. Revision filed."

@@ -308,7 +308,9 @@ public final class WorkbenchStore {
     public var activeProject: String? = nil {
         didSet { if activeProject != oldValue { pickerProjectChanged() } }
     }
-    var pickerProject: String? { selectedChatThread?.projectName ?? activeProject ?? selectedProject ?? allProjects.first }
+    var composerProject: String? { activeProject ?? selectedProject ?? allProjects.first }
+    var leadProjectPath: String? { resolvedProjectPath(for: composerProject) }
+    var pickerProject: String? { selectedChatThread?.projectName ?? composerProject }
     private func pickerProjectChanged(pushed: Bool = false) {
         guard !activeProfile.isDemo, let project = pickerProject, client != nil, isLocalSession else { return }
         if pickerReadProject != project {
@@ -2598,8 +2600,10 @@ public final class WorkbenchStore {
         return liveFleetTiles.first(where: { $0.runId == runId })?.isPaused ?? false
     }
 
-    public func openNewWorkCanvas() {
-        openWorkHome()
+    public func openNewTask() {
+        ToolrollWindowCoordinator.shared.showMainWindow()
+        isSetupOpen = false
+        isNewTaskSheetOpen = true
     }
 
     public func toggleOrchestrationMode() {
@@ -5770,7 +5774,8 @@ public final class WorkbenchStore {
             async let rowsReq = client.fetchWorkRows(order: order)
             async let presReq = client.fetchPresence()
             async let termsReq = client.fetchTerminals()
-            async let leadReq = client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
+            let leadPath = leadProjectPath
+            async let leadReq = client.fetchLeadChat(project: leadPath)
             let project = pickerProject
             async let agentsReq = client.fetchAgents(project: project)
             async let modelsReq = client.fetchModels()
@@ -5785,7 +5790,7 @@ public final class WorkbenchStore {
             }
             if let pres = try? await presReq, self.client === client, presence != pres { presence = pres }
             if let terms = try? await termsReq, self.client === client, terminalStore.isCurrent(generation: terminalGen, client: client) { terminalsResponse = terms }
-            if let chat = try? await leadReq, self.client === client { leadChat = chat }
+            if let chat = try? await leadReq, self.client === client, leadPath == leadProjectPath { leadChat = chat }
             if let ag = try? await agentsReq, self.client === client, pickerProject == project { agentsRead = ag }
             if let mod = try? await modelsReq, self.client === client { modelsRead = mod }
             await authentication
@@ -5861,7 +5866,8 @@ public final class WorkbenchStore {
         let cutoff = Date.now
         async let rowsReq = client.fetchWorkRows(order: order)
         async let archivedReq = client.fetchWorkRows(view: "archived")
-        async let leadReq = client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
+        let leadPath = leadProjectPath
+        async let leadReq = client.fetchLeadChat(project: leadPath)
         async let termsReq = client.fetchTerminals()
         async let fleetReq: Void = includeFleet ? refreshLiveFleet(pushed: true) : ()
         guard self.client === client, terminalStore.isCurrent(generation: terminalGen, client: client) else { return }
@@ -5870,7 +5876,7 @@ public final class WorkbenchStore {
             processTaskNotifications(rows.rows, before: cutoff)
         }
         if let archived = try? await archivedReq, self.client === client, archivedRows != archived.rows { archivedRows = archived.rows }
-        if let chat = try? await leadReq, self.client === client {
+        if let chat = try? await leadReq, self.client === client, leadPath == leadProjectPath {
             leadChat = chat
             if !chat.busy { leadBusyPollTask?.cancel() }
         }
@@ -6516,12 +6522,26 @@ public final class WorkbenchStore {
         return "task:\(diff.task):\(diff.run ?? -1)"
     }
 
-    func sendQueuedTaskReviewBatch(from sender: Sender, scope: String? = nil) async {
+    func sendQueuedTaskReviewBatch(from sender: Sender, scope: String? = nil, openReview: Bool = true) async {
         guard still(sender) != nil, busyLabel == nil, let root = selectedTaskId,
               scope == nil || scope == diffReviewKey else { return }
         let task = scope == nil ? root : effectiveDiffResponse?.task ?? root
         let queued = scope.map { chats.pendingTaskComments(for: $0) } ?? chats.pendingTaskReviewComments
         guard !queued.isEmpty else { return }
+        if let review = stepCards?.review {
+            guard let scope, effectiveDiffResponse?.run == review.run, task == stepCards?.task.id else {
+                notice = WorkbenchNotice(kind: .refusal, message: "Open the current result to review these comments.")
+                return
+            }
+            for comment in queued {
+                guard stepCards?.review == review, still(sender) != nil, scope == diffReviewKey,
+                      chats.pendingTaskComments(for: scope).contains(comment),
+                      await saveReviewComment(comment, from: sender, scope: scope) else { return }
+                sender.chats.removeTaskComment(id: comment.id, for: scope)
+            }
+            if openReview, still(sender) != nil, stepCards?.review == review { pendingSendBackPrefill = "" }
+            return
+        }
         let prompt = DiffReviewEngine.formatBatchPrompt(comments: queued)
         guard await steerTask(taskId: task, note: prompt, from: sender) else { return }
         if let scope {
@@ -6548,7 +6568,7 @@ public final class WorkbenchStore {
                     throw ToolrollClientError.refused("This run is unavailable. Try again.")
                 }
                 let note = comment.old || comment.endLine != nil ? (comment.snippet ?? "") + comment.text : comment.text
-                _ = try await client.saveRunComment(runId: run, note: note, path: comment.path, line: comment.line)
+                _ = try await client.saveRunComment(runId: run, note: note, path: comment.path, line: comment.line, request: comment.id)
             }
             if let scope {
                 sender.chats.addSavedTaskComments([comment], for: scope)
@@ -6710,9 +6730,11 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    func sendBackSelectedResult(note: String, from sender: Sender, expected: TaskReview? = nil) async -> Bool {
+    func sendBackSelectedResult(note: String, from sender: Sender, expected: TaskReview? = nil,
+                                comments: [ToolrollClient.RevisionComment] = [], request: UUID = UUID()) async -> Bool {
         let feedback = FeedbackNote(note)
-        guard feedback.canSend, busyLabel == nil, let client = still(sender)?.client else { return false }
+        guard !feedback.tooLong, feedback.canSend || !comments.isEmpty,
+              comments.isEmpty || expected != nil, busyLabel == nil, let client = still(sender)?.client else { return false }
         guard let root = selectedTaskId, let steps = stepCards,
               steps.task.id == root || steps.task.root == root,
               let review = steps.review, expected == nil || review == expected else {
@@ -6722,7 +6744,8 @@ public final class WorkbenchStore {
         busyLabel = "Sending back…"
         defer { busyLabel = nil }
         do {
-            let reply = try await client.sendBackResult(taskId: steps.task.id, runId: review.run, source: review.source, note: feedback.text)
+            let reply = try await client.sendBackResult(taskId: steps.task.id, runId: review.run, source: review.source,
+                                                        note: feedback.text, batch: comments.map(\.id), request: request)
             guard still(sender) != nil else { return false }
             if expected != nil, sender.chats.taskSendBackNotes[root]?.utf8.elementsEqual(note.utf8) == true {
                 sender.chats.taskSendBackNotes[root] = nil
@@ -8631,7 +8654,7 @@ public final class WorkbenchStore {
         isStartingLeadConversation = true
         defer { isStartingLeadConversation = false }
         do {
-            _ = try await client.startNewLeadConversation(project: resolvedProjectPath(for: selectedProject))
+            _ = try await client.startNewLeadConversation(project: leadProjectPath)
             guard still(sender) != nil else { return }
             await refreshLeadChat()
             guard !Task.isCancelled, still(sender) != nil else { return }
@@ -8746,7 +8769,8 @@ public final class WorkbenchStore {
 
     public func refreshLeadChat() async {
         guard let client, !activeProfile.isDemo else { return }
-        if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)), self.client === client {
+        let path = leadProjectPath
+        if let refreshed = try? await client.fetchLeadChat(project: path), self.client === client, leadProjectPath == path {
             leadChat = refreshed
             startLeadBusyPollingIfNeeded()
         }
@@ -9049,11 +9073,12 @@ public final class WorkbenchStore {
         return (attachmentIds: ids, endpointMissing: false, unuploaded: unuploaded)
     }
 
-    private func leadDestination(_ message: String, project: String?) -> (path: String?, message: String) {
+    func leadDestination(_ message: String, project: String?) -> (path: String?, message: String) {
         guard !activeProfile.isDemo else { return (nil, message) }
-        let path = resolvedProjectPath(for: selectedProject)
+        let destination = project ?? composerProject
+        let path = resolvedProjectPath(for: destination)
         guard path == nil,
-              let name = (project ?? activeProject ?? selectedProject)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let name = destination?.trimmingCharacters(in: .whitespacesAndNewlines),
               !name.isEmpty, !message.localizedCaseInsensitiveContains(name), !message.hasPrefix("[Project:") else {
             return (path, message)
         }
@@ -9066,7 +9091,7 @@ public final class WorkbenchStore {
         let message = ComposerAttachmentStore.composeSubmission(text: text ?? draft.wrappedValue.text,
                                                                attachments: draft.wrappedValue.attachments).combinedMessage
         let (crew, setup) = draft.wrappedValue.leadTarget(crew: crew, setup: setup)
-        let target: (path: String?, message: String) = crew == nil ? leadDestination(message, project: project) : (resolvedProjectPath(for: selectedProject), message)
+        let target: (path: String?, message: String) = crew == nil ? leadDestination(message, project: project) : (resolvedProjectPath(for: project ?? composerProject), message)
         let destination = ["lead", activeProfile.origin, activeProfile.account, target.path, target.message]
         guard leadChat.canSend || activeProfile.isDemo,
               let sent = draft.wrappedValue.begin(destination: destination, leadSession: leadChat.session ?? 0, setup: setup, crew: crew) else { return nil }
@@ -9177,7 +9202,7 @@ public final class WorkbenchStore {
                 requestId: homeRequestID ?? DirectChatDateParser.makeHex32RequestId()
             )
             let refreshed = try? await client.fetchLeadChat(project: scopedProjectPath)
-            guard self.client === client else { return .sent }
+            guard self.client === client, scopedProjectPath == leadProjectPath else { return .sent }
             if let refreshed {
                 leadChat = refreshed
                 if !refreshed.busy {
@@ -9206,7 +9231,7 @@ public final class WorkbenchStore {
         do {
             let reply = try await client.stopLeadTurn(turnId: liveLeadTurn?.turnId)
             guard still(sender) != nil else { return }
-            let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
+            let refreshed = try? await client.fetchLeadChat(project: leadProjectPath)
             guard self.client === client else { return }
             if let refreshed { leadChat = refreshed }
             liveLeadTurn = nil
@@ -9236,7 +9261,7 @@ public final class WorkbenchStore {
               expected.indices.contains(index), from != index else { return }
         var order = expected
         order.insert(order.remove(at: from), at: index)
-        let project = leadChat.room.hasPrefix("chat?project=") ? selectedProject : nil
+        let project = leadChat.room.hasPrefix("chat?project=") ? leadProjectPath : nil
         do { try await client.reorderLead(expected: expected, order: order, project: project) }
         catch {
             guard still(sender) != nil else { return }
@@ -9279,7 +9304,7 @@ public final class WorkbenchStore {
         }
 
         guard let client = sender.client else { return false }
-        let projectScope: String? = leadChat.room.hasPrefix("chat?project=") ? selectedProject : nil
+        let projectScope: String? = leadChat.room.hasPrefix("chat?project=") ? leadProjectPath : nil
         do {
             let reply = try await client.takeBackLeadMessage(messageId: messageId, project: projectScope)
             let restored = reply.restoredText ?? ""
@@ -9287,7 +9312,7 @@ public final class WorkbenchStore {
             guard still(sender) != nil else { return true }
             liveLeadTurn = nil
             composerFocusTick &+= 1
-            if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)), self.client === client {
+            if let refreshed = try? await client.fetchLeadChat(project: leadProjectPath), self.client === client {
                 leadChat = refreshed
             }
             return true
@@ -9308,14 +9333,14 @@ public final class WorkbenchStore {
     private func startLeadBusyPollingIfNeeded() {
         leadBusyPollTask?.cancel()
         guard leadChat.busy, let client, !activeProfile.isDemo else { return }
-        let project = selectedProject
+        let project = leadProjectPath
         leadBusyPollTask = Task { [weak self] in
             for _ in 0..<360 {
                 try? await Task.sleep(for: LiveStreamPolicy.leadBusyFallback)
                 if Task.isCancelled { return }
                 guard let self else { return }
                 if self.sseConnected { continue }
-                if let refreshed = try? await client.fetchLeadChat(project: project) {
+                if let refreshed = try? await client.fetchLeadChat(project: project), self.client === client, self.leadProjectPath == project {
                     self.leadChat = refreshed
                     if !refreshed.busy { self.clearLeadTurn(); return }
                 }
@@ -9907,14 +9932,7 @@ public final class WorkbenchStore {
 
     public func networkRequestTerms(for request: AgentRequest) async -> AgentNetworkRequestTerms? {
         guard request.kind == .network, let client, !activeProfile.isDemo else { return nil }
-        guard let snap = try? await client.fetchProjectSettings(repo: request.repo) else { return nil }
-        return snap.networkRequests.first { $0.id == request.id && $0.repo == request.repo }
-    }
-
-    func readAndApproveAgentRequest(_ request: AgentRequest, typedPassword: String? = nil, on pressed: Pressed) async -> ApprovalReply {
-        guard isCurrent(pressed) else { return .reconnected }
-        let terms = await networkRequestTerms(for: request)
-        return await approveAgentRequest(request, terms: terms, typedPassword: typedPassword, on: pressed)
+        return await AgentRequestStore.networkTerms(for: request, client: client)
     }
 
     func approveAgentRequest(_ request: AgentRequest, terms: AgentNetworkRequestTerms?, typedPassword: String? = nil, on pressed: Pressed) async -> ApprovalReply {
@@ -9923,7 +9941,7 @@ public final class WorkbenchStore {
             return .refused("No local Toolroll database connected.")
         }
         if request.kind == .network {
-            guard let terms, terms.id == request.id, terms.repo == request.repo else {
+            guard request.appliedWords(terms: terms) != nil else {
                 return .refused("Update Toolroll to review this request.")
             }
         } else if request.appliedWords == nil {
@@ -9955,7 +9973,9 @@ public final class WorkbenchStore {
         let said: String
         switch request.kind {
         case .network:
-            guard let terms else { return .refused("Update Toolroll to review this request.") }
+            guard let terms, pendingAgentRequests.contains(request) else {
+                return .refused("This request changed. Review it again.")
+            }
             do {
                 said = try await client.approveNetworkRequest(repo: terms.repo, id: terms.id, digest: terms.digest, password: password)
             } catch { return approvalReply(to: error, on: pressed) }
@@ -10309,7 +10329,7 @@ public final class WorkbenchStore {
             liveLeadTurn = turn.keepingWords(of: liveLeadTurn)
         }
         if turn.done, let client {
-            if let chat = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)), self.client === client {
+            if let chat = try? await client.fetchLeadChat(project: leadProjectPath), self.client === client {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()
@@ -10359,7 +10379,7 @@ public final class WorkbenchStore {
         case .leadChat:
             if leadChat.crew != nil { crewRefresh &+= 1 }
             guard let client else { return }
-            if let chat = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)), self.client === client {
+            if let chat = try? await client.fetchLeadChat(project: leadProjectPath), self.client === client {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()

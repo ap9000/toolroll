@@ -95,6 +95,7 @@ extension AccountSwitchTests {
     func wordsStayWithThePress(kind: String, account: String) async throws {
         let done: [String: Any] = ["ok": true, "outcome": "done", "words": "Saved.", "said": "Saved."]
         var replies = Dictionary(uniqueKeysWithValues: ["/chat", "/t/tax/steer", "/r/7/comment", "/d/3/answer", "/engine/directions", "/tasks/add"].map { ($0, done) })
+        replies["/t/tax/diff"] = ["version": 1, "task": "tax", "run": 7, "files": [String]()]
         let requiresPassword = kind == "fork with password"
         if requiresPassword {
             replies["/settings/models/check"] = done
@@ -114,7 +115,12 @@ extension AccountSwitchTests {
             store.stepCards = try JSONDecoder().decode(StepCardsResponse.self, from: JSONSerialization.data(withJSONObject: steps))
         }
         try show()
-        if kind == "batch" { store.chats.pendingTaskReviewComments = [InlineDiffComment(path: "a.swift", line: 1, text: typed)] }
+        let scope = "task:tax:7"
+        if kind == "batch" {
+            await store.selectDiffRun(7)
+            #expect(store.diffReviewKey == scope)
+            store.chats.queueTaskComment(InlineDiffComment(path: "a.swift", line: 1, text: typed), for: scope)
+        }
         if requiresPassword {
             await store.refreshModelCatalog()
             let preset = try #require(store.modelsRead.presets.first)
@@ -133,7 +139,7 @@ extension AccountSwitchTests {
             case "canvas": _ = await store.askLeadAboutCanvas(typed, from: sender)
             case "Lead": await store.sendLeadMessage(typed, from: sender)
             case "note": await store.steerTask(taskId: "tax", note: typed, from: sender)
-            case "batch": await store.sendQueuedTaskReviewBatch(from: sender)
+            case "batch": await store.sendQueuedTaskReviewBatch(from: sender, scope: scope)
             case "send back": await store.sendBackSelectedResult(note: typed, from: sender)
             case "answer": await store.answerQuestion(questionId: 3, optionId: "yes", note: typed, from: sender)
             case "comment": await store.addInlineDiffComment(path: "a.swift", line: 1, text: typed, from: sender)
@@ -146,6 +152,10 @@ extension AccountSwitchTests {
         try show()
         await sending.value
         #expect(AccountEngine.with { $0.posts.filter { $0.raw.contains(typed) }.map(\.account) } == (account == "alice" ? ["alice"] : []))
+        if kind == "batch", account == "alice" {
+            #expect(sentBy("/r/7/comment") == ["alice"] && sentBy("/t/tax/steer").isEmpty)
+            #expect(store.chats.pendingTaskComments(for: scope).isEmpty && store.pendingSendBackPrefill == "")
+        }
         #expect(account == "alice" || (store.notice == nil && store.busyLabel == nil && store.chats.inlineDiffComments.isEmpty && store.standingDirections.isEmpty))
     }
 

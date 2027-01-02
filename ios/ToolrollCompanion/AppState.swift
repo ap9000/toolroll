@@ -3351,6 +3351,14 @@ final class CompanionAppState {
         didSet { notificationPreferences.save() }
     }
     var pushPreferencePending = false
+    private var alertRegistration: MacSessions.Ticket?
+    var alertsRegistered: Bool {
+        connection == .connected && isCurrent(alertRegistration)
+    }
+
+    func resetAlertRegistration() {
+        alertRegistration = nil
+    }
 
     /// Sends a single alert or Live Activity token registration/unregistration over the active paired E2EE session.
     func sendPushRegistration(_ request: PushRegisterRequest) async {
@@ -3363,8 +3371,11 @@ final class CompanionAppState {
         let alert = request.kind == .alert && request.action == .register
         if alert { request.onlyWhenNeeded = onlyWhenNeeded }
         let result = try? await session.source.registerPushToken(request)
-        if alert, sessions.current(ticket) != nil, request.onlyWhenNeeded == onlyWhenNeeded {
-            pushPreferencePending = result?.registered != true || (result?.onlyWhenNeeded ?? false) != onlyWhenNeeded
+        if alert, sessions.current(ticket) != nil, request.onlyWhenNeeded == onlyWhenNeeded,
+           CompanionPushCoordinator.shared.isCurrent(request) {
+            let registered = result?.ok == true && result?.registered == true && result?.kind == "alert"
+            alertRegistration = registered ? ticket : nil
+            pushPreferencePending = !registered || (result?.onlyWhenNeeded ?? false) != onlyWhenNeeded
         }
     }
 

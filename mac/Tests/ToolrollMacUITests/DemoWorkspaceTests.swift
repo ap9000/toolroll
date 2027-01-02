@@ -287,7 +287,9 @@ func settingsRoutes() async throws {
     store.addProvider()
     #expect(store.settingsPane == .agents && store.expandAgentSetup && !store.isSetupOpen)
     store.showPhonePairing()
-    #expect(store.settingsPane == .notifications && store.isPhonePairSheetOpen)
+    #expect(store.settingsPane == .phone && !store.isPhonePairSheetOpen)
+    store.showChatIntegration()
+    #expect(store.settingsPane == .integrations && store.isPhonePairSheetOpen)
     store.isPhonePairSheetOpen = false
     await store.executePaletteAction(.openPairWorkspace, from: store.sender)
     #expect(store.settingsPane == .connection && store.isPairSheetOpen)

@@ -43,7 +43,7 @@ public struct SetupWorkbenchView: View {
                     if store.client != nil || store.activeProfile.isDemo {
                         Button("Connect remote server…") { store.showWorkspacePairing() }
                     }
-                    Button("Pair phone…") { store.showPhonePairing() }
+                    Button("Pair iPhone…") { store.showPhonePairing() }
                     if !store.activeProfile.isDemo {
                         Button("Rescan") { Task { await store.refreshSetupState() } }
                     }

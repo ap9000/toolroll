@@ -13,6 +13,7 @@ enum RoadmapRoute: Hashable {
     case item(String)
     case task(String)
     case diff(DiffRoute)
+    case terminal(Route)
 }
 
 // Only text edits wait. Refreshes, live events, filters and pagination use the same applied query.
@@ -206,6 +207,8 @@ struct RoadmapView: View {
                     TaskDetailView(appState: appState, taskId: taskId)
                 case .diff(let diff):
                     DiffFileView(appState: appState, route: diff)
+                case .terminal(let route):
+                    RouteScreen(appState: appState, route: route)
                 }
             }
         }
@@ -218,7 +221,7 @@ struct RoadmapView: View {
             switch route {
             case .task(let id): path.append(.task(id))
             case .diff(let diff): path.append(.diff(diff))
-            case .terminals, .taskTerminal, .terminalSession: break
+            case .terminals, .taskTerminal, .terminalSession: path.append(.terminal(route))
             }
         })
         .modifier(RoadmapSearch(text: searchText, query: $query))

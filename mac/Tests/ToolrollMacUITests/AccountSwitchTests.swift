@@ -307,7 +307,10 @@ struct AccountSwitchTests {
         store.approvalSecuritySettings = .default
         AccountEngine.with { $0.holds = "/settings/project" }
         let request = AgentRequest(id: "r1", kind: .network, repo: "/shop", projectName: "Shop", requester: "Claude", summary: "s", why: "w", params: .init())
-        let pressed = store.pressed, allowing = Task { await store.readAndApproveAgentRequest(request, typedPassword: password ? typed : nil, on: pressed) }
+        let pressed = store.pressed, allowing = Task {
+            let shown = await store.networkRequestTerms(for: request)
+            return await store.approveAgentRequest(request, terms: shown, typedPassword: password ? typed : nil, on: pressed)
+        }
         try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } }
         connect(store, as: account)
         AccountEngine.letGo()
@@ -342,6 +345,25 @@ struct AccountSwitchTests {
         await acting.value
         #expect(sentBy(kind == "answer" ? "/d/4/answer" : "/r/7/comment") == (account == "same" && kind != "changed result" ? ["alice"] : []))
         #expect(sentBy("/r/6/comment").isEmpty)
+        if account == "same", kind == "send back" {
+            let review = try #require(store.stepCards?.review)
+            let html = """
+            <script type="application/json" id="standing-orders-workspace-data">
+            {"view":{"kind":"run","runId":7,"taskId":"tax","comments":[
+              {"id":11,"author":"Alex","path":"tax.swift","line":3,"note":"Round each item before adding tax."}],
+              "revisionSeal":{"batch":"11","source":"build"}}}</script>
+            """
+            AccountEngine.with { $0.replies["/r/7"] = ["html": html] }
+            store.chats.taskSendBackNotes["tax"] = "Include the rounding example."
+            let editor = Screen(RevisionFeedbackEditor(store: store, root: "tax", task: "tax", review: review))
+            defer { editor.close() }
+            try await until("saved line comment") { editor.exposes("Round each item") && editor.exposes("tax.swift:3") }
+            #expect(sentBy("/r/7/comment").count == 1)
+            try await until("send back with saved comment") { editor.press("Send back") }
+            try await until("revision filed") { store.chats.taskSendBackNotes["tax"] == nil }
+            let sent = try #require(AccountEngine.with { $0.posts.last?.raw })
+            #expect(sent.contains("batch=11&source=build") && sent.contains("note=Include%20the%20rounding%20example."))
+        }
     }
 
     @Test("Switching accounts closes open confirmations, and signing in again as the same person doesn't", arguments: ["alice", "sam"])

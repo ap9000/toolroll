@@ -409,11 +409,7 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.control, .shift])
 
-                Button("New work") {
-                    ToolrollWindowCoordinator.shared.showMainWindow()
-                    store.isSetupOpen = false
-                    store.openNewWorkCanvas()
-                }
+                Button("New Task") { store.openNewTask() }
                 .keyboardShortcut(store.shortcut(.newTask))
 
                 Button("Activity") { store.isActivityOpen.toggle() }
@@ -639,7 +635,7 @@ struct ToolrollMacApp: App {
                 .keyboardShortcut("p", modifiers: [.command, .shift])
 
                 Button("Connect a chat app…") {
-                    store.showPhonePairing()
+                    store.showChatIntegration()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
 

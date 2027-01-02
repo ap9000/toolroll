@@ -69,7 +69,16 @@ struct SettingsView: View {
     @FocusState private var searching: Bool
     @State private var models: AgentSettings?
     @State private var modelProblem: String?
-    @State private var alerts: String?
+    @State private var permission: UNAuthorizationStatus?
+    @State private var retryingAlerts = false
+    private var alerts: String? {
+        switch permission {
+        case .authorized: "On"
+        case .denied: "Off"
+        case .provisional, .ephemeral: "Quiet"
+        default: nil
+        }
+    }
     @State private var policyProblem: String?
     @State private var savingFast = false
     @State private var fastProblem: String?
@@ -235,12 +244,7 @@ struct SettingsView: View {
         .task(id: phase) {
             guard phase == .active, paired else { return }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
-            switch settings.authorizationStatus {
-            case .authorized: alerts = "On"
-            case .denied: alerts = "Off"
-            case .provisional, .ephemeral: alerts = "Quiet"
-            default: alerts = nil
-            }
+            permission = settings.authorizationStatus
         }
     }
 
@@ -505,18 +509,56 @@ struct SettingsView: View {
         }
     }
 
+    private var alertStatus: String {
+        switch permission {
+        case nil: return "Checking notification settings…"
+        case .denied: return "Notifications are off for Toolroll."
+        case .notDetermined: return "Allow notifications on this iPhone."
+        case .authorized, .provisional, .ephemeral: break
+        @unknown default: return "Notification permission is unknown."
+        }
+        guard appState.connection == .connected else { return "Connect to your Mac to check alerts." }
+        guard appState.macFeatures?.contains(PushFeature.registerFlag) == true else {
+            return "This Mac doesn’t offer push registration."
+        }
+        guard UIApplication.shared.isRegisteredForRemoteNotifications, appState.alertsRegistered else {
+            return "This iPhone hasn’t confirmed alert registration with your Mac."
+        }
+        if appState.pushPreferencePending { return "Your Mac hasn’t confirmed the alert preference." }
+        return "Registered with your Mac. Push gateway enrollment is unconfirmed."
+    }
+
+    private func retryAlerts() async {
+        retryingAlerts = true
+        defer { retryingAlerts = false }
+        let center = UNUserNotificationCenter.current()
+        if permission == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        }
+        permission = await center.notificationSettings().authorizationStatus
+        guard permission != .denied, permission != .notDetermined else { return }
+        if appState.connection != .connected { await appState.retry() }
+        guard appState.connection == .connected, !Task.isCancelled else { return }
+        UIApplication.shared.registerForRemoteNotifications()
+        await appState.syncPushTokens()
+    }
+
     @ViewBuilder private var notifications: some View {
         if paired {
             Section {
-                if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                Text(alertStatus).id("alerts")
+                if permission != nil, permission != .denied {
+                    Button(permission == .notDetermined ? "Enable notifications" : "Retry") {
+                        Task { await retryAlerts() }
+                    }
+                    .disabled(retryingAlerts)
+                }
+                if permission != .notDetermined, let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                     Link(destination: url) {
-                        LabeledContent("Notification settings", value: alerts ?? "")
-                    }.id("alerts")
+                        LabeledContent(permission == .denied ? "Enable in Settings" : "Notification settings", value: alerts ?? "")
+                    }
                 }
                 Toggle("Only when something needs me", isOn: $appState.onlyWhenNeeded)
-                if appState.pushPreferencePending {
-                    Button("Sync alerts with Mac") { Task { await appState.syncPushTokens() } }
-                }
             }
             SystemSurfacesSettingsSection()
         } else {
@@ -539,8 +581,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("Status in lists")
-        } footer: {
-            Text("These choose which states show a symbol in your lists. Needs you and Error alerts always reach this iPhone. Done and Working updates arrive as normal pushes unless Only when something needs me is on. Banners and sounds are set in Notification settings.")
         }
     }
 

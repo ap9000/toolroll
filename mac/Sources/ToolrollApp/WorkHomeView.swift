@@ -124,7 +124,7 @@ struct WorkHomeView: View {
     }
     private var needItems: [NeedItem] { store.needsOrder.sorted(store.needsRows.map(NeedItem.task) + asks.map(NeedItem.ask)) { $0.at } }
     private var activeProject: String? {
-        store.activeProject ?? store.selectedProject ?? store.allProjects.first
+        store.composerProject
     }
 
     var body: some View {
@@ -186,8 +186,8 @@ struct WorkHomeView: View {
                 store.workDraftText = store.workDraftText.isEmpty ? pending : "\(store.workDraftText)\n\(pending)"
                 store.pendingComposerDraft = nil
             }
-            Task { await store.refreshLeadChat() }
         }
+        .task(id: store.leadProjectPath) { await store.refreshLeadChat() }
         .onChange(of: store.pendingComposerDraft) { _, pending in
             if let pending, !pending.isEmpty {
                 store.workDraftText = store.workDraftText.isEmpty ? pending : "\(store.workDraftText)\n\(pending)"
@@ -706,7 +706,7 @@ struct WorkHomeView: View {
             if currentGear == .crew {
                 MacSwarmRosterChip(store: store, roster: $swarmRoster)
             } else if currentGear == .lead, store.modelsRead.canChange {
-                let scope = store.activeProfile.isDemo ? "installation" : (store.resolvedProjectPath(for: store.selectedProject) ?? "installation")
+                let scope = store.activeProfile.isDemo ? "installation" : (store.leadProjectPath ?? "installation")
                 MacLeadModel(store: store, scope: scope, onDemand: true).equatable().id(scope).id(store.accountMark)
             }
 

@@ -3,8 +3,7 @@ import ToolrollShared
 
 public struct DecisionRecommendation: Equatable, Sendable {
     public enum Action: Equatable, Sendable {
-        case unblockAgents
-        case unblockProject
+        case reviewError
         case requestChanges
         case accept
         case merge
@@ -16,11 +15,37 @@ public struct DecisionRecommendation: Equatable, Sendable {
         case wait
     }
 
-    public enum UnblockKind: Equatable, Sendable {
-        case none
-        case agentAuth
-        case projectPermissions
-        case both
+    public enum CheckStatus: Equatable, Sendable {
+        case passed, failed, running, notRun, outOfDate, unavailable
+
+        public init(row: WorkCheck?, steps: WorkCheck?, state: String?, mark: String?, sentence: String?) {
+            if row == .failed || steps == .failed || (state == "stuck" && mark == "stuck") {
+                self = .failed
+            } else if row == .stale || steps == .stale {
+                self = .outOfDate
+            } else if row != nil || steps != nil {
+                self = .unavailable
+            } else if state == "done", mark == "done", let sentence, WorkCheck.passedLabel(sentence) != nil {
+                self = .passed
+            } else if state == "current", mark == "live" {
+                self = .running
+            } else if state == "skipped" || state == "todo" {
+                self = .notRun
+            } else {
+                self = .unavailable
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .passed: "Checks passed"
+            case .failed: "Checks failed"
+            case .running: "Checks are running"
+            case .notRun: "Checks haven’t run"
+            case .outOfDate: "Checks are out of date"
+            case .unavailable: "Check status unavailable"
+            }
+        }
     }
 
     public enum Tone: Equatable, Sendable {
@@ -36,7 +61,6 @@ public struct DecisionRecommendation: Equatable, Sendable {
     public let rationale: String
     public let tone: Tone
     public let unmetTags: [String]
-    public let unblockKind: UnblockKind
 
     public var headline: String { "Recommended: \(actionLabel)" }
 
@@ -46,8 +70,7 @@ public struct DecisionRecommendation: Equatable, Sendable {
         actionLabel: String,
         rationale: String,
         tone: Tone,
-        unmetTags: [String] = [],
-        unblockKind: UnblockKind = .none
+        unmetTags: [String] = []
     ) {
         self.statusTitle = statusTitle
         self.action = action
@@ -55,18 +78,15 @@ public struct DecisionRecommendation: Equatable, Sendable {
         self.rationale = rationale
         self.tone = tone
         self.unmetTags = unmetTags
-        self.unblockKind = unblockKind
     }
 
     public static func forResultReview(
         blockers: [String],
-        checksFailed: Bool = false,
+        checkStatus: CheckStatus,
         risks: [String] = [],
         notDone: [String] = [],
-        summary: String = "",
         mergeLabel: String? = nil,
         acceptLabel: String = "Accept",
-        diffFileCount: Int = 0,
         canSendBack: Bool = true
     ) -> DecisionRecommendation {
         let cleanedBlockers = blockers.map(cleanSentence).filter { !$0.isEmpty }
@@ -76,101 +96,45 @@ public struct DecisionRecommendation: Equatable, Sendable {
 
         if !cleanedBlockers.isEmpty {
             let tags = extractRequirementTags(from: cleanedBlockers)
-            let unblock = detectUnblockKind(
-                blockers: cleanedBlockers,
-                notDone: cleanedNotDone,
-                risks: cleanedRisks,
-                summary: summary
-            )
-            switch unblock {
-            case .both:
-                return DecisionRecommendation(
-                    statusTitle: "Blocked — needs setup",
-                    action: .unblockAgents,
-                    actionLabel: "Unblock agent & browser access first",
-                    rationale: "Sending back alone will hit the same wall — agent sign-in/API key and browser sockets were blocked. Unblock in Settings before retrying.",
-                    tone: .warning,
-                    unmetTags: tags,
-                    unblockKind: .both
-                )
-            case .agentAuth:
-                return DecisionRecommendation(
-                    statusTitle: "Blocked — sign-in needed",
-                    action: .unblockAgents,
-                    actionLabel: "Connect agent or API key first",
-                    rationale: "Sending back alone won't unblock this — the agent needed authentication or an API key. Connect it in Agents & keys before retrying.",
-                    tone: .warning,
-                    unmetTags: tags,
-                    unblockKind: .agentAuth
-                )
-            case .projectPermissions:
-                return DecisionRecommendation(
-                    statusTitle: "Blocked — sandbox access",
-                    action: .unblockProject,
-                    actionLabel: "Allow browser or local access first",
-                    rationale: "The build sandbox blocked local server or browser sockets — allow access in Project settings before retrying.",
-                    tone: .warning,
-                    unmetTags: tags,
-                    unblockKind: .projectPermissions
-                )
-            case .none:
-                let rationale: String
-                if !tags.isEmpty {
-                    let countWord = tags.count == 1 ? "1 requirement isn't met yet" : "\(tags.count) requirements aren't met yet"
-                    rationale = canSendBack
-                        ? "\(countWord) — send back to finish before accepting."
-                        : "\(countWord) before this result can be accepted."
-                } else {
-                    rationale = conciseLine(cleanedBlockers[0], maxLength: 150)
-                }
-                return DecisionRecommendation(
-                    statusTitle: "Needs changes",
-                    action: canSendBack ? .requestChanges : .wait,
-                    actionLabel: canSendBack ? "Request changes" : "Resolve blockers",
-                    rationale: rationale,
-                    tone: .warning,
-                    unmetTags: tags,
-                    unblockKind: .none
-                )
-            }
-        }
-
-        if checksFailed {
             return DecisionRecommendation(
                 statusTitle: "Needs changes",
-                action: canSendBack ? .requestChanges : .wait,
-                actionLabel: canSendBack ? "Request changes" : "Review failed checks",
-                rationale: canSendBack
-                    ? "Automated checks failed — send back to fix before accepting."
-                    : "Automated checks failed before this result can be accepted.",
+                action: .reviewError,
+                actionLabel: "Review error",
+                rationale: cleanedBlockers[0],
+                tone: .warning,
+                unmetTags: tags
+            )
+        }
+
+        if checkStatus == .failed {
+            return DecisionRecommendation(
+                statusTitle: "Needs changes",
+                action: canSendBack ? .requestChanges : .reviewError,
+                actionLabel: canSendBack ? "Request changes" : "Review error",
+                rationale: checkStatus.label,
                 tone: .warning
             )
         }
 
         let finishVerb = mergeLabel ?? acceptLabel
         let finishAction: Action = mergeLabel != nil ? .merge : .accept
-
-        if !caveats.isEmpty {
-            let countWord = caveats.count == 1 ? "1 caveat" : "\(caveats.count) caveats"
-            let top = conciseLine(caveats[0], maxLength: 110)
+        let passed = checkStatus == .passed
+        if let first = caveats.first {
+            let count = caveats.count == 1 ? "1 caveat" : "\(caveats.count) caveats"
             return DecisionRecommendation(
                 statusTitle: "Review caveats",
-                action: finishAction,
-                actionLabel: "Check caveats, then \(finishVerb)",
-                rationale: "Checks pass with \(countWord) — \(top)",
+                action: passed ? finishAction : .reviewWarnings,
+                actionLabel: passed ? "Check caveats, then \(finishVerb)" : "Review caveats",
+                rationale: "\(checkStatus.label). \(count) — \(conciseLine(first, maxLength: 110))",
                 tone: .caution
             )
         }
-
-        let fileDetail = diffFileCount > 0
-            ? "Checks pass across \(diffFileCount) file\(diffFileCount == 1 ? "" : "s") with no blockers or caveats."
-            : "All checks pass with no blockers or open caveats."
         return DecisionRecommendation(
-            statusTitle: mergeLabel ?? "Ready to accept",
-            action: finishAction,
-            actionLabel: finishVerb,
-            rationale: fileDetail,
-            tone: .positive
+            statusTitle: passed ? (mergeLabel ?? "Ready to accept") : "Ready for review",
+            action: passed ? finishAction : .wait,
+            actionLabel: passed ? finishVerb : "Review result",
+            rationale: checkStatus.label,
+            tone: passed ? .positive : .neutral
         )
     }
 
@@ -205,9 +169,7 @@ public struct DecisionRecommendation: Equatable, Sendable {
                 tone: .warning
             )
         }
-        let detail = checkCount > 0
-            ? "\(checkCount) \(checkCount == 1 ? "check" : "checks") defined with standard scope and no extra permissions."
-            : "Standard scope with no warnings or extra permissions."
+        let detail = checkCount > 0 ? "\(checkCount) \(checkCount == 1 ? "check" : "checks") planned" : ""
         return DecisionRecommendation(
             statusTitle: "Plan ready",
             action: .approve,
@@ -290,32 +252,6 @@ public struct DecisionRecommendation: Equatable, Sendable {
             }
         }
         return tags
-    }
-
-    public static func detectUnblockKind(
-        blockers: [String],
-        notDone: [String],
-        risks: [String],
-        summary: String
-    ) -> UnblockKind {
-        let corpus = ([summary] + blockers + notDone + risks)
-            .joined(separator: " ")
-            .lowercased()
-        let needsAuth = corpus.contains("authentication")
-            || corpus.contains("api key")
-            || corpus.contains("not signed in")
-            || corpus.contains("unauthorized")
-            || corpus.contains("prompted for auth")
-            || corpus.contains("requested auth")
-        let needsSandbox = corpus.contains("eperm")
-            || corpus.contains("socket")
-            || corpus.contains("browser startup")
-            || corpus.contains("browser restriction")
-            || corpus.contains("sandbox")
-        if needsAuth && needsSandbox { return .both }
-        if needsAuth { return .agentAuth }
-        if needsSandbox { return .projectPermissions }
-        return .none
     }
 
     private static func cleanSentence(_ value: String) -> String {

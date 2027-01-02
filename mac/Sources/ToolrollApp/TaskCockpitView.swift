@@ -37,20 +37,147 @@ private enum CockpitApproval {
     var confirmLabel: String { if case .plan = self { "Approve plan" } else { "Approve setup" } }
 }
 
+struct RevisionFeedbackEditor: View {
+    @Bindable var store: WorkbenchStore
+    let root: String
+    let task: String
+    let review: TaskReview
+    @Environment(\.dismiss) private var dismiss
+    @State private var loadedReview: TaskReview?
+    @State private var comments: [ToolrollClient.RevisionComment]?
+    @State private var problem: String?
+    @State private var sending = false
+    @State private var request = UUID()
+    @State private var reload = UUID()
+    @FocusState private var focused: Bool
+
+    private var current: Bool {
+        store.selectedTaskId == root && store.stepCards?.task.id == task && store.stepCards?.review == review
+            && (loadedReview == nil || loadedReview == review)
+    }
+
+    var body: some View {
+        let chats = store.chats
+        let draft = Binding(get: { chats.taskSendBackNotes[root] ?? "" },
+                            set: { chats.taskSendBackNotes[root] = $0.isEmpty ? nil : $0 })
+        let feedback = FeedbackNote(draft.wrappedValue)
+        let scope = "task:\(task):\(review.run)"
+        let queued = chats.pendingTaskComments(for: scope)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Request changes · Build #\(review.run)").font(.headline)
+            if !current {
+                Text("This result changed. Reopen it to review your feedback.")
+            } else {
+                if let comments, !comments.isEmpty {
+                    Text("Saved comments included (\(comments.count))").font(.subheadline.weight(.medium))
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(comments) { comment in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    let location = (comment.path ?? "") + (comment.line.map { ":\($0)" } ?? "")
+                                    Text(verbatim: [comment.author, location].filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    Text(verbatim: comment.note)
+                                    if let image = comment.image {
+                                        Text("Screenshot #\(image.artifact) · \(image.caption ?? "Preview unavailable")")
+                                    }
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    }.frame(maxHeight: 210)
+                } else if comments == nil, problem == nil {
+                    ProgressView("Loading saved comments…")
+                }
+                if !store.isLocalSession && !store.activeProfile.isDemo {
+                    Text("Remote revisions include only your typed note.").foregroundStyle(.secondary)
+                }
+                TextField("What should change?", text: draft, axis: .vertical)
+                    .lineLimit(2...6).focused($focused)
+                FeedbackCount(feedback)
+                if !queued.isEmpty, store.diffReviewKey != scope {
+                    Text("Open Changes to save your queued comments.").foregroundStyle(ToolrollPalette.danger)
+                } else if let problem {
+                    Text(problem).foregroundStyle(ToolrollPalette.danger)
+                }
+            }
+            HStack {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if current, !queued.isEmpty {
+                    Button("Include \(queued.count) queued") {
+                        guard !sending else { return }
+                        sending = true
+                        Task { [sender = store.sender] in
+                            defer { sending = false }
+                            guard current, store.still(sender) != nil else { return }
+                            await store.sendQueuedTaskReviewBatch(from: sender, scope: scope, openReview: false)
+                            guard chats.pendingTaskComments(for: scope).isEmpty else {
+                                problem = store.notice?.message ?? "Couldn’t save all comments. Try again."
+                                return
+                            }
+                            reload = UUID()
+                        }
+                    }.disabled(store.diffReviewKey != scope || store.busyLabel != nil)
+                } else if current, comments == nil, problem != nil {
+                    Button("Retry") { reload = UUID() }
+                } else if current, let comments {
+                    Button("Send back") {
+                        guard !sending else { return }
+                        sending = true
+                        let text = draft.wrappedValue
+                        Task { [sender = store.sender] in
+                            defer { sending = false }
+                            guard current, store.still(sender) != nil else { return }
+                            if await store.sendBackSelectedResult(note: text, from: sender, expected: review,
+                                                                  comments: comments, request: request) {
+                                dismiss()
+                            } else {
+                                problem = store.notice?.message ?? "Couldn’t send feedback. Try again."
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .disabled(feedback.tooLong || (!feedback.canSend && comments.isEmpty) || store.busyLabel != nil)
+                }
+            }
+        }
+        .padding(20).frame(width: 440).disabled(sending).interactiveDismissDisabled(sending)
+        .onChange(of: draft.wrappedValue) { request = UUID() }
+        .onChange(of: comments) { request = UUID() }
+        .onChange(of: current) { if !current { dismiss() } }
+        .task(id: reload) {
+            if loadedReview == nil { loadedReview = review }
+            focused = true
+            comments = nil
+            problem = nil
+            guard let client = store.client, current else {
+                problem = "Connect to Toolroll to review saved comments."
+                return
+            }
+            do {
+                let shown = try await client.revisionComments(taskId: task, review: review)
+                guard !Task.isCancelled, current, store.client === client else { return }
+                comments = shown
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
+        }
+    }
+}
+
 public struct TaskCockpitView: View {
     @Bindable var store: WorkbenchStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isComposerDropTargeted: Bool = false
     @AccessibilityFocusState private var decisionFocus: String?
     @FocusState private var steerFocused: Bool
-    @FocusState private var sendBackFocused: Bool
     @State private var pages = CanvasPageSession()
     @State private var proposals: [LeadChatCard] = []
     @State private var proposalReads = 0
     @Namespace private var pageTransition
     @State private var planChanges: Set<String> = []
     @State private var sendBackOpen: Bool = false
-    @State private var sendingFeedback = false
     @State private var helperCache = WatchCache(LiveSubagentGroup.build)
     @State private var timelineCache = WatchCache(LiveActivityTimeline.build)
     @State private var dependencyCache = WatchCache<LiveAgentRecord, Set<String>> { records, _ in
@@ -76,8 +203,6 @@ public struct TaskCockpitView: View {
     @State private var confirmIrreversible: CockpitIrreversibleConfirmation? = nil
     @State private var acceptedAnswer: AcceptedAnswer?
     @State private var stepUpPrompt: PasswordRequest<CockpitApproval>? = nil
-    @State private var inPlaceKeyAgent: AgentRow? = nil
-    @State private var inPlaceCheckAgent: AgentRow? = nil
     @State private var followUpText: String = ""
     @State private var followUpToLead: Bool = false
     @FocusState private var followUpFocused: Bool
@@ -163,8 +288,6 @@ public struct TaskCockpitView: View {
             followUpDrafts.removeAll()
             selectedEvidenceShot = nil
             confirmIrreversible = nil
-            inPlaceKeyAgent = nil
-            inPlaceCheckAgent = nil
             followUpText = ""
             followUpToLead = false
             stepUpPrompt = nil
@@ -176,6 +299,15 @@ public struct TaskCockpitView: View {
         .leadAnswers(key: "\(store.pageSessionID.uuidString)-\(store.selectedTaskId ?? "")", allowed: store.canChangeLeadAnswers, store.answerActs { [weak store] in
             if let store, let task = store.selectedTaskId { await store.loadSelectedTaskDetails(taskId: task) }
         })
+        .onChange(of: store.accountMark) { sendBackOpen = false }
+        .sheet(isPresented: $sendBackOpen) {
+            if let task = store.selectedTaskId, let steps = store.stepCards, let review = steps.review {
+                RevisionFeedbackEditor(store: store, root: task, task: steps.task.id, review: review)
+                    .id(store.accountMark)
+            } else {
+                Text("The result changed. Reopen the task.").padding()
+            }
+        }
         .onChange(of: store.pendingSendBackPrefill, initial: true) { _, prefill in
             guard let prefill else { return }
             if store.stepCards?.review != nil, let taskId = store.selectedTaskId {
@@ -183,7 +315,6 @@ public struct TaskCockpitView: View {
                     store.chats.taskSendBackNotes[taskId] = prefill
                 }
                 sendBackOpen = true
-                sendBackFocused = true
             }
             store.pendingSendBackPrefill = nil
         }
@@ -228,12 +359,6 @@ public struct TaskCockpitView: View {
                     await approve(prompt.subject, password: pw, on: prompt.pressed)
                 }
             )
-        }
-        .sheet(item: $inPlaceKeyAgent) { agent in
-            AddProviderKeySheet(store: store, agent: agent)
-        }
-        .sheet(item: $inPlaceCheckAgent) { agent in
-            CheckAgentSheet(store: store, agent: agent)
         }
         .alert(
             confirmIrreversible.map { "“\($0.option.label)” can't be undone" } ?? "Confirm answer",
@@ -1318,7 +1443,7 @@ public struct TaskCockpitView: View {
                 } label: { Label("More choices", systemImage: "ellipsis") }
                 .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
 
-                Button("Not now") {
+                Button("Cancel task…") {
                     Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -1447,6 +1572,7 @@ public struct TaskCockpitView: View {
             let reportBlockers = attention.review?.accept.blockers ?? []
             let reportRec = DecisionRecommendation.forResultReview(
                 blockers: reportBlockers,
+                checkStatus: reviewChecks(row),
                 mergeLabel: attention.merge?.label,
                 acceptLabel: "Accept report",
                 canSendBack: attention.review != nil
@@ -1624,12 +1750,10 @@ public struct TaskCockpitView: View {
         let handoff = result.handoff
         let recommendation = DecisionRecommendation.forResultReview(
             blockers: blockers,
-            checksFailed: store.stepCards?.task.state == "failed" || row.status == .failed,
+            checkStatus: reviewChecks(row),
             risks: handoff?.risks ?? [],
             notDone: handoff?.notDone ?? [],
-            summary: result.summaryWords,
             mergeLabel: attention.merge?.label,
-            diffFileCount: diffFileCount,
             canSendBack: review != nil
         )
         let checks = row.checkSummary(steps: store.stepCards)
@@ -1691,7 +1815,7 @@ public struct TaskCockpitView: View {
                 DecisionRecommendationBanner(recommendation)
             }
 
-            if let checkLine, !checkLine.isEmpty {
+            if let checkLine, !checkLine.isEmpty, !blockers.isEmpty || checkLine.contains(" · ") || (review == nil && attention.merge == nil) {
                 Text(checkLine)
                     .font(.system(size: 12))
                     .foregroundStyle(ToolrollPalette.muted)
@@ -1707,7 +1831,7 @@ public struct TaskCockpitView: View {
                 row: row,
                 screenshots: result.screenshots,
                 compact: false,
-                onPinNote: review != nil ? { sendBackOpen = true; sendBackFocused = true } : nil
+                onPinNote: review != nil ? { sendBackOpen = true } : nil
             )
             .id(result.run)
 
@@ -1719,12 +1843,7 @@ public struct TaskCockpitView: View {
                 }
             }
 
-            reviewActions(
-                row,
-                review: review,
-                unblockKind: recommendation.unblockKind,
-                unmetTags: recommendation.unmetTags
-            )
+            reviewActions(row, review: review)
 
             if hasDetails {
                 VStack(alignment: .leading, spacing: 10) {
@@ -1849,10 +1968,8 @@ public struct TaskCockpitView: View {
         let diffRemoved = store.diffResponse?.totals?.removed ?? store.diffResponse?.files.compactMap(\.removed).reduce(0, +) ?? 0
         let recommendation = DecisionRecommendation.forResultReview(
             blockers: blockers,
-            checksFailed: store.stepCards?.task.state == "failed" || row.status == .failed,
-            summary: store.taskResult?.summaryWords ?? "",
+            checkStatus: reviewChecks(row),
             mergeLabel: attention.merge?.label,
-            diffFileCount: diffFileCount,
             canSendBack: review != nil
         )
         let checkLine = DecisionRecommendation.deduplicatedCheckLabel(
@@ -1895,7 +2012,7 @@ public struct TaskCockpitView: View {
 
             DecisionRecommendationBanner(recommendation)
 
-            if let checkLine, !checkLine.isEmpty {
+            if let checkLine, !blockers.isEmpty || checkLine.contains(" · ") {
                 Text(checkLine)
                     .font(.system(size: 12))
                     .foregroundStyle(ToolrollPalette.muted)
@@ -1911,77 +2028,29 @@ public struct TaskCockpitView: View {
                 row: row,
                 screenshots: [],
                 compact: false,
-                onPinNote: { sendBackOpen = true; sendBackFocused = true }
+                onPinNote: { sendBackOpen = true }
             )
 
-            reviewActions(
-                row,
-                review: review,
-                unblockKind: recommendation.unblockKind,
-                unmetTags: recommendation.unmetTags
-            )
+            reviewActions(row, review: review)
         }
         .reviewSurface()
     }
 
-    private var readyGeminiAgent: AgentRow? {
-        store.agentsRead.agents.first {
-            $0.id == "antigravity" && $0.ready
-        }
-    }
-
-    private var enableableGeminiAgent: AgentRow? {
-        store.agentsRead.agents.first {
-            $0.id == "antigravity" && !$0.ready && $0.state != "not-installed"
-        }
-    }
-
-    private func inPlaceKeyAgentRow(for row: WorkRow) -> AgentRow {
-        if let agy = store.agentsRead.agents.first(where: { $0.id == "antigravity" }) {
-            return agy
-        }
-        if let openrouter = store.agentsRead.agents.first(where: { $0.id == "openrouter" }) {
-            return openrouter
-        }
-        return AgentRow(
-            id: "antigravity",
-            name: "Antigravity (Gemini)",
-            state: "signed-out",
-            how: nil,
-            signIn: "agy login",
-            ready: false,
-            next: nil,
-            setup: AgentSetup()
-        )
-    }
-
-    private func delegateUnblockToGemini(_ row: WorkRow, unmetTags: [String]) {
-        let reqText = unmetTags.isEmpty
-            ? "the blocked artwork/visual requirements"
-            : "the unmet requirements (\(unmetTags.joined(separator: ", ")))"
-        let prompt = "Start a follow-up build or revision on \(row.title) (/t/\(row.id)) using our enabled Gemini provider to complete \(reqText) per the saved brief in the task branch, then re-verify."
-        store.askTaskLead(row, quote: prompt)
-        store.submitLeadDraft(store.leadTabDraft, text: prompt, project: row.project, setup: nil)
+    private func reviewChecks(_ row: WorkRow) -> DecisionRecommendation.CheckStatus {
+        let card = store.stepCards?.cards.first { $0.key == "checks" }
+        return .init(row: row.check, steps: store.stepCards?.check, state: card?.state, mark: card?.mark, sentence: card?.sentence)
     }
 
     @ViewBuilder private func reviewActions(
         _ row: WorkRow,
         review: TaskReview?,
-        label: String = "Accept",
-        unblockKind: DecisionRecommendation.UnblockKind = .none,
-        unmetTags: [String] = []
+        label: String = "Accept"
     ) -> some View {
         let hasDraft = store.chats.taskSendBackNotes[row.id]?.isEmpty == false
-        let editing = sendBackOpen || hasDraft
         let hasDiff = store.diffResponse?.files.isEmpty == false
         let diffAlreadyOpen = store.isInspectorVisible && store.inspectorTab == .diff
         let blockers = review?.accept.blockers ?? []
-        let hasUnblockCTA = unblockKind != .none
-        let needsAuthUnblock = unblockKind == .agentAuth || unblockKind == .both
-        let canUseReadyGemini = needsAuthUnblock && readyGeminiAgent != nil
-        let enableTarget = needsAuthUnblock && !canUseReadyGemini ? enableableGeminiAgent : nil
-        let requestChangesIsPrimary = !hasUnblockCTA && !blockers.isEmpty && review != nil
-        if editing, let review { sendBackField(for: row.id, review: review) }
+        let requestChangesIsPrimary = !blockers.isEmpty && review != nil
         let merge = store.taskAttention(row).merge != nil
         let decision = store.resultDecision(for: row)
         if case .merge(let finish) = decision, let risk = finish.anyway { Text(verbatim: risk).fixedSize(horizontal: false, vertical: true) }
@@ -1989,109 +2058,36 @@ public struct TaskCockpitView: View {
            store.taskResult?.report != nil || reason != row.checkSummary(steps: store.stepCards).label {
             Text(verbatim: reason).fixedSize(horizontal: false, vertical: true)
         }
-        if review != nil || merge || hasUnblockCTA || (hasDiff && !diffAlreadyOpen) {
+        if review != nil || merge || (hasDiff && !diffAlreadyOpen) {
             OverviewActionFlowLayout(spacing: DesignTokens.spaceSm) {
-                if canUseReadyGemini {
-                    Button {
-                        delegateUnblockToGemini(row, unmetTags: unmetTags)
-                    } label: {
-                        Label("Finish with Gemini", systemImage: "sparkles")
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                } else if let enableTarget {
-                    Button {
-                        inPlaceCheckAgent = enableTarget
-                    } label: {
-                        Label("Enable Gemini", systemImage: "checkmark.seal")
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                }
-                if needsAuthUnblock {
-                    Button {
-                        inPlaceKeyAgent = inPlaceKeyAgentRow(for: row)
-                    } label: {
-                        Label("Provide API key", systemImage: "key")
-                    }
-                    .buttonStyle(KitButtonStyle((canUseReadyGemini || enableTarget != nil) ? .ghost : .primary, compact: true))
-                }
-                if unblockKind == .projectPermissions || unblockKind == .both {
-                    Button {
-                        store.openProjectSettings(projectName: row.project)
-                    } label: {
-                        Label("Project permissions", systemImage: "lock.shield")
-                    }
-                    .buttonStyle(KitButtonStyle(unblockKind == .projectPermissions ? .primary : .ghost, compact: true))
-                }
                 if hasDiff && !diffAlreadyOpen {
                     Button {
                         store.isInspectorVisible = true
                         store.inspectorTab = .diff
                     } label: {
-                        Label("View diff", systemImage: "doc.text.magnifyingglass")
+                        Text("View diff")
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 if review != nil || merge {
-                    if !hasDraft && review != nil {
+                    if review != nil {
                         Button {
-                            sendBackOpen.toggle()
-                            sendBackFocused = sendBackOpen
+                            sendBackOpen = true
                         } label: {
-                            Label(
-                                editing ? "Close note" : "Request changes",
-                                systemImage: editing ? "xmark" : "pencil"
-                            )
+                            Text(hasDraft ? "Resume feedback" : "Request changes")
                         }
-                        .buttonStyle(KitButtonStyle(requestChangesIsPrimary && !editing ? .primary : .ghost, compact: true))
-                        .keyboardShortcut(editing ? nil : KeyboardShortcut(.return, modifiers: [.command, .shift]))
+                        .buttonStyle(KitButtonStyle(requestChangesIsPrimary ? .primary : .ghost, compact: true))
+                        .keyboardShortcut(.return, modifiers: [.command, .shift])
                     }
                     if case .blocked = decision { EmptyView() } else {
                         acceptButton(row, label: label)
-                            .buttonStyle(KitButtonStyle((requestChangesIsPrimary || hasUnblockCTA) ? .ghost : .primary, compact: true))
-                            .keyboardShortcut((requestChangesIsPrimary || hasUnblockCTA) ? nil : KeyboardShortcut(.return, modifiers: [.command]))
+                            .buttonStyle(KitButtonStyle(requestChangesIsPrimary ? .ghost : .primary, compact: true))
+                            .keyboardShortcut(requestChangesIsPrimary ? nil : KeyboardShortcut(.return, modifiers: [.command]))
                     }
                 }
             }
             .transformEnvironment(\.toolrollThemeColors) { $0.buttons.set("buttons.shape", "rounded") }
             .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-    }
-
-    private func sendBackField(for taskId: String, review: TaskReview) -> some View {
-        let draft = note(\.taskSendBackNotes, for: taskId)
-        let feedback = FeedbackNote(draft.wrappedValue)
-        return VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-            HStack(spacing: DesignTokens.spaceSm) {
-                TextField("What should change?", text: draft)
-                    .textFieldStyle(.plain)
-                    .font(DesignTokens.typeBody)
-                    .focused($sendBackFocused)
-                    .padding(DesignTokens.spaceSm)
-                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
-                    .onSubmit { submitSendBack(for: taskId, review: review) }
-                Button("Send back") { submitSendBack(for: taskId, review: review) }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    .keyboardShortcut(.return, modifiers: [.command, .shift])
-                    .fixedSize()
-                    .disabled(!feedback.canSend)
-            }
-            FeedbackCount(feedback)
-        }
-        .disabled(store.busyLabel != nil || sendingFeedback)
-    }
-
-    private func submitSendBack(for taskId: String, review: TaskReview) {
-        let sender = store.sender
-        guard let draft = sender.chats.taskSendBackNotes[taskId], FeedbackNote(draft).canSend,
-              !sendingFeedback, store.busyLabel == nil else { return }
-        sendingFeedback = true
-        Task {
-            defer { sendingFeedback = false }
-            guard store.selectedTaskId == taskId, store.client === sender.client,
-                  await store.sendBackSelectedResult(note: draft, from: sender, expected: review),
-                  store.still(sender) != nil, store.selectedTaskId == taskId,
-                  sender.chats.taskSendBackNotes[taskId] == nil else { return }
-            sendBackOpen = false
         }
     }
 
@@ -3479,24 +3475,18 @@ public struct TaskCockpitView: View {
         let review = store.taskAttention(row).review
         let sendsRevision = review != nil && !followUpToLead
         let trimmed = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canSend = !trimmed.isEmpty && !sendingFeedback && store.busyLabel == nil && (!sendsRevision || FeedbackNote(trimmed).canSend)
+        let canSend = !trimmed.isEmpty && store.busyLabel == nil && (!sendsRevision || FeedbackNote(trimmed).canSend)
         let placeholder = sendsRevision
             ? "Reply to request changes or tell the task what to do next…"
             : "Message Lead about this task, delegate a subagent, or ask a question…"
 
         let submit: () -> Void = {
             guard canSend else { return }
-            if sendsRevision, let review {
-                let message = trimmed
-                let sender = store.sender
-                sendingFeedback = true
-                Task {
-                    defer { sendingFeedback = false }
-                    guard store.selectedTaskId == row.id, store.client === sender.client,
-                          await store.sendBackSelectedResult(note: message, from: sender, expected: review),
-                          store.still(sender) != nil, store.selectedTaskId == row.id else { return }
-                    followUpText = ""
-                }
+            if sendsRevision {
+                let prior = store.chats.taskSendBackNotes[row.id] ?? ""
+                store.chats.taskSendBackNotes[row.id] = [prior, trimmed].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                followUpText = ""
+                sendBackOpen = true
             } else {
                 let message = trimmed
                 store.askTaskLead(row, quote: message)
@@ -3533,19 +3523,15 @@ public struct TaskCockpitView: View {
                         .background(ToolrollPalette.raised, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help(sendsRevision ? "Sends your reply as a task revision (click to switch to Lead)" : "Sends your reply to Lead (click to switch to task revision)")
+                    .help(sendsRevision ? "Review feedback before sending back (click to switch to Lead)" : "Sends your reply to Lead (click to switch to task revision)")
                 }
 
                 Button(action: submit) {
-                    if sendingFeedback {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 12, weight: .bold))
-                    }
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12, weight: .bold))
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .accessibilityLabel(sendsRevision ? "Send revision" : "Ask Lead")
+                .accessibilityLabel(sendsRevision ? "Review feedback" : "Ask Lead")
                 .disabled(!canSend)
             }
         }

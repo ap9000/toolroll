@@ -339,7 +339,7 @@ public struct NewTaskSheet: View {
         .workspaceBackground()
         .onAppear {
             if form.title.delivered || (!form.title.isSending && form.title.isEmpty && form.details.isEmpty) {
-                let current = store.selectedProject ?? store.activeProject
+                let current = store.composerProject
                 let choices = store.taskSource.projects
                 let project = choices.first { $0.id == current || $0.name == current }?.id ?? choices.first?.id ?? ""
                 form.reset(project: project, preset: initialPreset)

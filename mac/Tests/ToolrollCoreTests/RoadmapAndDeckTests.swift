@@ -690,6 +690,30 @@ struct RoadmapAndDeckTests {
         #expect(blocked.ok == false)
         #expect(blocked.needsCardOpen == true)
         #expect(server.requests.count == 1)
+
+        let review = TaskReview(run: 42, receipt: "receipt", source: "scope-digest-abc")
+        let html = """
+        <script type="application/json" id="standing-orders-workspace-data" nonce="x">
+        {"view":{"kind":"run","runId":42,"taskId":"t-res-1","comments":[
+        {"id":7,"author":"Alex","note":"Round cents","path":"invoice.ts","line":9},
+        {"id":18,"author":"Sam","note":"Check totals"}],
+        "revisionSeal":{"batch":"7,18","source":"scope-digest-abc"}}}</script>
+        """
+        let shown = try ToolrollClient.revisionComments(html, taskId: "t-res-1", review: review)
+        #expect(shown.first?.line == 9 && shown.last?.note == "Check totals")
+        for stale in ["7,18", "scope-digest-abc", "t-res-1"] {
+            #expect(throws: ToolrollClientError.self) {
+                try ToolrollClient.revisionComments(html.replacingOccurrences(of: stale, with: "changed"), taskId: "t-res-1", review: review)
+            }
+        }
+        let requestID = UUID()
+        for note in ["Extra note", ""] {
+            _ = try await client.sendBackResult(taskId: "t-res-1", runId: review.run, source: review.source,
+                                                note: note, batch: shown.map(\.id), request: note.isEmpty ? UUID() : requestID)
+            let sent = try #require(server.requests.last)
+            #expect(sent.path == "/r/42/comment" && sent.form["approve"] == "0")
+            #expect(sent.form["batch"] == "7,18" && sent.form["source"] == review.source && sent.form["note"] == note)
+        }
     }
 
     @Test("Gated protected-work card consolidates password and two-approvers copy into one message")

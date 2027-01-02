@@ -47,7 +47,11 @@ struct TaskRowMenuItems: View {
             Label("View Changes", systemImage: "doc.text.magnifyingglass")
         }
         Button {
-            store.askTaskLead(row)
+            Task { [sender = store.sender] in
+                await store.selectTask(row.id)
+                guard store.still(sender) != nil else { return }
+                store.askTaskLead(row)
+            }
         } label: {
             Label("Ask the Lead", systemImage: "bubble.left.and.text.bubble.right")
         }
