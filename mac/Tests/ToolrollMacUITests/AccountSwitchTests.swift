@@ -350,10 +350,18 @@ struct AccountSwitchTests {
             let html = """
             <script type="application/json" id="standing-orders-workspace-data">
             {"view":{"kind":"run","runId":7,"taskId":"tax","comments":[
-              {"id":11,"author":"Alex","path":"tax.swift","line":3,"note":"Round each item before adding tax."}],
-              "revisionSeal":{"batch":"11","source":"build"}}}</script>
+              {"id":11,"author":"Alex","path":"tax.swift","line":3,"note":"Round each item before adding tax."},
+              {"id":4,"author":"Alex","path":"total.swift","line":18,"note":"Show the unrounded subtotal."}],
+              "revisionSeal":{"batch":"11,4","source":"build"}}}</script>
             """
             AccountEngine.with { $0.replies["/r/7"] = ["html": html] }
+            let comments = try await store.review.savedComments(in: store, task: "tax", review: review)
+            #expect(comments.map(\.id) == [11, 4])
+            #expect(comments.map(\.path) == ["tax.swift", "total.swift"])
+            #expect(comments.map(\.line) == [3, 18])
+            #expect(comments.map(\.note) == ["Round each item before adding tax.", "Show the unrounded subtotal."])
+            let stale = TaskReview(run: review.run, receipt: review.receipt, source: "previous")
+            #expect(await !store.sendBackSelectedResult(note: "", from: store.sender, expected: stale, comments: comments))
             store.chats.taskSendBackNotes["tax"] = "Include the rounding example."
             let editor = Screen(RevisionFeedbackEditor(store: store, root: "tax", task: "tax", review: review))
             defer { editor.close() }
@@ -362,8 +370,34 @@ struct AccountSwitchTests {
             try await until("send back with saved comment") { editor.press("Send back") }
             try await until("revision filed") { store.chats.taskSendBackNotes["tax"] == nil }
             let sent = try #require(AccountEngine.with { $0.posts.last?.raw })
-            #expect(sent.contains("batch=11&source=build") && sent.contains("note=Include%20the%20rounding%20example."))
+            #expect(sent.removingPercentEncoding?.contains("batch=11,4&source=build") == true)
+            #expect(sent.contains("note=Include%20the%20rounding%20example."))
+            #expect(sentBy("/r/7/comment") == ["alice", "alice"])
         }
+    }
+
+    @Test("Changing tasks clears the selected diff and keeps saved comments with their original run")
+    func reviewSelection() async throws {
+        let diff: [String: Any] = ["version": 1, "task": "tax", "run": 7, "files": [["file": 0, "path": "tax.swift"]],
+                                   "path": "tax.swift", "hunks": []]
+        let store = opened(["/t/tax/diff": diff, "/r/7/comment": ["ok": true]])
+        store.selectedTaskId = "tax"
+        await store.selectDiffRun(7)
+        let scope = try #require(store.diffReviewKey)
+        try #require(scope == "task:tax:7" && store.review.selectedDiffFile?.path == "tax.swift")
+        let comment = InlineDiffComment(path: "tax.swift", line: 3, text: "Round each item.")
+        try #require(await store.saveReviewComment(comment, from: store.sender, scope: scope))
+        store.queueTaskReviewComment(path: "tax.swift", startLine: 9, text: "Check currency.")
+        store.pendingSendBackPrefill = "Add a rounding example."
+        store.selectedTaskId = "shipping"
+        #expect(store.selectedDiffRunId == nil && store.selectedDiffPath == nil && store.selectedDiffFile == nil)
+        #expect(store.diffReviewKey == nil && store.pendingSendBackPrefill == nil)
+        #expect(store.chats.pendingTaskReviewComments.isEmpty)
+        #expect(store.chats.savedTaskComments(for: scope) == [comment])
+        #expect(await !store.saveReviewComment(comment, from: store.sender, scope: scope))
+        #expect(sentBy("/r/7/comment") == ["alice"])
+        connect(store, as: "sam")
+        #expect(store.chats.savedTaskComments(for: scope).isEmpty)
     }
 
     @Test("Switching accounts closes open confirmations, and signing in again as the same person doesn't", arguments: ["alice", "sam"])
@@ -384,6 +418,18 @@ struct AccountSwitchTests {
         store.selectedTaskId = "tax"
         store.automationToResume = try JSONDecoder().decode(Automation.self, from: Data(#"{"id":7,"name":"Alice's flow","group":"paused","starts":"Daily","waiting":0,"inProgress":0,"triggers":[]}"#.utf8))
         store.pendingDroppedFolderURL = URL(fileURLWithPath: "/tmp/alice")
+        let session = store.canvasSession
+        store.addCanvasArtboard(route: "/tax", path: "/tax", viewport: .desktop)
+        await store.createCanvasPin(session: session, route: "/tax", path: "/tax", xFrac: 0.5, yFrac: 0.5,
+                                    kind: .change, body: "Show the tax rate.", fileImmediately: false)
+        store.canvasServerProgress = "Capturing"
+        store.canvasAppCaptureRuns["ios"] = .running(progress: "Starting")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().resolvingSymlinksInPath().path
+        let surface = try #require(AppSurfaceStorage.loadManifest(projectRoot: root)?.surfaces.first { $0.kind == "ios" })
+        store.canvasCaptureConfirmation = try #require(CanvasAppTarget(root: root, surface: surface))
+        store.review.revisionDraft(for: "tax", in: store.chats).wrappedValue = "Check the tax rate."
+        store.queueTaskReviewComment(path: "tax.swift", startLine: 3, text: "Check rounding.")
         store.pendingSendBackPrefill = "Alice's words"
         store.waitingToOpenChatTerminal = [chat: .terminal]
         store.bulkSelection = ["tax"]
@@ -396,6 +442,19 @@ struct AccountSwitchTests {
                     store.isForkSheetOpen, store.isNewLeadSheetOpen, store.isSetPasswordOpen, store.isPhonePairSheetOpen, store.isSharedBrowserSheetOpen,
                     store.selectedTaskId != nil]
         #expect(open == Array(repeating: account == "alice", count: open.count))
+        if account == "alice" {
+            #expect(store.canvas.canvasSession == session && store.canvasArtboards.count == 1)
+            #expect(store.canvasCaptureConfirmation?.surface == surface)
+            #expect(store.draftCanvasPins.map(\.body) == ["Show the tax rate."])
+            #expect(store.chats.taskSendBackNotes["tax"] == "Check the tax rate.")
+            #expect(store.chats.pendingTaskReviewComments.map(\.text) == ["Check rounding."])
+            connect(store, as: account, database: install + ".other")
+        }
+        #expect(store.canvasSession != session && store.canvasPins.isEmpty && store.canvasArtboards.isEmpty)
+        #expect(store.canvasServerProgress == nil && store.canvasAppCaptureRuns.isEmpty)
+        #expect(store.canvasCaptureConfirmation == nil)
+        #expect(!store.browser.isSharedBrowserSheetOpen && store.review.pendingSendBackPrefill == nil)
+        #expect(store.chats.taskSendBackNotes.isEmpty && store.chats.pendingTaskReviewComments.isEmpty)
         let new = WorkbenchStore(profileStore: ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), demoMode: false)
         (new.pendingDroppedFolderURL, new.isCommandPaletteOpen) = (URL(fileURLWithPath: "/tmp/shop"), true)
         connect(new, as: account)

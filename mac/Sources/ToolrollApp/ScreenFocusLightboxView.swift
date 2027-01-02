@@ -72,11 +72,6 @@ struct ScreenFocusLightboxView: View {
         store.canvasPins(on: board)
     }
 
-    private var hasBeforeAfter: Bool {
-        (board.baselineImagePath != nil && board.latestImagePath != nil)
-            || (!activeLiveEdits.isEmpty && board.latestImagePath != nil)
-    }
-
     private var activeLiveEdits: [ElementLiveEdit] {
         pendingEdits.values.filter(\.hasChanges).sorted { $0.id < $1.id }
     }

@@ -144,28 +144,6 @@ struct ArchivedRowMenuItems: View {
     }
 }
 
-struct CliThreadMenuItems: View {
-    let thread: LocalCliThread
-
-    var body: some View {
-        Button {
-            copyToPasteboard(thread.resumeCommand)
-        } label: {
-            Label("Copy Resume Command", systemImage: "terminal")
-        }
-        Button {
-            copyToPasteboard(thread.sessionId)
-        } label: {
-            Label("Copy Session ID", systemImage: "doc.on.doc")
-        }
-        Button {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: thread.filePath)])
-        } label: {
-            Label("Reveal in Finder", systemImage: "folder")
-        }
-    }
-}
-
 struct NoticeActionButton: View {
     let store: WorkbenchStore
     let notice: WorkbenchNotice

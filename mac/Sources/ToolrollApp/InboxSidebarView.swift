@@ -1208,68 +1208,6 @@ struct SidebarInsetRow: View {
     }
 }
 
-struct SidebarCountHeader: View {
-    let title: String
-    let count: Int
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .foregroundColor(ToolrollPalette.isThemed ? ToolrollPalette.muted : nil)
-            Text("\(count)")
-                .monospacedDigit()
-                .foregroundStyle(DesignTokens.textSecondaryOpaque)
-                .contentTransition(.numericText(countsDown: true))
-                .animation(.snappy, value: count)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct ThreadTerminalStateBadge: View {
-    let state: ThreadTerminalLiveState
-
-    static func dotColor(for state: ThreadTerminalLiveState?, endedAt: String?) -> Color {
-        if let state {
-            switch state.phase {
-            case .liveAttached:
-                return state.isControlling ? ToolrollPalette.success : ToolrollPalette.live
-            case .liveDetached, .connecting:
-                return ToolrollPalette.live
-            case .exited(let code):
-                if let code, code != 0 {
-                    return ToolrollPalette.danger
-                }
-                return ToolrollPalette.muted.opacity(0.65)
-            case .disconnected:
-                return ToolrollPalette.muted
-            }
-        }
-        return endedAt == nil ? ToolrollPalette.live : ToolrollPalette.muted.opacity(0.65)
-    }
-
-    static func symbol(for state: ThreadTerminalLiveState?, endedAt: String?) -> String {
-        guard let state else { return endedAt == nil ? "terminal" : "terminal.fill" }
-        switch state.phase {
-        case .liveAttached, .liveDetached, .connecting: return "terminal"
-        case .exited(let code): return (code ?? 0) != 0 ? "exclamationmark.triangle" : "checkmark"
-        case .disconnected: return "bolt.horizontal"
-        }
-    }
-
-    var body: some View {
-        let color = Self.dotColor(for: state, endedAt: nil)
-        HStack(spacing: 3) {
-            Image(systemName: Self.symbol(for: state, endedAt: nil))
-                .font(.system(size: 9, weight: .medium))
-            Text("\(LiveTerminalPaneView.programDisplayName(state.program)) · \(state.shortLabel)")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(color)
-                .lineLimit(1)
-        }
-    }
-}
-
 @MainActor
 private struct WorkspaceContinuation: Identifiable {
     let id = UUID()

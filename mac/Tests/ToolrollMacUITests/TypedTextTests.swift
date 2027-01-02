@@ -376,15 +376,22 @@ extension AccountSwitchTests {
     func sharedBrowser(account: String, moment: String) async throws {
         let page: [String: Any] = ["id": "b1", "profile": "default", "url": "http://a", "origin": "http://a", "title": "A", "width": 1, "height": 1, "takeover": true, "updatedAt": "now"]
         let store = opened(["/engine/browser/state": ["profiles": [], "activeSession": page, "onePasswordAvailable": false],
+                            "/engine/browser/frame": ["data": Data([1, 2])],
+                            "/engine/browser/credentials": ["sessionId": "b1", "origin": "http://a", "available": true, "items": []],
                             "/engine/browser/open": ["session": page], "/engine/browser/input": ["session": page]])
         store.isSharedBrowserSheetOpen = true
         if moment == "press" {
             await store.refreshSharedBrowser()
             #expect(store.sharedBrowserState?.activeSession?.id == "b1")
+            await store.loadSharedBrowserCredentials()
+            try #require(store.sharedBrowserFrameData == Data([1, 2]) && store.sharedBrowserCredentials?.sessionId == "b1")
             let sender = store.sender
             let open = Task { await store.openSharedBrowser(profile: "default", url: "http://a", from: sender) }
             let type = Task { await store.sendSharedBrowserInput(kind: "type", text: typed, from: sender) }
             connect(store, as: account)
+            #expect(store.isSharedBrowserSheetOpen == (account == "alice"))
+            #expect(store.browser.sharedBrowserFrameData == (account == "alice" ? Data([1, 2]) : nil))
+            #expect(store.browser.sharedBrowserCredentials?.sessionId == (account == "alice" ? "b1" : nil))
             await open.value
             await type.value
             #expect(sentBy("/engine/browser/open") == (account == "alice" ? ["alice"] : []) && passwordSent == (account == "alice"))

@@ -58,8 +58,7 @@ struct RevisionFeedbackEditor: View {
 
     var body: some View {
         let chats = store.chats
-        let draft = Binding(get: { chats.taskSendBackNotes[root] ?? "" },
-                            set: { chats.taskSendBackNotes[root] = $0.isEmpty ? nil : $0 })
+        let draft = store.review.revisionDraft(for: root, in: chats)
         let feedback = FeedbackNote(draft.wrappedValue)
         let scope = "task:\(task):\(review.run)"
         let queued = chats.pendingTaskComments(for: scope)
@@ -151,13 +150,10 @@ struct RevisionFeedbackEditor: View {
             focused = true
             comments = nil
             problem = nil
-            guard let client = store.client, current else {
-                problem = "Connect to Toolroll to review saved comments."
-                return
-            }
+            guard current else { return }
             do {
-                let shown = try await client.revisionComments(taskId: task, review: review)
-                guard !Task.isCancelled, current, store.client === client else { return }
+                let shown = try await store.review.savedComments(in: store, task: task, review: review)
+                guard !Task.isCancelled, current else { return }
                 comments = shown
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
@@ -1329,27 +1325,6 @@ public struct TaskCockpitView: View {
                     .buttonStyle(KitButtonStyle(step.primary ? .primary : .ghost, compact: true))
                     .help(step.description)
                 }
-            }
-        }
-    }
-
-    private func cardHeaderMeta(project: String?, model: String?) -> some View {
-        HStack(spacing: 5) {
-            if let project, !project.isEmpty {
-                Text("·")
-                    .foregroundStyle(ToolrollPalette.muted)
-                Text(project)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .lineLimit(1)
-            }
-            if let model, !model.isEmpty {
-                Text("·")
-                    .foregroundStyle(ToolrollPalette.muted)
-                Text(model)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .lineLimit(1)
             }
         }
     }
@@ -2993,41 +2968,6 @@ public struct TaskCockpitView: View {
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private func activeAgentStatusBanner(row: WorkRow) -> some View {
-        let cards = store.stepCards?.cards ?? []
-        let activeOrLatestStep = cards.first(where: { $0.displayTone == .running })
-            ?? cards.last(where: { $0.agent != nil })
-        let activeAgentName = activeOrLatestStep?.agent?.displayLabel ?? activeBuilderModelLabel
-        let activeStage = activeOrLatestStep?.label ?? "Agent"
-        let isRunning = row.status == .running
-        let plannerModel = taskOrDefaultModel(forRole: "plan")
-        let builderModel = taskOrDefaultModel(forRole: "build")
-        let reviewerModel = taskOrDefaultModel(forRole: "review")
-
-        return VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    activeAgentIdentity(isRunning: isRunning, status: row.displayTone, stage: activeStage, agentName: activeAgentName, at: activeOrLatestStep?.at)
-                    Spacer(minLength: 6)
-                    roleAgentMenusRow(planner: plannerModel, builder: builderModel, reviewer: reviewerModel)
-                }
-
-                VStack(alignment: .leading, spacing: 7) {
-                    activeAgentIdentity(isRunning: isRunning, status: row.displayTone, stage: activeStage, agentName: activeAgentName, at: activeOrLatestStep?.at)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        roleAgentMenusRow(planner: plannerModel, builder: builderModel, reviewer: reviewerModel)
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            if let pending = store.stepCards?.pendingAgentChange {
-                pendingAgentChangeLine(pending)
-            }
-        }
-    }
-
     private func pendingAgentChangeLine(_ pending: PendingAgentChange) -> some View {
         let step = pending.phase == "plan" ? "Planner" : "Builder"
         let model = "\(pending.provider) · \(pending.model)"
@@ -3044,55 +2984,9 @@ public struct TaskCockpitView: View {
         .padding(.horizontal, 4)
     }
 
-    private func activeAgentIdentity(isRunning: Bool, status: TaskStatusTone, stage: String, agentName: String, at: String?) -> some View {
-        HStack(spacing: 7) {
-            StatusGlyph(tone: isRunning ? .running : status)
-            Text(isRunning ? "\(stage) · \(agentName)" : "Last run: \(stage) · \(agentName)")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-                .lineLimit(1)
-            if let at {
-                Text(formatStepTimestamp(at))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    private func roleAgentMenusRow(planner: String?, builder: String?, reviewer: String?) -> some View {
-        HStack(spacing: 5) {
-            if let p = planner, !p.isEmpty {
-                roleAgentMenu(prefix: "Plan", model: p, roleKey: "plan")
-            }
-            if let b = builder, !b.isEmpty {
-                roleAgentMenu(prefix: "Build", model: b, roleKey: "build")
-            }
-            if let r = reviewer, !r.isEmpty {
-                roleAgentMenu(prefix: "Review", model: r, roleKey: "review")
-            }
-        }
-    }
-
     private func modelProvider(_ role: String) -> String? {
         store.stepCards?.models?.first { $0.phase == role }?.provider
             ?? store.modelsRead.roles.first { $0.key == role }?.providerID
-    }
-
-    private func roleAgentMenu(prefix: String, model: String, roleKey: String) -> some View {
-        Button {
-            modelPickerInitialRole = roleKey
-            isModelPickerOpen = true
-        } label: {
-            HStack(spacing: 4) {
-                Text(prefix).foregroundStyle(.secondary)
-                if let provider = modelProvider(roleKey) { ProviderBrandGlyph(provider: provider, size: 20) }
-                Text(model).lineLimit(1)
-            }
-            .font(.callout)
-        }
-        .buttonStyle(.plain)
-        .help("Change \(prefix) model")
     }
 
     static func stopTakesEscape(liveOutput: Bool, inMenu: Bool, ownsEscape: Bool) -> Bool {
