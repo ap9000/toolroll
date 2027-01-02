@@ -13,8 +13,8 @@ import { serverRequest } from "../test/server-request.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore, openReleaseAuthority, releaseAuthorityOfTask, type Store } from "./store.js";
 import { planApprovalFor } from "./plan-approval.js";
-import { approve, approvalOf, freshFacts, hashPassword, propose, RELEASE_PASSKEY_REQUIRED } from "./scope.js";
-import { releaseTermsFor } from "./release-carry.js";
+import { approve, approvalOf, deployCheckApprovalMethodOf, deployCheckGuardNote, freshFacts, hashPassword, passkeyDeployCheckOf, personApprovalOf, propose, RELEASE_PASSKEY_REQUIRED } from "./scope.js";
+import { releaseCheckPurposeFor, releaseTermsFor } from "./release-carry.js";
 import { recordReleaseCi, releaseApprovalCard, noteReleaseReady, releasePushOf } from "./release-approval.js";
 import { releaseApprovalSetting } from "./release-authority.js";
 import { authorizeAutoCheck, sealAutoGreen, setReleaseApproval } from "./release-auto.js";
@@ -649,6 +649,41 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
       store.close();
+    }
+  });
+
+  test("paired-device release approval unlocks the deploy check's own sandbox for that exact commit and command, with distinct audit notes", () => {
+    const f = releaseFixture({ approve: false, termsless: true });
+    try {
+      enrollPasskey(f.store, "alex");
+      const made = releaseCheckPurposeFor(f.store, { repo: f.repo, version: "0.9.71", branch: "release-0.9.71", pr: 240, candidate: f.approved, main: { check: "deploy" } });
+      if (!made.ok) throw new Error(made.why);
+      const { digest } = propose(f.store, { taskId: f.taskId, goal: "Check 0.9.71", candidate: f.approved, releaseCheck: made.purpose, now: NOW });
+      const command = f.store.liveVerifyCommand(f.repo)!;
+      expect(passkeyDeployCheckOf(f.store, f.taskId, { sha: f.approved, tree: null }, command)).toBe(false);
+      const approved = approve(f.store, f.taskId, "alex", NOW, digest, "", {}, undefined, undefined, { kind: "lease", deviceId: DEVICE_ID });
+      expect(approved).toMatchObject({ ok: true });
+      expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "paired-device" });
+      expect(deployCheckApprovalMethodOf(f.store, f.taskId, { sha: f.approved, tree: null }, command)).toBe("paired-device");
+      expect(passkeyDeployCheckOf(f.store, f.taskId, { sha: f.approved, tree: null }, command)).toBe(true);
+      expect(deployCheckGuardNote("paired-device")).toContain("paired iPhone (login-only passkey)");
+      expect(deployCheckGuardNote("passkey")).toContain("with their passkey");
+      expect(passkeyDeployCheckOf(f.store, f.taskId, { sha: "f".repeat(40), tree: null }, command)).toBe(false);
+
+      f.store.setVerifyCommand({ repo: f.repo, command: "echo changed", timeoutMs: 60_000, approvedBy: "alex" }, LATER(1_000));
+      const changed = f.store.liveVerifyCommand(f.repo)!;
+      expect(passkeyDeployCheckOf(f.store, f.taskId, { sha: f.approved, tree: null }, command)).toBe(false);
+      expect(passkeyDeployCheckOf(f.store, f.taskId, { sha: f.approved, tree: null }, changed)).toBe(false);
+
+      const fullMade = releaseCheckPurposeFor(f.store, { repo: f.repo, version: "0.9.71", branch: "release-0.9.71", pr: 240, candidate: f.approved, main: { check: "full" } });
+      if (!fullMade.ok) throw new Error(fullMade.why);
+      f.store.createTask({ id: "release-full-check", title: "Full check 0.9.71" }, LATER(2_000));
+      f.store.placeTask(f.store.refFor("built-in", "release-full-check").id, f.repo, {}, LATER(2_000));
+      const fullScope = propose(f.store, { taskId: "release-full-check", goal: "Full check 0.9.71", candidate: f.approved, releaseCheck: fullMade.purpose, now: LATER(2_000) });
+      expect(approve(f.store, "release-full-check", "alex", LATER(2_000), fullScope.digest, "", {}, undefined, undefined, { kind: "lease", deviceId: DEVICE_ID })).toMatchObject({ ok: true });
+      expect(passkeyDeployCheckOf(f.store, "release-full-check", { sha: f.approved, tree: null }, changed)).toBe(false);
+    } finally {
+      f.close();
     }
   });
 });

@@ -30,7 +30,7 @@ export function mintReleasePasskeyAssertion(store: Store, taskId: string, actor:
   return mintScopePasskeyAssertion(store, taskId, actor, now, approvalFormDigest(sawDigest, binding.documentHash, binding.termsKey));
 }
 
-export function mintScopePasskeyAssertion(store: Store, taskId: string, actor: string, now: Date, sawDigest: string) {
+function ensureFixturePasskey(store: Store, actor: string, now: Date) {
   const identity = store.workspaceIdentity();
   let enrolled = fixturePasskeys.get(store);
   if (enrolled === undefined) {
@@ -66,6 +66,11 @@ export function mintScopePasskeyAssertion(store: Store, taskId: string, actor: s
     enrolled = { deviceId, credentialId, userHandle, privateKey: pair.privateKey, signCount: 0 };
     fixturePasskeys.set(store, enrolled);
   }
+  return { identity, enrolled };
+}
+
+export function mintScopePasskeyAssertion(store: Store, taskId: string, actor: string, now: Date, sawDigest: string) {
+  const { identity, enrolled } = ensureFixturePasskey(store, actor, now);
   enrolled.signCount += 1;
   const challenge = Buffer.from(randomUUID(), "utf8").toString("base64url");
   savePasskeyChallenge(store.handle, {
@@ -103,6 +108,11 @@ export function mintScopePasskeyAssertion(store: Store, taskId: string, actor: s
 /** Approve a release task with a real, live exact-action WebAuthn ES256 passkey assertion (Slice B item 4). */
 export function approveReleaseWithPasskey(store: Store, taskId: string, actor: string, now: Date, sawDigest: string): ApproveResult {
   return approve(store, taskId, actor, now, sawDigest, "", {}, undefined, undefined, mintScopePasskeyAssertion(store, taskId, actor, now, sawDigest));
+}
+
+export function approveReleaseWithPairedDevice(store: Store, taskId: string, actor: string, now: Date, sawDigest: string): ApproveResult {
+  const { enrolled } = ensureFixturePasskey(store, actor, now);
+  return approve(store, taskId, actor, now, sawDigest, "", {}, undefined, undefined, { kind: "lease", deviceId: enrolled.deviceId });
 }
 
 export const RELEASE_NOW = new Date("2026-10-25T12:00:00.000Z");

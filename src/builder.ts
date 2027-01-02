@@ -97,7 +97,7 @@ import { clearUnstartedResume, isDatabaseBusy, recordRunAcpCapabilities, runAcpC
 import { freshSessionNote, selectBuilderResume, type BuilderResumeCause } from "./send-back-resume.js";
 import { launchSandboxOf, protectedChanges, protectedLinks } from "./agent-fence.js";
 import { fallbackBriefFor, pinnedEntryOf, ranOutOnChain } from "./fallback.js";
-import { approvalOf, digestOf, idleClock, isAcpProfile, LIVE_CHAIN_VERSION, liveChainFromJson, passkeyDeployCheckOf, profileDigestOf, releaseCheckScope, routeParityProblem, watchdogsOf, type ExecutionProfile, type Scope } from "./scope.js";
+import { approvalOf, deployCheckApprovalMethodOf, deployCheckGuardNote, digestOf, idleClock, isAcpProfile, LIVE_CHAIN_VERSION, liveChainFromJson, profileDigestOf, releaseCheckScope, routeParityProblem, watchdogsOf, type ExecutionProfile, type Scope } from "./scope.js";
 import { legOf, routeDigestOf, routeFromJson, type RouteStamp } from "./phase-routing.js";
 import { execFileSync } from "node:child_process";
 import { currentClaim, heartbeat, SYNC_MAX_AGE_MS, finalize } from "./claim.js";
@@ -3780,9 +3780,9 @@ async function settleProof(
           ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
           ...(deployCheck ? { ownSandbox: () => {
             const commit = repo === null ? null : readVerifiedCommit(join(repo, ".git"), sealedHead);
-            const own = passkeyDeployCheckOf(store, request.taskId, { sha: sealedHead, tree: commit?.ok ? commit.value.tree : null }, configured);
-            if (own) store.addRunNote(runId, "Toolroll", "This check runs outside the agent guard: a person approved this release with their passkey.", now());
-            return own;
+            const method = deployCheckApprovalMethodOf(store, request.taskId, { sha: sealedHead, tree: commit?.ok ? commit.value.tree : null }, configured);
+            if (method !== null) store.addRunNote(runId, "Toolroll", deployCheckGuardNote(method), now());
+            return method !== null;
           } } : {}),
           onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
           onStderr: chunk => { streamed.stderr = true; checkProgress.feed(chunk, "stderr"); },

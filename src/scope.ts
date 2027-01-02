@@ -2070,19 +2070,32 @@ export function personApprovalOf(store: Store, taskId: string): { ok: true; by: 
   return { ok: true, by: scope.approvedBy, at: scope.approvedAt, method: origin.method };
 }
 
+export type DeployCheckApprovalMethod = "passkey" | "paired-device";
+
 /**
- * Whether a commit is the main release a person approved with their passkey for the deploy check, outside a sandbox:
- * the approved commit, or a build's own commit of exactly its files (`tree`). That check starts a stricter sandbox of
- * its own, and macOS refuses one inside another, so it alone starts outside the agent guard (invoke.ts fencedCommands).
- * An automatic approval, other files, any other check, or a `command` the approval didn't name never does.
+ * The person approval method that allows a main release's deploy check to run outside the agent guard: the approved
+ * commit, or a build's own commit of exactly its files (`tree`). That check starts a stricter sandbox of its own, and
+ * macOS refuses one inside another, so it alone starts outside the agent guard (invoke.ts fencedCommands). An
+ * automatic approval, other files, any other check, or a `command` the approval didn't name never does.
  */
-export function passkeyDeployCheckOf(store: Store, taskId: string, { sha, tree }: { sha: string; tree: string | null }, command: Pick<VerifyCommand, "id" | "digest">): boolean {
+export function deployCheckApprovalMethodOf(store: Store, taskId: string, { sha, tree }: { sha: string; tree: string | null }, command: Pick<VerifyCommand, "id" | "digest">): DeployCheckApprovalMethod | null {
   const scope = store.getScope(taskId), purpose = scope?.releaseCheck ?? null;
   if (purposeCheckMode(purpose) !== "deploy" || purpose!.access !== "unsandboxed" || (purpose!.approvedSha !== sha && purpose!.approvedTree !== tree)
     || purpose!.grant.id !== command.id || purpose!.grant.digest !== command.digest || store.liveVerifyCommand(purpose!.repo)?.id !== command.id
-    || !checksOnlyRelease(scope, store.lookupRef(taskId)?.repo ?? null)) return false;
+    || !checksOnlyRelease(scope, store.lookupRef(taskId)?.repo ?? null)) return null;
   const approval = personApprovalOf(store, taskId);
-  return approval.ok && approval.method === "passkey";
+  if (!approval.ok || (approval.method !== "passkey" && approval.method !== "paired-device")) return null;
+  return approval.method;
+}
+
+export function deployCheckGuardNote(method: DeployCheckApprovalMethod): string {
+  return method === "paired-device"
+    ? "This check runs outside the agent guard: a person approved this release from their paired iPhone (login-only passkey)."
+    : "This check runs outside the agent guard: a person approved this release with their passkey.";
+}
+
+export function passkeyDeployCheckOf(store: Store, taskId: string, commit: { sha: string; tree: string | null }, command: Pick<VerifyCommand, "id" | "digest">): boolean {
+  return deployCheckApprovalMethodOf(store, taskId, commit, command) !== null;
 }
 
 /**

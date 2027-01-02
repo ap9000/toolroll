@@ -31,7 +31,7 @@ import { AUTH_TRIAL_MS, authPauseOf, pauseForAuth } from "./provider-auth.js";
 import { workIndexPage } from "./work-index.js";
 import { OK, T0, AGENT_SAID, registerRunner, concludeDone, proveChangedPath } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
-import { approveReleaseWithPasskey } from "../test/release-fixture.js";
+import { approveReleaseWithPairedDevice, approveReleaseWithPasskey } from "../test/release-fixture.js";
 import { releaseCheckPurposeFor, releaseTermsFor } from "./release-carry.js";
 import { letApprovalsCarry } from "../test/release-fixture.js";
 import { propose } from "./scope.js";
@@ -802,9 +802,10 @@ describe("tick, against real git", () => {
   });
 
   test.skipIf(!macosFenceAvailable() && !linuxFenceAvailable()).each([
-    ["the approved commit", false],
-    ["a build's own commit of the approved files", true],
-  ] as const)("the deploy check of a release approved by passkey starts outside the agent guard on %s", async (_name, behind) => {
+    ["passkey on the approved commit", "passkey", false],
+    ["passkey on a build's own commit of the approved files", "passkey", true],
+    ["paired device on the approved commit", "paired-device", false],
+  ] as const)("the deploy check of a release approved by %s starts outside the agent guard", async (_name, method, behind) => {
     const { runnerToken, approverToken } = await credentials();
     await queueApproved("ordinary", approverToken);
     const store = allowWhereUnfenced(openStore(db));
@@ -826,7 +827,10 @@ describe("tick, against real git", () => {
       expect(setTaskCheckLevel(store, "release-check", "full", owner, T0)).toEqual({ ok: true });
       const scope = propose(store, { taskId: "release-check", goal: "Verify release", candidate, releaseCheck: seal.purpose, now: T0,
         acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }] });
-      expect(approveReleaseWithPasskey(store, "release-check", owner, T0, scope.digest)).toMatchObject({ ok: true });
+      const approved = method === "paired-device"
+        ? approveReleaseWithPairedDevice(store, "release-check", owner, T0, scope.digest)
+        : approveReleaseWithPasskey(store, "release-check", owner, T0, scope.digest);
+      expect(approved).toMatchObject({ ok: true });
       // This computer's main hasn't caught up with the release yet.
       if (behind) await git(["reset", "-q", "--hard", older]);
       await tick(runnerToken);
@@ -837,7 +841,11 @@ describe("tick, against real git", () => {
       expect(log, lines.join("\n")).toBeDefined();
       const read = readVerifiedArtifact(join(dirname(db), "evidence"), log!);
       expect(read.ok ? read.content.toString("utf8") : read.problem).toMatch(/^database-read$/m);
-      expect(notes).toContain("outside the agent guard");
+      expect(notes).toContain(
+        method === "paired-device"
+          ? "This check runs outside the agent guard: a person approved this release from their paired iPhone (login-only passkey)."
+          : "This check runs outside the agent guard: a person approved this release with their passkey.",
+      );
     } finally { store.close(); }
   });
 
