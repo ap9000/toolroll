@@ -1751,7 +1751,6 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       return respond(response, 200, "application/json", JSON.stringify(found ? { ...found.target, project: found.project } : {}));
     }
     await visitList(ctx, (built, snapshot) => {
-      // Alerts are read outside the list snapshot, so always project them before comparing.
       const read = conditional(ctx, null, request.headers["x-toolroll-alerts"] === "1" ? undefined : snapshot);
       if (read.hit()) return;
       const rows = workRowsBodyOf(built, request.headers["x-toolroll-agents"] === "1");

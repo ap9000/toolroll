@@ -8,10 +8,9 @@ import { validatorMatches, weakValidator } from "./validators.js";
 
 const secret = randomBytes(32);
 
-/** Keep only an opaque fingerprint of the admitted audience and representation. Never retain the credential. */
 export function readKey(request: IncomingMessage, scope: unknown): string {
   const h = request.headers;
-  return createHmac("sha256", secret).update(JSON.stringify([scope, request.url, h.cookie, h.authorization,
+  return createHmac("sha256", secret).update(JSON.stringify([scope, request.url, h.cookie, h.authorization, h["x-toolroll-client"],
     h["x-toolroll-features"], h["x-toolroll-agents"], h["x-toolroll-alerts"], h["x-standing-orders-project"]])).digest("base64url");
 }
 
@@ -20,13 +19,12 @@ export function readTag(key: string, body: string): string {
 }
 
 export function unchanged(request: IncomingMessage, response: ServerResponse, tag: string): boolean {
-  response.setHeader("Vary", "Cookie, Authorization, X-Standing-Orders-Project, X-Toolroll-Features, X-Toolroll-Agents, X-Toolroll-Alerts");
+  response.setHeader("Vary", "Cookie, Authorization, X-Toolroll-Client, X-Standing-Orders-Project, X-Toolroll-Features, X-Toolroll-Agents, X-Toolroll-Alerts");
   response.setHeader("ETag", tag);
-  return validatorMatches(request.headers["if-none-match"], tag);
+  const condition = request.headers["if-none-match"];
+  return condition?.trim() === "*" || validatorMatches(condition, tag);
 }
 
-/** Call only inside the route's admission boundary. A Work snapshot supplies its own lifetime and exact inputs.
- * Other reads may opt into a short shortcut only when all their inputs are covered by the revision and clock. */
 export function conditionalReads(runtime: ServerRuntime) {
   type Entry = { body: string; tag: string; revision: string; opening: string | undefined; at: number; expiresAt: number };
   const recent = new Map<string, Entry>();

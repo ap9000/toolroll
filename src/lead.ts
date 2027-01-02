@@ -722,8 +722,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   if (!isVerifiedApprover(who) || !reproveApprover(store, who).ok || who.generation !== session.approverGeneration) return refuse("standing");
   // Ruling 9: the session and the thread are bound to the ceiling this surface holds.
   if (!who.acceptsCeiling(session.ceilingDigest) || !who.acceptsHistory(thread.ceilingDigest)) return refuse("ceiling-changed");
-  // Automatic updates read the catch-up list on the background lane, before the channel's fresh proof.
-  // Only that one page can be reused, for its exact access key and while its revision and placement still stand.
   const access = { principal: "operator" as const, repos: who.repos, viewer: who.name, includeUnplaced: false };
   const options = { view: "all" as const, limit: Math.min(50, LEAD_CONTEXT_COUNTS.tasks * 3) + 1 };
   const ahead = reader && !input.alone

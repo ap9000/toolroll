@@ -34,8 +34,6 @@ function ledgerWalk(store: Store, job: Extract<ReadJob, { kind: 'ledger-chain' }
   finally { db.exec('ROLLBACK'); }
 }
 
-/** Resolve same-lease descendants once for the observation page. The individual stop checks still read
- * witnesses and process state. A missed run (including any revision) takes its normal single-run path. */
 function observePage(store: Store, job: LeadObservationJob) {
   return withPageSnapshot(store, () => {
     const ids = store.handle.prepare(`SELECT r.id FROM task_ref t JOIN run r ON r.id = (

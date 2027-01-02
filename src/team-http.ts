@@ -139,7 +139,6 @@ export async function handleTeamHttp(request: IncomingMessage, response: ServerR
     const answer = await options.execute(actor, input);
     const result = answer.ok && input.operation === "list" && url.searchParams.get("starters") === "1"
       ? { ...answer, result: { starters: LEAD_STARTER_PRESETS } } : answer;
-    // Team membership and read marks are checked by the operation itself. Never skip it on a workspace revision.
     if (request.method === "GET" && result.ok) {
       if (!options.revalidate(request, actor)) return reject(401, "unauthenticated", "Sign in to continue.");
       const body = JSON.stringify(result);

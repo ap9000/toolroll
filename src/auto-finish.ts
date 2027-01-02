@@ -50,7 +50,6 @@ export type AutoFinishReport = { finished: string[]; kept: { taskId: string; why
 export function finishGreenResults(store: Store, now: Date, repos: readonly string[], root?: string, finished: string[] = []): AutoFinishReport {
   // Publish each committed id even if a later transaction in the same beat hits a busy writer.
   const report: AutoFinishReport = { finished, kept: [] };
-  // Mode is installation-wide. This only selects candidates. finishAutomatically rechecks both inside each write.
   if (repos.length === 0 || ownerMode(store, now) !== "fast") return report;
   const projects = [...new Set(repos)].filter(repo => autoFinishSetting(store, repo).on).sort();
   if (projects.length === 0) return report;

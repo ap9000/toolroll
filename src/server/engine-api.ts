@@ -544,7 +544,6 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     }
     if (payload.review !== null) payload.review.buildNow = who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true));
     if (!remoteStillSees(ctx, "steps")) return;
-    // Approval documents, result files, live checks and recovery offers must be inspected on every visit.
     const plain = !withChoices && !taskRecovery && !features.includes("task.finish.v1") && family.problem === null && family.versions.length === 1
       && family.current.state === "queued" && payload.latestRun === null && payload.scopeDigest === null
       && !payload.held && !payload.waiting && !payload.planQueued && !payload.recovery && !payload.review && !payload.approval;
