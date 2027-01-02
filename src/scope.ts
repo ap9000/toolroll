@@ -2071,10 +2071,11 @@ export function personApprovalOf(store: Store, taskId: string): { ok: true; by: 
 }
 
 /**
- * Whether a commit is the main release a person approved with their passkey for the deploy check, outside a sandbox:
- * the approved commit, or a build's own commit of exactly its files (`tree`). That check starts a stricter sandbox of
- * its own, and macOS refuses one inside another, so it alone starts outside the agent guard (invoke.ts fencedCommands).
- * An automatic approval, other files, any other check, or a `command` the approval didn't name never does.
+ * Whether a commit is the main release a person approved with their passkey or paired device for the deploy check,
+ * outside a sandbox: the approved commit, or a build's own commit of exactly its files (`tree`). That check starts a
+ * stricter sandbox of its own, and macOS refuses one inside another, so it alone starts outside the agent guard
+ * (invoke.ts fencedCommands). An automatic approval, other files, any other check, or a `command` the approval didn't
+ * name never does.
  */
 export function passkeyDeployCheckOf(store: Store, taskId: string, { sha, tree }: { sha: string; tree: string | null }, command: Pick<VerifyCommand, "id" | "digest">): boolean {
   const scope = store.getScope(taskId), purpose = scope?.releaseCheck ?? null;
@@ -2082,7 +2083,7 @@ export function passkeyDeployCheckOf(store: Store, taskId: string, { sha, tree }
     || purpose!.grant.id !== command.id || purpose!.grant.digest !== command.digest || store.liveVerifyCommand(purpose!.repo)?.id !== command.id
     || !checksOnlyRelease(scope, store.lookupRef(taskId)?.repo ?? null)) return false;
   const approval = personApprovalOf(store, taskId);
-  return approval.ok && approval.method === "passkey";
+  return approval.ok && (approval.method === "passkey" || approval.method === "paired-device");
 }
 
 /**

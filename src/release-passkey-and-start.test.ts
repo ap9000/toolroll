@@ -13,8 +13,8 @@ import { serverRequest } from "../test/server-request.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore, openReleaseAuthority, releaseAuthorityOfTask, type Store } from "./store.js";
 import { planApprovalFor } from "./plan-approval.js";
-import { approve, approvalOf, freshFacts, hashPassword, propose, RELEASE_PASSKEY_REQUIRED } from "./scope.js";
-import { releaseTermsFor } from "./release-carry.js";
+import { approve, approvalOf, freshFacts, hashPassword, passkeyDeployCheckOf, personApprovalOf, propose, RELEASE_PASSKEY_REQUIRED } from "./scope.js";
+import { releaseCheckPurposeFor, releaseTermsFor } from "./release-carry.js";
 import { recordReleaseCi, releaseApprovalCard, noteReleaseReady, releasePushOf } from "./release-approval.js";
 import { releaseApprovalSetting } from "./release-authority.js";
 import { authorizeAutoCheck, sealAutoGreen, setReleaseApproval } from "./release-auto.js";
@@ -649,6 +649,25 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
       store.close();
+    }
+  });
+
+  test("paired-device release approval unlocks the deploy check's own sandbox for that exact commit and command", () => {
+    const f = releaseFixture({ approve: false, termsless: true });
+    try {
+      enrollPasskey(f.store, "alex");
+      const made = releaseCheckPurposeFor(f.store, { repo: f.repo, version: "0.9.71", branch: "release-0.9.71", pr: 240, candidate: f.approved, main: { check: "deploy" } });
+      if (!made.ok) throw new Error(made.why);
+      const { digest } = propose(f.store, { taskId: f.taskId, goal: "Check 0.9.71", candidate: f.approved, releaseCheck: made.purpose, now: NOW });
+      const command = f.store.liveVerifyCommand(f.repo)!;
+      expect(passkeyDeployCheckOf(f.store, f.taskId, { sha: f.approved, tree: null }, command)).toBe(false);
+      const approved = approve(f.store, f.taskId, "alex", NOW, digest, "", {}, undefined, undefined, { kind: "lease", deviceId: DEVICE_ID });
+      expect(approved).toMatchObject({ ok: true });
+      expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "paired-device" });
+      expect(passkeyDeployCheckOf(f.store, f.taskId, { sha: f.approved, tree: null }, command)).toBe(true);
+      expect(passkeyDeployCheckOf(f.store, f.taskId, { sha: "f".repeat(40), tree: null }, command)).toBe(false);
+    } finally {
+      f.close();
     }
   });
 });
