@@ -4,10 +4,6 @@ import Testing
 @testable import ToolrollCompanionCore
 @testable import ToolrollCompanionTransport
 
-// Refusals, session ends, relay errors, the token, timers on a manual clock, stream caps and chunk ordering.
-
-// MARK: - msg2 refusals and session ends
-
 @Test("A padded msg2 `refused` on the direct path is terminal: no hosted fallback, no session", arguments: ["device_revoked", "account_revoked"])
 func msg2RefusedIsTerminal(_ reason: String) async throws {
     let h = try Harness(clock: ManualClock())
@@ -46,7 +42,6 @@ func streamZeroRekey() async throws {
     await h.client.setSessionEndHandler { ends.add($0) }
     await h.mac.pushStreamZeroError("rekey", h.box.socket!)
     try await waitUntil("rekey reported") { ends.all == [.rekey] }
-    // A fresh connect works straight away.
     _ = try await h.connectResult(paths: [hostedRelay])
     #expect(await h.client.isConnected)
 }
@@ -90,8 +85,6 @@ func disconnectClosesDial() async throws {
     await #expect(throws: CompanionConnectionError.self) { _ = try await connecting.value }
 }
 
-// MARK: - Relay refusals
-
 fileprivate struct RefusalCase: Sendable, CustomTestStringConvertible {
     let status: Int
     let code: String?
@@ -127,7 +120,6 @@ func refusalHeaderParsing() throws {
     #expect(refusal.isClockSkew)
     #expect(refusal.retryAfter == 7)
     #expect(refusal.serverDate == Date(timeIntervalSince1970: 1_922_011_200))
-    // A header that isn't a code is ignored.
     #expect(CompanionRelayRefusal(status: 403, headers: ["Toolroll-Relay-Error": "Device Revoked!"]).code == nil)
 }
 
@@ -189,8 +181,6 @@ func deviceTokenClaims() async throws {
     #expect(CompanionRelayAuth.audience(forHostedURL: "wss://Relay.Example.invalid:8443/v1/connect") == "relay.example.invalid:8443")
 }
 
-// MARK: - Timers on a manual clock
-
 @Test("PING every interval; no PONG within 10 s ends the session (A6)")
 func pongDeadlineOnManualClock() async throws {
     let clock = ManualClock()
@@ -221,8 +211,6 @@ func checkAlivePings() async throws {
     clock.advance(by: .seconds(11))
     #expect(await h.client.isConnected)
 }
-
-// MARK: - Streams, chunks, cancellation
 
 @Test("A ninth concurrent call waits for a free stream instead of exceeding the Mac's 8 (B2)")
 func ninthCallWaitsForSlot() async throws {
@@ -287,7 +275,6 @@ func unaryOverOneMiB() async throws {
         _ = try await h.client.call("big", params: TaskParams(task: "t"), as: Small.self)
     }
     try await waitUntil("CANCEL for stream 3") { await h.mac.cancels.contains(3) }
-    // Two batches of 8 chunks were credited before the cap.
     #expect(await h.mac.creditFrames[3] == 2)
 }
 
@@ -346,8 +333,6 @@ func unknownRecordKindSkipped() async throws {
     for try await record in try await LiveCompanionSource(client: h.client).watchRun(run: 1, cursor: nil) { kinds.append(record.kind) }
     #expect(kinds == [.say, .over])
 }
-
-// MARK: - Bonjour fallback, hints, stored-state checks
 
 @Test("When no stored direct path answers, a Bonjour-found address is health-checked and used for that dial only (C3)")
 func bonjourFallback() async throws {

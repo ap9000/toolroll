@@ -10,7 +10,6 @@ public final class LiveWatchStreamBuffer {
     public private(set) var helperEntries: [WatchEntry] = []
     public private(set) var output = WatchOutput()
 
-    // The gate coalesces callbacks, so all records must live outside the callback and observation.
     @ObservationIgnored private var queue = LiveWatchPendingBuffer()
     @ObservationIgnored private var watch: Watch?
     @ObservationIgnored private var dragging = false
@@ -38,7 +37,6 @@ public final class LiveWatchStreamBuffer {
 
     public func start(run: Int, gate: ScrollPauseGate, scope: String) {
         stop()
-        // Two sheets can briefly watch the same run during a navigation transition.
         watch = Watch(gate: gate, key: "live-watch:\(run):\(UUID())", scope: scope)
         sawEnd = false
     }
@@ -53,7 +51,6 @@ public final class LiveWatchStreamBuffer {
 
     public func replace(main: [LiveRecord]? = nil, sub: [LiveRecord]? = nil) {
         guard let watch = current else { return }
-        // An older Mac opens each log independently. A window supersedes only its own backlog.
         watch.gate.applyImmediately(clearingKey: watch.key) {
             if main != nil { queue.clearMain() }
             if sub != nil { queue.clearSub() }
@@ -101,7 +98,6 @@ public final class LiveWatchStreamBuffer {
         delivery = nil
     }
 
-    // iOS 17 reports drags through GestureState and has no scroll phase callbacks.
     public func setDragging(_ active: Bool) {
         guard dragging != active else { return }
         dragging = active

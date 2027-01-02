@@ -2,7 +2,6 @@ import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
-/// Colours for code in a diff: muted, in both schemes, so changes (the green and vermilion fills) still lead.
 private struct DiffCodeColors: Sendable {
     let palette: ThemeColors
 
@@ -16,14 +15,12 @@ private struct DiffCodeColors: Sendable {
         }
     }
 
-    /// A line as styled text: its syntax colours, then its changed words on a stronger fill.
     func styled(_ line: DiffRowLine) -> AttributedString {
         let raw = line.text.isEmpty ? " " : line.text
         let text = raw.replacingOccurrences(of: "\t", with: "    ")
         var out = AttributedString(text)
         out.foregroundColor = line.kind == .meta ? ToolrollTheme.muted : ToolrollTheme.ink
         let units = text.utf16
-        // Highlight offsets refer to the original UTF-16, even after tabs expand.
         var offsets = [Int]()
         if text != raw {
             offsets.append(0)
@@ -140,9 +137,6 @@ private struct DiffStyledText: View {
     }
 }
 
-/// One file of a result: its changes with syntax colours and the changed words marked, long unchanged runs folded, the
-/// lines between changes a tap away, read part by part so a large file never has to arrive at once. On the task's current
-/// result, a tap on a line drafts a comment; the comments go back together as one revision (Send back).
 struct DiffFileView: View {
     let appState: CompanionAppState
     @State private var route: DiffRoute
@@ -224,7 +218,6 @@ struct DiffFileView: View {
         return value
     }
 
-    /// Comments go back only on the task's current sealed result, to a Mac that takes them.
     private var canComment: Bool {
         if preview != nil { return addToThread != nil }
         guard !route.isLiveRun, let list, list.current == true, list.source != nil else { return false }
@@ -386,8 +379,6 @@ struct DiffFileView: View {
         }
     }
 
-    // DEBUG `--debug-comment`: opens with a comment drafted on the first added line (`--debug-send-back` then shows
-    // the send-back composer; `--debug-send-back-now` sends it). The Simulator has no UI automation here.
     private func applyDebugComment() async {
         #if DEBUG
         guard preview == nil, ProcessInfo.processInfo.arguments.contains("--debug-comment"), review.drafts.isEmpty else { return }
@@ -446,8 +437,6 @@ struct DiffFileView: View {
         .background(bandSurface)
         .accessibilityElement(children: .combine)
     }
-
-    // MARK: Content
 
     @ViewBuilder
     private func content(viewport: CGFloat) -> some View {
@@ -590,7 +579,6 @@ struct DiffFileView: View {
         }
     }
 
-    /// Folds and gaps: full-width bands between the code.
     private static func isBand(_ row: DiffRow) -> Bool {
         switch row {
         case .fold, .gap: return true
@@ -801,8 +789,6 @@ struct DiffFileView: View {
         .accessibilityLabel("Your comment, not sent yet: \(draft.note)")
         .accessibilityHint("Edit it")
     }
-
-    // MARK: Bottom
 
     @ViewBuilder
     private var bottomBar: some View {

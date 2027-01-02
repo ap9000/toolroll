@@ -3,7 +3,6 @@ import UIKit
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
-/// A conversation's images, full screen: swipe between them, pinch or double-tap to zoom, drag down to close, and share.
 struct AttachmentViewer: View {
     let images: [PhoneChatAttachment]
     let loader: ChatAttachmentLoader
@@ -159,8 +158,6 @@ struct FloatingChromeShape<S: Shape>: ViewModifier {
     }
 }
 
-/// One image: the thumbnail at once, the full image when it arrives; pinch to zoom (1×–5×), pan while zoomed,
-/// double-tap to zoom in or back out.
 private struct ZoomableAttachment: View {
     let attachment: PhoneChatAttachment
     let loader: ChatAttachmentLoader

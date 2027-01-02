@@ -17,7 +17,7 @@ private final class DemoDirectTerminalLineBuffer {
         guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
         for scalar in text.unicodeScalars {
             switch scalar.value {
-            case 0x0D, 0x0A: // Enter / Return
+            case 0x0D, 0x0A:
                 let submitted = line
                 line = ""
                 Task { @MainActor in
@@ -25,12 +25,12 @@ private final class DemoDirectTerminalLineBuffer {
                     if !reply.isEmpty { feed(Data(reply.utf8)) }
                     onTurnRecorded()
                 }
-            case 0x7F, 0x08: // Backspace
+            case 0x7F, 0x08:
                 if !line.isEmpty {
                     line.removeLast()
                     feed(Data("\u{08} \u{08}".utf8))
                 }
-            case 0x03: // Ctrl-C
+            case 0x03:
                 line = ""
                 feed(Data("^C\r\n❯ ".utf8))
             default:
@@ -122,8 +122,6 @@ struct DirectChatView: View {
 
     private var active: Bool { visible && !changes && phase == .active && app.chatScope == scope && (chat.tab == .threads || (!chat.usesTabs && chat.tab == .lead)) }
 
-    /// Remains true while the system passkey sheet (`app.presentingSystemUI`) is transiently over this conversation on
-    /// the foreground app, while immediately turning false on background, tab switch, Changes push, disappear, or Mac switch.
     private var conversationActive: Bool {
         visible && !changes && app.appIsActive && (phase == .active || app.presentingSystemUI)
             && app.chatScope == scope
@@ -134,7 +132,6 @@ struct DirectChatView: View {
         authority.currentContext(pairing: scope == app.chatScope ? scope : nil, connectionGeneration: app.connectionGeneration)
     }
 
-    /// Which confirmed read of the Mac the chat on screen comes from, or nil while it's a saved copy.
     private var confirmedRead: UInt64? {
         authority.isAuthoritative(for: currentAuthorityContext) ? authority.grant?.context.readRevision : nil
     }
@@ -667,8 +664,6 @@ struct DirectChatView: View {
         let rows = transcript.rows
         return ScrollViewReader { proxy in
             ScrollView {
-                // Not lazy: the Mac sends at most 40 turns, and a lazy list guesses the height of rows it hasn't drawn. At the
-                // largest text a row at the edge was drawn, dropped for its real height and drawn again without end: a frozen app.
                 VStack(alignment: .leading, spacing: 18) {
                     if value.earlier { Text("Earlier messages are on your Mac.").font(.footnote) }
                     if value.turns.isEmpty { Text("No messages yet.").foregroundStyle(ToolrollTheme.muted) }
@@ -676,7 +671,6 @@ struct DirectChatView: View {
                         let turn = value.turns[entry.index]
                         if entry.prompt {
                             VStack(alignment: .trailing, spacing: 6) {
-                                // Toolroll's own follow-up to a decision has no words of yours, only what became of it.
                                 if !turn.prompt.isEmpty {
                                     if let origin = turn.origin {
                                         Text(origin).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
@@ -720,7 +714,6 @@ struct DirectChatView: View {
                                                      choices: onePassword(turn)) { take in
                                         try await answerSecret(turn, take: take)
                                     }
-                                    // An update can bring the card before the answer that says it was opened here.
                                     .id(card.id + (opened == nil ? "" : "-mine"))
                                 }
                                 if turn.truncated { Text("Part of this message is too long to show.").font(.footnote) }
@@ -777,7 +770,6 @@ struct DirectChatView: View {
                                 if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe() }
                             }
                             #endif
-                        // Scrolled to, it leaves nothing below: stopping short of the end reads as the person scrolling up.
                         Color.clear.frame(height: 9).id("end")
                     }
                 }
@@ -893,7 +885,6 @@ struct DirectChatView: View {
         return { try await listOnePassword(turn, item: $0) }
     }
 
-    /// 1Password's names are as private as the answer, so the Mac wants the same passkey for them.
     private func listOnePassword(_ turn: DirectTurn, item: DirectChatSecretChoice?) async throws -> [DirectChatSecretChoice] {
         guard let stable = turn.turnId, let card = turn.secretCard else { throw DirectSecretFailure.changed }
         var found: [DirectChatSecretChoice] = []
@@ -920,8 +911,6 @@ struct DirectChatView: View {
                                            active: conversationActive, readError: readError, readOnly: current.chat.readOnly)
             else { throw DirectSecretFailure.changed }
         }
-        // Once an answer went out, or the chat moved on under it, the next read says what became of the request. A passkey
-        // sheet that was only dismissed changes nothing here, so what was typed stays.
         var asksAgain = false
         defer {
             if asksAgain, chat.admits(ticket), app.currentSession(mac) === session {
@@ -941,7 +930,6 @@ struct DirectChatView: View {
             try await DirectChat.answerSecret(alwaysAsk: true, windowOpen: {
                 let owed = session.lockOwed
                 guard await app.windowSafe(session), !owed, app.approvalsUnlockedUntil(now: Date()) != nil else { return false }
-                // The kept window may have ended on the Mac, and the value can only be taken once.
                 await app.refreshPasskeyStatus()
                 return app.approvalsUnlockedUntil(now: Date()) != nil
             }, unlock: {
@@ -958,7 +946,6 @@ struct DirectChatView: View {
         }
     }
 
-    /// "Check again" on an answer nobody heard back about: reconnect if needed, then read the chat afresh.
     private func recheckSecret() async {
         if app.connection != .connected, !(await app.reconnect(quiet: false)) { return }
         retryRead()
@@ -1006,7 +993,6 @@ struct DirectChatView: View {
                     if demo {
                         try await app.chatFetch(scope: scope) { [id] in try await $0.directTurbo(id, action: answer) }
                     } else if let session {
-                        // No transport replay of an ambiguous write. Only an explicit step-up retries.
                         try await session.source.directTurbo(id, action: answer)
                     } else {
                         throw CompanionMacRoutingError.notActive
@@ -1044,7 +1030,6 @@ struct DirectChatView: View {
         secrets.edited(text)
     }
 
-    /// The box's words. Whatever follows a `/secret` name may be the value, so it goes before anything is sent.
     private func send(_ text: String) {
         let command = SecretText.command(text), message = command?.text ?? SecretText.plainLines(text)
         if message != text { setDraft(message) }
@@ -1068,7 +1053,6 @@ struct DirectChatView: View {
         openSecret("/secret " + name, from: from, cut: cut)
     }
 
-    /// The box keeps the message until the card is on screen. Asked again before that, it looks for the same card.
     private func openSecret(_ command: String, from: String, cut: ChatSecrets.Cut? = nil) {
         if secrets.awaits(from) { retryRead() } else { write(command, card: (from, cut)) }
     }
@@ -1159,7 +1143,6 @@ struct DirectChatView: View {
                 readLifecycle.requestRefresh()
             } catch is CancellationError {
             } catch {
-                // Revalidate the original pairing ticket BEFORE any error-side effect or purge.
                 guard chat.admits(pairingTicket), scope == app.chatScope else { return }
                 if let refusal = DirectAccessRefusal.of(error, threadId: id) {
                     _ = chat.purgeDirectAccess(refusal, ticket: pairingTicket, scope: scope)
@@ -1179,7 +1162,6 @@ struct DirectChatView: View {
     }
 }
 
-/// Isolated composer dock so typing in a direct chat's draft never invalidates the virtualized message list.
 private struct DirectComposerDock: View {
     @Environment(\.liveShelfHeight) private var shelfLimit
     let app: CompanionAppState

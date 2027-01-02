@@ -10,8 +10,6 @@ import enum ToolrollShared.LeadWorkPart
 import enum ToolrollShared.RelativeTime
 import ToolrollSharedUI
 
-/// One message: the person's in a filled bubble on the right with how it's doing, the lead's as plain text across the
-/// width with its cards. Long-press: Copy, Share, Select text.
 struct ChatMessageRow: View, Equatable {
     let item: ChatTimelineItem
     let leadName: String
@@ -23,12 +21,10 @@ struct ChatMessageRow: View, Equatable {
     var consoleURL: String?
     private func taskLink(_ task: String) -> URL? { CompanionHandoff.taskURL(consoleUrl: consoleURL, taskId: task) }
     let onRetry: (String) -> Void
-    // Only rows with an action should observe changes in the model's action availability.
     var lead: LeadChatModel? = nil
     private var canRetry: Bool { lead?.canRetry == true }
     let onEdit: (String) -> Void
     let onRemove: (String) -> Void
-    /// Takes back a message the lead has not read yet.
     var onRemoveWaiting: ((Int) -> Void)? = nil
     let loader: ChatAttachmentLoader
     var onOpenDiff: ((String) -> Void)? = nil
@@ -48,23 +44,18 @@ struct ChatMessageRow: View, Equatable {
     var onApproveCard: (PhoneChatCard) -> Void = { _ in }
     var cardOutcomes: [Int: LeadChatModel.CardOutcome] = [:]
     var approvalAsksPasskey = true
-    // When the person's message this reply answers was sent: "Worked 1 s" is the time between the two.
     var askedAt: String? = nil
     private func canAnswer(_ ask: ChatAsk) -> Bool {
         guard let lead else { return false }
         return lead.canSendNow && !lead.thread.isPast && !lead.answered(ask)
     }
     var onAnswer: (ChatAsk, String) -> Void = { _, _ in }
-    /// Namespace prefix for `ChatMarkdownCache` keys so distinct threads don't collide on numeric message ids.
     var cacheScope = ""
-    /// True while this row's text is the actively streaming reply tail (renders plain text until settled).
     var streaming = false
-    /// The live row below says how this send is doing: "Sending" and "Saved" would only push it down and back.
     var liveRowFollows = false
     @State private var selecting = false
     @State private var detailsOpen = false
 
-    // Don't fold a reply out from under someone already reading it.
     @State private var seenHere = false
     @State private var expandedHere = false
 
@@ -142,7 +133,6 @@ struct ChatMessageRow: View, Equatable {
                 Group {
                     if let work = message.work {
                         VStack(alignment: .leading, spacing: WorkRow.gap) {
-                            // An ordinary answer needs no name: the person's bubble and full-width words tell them apart.
                             if message.automatic == true { header(message, counts: false) }
                             WorkParts(parts: work.parts, messageId: textKey, showSources: !streaming && !message.truncated)
                             if hasAnswerContent {
@@ -240,7 +230,6 @@ struct ChatMessageRow: View, Equatable {
                     detailsOpen: $detailsOpen)
     }
 
-    /// The answer's words and what came with them.
     @ViewBuilder private func answer(_ message: PhoneChatMessage, bodyText: String) -> some View {
         if !bodyText.isEmpty {
             ReplyText(text: bodyText, messageId: textKey, streaming: streaming, spacedParagraphs: message.work != nil)
@@ -329,8 +318,6 @@ struct ChatMessageRow: View, Equatable {
     }
 }
 
-// The lead's row header, the web's word for word: its mark and name, the time, then how long it worked with the counts
-// behind Details; the cache share is never shown to a person.
 private struct ReplyHeader: View {
     let leadName: String
     let sentAt: Date?
@@ -387,9 +374,6 @@ private struct ReplyHeader: View {
     }
 }
 
-/// The Lead's question in the transcript. The latest open question docks above the composer in
-/// `QuestionDockTray`; any older open question still renders its options inline so it never points
-/// to a dock belonging to a newer question.
 private struct ChatAskCard: View {
     let ask: ChatAsk
     let leadName: String
@@ -452,7 +436,6 @@ private extension ChatOutboxEntry {
     }
 }
 
-/// How a sent message is doing, in words for the bubble and for VoiceOver.
 struct DeliveryWords: Equatable {
     let shown: String
     let spoken: String
@@ -520,7 +503,6 @@ struct OperatorBubble: View {
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
                     if let onRemove {
-                        // The words stay caption-sized; the target around them is 44 points tall.
                         Button(action: onRemove) {
                             Text("Remove").fontWeight(.semibold).padding(.leading, 7).padding(.vertical, 15).contentShape(Rectangle())
                         }
@@ -534,16 +516,12 @@ struct OperatorBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
-        // With Remove beside it, VoiceOver reads the words, how the message is doing, and the button in turn.
         .accessibilityElement(children: onRemove == nil ? .ignore : .contain)
         .accessibilityLabel(text.isEmpty ? "You sent attachments" : "You said: \(text)")
         .accessibilityValue(status?.spoken ?? "")
     }
 }
 
-/// The lead's words: prose with inline markdown (links never tappable), code in its own block with Copy.
-/// Actively streaming tails render plain text (skipping full Markdown/autolink parsing) until the turn settles;
-/// settled messages read pre-parsed blocks from `ChatMarkdownCache` and parse cache misses off the main render pass.
 struct ReplyText: View {
     private static let signposter = OSSignposter(subsystem: "dev.toolroll.ios", category: "ChatRender")
 
@@ -597,8 +575,6 @@ struct ReplyText: View {
                 plainText
             }
         }
-        // New words appear in place. A crossfade of the whole block ghosts the old lines while the text reflows, so a
-        // streaming reply never animates its text; the Writing row's bars carry the motion (and honour Reduce Motion).
         .transaction { $0.animation = nil }
         .discardingLinks()
         .task(id: parseTaskID) {
@@ -632,7 +608,6 @@ struct ReplyText: View {
     }
 }
 
-/// Parsed prose and code. `spacedParagraphs`: paragraphs stand 12 points apart instead of an empty line.
 private struct ReplyBlocks: View {
     let blocks: [ChatMarkdownCache.ParsedBlock]
     var font: Font = .body
@@ -709,7 +684,6 @@ private struct CodeBlock: View {
                 .fill(ToolrollTheme.terminalInk.opacity(0.12))
                 .frame(height: 0.5)
             Group {
-                // At accessibility sizes code wraps instead of scrolling sideways.
                 if dynamicTypeSize.isAccessibilitySize {
                     codeText.fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -735,14 +709,9 @@ private struct CodeBlock: View {
     }
 }
 
-// MARK: - The work behind a lead answer
-
-/// Which folded rows are open. Kept by the conversation and keyed by the Mac's ids, so a group opened while the answer
-/// runs is still open once the answer is saved.
 @MainActor @Observable
 final class WorkFolds {
     private(set) var open: Set<String> = []
-    /// The row that was just opened: it grows in place, so the conversation must not scroll to its end under the finger.
     private(set) var justOpened: String?
     @ObservationIgnored private var settle: Task<Void, Never>?
 
@@ -763,14 +732,10 @@ extension EnvironmentValues {
 }
 
 private enum WorkRow {
-    /// Between prose and a row.
     static let gap: CGFloat = 20
-    /// A row as drawn; what opens is 44 points tall to the finger.
     static let height: CGFloat = 28
 }
 
-/// One quiet line that opens in place: its words, the time when it stands for a whole message, then a chevron. The words
-/// give way, never the time.
 private struct WorkFold<Detail: View>: View {
     let id: String
     let label: String
@@ -821,7 +786,6 @@ private struct WorkFold<Detail: View>: View {
     }
 }
 
-/// Everything the lead said and did before its answer, in order. `messageId` nil: the answer is still running.
 private struct WorkParts: View {
     let parts: [LeadWorkPart]
     var messageId: String?
@@ -831,7 +795,6 @@ private struct WorkParts: View {
         ForEach(parts, id: \.rowID) { part in
             switch part {
             case .say(let id, let text, _):
-                // Words never animate, but they move with a row that opens above them, not ahead of it.
                 Group {
                     if let messageId {
                         ReplyText(text: text, messageId: "\(messageId):\(id)", spacedParagraphs: true)
@@ -860,7 +823,6 @@ private struct WorkParts: View {
     }
 }
 
-/// A group of finished steps. One that failed stands under the line without opening anything.
 private struct WorkGroup: View {
     let id: String
     let summary: String
@@ -983,7 +945,6 @@ private struct LiveProse: View {
     @State private var parser = StreamingParser()
     @State private var loaded: (source: String, blocks: [ChatMarkdownCache.ParsedBlock])?
 
-    // Keep finished paragraphs in place, but never display an older reply while waiting for formatting.
     private var visible: [ChatMarkdownCache.ParsedBlock] {
         guard let loaded, text.utf8.starts(with: loaded.source.utf8) else {
             return [.prose(AttributedString(text))]
@@ -1011,8 +972,6 @@ private struct LiveProse: View {
     }
 }
 
-/// The live mark in a view tree of its own. It loops with `withAnimation`, which takes everything else that changes in the
-/// same update along: in a conversation that just grew, the scroll position would rock back and forth with it.
 private struct LiveMark: UIViewControllerRepresentable {
     let color: Color
     let height: CGFloat
@@ -1029,7 +988,6 @@ private struct LiveMark: UIViewControllerRepresentable {
     }
 }
 
-/// The last row while it works: the live mark, what it is doing, and for how long.
 private struct LiveRow: View {
     let label: String
     let since: Date
@@ -1067,7 +1025,6 @@ private struct LiveRow: View {
         .accessibilityIdentifier("lead.live")
         .task(id: label) {
             guard label != shown else { return }
-            // Quick steps would flicker: the words change at most once a second, to the newest.
             do { try await Task.sleep(until: changed + .seconds(1), clock: .continuous) } catch { return }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { shown = label }
             changed = .now
@@ -1076,11 +1033,8 @@ private struct LiveRow: View {
     }
 }
 
-/// The lead's running answer: its sentences and finished rows so far, the words being written, then one live row. The row
-/// is there from the moment the message is sent (`since`), before the Mac says anything.
 struct LeadLiveReply: View {
     let snapshot: ChatTurnSnapshot?
-    /// When it was asked from this phone; otherwise the row counts from when it came on screen.
     let since: Date?
     let leadName: String
     @State private var appeared = Date()
@@ -1089,7 +1043,6 @@ struct LeadLiveReply: View {
         let done = snapshot?.done == true
         VStack(alignment: .leading, spacing: WorkRow.gap) {
             WorkParts(parts: snapshot?.workParts ?? [])
-            // Done: the row goes but its place stays until the saved answer's "Worked for" takes it, so nothing moves.
             LiveRow(label: snapshot == nil ? "Thinking" : snapshot?.work?.now ?? "Writing",
                     since: snapshot?.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? since ?? appeared)
                 .opacity(done ? 0 : 1)
@@ -1101,7 +1054,6 @@ struct LeadLiveReply: View {
     }
 }
 
-/// The running reply as an older Mac sends it: what the lead is doing now, the tools it used, and the text so far.
 struct StreamingReply: View {
     @Environment(\.toolrollAppearance) private var appearance
     let snapshot: ChatTurnSnapshot
@@ -1171,7 +1123,6 @@ struct StreamingReply: View {
     }
 }
 
-/// Select part of a message (iOS text selection on the whole text).
 private struct SelectTextViewer: View {
     let text: String
     @Environment(\.dismiss) private var dismiss

@@ -16,11 +16,9 @@ import enum ToolrollShared.CrewSample
 
 extension EnvironmentValues {
     @Entry var threadCovered = false
-    /// Set for pages inside the Threads tab, which keep the dock.
     @Entry var inThreadsTab = false
 }
 
-// A restored navigation destination can load before the person sees it.
 struct VisibleThread: UIViewControllerRepresentable {
     let app: CompanionAppState
     let opening: String?
@@ -75,7 +73,6 @@ struct VisibleThread: UIViewControllerRepresentable {
                 guard let self else { return }
                 splitViewController?.viewIfLoaded?.layoutIfNeeded()
                 show?()
-                // Keep the guard through show so a sidebar that stays open cannot schedule itself again.
                 layoutCheckPending = false
             }
         }
@@ -101,7 +98,6 @@ struct VisibleThread: UIViewControllerRepresentable {
             if let split = splitViewController, split.viewController(for: .secondary).map({ view.isDescendant(of: $0.view) }) == true {
                 switch split.displayMode {
                 case .oneOverSecondary, .twoOverSecondary, .twoDisplaceSecondary:
-                    // SwiftUI can announce detailOnly before UIKit finishes dismissing the overlay.
                     watchSidebar(split)
                     return false
                 default: modeChange = nil
@@ -152,7 +148,6 @@ private extension View {
     }
 }
 
-/// Each tab keeps its own native navigation stack.
 struct RootTabs: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
@@ -207,7 +202,6 @@ struct RootTabs: View {
     }
 }
 
-/// Both layouts follow visible cards. On iPad the sidebar already reads the fleet.
 struct ThreadUpdates: ViewModifier {
     let appState: CompanionAppState
     let chat: LeadChatModel
@@ -271,7 +265,6 @@ struct ThreadUpdates: ViewModifier {
     }
 
     private var shelfTicket: String? {
-        // When For you or Threads is on screen with no project filter, its own work refresh already updates shelf tasks.
         if appState.workProject == nil && (chat.tab == .work || (chat.tab == .threads && chat.threadPath.isEmpty)) { return nil }
         return shelfScope.map { "\($0)-\(appState.liveWorkTick)-\(appState.refreshTick)-\(appState.workProject?.id ?? "")" }
     }
@@ -294,7 +287,6 @@ struct ThreadUpdates: ViewModifier {
     }
 }
 
-/// Animate only the content container. UIKit still owns selection, the highlight, the back gesture and badges.
 private struct TabAppearance: UIViewControllerRepresentable {
     let tab: RootTab
     let reduceMotion: Bool
@@ -309,8 +301,6 @@ private struct TabAppearance: UIViewControllerRepresentable {
         controller.selection.detach()
     }
 
-    // A native reselect can pop the stack without writing SwiftUI's selection.
-    // Handle it at shouldSelect, before UIKit or SwiftUI can interpret that pop as Back.
     final class Selection: NSObject, UITabBarControllerDelegate {
         weak var chat: LeadChatModel?
         private weak var tabs: UITabBarController?
@@ -368,7 +358,6 @@ private struct TabAppearance: UIViewControllerRepresentable {
                   let tabs = tabBarController ?? findTabs(),
                   var container = tabs.selectedViewController?.viewIfLoaded,
                   container.window != nil else { return }
-            // Individual tab wrappers come and go. Slide their shared parent, leaving the system bar still.
             while let parent = container.superview, parent !== tabs.view, !tabs.tabBar.isDescendant(of: parent) {
                 container = parent
             }
@@ -407,15 +396,12 @@ private struct TabAppearance: UIViewControllerRepresentable {
     }
 }
 
-/// The conversation with the lead: the central thread or one task's, live replies, and a composer whose drafts wait for
-/// a tap.
 struct LeadChatView: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     @Environment(\.openURL) private var openWorkspace
     @State private var continuation: MacContinuation?
     @State private var showThreads = false
-    /// Picked on that page: the conversation follows, and the page stays for its model.
     @State private var pickedInSettings: ChatThread?
     @State private var showAdvice = false
     @State private var showConversations = false
@@ -488,7 +474,6 @@ struct LeadChatView: View {
     @State private var showFiles = false
     @State private var viewing: ViewerTarget?
     @State private var quickLookURL: URL?
-    /// The book and thread the photo picker, camera or Files was opened for: what they return is added only there.
     @State private var attachOwner: LeadChatModel.AttachOwner?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -501,7 +486,6 @@ struct LeadChatView: View {
         let images: [PhoneChatAttachment]
     }
 
-    /// The files Files may offer: PDFs, text, Markdown, JSON and logs.
     private static let fileTypes: [UTType] = [.pdf, .plainText, .json, .text] + [UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap { $0 }
 
     private func openWorkflowRun(_ href: String) {
@@ -518,7 +502,6 @@ struct LeadChatView: View {
     @State private var crew = CrewChatModel()
     @State private var composerFocused = false
 
-    // A keyboard in a sheet must not move the conversation behind it.
     private var composerKeyboard: Bool { composerFocused && appState.shelfKeyboardUp }
 
     @State private var narrowBar = false
@@ -531,7 +514,6 @@ struct LeadChatView: View {
     private var crewToolbar: some ToolbarContent {
         let workflows = chat.thread == .lead && appState.canOpenWorkflows
         let pages = appState.canOpenPages
-        // iOS can reduce a stack of controls in one toolbar item to its first image.
         ToolbarItem(placement: .topBarTrailing) { CrewPile(crew, compact: compactCrew).modifier(CrewMarks()) }
         if workflows || pages {
             ToolbarItem(placement: .topBarTrailing) {
@@ -588,7 +570,6 @@ struct LeadChatView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .softTopScrollEdge()
-                // Above the toolbar's fade, so the pinned words stay sharp.
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         if !crew.fanned && !composerKeyboard { shortcuts }
@@ -596,8 +577,6 @@ struct LeadChatView: View {
                     }
                 }
                 .modifier(CrewMarks())
-                // A tap anywhere on the conversation (or its empty, loading or offline state) puts the keyboard away,
-                // as in Messages. Simultaneous, so links, cards and buttons still get the same tap.
                 .contentShape(Rectangle())
                 .simultaneousGesture(TapGesture().onEnded { dismissKeyboard(); crew.fanned = false })
             .environment(\.showsStaleData, chat.stale || appState.connection == .connecting || chat.directListStale)
@@ -609,7 +588,6 @@ struct LeadChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .modifier(LeadNavigationSubtitle(text: crew.fanned || separateStatus ? nil : subtitle))
             .modifier(CrewNotice(crew))
-            // Not on the button: a crew that starts or ends swaps the buttons, and the open page must stay.
             .modifier(PagesSheet(app: appState, showing: $showPages))
             .toolbarTitleMenu { if !crew.fanned { conversationMenu } }
             .toolbar(crew.active && composerKeyboard ? .hidden : .automatic, for: .tabBar)
@@ -722,7 +700,6 @@ struct LeadChatView: View {
                 for item in items {
                     if let data = try? await item.loadTransferable(type: Data.self) { photos.append((data, "photo.\(item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg")")) }
                 }
-                // Another Mac or thread on screen now: nothing picked for this one is added (or uploaded) there.
                 guard chat.owns(owner) else { return }
                 chat.addPhotos(photos)
             }
@@ -1024,10 +1001,6 @@ struct LeadChatView: View {
         return matches.count == 1 ? matches.first : nil
     }
 
-    // MARK: Title
-
-    /// The navigation title names the conversation; its menu (the system title menu) switches between the lead, a
-    /// project's conversation and recent task conversations, and opens the lead's model and project settings.
     @ViewBuilder
     private var conversationMenu: some View {
         CrewMenu(crew)
@@ -1392,7 +1365,6 @@ struct LeadChatView: View {
         } preview: { EmptyView() })
     }
 
-    /// Every project on the Mac, plus the project conversation open now if the list hasn't arrived yet.
     private var projectThreads: [ThreadChoice] {
         var out = appState.workProjectChoices.map { ThreadChoice(thread: .project($0.id), title: $0.name) }
         if case .project = chat.thread, !out.contains(where: { $0.thread == chat.thread }) {
@@ -1401,7 +1373,6 @@ struct LeadChatView: View {
         return out
     }
 
-    /// Recent task conversations, newest first, with the one open now always listed.
     private var taskThreads: [ThreadChoice] {
         var out = chat.recents.map { ThreadChoice(thread: $0.thread, title: $0.title) }
         if chat.thread.taskId != nil, !out.contains(where: { $0.thread == chat.thread }) {
@@ -1416,7 +1387,6 @@ struct LeadChatView: View {
         chat.open(thread, title: title)
     }
 
-    /// iOS 26 shows the subtitle under the title; earlier systems fold it into the title.
     private var separateStatus: Bool {
         guard crew.active else { return false }
         if #available(iOS 26, *) { return compactCrew }
@@ -1429,14 +1399,11 @@ struct LeadChatView: View {
         return subtitle.map { "\(chat.threadTitle) · \($0)" } ?? chat.threadTitle
     }
 
-    /// Only what the title alone doesn't say: demo, an unreachable Mac, which Mac, or the kind of conversation.
     private var subtitle: String? {
         if crew.active && crew.notice == nil && crew.filter != .all { return "\(crew.filter.rawValue) only" }
         if let line = crew.line, !appState.isOffline, !chat.stale { return appState.hasSeveralMacs ? "\(line) · \(appState.workspaceLabel)" : line }
         if appState.isDemoMode { return "Demo · scripted replies" }
-        // With several Macs, the title names the one this conversation (and anything typed or sent here) belongs to.
         let mac = appState.hasSeveralMacs ? appState.workspaceLabel : nil
-        // The banner under the title says how old the saved copy is; the title says why once.
         if appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
         if appState.connection == .connecting && chat.stale { return mac.map { "\($0) · Updating…" } ?? "Updating…" }
         if chat.stale { return "Can't reach \(mac ?? "your Mac")" }
@@ -1446,7 +1413,6 @@ struct LeadChatView: View {
         return mac
     }
 
-    /// An earlier conversation in place of the composer: when it ended, and the way back to the current one.
     private var pastFooter: some View {
         VStack(spacing: 8) {
             if let ended = endedText {
@@ -1470,8 +1436,6 @@ struct LeadChatView: View {
         guard let raw = chat.chat?.thread.endedAt, let date = RelativeTime.date(raw) else { return nil }
         return "Ended \(date.formatted(date: .abbreviated, time: .shortened))"
     }
-
-    // MARK: Content
 
     @ViewBuilder
     private var content: some View {
@@ -1527,13 +1491,10 @@ struct LeadChatView: View {
         let before = layout.beforeLive
         let asked = before.firstIndex { $0.sendKey != nil && $0.sendKey == chat.asked?.key }
         let turn = asked ?? before.lastIndex(where: \.isQuestion) ?? 0
-        // The last line has nothing below it to hold still: staying at the end shows what it opened.
         let lastRow = layout.afterLive.isEmpty ? before.last.map { "\(chat.thread.key):\($0.id)" } : nil
         let rowOpened = { [folds] in folds.justOpened != nil && folds.justOpened != lastRow }
         return ScrollViewReader { proxy in
             ScrollView {
-                // Not lazy: the Mac sends at most 40 messages, and a lazy list guesses the height of those it hasn't drawn.
-                // Each corrected guess moved what was being read, or left empty space at the end.
                 VStack(alignment: .leading, spacing: LeadSpacing.rows) {
                     if chat.stale && appState.connection != .connecting {
                         StaleDataBanner(lastUpdated: chat.savedAt)
@@ -1715,7 +1676,6 @@ struct LeadChatView: View {
         }
     }
 
-    /// What follows the last message: a task's own messages, then the answer being written.
     @ViewBuilder private var ending: some View {
         if let task = chat.thread.taskId, let messages = appState.steps(task).value?.messages {
             TaskMessages(messages: messages)
@@ -1723,7 +1683,6 @@ struct LeadChatView: View {
         LeadStreamingFooter(chat: chat)
     }
 
-    /// Every image of the conversation, in order (the viewer swipes through them).
     private var conversationImages: [PhoneChatAttachment] {
         chat.timeline.flatMap { item -> [PhoneChatAttachment] in
             switch item {
@@ -1733,7 +1692,6 @@ struct LeadChatView: View {
         }
     }
 
-    /// An image opens full screen; a file opens in Quick Look (written to a private folder first).
     private func open(_ attachment: PhoneChatAttachment) {
         if attachment.isImage {
             viewing = ViewerTarget(id: attachment.id, images: conversationImages)
@@ -1742,7 +1700,6 @@ struct LeadChatView: View {
             Task {
                 guard chat.owns(owner) else { return }
                 let url = await chat.attachmentLoader.fileURL(attachment)
-                // Another Mac or thread on screen now: nothing of this file is shown or said there.
                 guard chat.owns(owner) else { return }
                 if let url { quickLookURL = url }
                 else { chat.notice = "\(attachment.filename) couldn't be opened. Try again when your Mac is reachable." }
@@ -1761,7 +1718,6 @@ struct LeadChatView: View {
         }
     }
 
-    /// DEBUG screenshots: `--lead-open-image` / `--lead-open-file` open the conversation's first image or file once.
     private func debugOpenAttachments() {
         #if DEBUG
         guard !chat.stale, chat.phase == .loaded else { return }
@@ -1796,8 +1752,6 @@ struct LeadChatView: View {
         }
         .padding(.top, 24)
     }
-
-    // MARK: Composer
 
     private var modelProject: String {
         if case .project(let id) = chat.thread { return id }
@@ -1862,7 +1816,6 @@ struct LeadChatView: View {
     }
 }
 
-/// Isolated composer subview so typing in `$chat.draft` doesn't invalidate the virtualized conversation list.
 private struct LeadComposerDock: View {
     @State private var focusRequest = 0
     @State private var questionExpanded = true
@@ -2032,7 +1985,6 @@ private struct LeadComposerDock: View {
     }
 }
 
-/// Its own view, so opening the shelf doesn't redraw the composer.
 private struct PhoneShelfRow: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working
@@ -2043,7 +1995,6 @@ private struct PhoneShelfRow: View, Equatable {
     let project: String
     let pairing: String?
     let working: Bool
-    /// The Lead gets the message, so its model matters.
     let lead: Bool
     let keyboardUp: Bool
     var folded = false
@@ -2064,7 +2015,6 @@ private struct PhoneShelfRow: View, Equatable {
 }
 
 private extension ChatTimelineItem {
-    /// The key this phone sent it with: the same for the waiting send and for the Mac's copy.
     var sendKey: String? {
         switch self {
         case .message(let message): return message.key
@@ -2080,12 +2030,9 @@ private extension ChatTimelineItem {
 
 private enum LeadSpacing {
     static let rows: CGFloat = 18
-    /// The end marker: scrolled to, it leaves nothing below.
     static let end: CGFloat = 13
 }
 
-/// The follow state for a conversation (Lead and Direct Chat). It changes with every point scrolled, but only what the
-/// screen shows of it redraws the conversation: kept in `@State` itself, each scroll redrew the whole chat, which moved it again.
 @MainActor @Observable
 final class ChatScrollFollowModel {
     @ObservationIgnored var state = ChatScrollFollowState() {
@@ -2100,27 +2047,20 @@ final class ChatScrollFollowModel {
     private(set) var showsJumpButton = false
 }
 
-/// The newest question and everything after it. Asked from this phone (`room`), it is at least as tall as the screen:
-/// scrolled to the end, the question is at the top, and the answer fills the space below it without moving what is being read.
 private struct LeadTurn<Content: View>: View {
     let room: Bool
-    /// The running answer is on screen.
     let answering: Bool
     @ViewBuilder let content: () -> Content
-    /// The height while the answer runs, kept for the moment its saved copy takes its place: for one layout there is
-    /// neither, and the scroll view would fall back to the end under someone reading further up.
     @State private var held: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .top) {
             if room {
                 Color.clear.containerRelativeFrame(.vertical) { height, _ in
-                    // Below it, the end marker; above it, enough room so the question sits cleanly below the top fade.
                     max(0, height - LeadSpacing.rows - LeadSpacing.end - 20)
                 }
             }
             VStack(alignment: .leading, spacing: LeadSpacing.rows, content: content)
-                // `held` must not squeeze a row that has just grown past it.
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if answering { held = $0 } }
         }
@@ -2131,9 +2071,6 @@ private struct LeadTurn<Content: View>: View {
     }
 }
 
-/// Let the native anchor move with the keyboard transaction. A separate scroll animation trails the composer.
-/// Opens at the newest message and stays there as the conversation grows. Reading further up, or with a row opening under
-/// the finger, what is above stays still instead.
 struct EndAnchor: ViewModifier {
     let following: Bool
     let activity: ScrollActivityFlag
@@ -2148,7 +2085,6 @@ struct EndAnchor: ViewModifier {
     }
 }
 
-/// Isolated streaming footer so per-token `chat.live` updates only re-evaluate the streaming tail, never prior rows.
 private struct LeadStreamingFooter: View {
     let chat: LeadChatModel
 
@@ -2162,8 +2098,6 @@ private struct LeadStreamingFooter: View {
     }
 }
 
-/// Leading + trailing throttle for streaming and content-growth auto-scrolls so high-frequency updates never stack
-/// overlapping animations and no trailing update is dropped.
 @MainActor
 final class ChatScrollThrottler {
     private let interval: Duration
@@ -2212,7 +2146,6 @@ final class ChatScrollThrottler {
     }
 }
 
-/// Isolated task-steps live observer so `LeadChatView.body` does not subscribe to `appState.liveWorkTick`.
 private struct CrewBar: View {
     let crew: CrewChatModel
     let status: String?
@@ -2230,7 +2163,6 @@ private struct CrewBar: View {
     }
 }
 
-/// The app's own provider logos, for the crew's shared views.
 struct CrewMarks: ViewModifier {
     func body(content: Content) -> some View {
         content.environment(\.providerMark) { id, size in
@@ -2239,7 +2171,6 @@ struct CrewMarks: ViewModifier {
     }
 }
 
-// The toolbar sizes a SwiftUI Menu to 36 points even when its label is taller.
 private struct LeadMoreMenu: UIViewRepresentable {
     let workflows: Binding<Bool>?
     let pages: Binding<Bool>?
@@ -2305,7 +2236,6 @@ private struct LeadTaskStepsObserver: View {
     }
 }
 
-/// A named Lead has a Crew feed on the phone. Its full conversations belong to the workspace chat.
 private struct LeadActivityView: View {
     let app: CompanionAppState
     let pin: LeadPin
@@ -2379,7 +2309,6 @@ private struct LeadActivityView: View {
     }
 }
 
-/// Isolated Jump-to-latest overlay so toggling the button does not redraw the conversation stack.
 struct LeadJumpButtonOverlay: View {
     let scrollFollow: ChatScrollFollowModel
     let hasItems: Bool
@@ -2401,15 +2330,12 @@ struct LeadJumpButtonOverlay: View {
     }
 }
 
-// Observe phase changes in the anchor, keeping the conversation rows independent.
 @MainActor
 @Observable
 final class ScrollActivityFlag {
     var isScrolling = false
 }
 
-/// Isolated scroll observer so `chat.replyTick` token updates keep the viewport anchored smoothly without invalidating rows
-/// or dropping throttled updates.
 private struct LeadScrollObserver: View {
     let chat: LeadChatModel
     let lastItemID: String?
@@ -2443,7 +2369,6 @@ private struct LeadScrollObserver: View {
                     proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
                 }
             }
-            // Only scroll on send when the person was already at the end; never pull them away from earlier messages.
             .onChange(of: chat.messageTick) { _, _ in
                 guard !userScrolling(), follow.noteUserSend() else { return }
                 throttler.reset()
@@ -2479,14 +2404,12 @@ struct UserScrollTracker: ViewModifier {
                     scrollActivity.isScrolling = false
                 }
         } else {
-            // The system can cancel an interactive drag without delivering onEnded.
             content.simultaneousGesture(DragGesture(minimumDistance: 2)
                 .updating(dragging) { _, active, _ in active = true })
         }
     }
 }
 
-/// An empty or blocked conversation: one symbol, a short title, one sentence, and at most one action.
 private struct EmptyChatState<Action: View>: View {
     let symbol: String
     let title: String
@@ -2526,7 +2449,6 @@ private struct EmptyChatState<Action: View>: View {
     }
 }
 
-/// A task's toolbar button: opens that task's own conversation in the Lead tab.
 struct AskLeadButton: View {
     let appState: CompanionAppState
     let taskId: String
@@ -2543,8 +2465,6 @@ struct AskLeadButton: View {
     }
 }
 
-/// The round arrow that brings a scrolled-up conversation back to the newest message. It says "New reply" when one
-/// arrived while you were reading back.
 struct JumpToLatestButton: View {
     let newReply: Bool
     var crew = false
@@ -2600,8 +2520,6 @@ private struct ChatScrollContentFrameKey: PreferenceKey {
     }
 }
 
-/// Reports the scrollable stack's frame in the scroll view's coordinate space on iOS 17 so `BottomTracker` preserves
-/// bottom-following intent across content growth and upward scrolling. No-op on iOS 18+.
 struct ChatScrollContentProbe: ViewModifier {
     let coordinateSpaceName: String
 
@@ -2621,12 +2539,9 @@ struct ChatScrollContentProbe: ViewModifier {
     }
 }
 
-/// Tracks bottom-following intent on both iOS 18+ (via `onScrollGeometryChange`) and iOS 17 (via coordinate-space
-/// geometry fallback), preserving intent across large streaming updates and asynchronous Markdown layout expansions.
 struct BottomTracker: ViewModifier {
     @Binding var follow: ChatScrollFollowState
     let userScrolling: () -> Bool
-    /// Asked when the size changes: that comes before this view is updated for the row that caused it.
     var rowOpened: () -> Bool = { false }
     let shelfResizing: () -> Bool
     let coordinateSpaceName: String
@@ -2644,8 +2559,6 @@ struct BottomTracker: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onScrollGeometryChange(for: ChatScrollMetrics.self) { geometry in
-                // The container excludes the insets (title bar above, composer and tab bar below), so the top inset
-                // is added back to produce a 0-based scroll offset matching the iOS 17 coordinate-space fallback.
                 ChatScrollMetrics(
                     contentOffsetY: Double(geometry.contentOffset.y + geometry.contentInsets.top),
                     contentHeight: Double(geometry.contentSize.height),
@@ -2668,7 +2581,6 @@ struct BottomTracker: ViewModifier {
                             .onAppear { viewport17 = next }
                             .onChange(of: next) { old, updated in
                                 viewport17 = updated
-                                // Use the keyboard's layout transaction, with no spring or did-show scroll.
                                 if !userScrolling(), !rowOpened(), follow.needsEndAnchor(from: old.visibleHeight, to: updated.visibleHeight) {
                                     onResize()
                                 }
@@ -2697,7 +2609,6 @@ struct BottomTracker: ViewModifier {
     }
 }
 
-/// The native iOS 26 navigation subtitle, left out when there is nothing to add.
 private struct LeadNavigationSubtitle: ViewModifier {
     let text: String?
 
@@ -2710,9 +2621,6 @@ private struct LeadNavigationSubtitle: ViewModifier {
     }
 }
 
-/// When the conversation gets shorter under a scroll view at its end (a row collapses, the keyboard resizes it), the scroll
-/// view can be left past the end of its content, showing nothing but background. Once it is at rest past its end, this
-/// brings it back to the newest message.
 struct EndOvershootFix: ViewModifier {
     let fix: () -> Void
 
@@ -2743,7 +2651,6 @@ private struct EndOvershootFix18: ViewModifier {
                 if box.idle && box.past { fix() }
             }
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                // The furthest the content can rest (the container excludes the insets).
                 let end = max(-geometry.contentInsets.top,
                               geometry.contentSize.height - geometry.containerSize.height - geometry.contentInsets.top)
                 return geometry.contentOffset.y > end + 8
@@ -2754,8 +2661,6 @@ private struct EndOvershootFix18: ViewModifier {
     }
 }
 
-/// New Lead…: a lead on this server with a name and its projects (the browser's Add a lead). A lead answers with each
-/// project's own lead model, so there is no model to pick here.
 struct NewLeadSheet: View {
     let projects: [TeamLeadsRead.Project]
     let starters: [TeamLeadsRead.Starter]

@@ -299,7 +299,6 @@ private struct CanvasPageCard: View {
                     message = "Reopen this page to check access."
                     return
                 }
-                // Only the exact version on screen is applied: the reader's own, or the one this card shows.
                 guard (fromReader && opened != nil) || current.page.digest == summary.digest else {
                     detail = current
                     message = pageChanged
@@ -927,7 +926,6 @@ extension CompanionAppState {
 
 struct PagesButton: View {
     let app: CompanionAppState
-    /// Set where the page around it shows the sheet: a button in a menu can't.
     var showing: Binding<Bool>? = nil
     @State private var own = false
 
@@ -1222,7 +1220,6 @@ struct CanvasProjectPages: View {
             } else {
                 do { value = try await app.canvasFetch { try await $0.recentPages() } }
                 catch let error as CompanionRPCError where ["invalid_params", "unsupported"].contains(error.code) {
-                    // Older Macs list one selected project at a time. Never fan out.
                     let projects = try await app.canvasFetch { try await $0.projects() }
                     guard current() else { return }
                     list = nil
@@ -1506,8 +1503,6 @@ private struct PagePreview: View {
     }
 }
 
-/// Keep the sentence in one text container, spaced like the text around it. A tap beside a link opens
-/// the nearest one, so links are easy to hit without stretching the paragraph.
 private struct CitedParagraph: UIViewRepresentable {
     let value: AttributedString
     @Environment(\.openURL) private var openURL
@@ -1517,7 +1512,6 @@ private struct CitedParagraph: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var open: OpenURLAction?
 
-        /// Only a tap beside a link: one on its words is the text view's own.
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             guard let view = gesture.view as? CitedTextView else { return false }
             let point = gesture.location(in: view)
@@ -1579,7 +1573,6 @@ private struct CitedParagraph: UIViewRepresentable {
 
 private final class CitedTextView: UITextView {
     static let reach: CGFloat = 22
-    /// Half the gap to the next paragraph: what lies above or below keeps its own taps.
     static let outside: CGFloat = 6
 
     private func links() -> [(url: URL, boxes: [CGRect])] {
@@ -1598,7 +1591,6 @@ private final class CitedTextView: UITextView {
         links().contains { $0.boxes.contains { $0.contains(point) } }
     }
 
-    /// Measured from the edge of the words, so a long link is as near as a short one.
     func link(near point: CGPoint) -> URL? {
         var best: (url: URL, distance: CGFloat)?
         for (url, boxes) in links() {
@@ -1676,8 +1668,6 @@ private struct PageImage: Transferable {
     }
 }
 
-/// Apple-native toolbar button for Workflows, matching `PagesButton` in visual hierarchy and accessibility. The page holds
-/// the sheet: iOS makes a toolbar's buttons anew under an open one, and a sheet held by a button forgets what was open in it.
 struct PhoneWorkflowToolbarButton: View {
     let app: CompanionAppState
     @Binding var presented: Bool
@@ -1761,7 +1751,6 @@ struct PhoneWorkflowSheet: View {
                       })
             .environment(\.workflowEditorLabel, app.phoneURL("/flows") == nil ? "Copy workflow link" : "Open full editor")
             .onChange(of: app.canvasSession) { _, _ in
-                // The next account or Mac never hears what was being said to this one.
                 adjust.reset()
                 dismiss()
             }

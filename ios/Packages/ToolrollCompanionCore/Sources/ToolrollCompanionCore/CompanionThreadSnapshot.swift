@@ -1,8 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// Orders concurrent reads within one pairing and invalidates every in-flight read started before an access change or
-/// pairing switch.
 public struct OrderedReadGate: Equatable, Sendable {
     public struct Ticket: Equatable, Sendable {
         public let generation: UInt64
@@ -15,33 +13,26 @@ public struct OrderedReadGate: Equatable, Sendable {
 
     public init() {}
 
-    /// Issues a monotonically increasing ticket in the current generation.
     public mutating func begin() -> Ticket {
         nextNumber &+= 1
         return Ticket(generation: generation, number: nextNumber)
     }
 
-    /// Returns `true` and advances the applied watermark only when `ticket` belongs to the current generation and is
-    /// strictly newer than every previously applied read.
     public mutating func accept(_ ticket: Ticket) -> Bool {
         guard ticket.generation == generation, ticket.number > appliedNumber else { return false }
         appliedNumber = ticket.number
         return true
     }
 
-    /// Returns `true` when `ticket` is the exact most recently accepted read in the current generation.
     public func isCurrentAccepted(_ ticket: Ticket) -> Bool {
         ticket.generation == generation && ticket.number == appliedNumber && appliedNumber > 0
     }
 
-    /// Returns `true` when an error for `ticket` may affect state (same generation, and either newer than the last
-    /// applied read or an authorization refusal).
     public func acceptsFailure(_ ticket: Ticket, isRefusal: Bool) -> Bool {
         guard ticket.generation == generation else { return false }
         return isRefusal || ticket.number > appliedNumber
     }
 
-    /// Voids every in-flight read started before this point (access refusal, pairing switch, or sign-out).
     public mutating func invalidate() {
         generation &+= 1
         nextNumber = 0
@@ -49,16 +40,9 @@ public struct OrderedReadGate: Equatable, Sendable {
     }
 }
 
-/// Unified authorization refusal taxonomy for every Direct Chat RPC (`chat.direct.list`, `chat.direct.read`,
-/// `chat.direct.diff`, `chat.direct.send`, `chat.direct.stop`, `chat.direct.start`).
 public enum DirectAccessRefusal: Equatable, Sendable {
-    /// Account is no longer an approver (`not_approver`): purges Lead + Direct caches and stops retries.
     case notApprover
-    /// Direct Chat access revoked globally (`not_allowed`, `standing_revoked`, or feature dropped): purges all Direct
-    /// list entries and tails, leaving Lead tails intact.
     case allDirect
-    /// Individual Direct Chat thread is gone or inaccessible (`not_found`, `denied`): purges that thread and voids
-    /// every outstanding list and read ticket for the pairing.
     case thread(String)
 
     public static func of(code: String, threadId: String? = nil) -> Self? {
@@ -98,8 +82,6 @@ public enum DirectAccessRefusal: Equatable, Sendable {
     }
 }
 
-/// Describes the latest Direct Chat access/purge event for the active pairing so open screens clear invalidated data
-/// without confusing a refusal with a trigger to re-fetch.
 public enum DirectAccessEvent: Equatable, Sendable {
     case refusal(DirectAccessRefusal)
     case vanished(Set<String>)
@@ -119,16 +101,6 @@ public enum DirectAccessEvent: Equatable, Sendable {
     }
 }
 
-/// Single source of truth for Direct Chat list/tail caching, read ordering, and refusal purging per pairing.
-///
-/// Invariants:
-/// - Every refusal path (`directList`, `directRead`, `directDiff`, `directSend`, `directStop`, `directStart`, and
-///   Lead `not_approver`) goes through `purge(_:pairingTicket:fence:persisted:)`.
-/// - `purge` revalidates `fence.admits(pairingTicket)` BEFORE any mutation so a late error from Mac A after switching
-///   to Mac B can never purge Mac B's cache or outbox.
-/// - Even an individual thread refusal (`.thread(id)`) invalidates EVERY outstanding list ticket AND every
-///   outstanding thread-read ticket for the pairing, so a delayed `chat.direct.list` or `chat.direct.read` started
-///   before the refusal can never restore refused metadata or messages.
 public struct DirectChatAccessCoordinator: Sendable {
     public struct ListApplyResult: Equatable, Sendable {
         public let applied: Bool
@@ -154,11 +126,7 @@ public struct DirectChatAccessCoordinator: Sendable {
     public var directList: [DirectChatSummary]?
     public var directListStale = false
     public private(set) var directListSavedAt: Date?
-    /// Incremented ONLY when an authoritative `chat.direct.list` succeeds so refused screens can detect genuine
-    /// access restoration when the Mac lists the thread again.
     public private(set) var directListRevision: UInt64 = 0
-    /// Incremented on purge, vanished threads, or reset so open screens drop invalidated data immediately (NEVER
-    /// used as an automatic read-retry trigger).
     public private(set) var accessGeneration: UInt64 = 0
     public private(set) var lastEvent: DirectAccessEvent?
 
@@ -205,8 +173,6 @@ public struct DirectChatAccessCoordinator: Sendable {
         listOrder.begin()
     }
 
-    /// Accepts `ticket` monotonically BEFORE deferring a list apply while scrolling, so an older
-    /// concurrent list read finishing later can never overwrite a newer buffered list.
     public mutating func acceptListRead(
         _ ticket: OrderedReadGate.Ticket,
         pairingTicket: CompanionSessionFence.Ticket?,
@@ -216,10 +182,6 @@ public struct DirectChatAccessCoordinator: Sendable {
         return listOrder.accept(ticket)
     }
 
-    /// Returns `true` when applying `list` removes/revokes any known direct thread (from visible
-    /// list, memory cache, or persisted snapshot), changes access (`readOnly`), or introduces or
-    /// changes a question (`asking` / `needsAnswer`) or stop/stuck state — all of which must apply
-    /// immediately even while scrolling.
     public func listRequiresImmediateApply(
         _ list: [DirectChatSummary],
         persisted: CompanionThreadSnapshot?
@@ -240,8 +202,6 @@ public struct DirectChatAccessCoordinator: Sendable {
         listOrder.acceptsFailure(ticket, isRefusal: isRefusal)
     }
 
-    /// Applies a list whose `ticket` was already accepted via `acceptListRead(...)`, re-verifying
-    /// that no newer list read or refusal/reset invalidated it in the meantime.
     @discardableResult
     public mutating func applyAcceptedList(
         _ list: [DirectChatSummary],
@@ -325,11 +285,6 @@ public struct DirectChatAccessCoordinator: Sendable {
         return true
     }
 
-    /// The ONE purge function for every Direct Chat authorization refusal path.
-    ///
-    /// Revalidates `fence.admits(pairingTicket)` first so a late refusal from a previous Mac can never touch the
-    /// currently active Mac. Invalidates ALL outstanding list and read tickets for this pairing (even on an
-    /// individual `.thread(id)` refusal) and scrubs both in-memory and persisted caches.
     @discardableResult
     public mutating func purge(
         _ refusal: DirectAccessRefusal,
@@ -391,8 +346,6 @@ public struct DirectChatAccessCoordinator: Sendable {
     }
 }
 
-/// Bounded LRU in-memory preview cache for recently opened Direct Chat tails so browsing many conversations never
-/// accumulates unbounded message histories in memory.
 public struct DirectSnapshotMemoryCache: Sendable {
     public static let defaultMaxTextCharacters = 4_000
 
@@ -425,8 +378,6 @@ public struct DirectSnapshotMemoryCache: Sendable {
     }
     public var ids: Set<String> { Set(entries.keys) }
 
-    /// Stores a bounded, non-authoritative display tail (at most `maxTurnsPerEntry` turns, `version == ""`,
-    /// `running == false`, no held/waiting action state) and evicts least-recently-used threads beyond `maxEntries`.
     public mutating func store(_ snapshot: DirectSnapshot, at now: Date) {
         let bounded = Self.boundedPreview(from: snapshot, previous: entries[snapshot.chat.id]?.snapshot, maxTurns: maxTurnsPerEntry, maxText: maxTextCharacters)
         clock &+= 1
@@ -434,7 +385,6 @@ public struct DirectSnapshotMemoryCache: Sendable {
         evictIfNeeded()
     }
 
-    /// Seeds the memory cache from a persisted `CompanionThreadSnapshot`, newest tails first, up to `maxEntries`.
     public mutating func hydrate(from snapshot: CompanionThreadSnapshot) {
         entries.removeAll(keepingCapacity: false)
         let ordered = snapshot.directTails.values.sorted { $0.savedAt < $1.savedAt }.suffix(maxEntries)
@@ -446,7 +396,6 @@ public struct DirectSnapshotMemoryCache: Sendable {
         }
     }
 
-    /// Looks up a cached Direct Chat tail and marks it most-recently-used.
     public mutating func snapshot(for id: String) -> (snapshot: DirectSnapshot, savedAt: Date)? {
         guard var entry = entries[id] else { return nil }
         clock &+= 1
@@ -455,17 +404,14 @@ public struct DirectSnapshotMemoryCache: Sendable {
         return (entry.snapshot, entry.savedAt)
     }
 
-    /// Non-mutating lookup for inspection/tests.
     public func peek(for id: String) -> (snapshot: DirectSnapshot, savedAt: Date)? {
         entries[id].map { ($0.snapshot, $0.savedAt) }
     }
 
-    /// Removes one thread from memory.
     public mutating func remove(id: String) {
         entries.removeValue(forKey: id)
     }
 
-    /// Retains only threads in `allowedIDs`, returning the IDs that were removed.
     @discardableResult
     public mutating func retainOnly(_ allowedIDs: Set<String>) -> Set<String> {
         let removed = Set(entries.keys.filter { !allowedIDs.contains($0) })
@@ -473,7 +419,6 @@ public struct DirectSnapshotMemoryCache: Sendable {
         return removed
     }
 
-    /// Removes every cached thread tail from memory.
     public mutating func removeAll() {
         entries.removeAll(keepingCapacity: false)
     }
@@ -531,22 +476,7 @@ public struct DirectSnapshotMemoryCache: Sendable {
     }
 }
 
-/// Lightweight on-disk snapshot of recent thread lists for ~0 ms cold open before the relay connects. Message tails are
-/// held in memory only (`persisted()` drops them before every write).
-///
-/// Security invariants:
-/// - Stores ONLY minimal display metadata (thread ids, titles, agent/project names, allowlisted status tokens) and
-///   bounded message text tails that pass a conservative structural exclusion check (`isSafeToPersist`).
-/// - Any message body or title containing a credential-looking key (`pass`, `passwd`, `password`, `secret`, `token`,
-///   `key`, `auth`, `authorization`, `cookie`, `session`, `bearer`, `basic`, `credential`, `--user`, `-u `, private key
-///   headers, etc.) or a long high-entropy run is NEVER written to disk — an empty body plus a `notCached` marker is
-///   persisted instead, and the real content is re-read from the Mac when connected.
-/// - Kept strictly inside the app's own Application Support container (excluded from backups, `.completeFileProtection`).
-/// - Keyed and verified per `(machineId, deviceId)` pairing; serialized with a per-pairing revision gate and deleted
-///   atomically via `CompanionPairingTombstones` so an older in-flight write can never overwrite a refusal scrub or
-///   recreate deleted pairing data.
 public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
-    /// 4: message bodies are never written to disk (thread lists only); earlier files are deleted on load.
     public static let version = 4
     public static let maxDirectThreads = 40
     public static let maxLeadTails = 6
@@ -554,9 +484,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     public static let maxMessagesPerTail = 30
     public static let maxTitleCharacters = 200
     public static let maxTextCharacters = 2_000
-    /// In-memory cold-open placeholder rendered when a message body was intentionally omitted from disk (`notCached`).
     public static let notCachedMessage = "Not cached on this device."
-    /// In-memory cold-open placeholder rendered when a thread title was intentionally omitted from disk (`titleNotCached`).
     public static let notCachedTitle = "Conversation"
 
     private static let allowedStates: Set<String> = [
@@ -831,7 +759,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     public var machineId: String
     public var deviceId: String
     public var savedAt: Date
-    /// Freshness timestamp of `directThreads` only — never advanced by individual Lead or Direct tail writes.
     public var directListSavedAt: Date?
     public var directThreads: [DirectThreadEntry]
     public var leadTails: [String: LeadThreadTail]
@@ -856,10 +783,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         self.directTails = directTails
     }
 
-    // MARK: - Structural credential exclusion (H3)
-
-    /// Case-insensitive credential-looking keys and flags whose presence disqualifies a message body from being
-    /// persisted to disk at all (stored as `""` + `notCached: true` and re-read from the Mac when online).
     private static let unsafeKeywordSubstrings: [String] = [
         "pass",
         "passwd",
@@ -885,8 +808,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         "putty-user-key-file",
     ]
 
-    /// Structural patterns not covered by simple substring checks (concatenated `-uuser:pass`, short credential
-    /// abbreviations `pwd`/`psk`/`sid`, and URL-embedded `scheme://user:pass@host`).
     private static let unsafeStructuralPatterns: [NSRegularExpression] = [
         #"(?:^|[\s;|&])-u[^\s:]+:[^\s]+"#,
         #"(?:^|[^a-z0-9])(?:pwd|psk|sid)(?:$|[^a-z0-9])"#,
@@ -895,13 +816,10 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
 
     private static let timestampRegex = try! NSRegularExpression(pattern: #"^[0-9T:.Z+-]{1,40}$"#)
 
-    /// Invisible/format scalars stripped before keyword checks so zero-width characters cannot break a keyword match.
     private static let invisibleFormatScalars: Set<UInt32> = [
         0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF,
     ]
 
-    /// Conservative structural check: returns `true` ONLY when `text` contains no known secret shape, no
-    /// credential-looking keyword/flag, and no long high-entropy run. Fails closed on any uncertain body.
     public static func isSafeToPersist(_ text: String) -> Bool {
         guard !text.isEmpty else { return true }
         if CompanionSecretRedactor.containsSecret(text) { return false }
@@ -931,15 +849,12 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         return String(String.UnicodeScalarView(text.unicodeScalars.filter { !invisibleFormatScalars.contains($0.value) }))
     }
 
-    /// Detects unlabelled secrets (raw API tokens, hex keys, base64 blobs, random passwords) via character-class
-    /// diversity and Shannon entropy.
     static func containsHighEntropyRun(_ text: String) -> Bool {
         let primaryTokens = text.split { ch in
             ch.isWhitespace || ch.isNewline || "\"'`()[]{}<>,;?:&".contains(ch)
         }
 
         for rawToken in primaryTokens {
-            // Check raw token and `name=value` tail (preserving trailing base64 `=`/`==` padding).
             var candidates: [Substring] = [rawToken]
             let eqSplit = rawToken.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: true)
             if eqSplit.count == 2 {
@@ -990,12 +905,12 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         var hasDigit = false
         var hasPlusOrSlash = false
         for byte in token.utf8 {
-            if byte == 0x3D { // '='
+            if byte == 0x3D {
                 eqCount += 1
                 if eqCount > 2 { return false }
                 continue
             }
-            if eqCount > 0 { return false } // '=' only allowed as trailing padding
+            if eqCount > 0 { return false }
             if byte >= 0x41 && byte <= 0x5A { hasUpper = true }
             else if byte >= 0x61 && byte <= 0x7A { hasLower = true }
             else if byte >= 0x30 && byte <= 0x39 { hasDigit = true }
@@ -1037,7 +952,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
             } else if byte >= 0x30 && byte <= 0x39 {
                 hasDigit = true
                 hexDigits += 1
-            } else if byte == 0x2D { // '-'
+            } else if byte == 0x2D {
                 hasSymbol = true
             } else {
                 allHexOrDash = false
@@ -1049,12 +964,10 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
 
         let entropy = shannonEntropy(token)
 
-        // 1. Long hex / UUID-shaped secret (>= 32 hex chars with both digits and a-f).
         if allHexOrDash && hexDigits >= 32 && hasDigit && hasHexAlpha && entropy >= 3.0 {
             return true
         }
 
-        // 2. Mixed high-entropy token/password (>= 20 chars with digits + letters).
         let classCount = (hasUpper ? 1 : 0) + (hasLower ? 1 : 0) + (hasDigit ? 1 : 0) + (hasSymbol ? 1 : 0)
         if hasDigit && (hasUpper || hasLower) {
             if count >= 20 && classCount >= 3 && entropy >= 3.5 {
@@ -1065,7 +978,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
             }
         }
 
-        // 3. Very long opaque single-token run (e.g. 40+ char unspaced random token).
         if count >= 40 && allOpaque && entropy >= 4.0 {
             return true
         }
@@ -1101,8 +1013,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         return timestampRegex.firstMatch(in: value, range: range) != nil ? value : ""
     }
 
-    /// Evaluates whether a message body or title may be written to disk. Any unsafe body becomes `("", false, true)`
-    /// so zero bytes of the body are serialized into JSON.
     public static func persistableText(
         _ text: String,
         alreadyNotCached: Bool = false,
@@ -1117,7 +1027,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         return (text, false, false)
     }
 
-    /// Evaluates small metadata fields (`agent`, `project`, `leadName`). Unsafe values are omitted (`""`).
     private static func persistableMetadata(_ text: String, limit: Int) -> String {
         guard isSafeToPersist(text) else { return "" }
         if text.count > limit, limit > 1 {
@@ -1126,7 +1035,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         return text
     }
 
-    /// Returns a copy with every persisted field guaranteed to satisfy length bounds and structural credential exclusion.
     public func sanitized() -> CompanionThreadSnapshot {
         CompanionThreadSnapshot(
             machineId: machineId,
@@ -1139,9 +1047,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         )
     }
 
-    /// What is written to disk: the sanitized thread list only. Message bodies (Lead and Direct Chat tails) are never
-    /// persisted — no pattern list can prove a free-form message holds no password (`mysql -p…`, `redis-cli -a …`), so
-    /// tails live only in the in-memory preview cache and are re-read from the Mac.
     public func persisted() -> CompanionThreadSnapshot {
         CompanionThreadSnapshot(
             machineId: machineId,
@@ -1154,10 +1059,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         )
     }
 
-    // MARK: - Updates
-
-    /// Replaces the cached Direct Chat list, updates `directListSavedAt`, and purges any persisted Direct Chat tails
-    /// whose thread IDs no longer appear in the Mac's authorized list. Returns the purged tail IDs.
     @discardableResult
     public mutating func updateDirectThreads(_ list: [DirectChatSummary], at now: Date) -> Set<String> {
         let allowedIDs = Set(list.map(\.id))
@@ -1251,8 +1152,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         leadTails = leadTails.filter { !threadKeys.contains($0.key) }
     }
 
-    /// Purges all Direct Chat list entries and cached Direct Chat tails (e.g. on `not_allowed`, `standing_revoked`, or
-    /// when the Mac no longer advertises `chat.direct.v1`), leaving Lead tails intact.
     public mutating func forgetAllDirect() {
         directThreads = []
         directListSavedAt = nil
@@ -1264,14 +1163,10 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         directTails.removeValue(forKey: id)
     }
 
-    // MARK: - Cold-open hydration
-
     public var hydratedDirectSummaries: [DirectChatSummary] {
         directThreads.map(\.summary)
     }
 
-    /// Hydrates a cached Lead thread tail for instant cold open. Uses `canSend: false` and `busy: false` so actions
-    /// remain disabled until the authoritative live read confirms the conversation's state.
     public func hydratedLeadChat(for threadKey: String) -> (chat: PhoneChat, savedAt: Date)? {
         guard let tail = leadTails[threadKey] else { return nil }
         let displayTitle = tail.titleNotCached ? Self.notCachedTitle : tail.title
@@ -1304,8 +1199,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         return (chat, tail.savedAt)
     }
 
-    /// Hydrates a cached Direct Chat tail for instant cold open. Uses empty `version` and `running: false` so the
-    /// subsequent live fetch requests an authoritative full snapshot rather than returning `.unchanged`.
     public func hydratedDirectSnapshot(for id: String) -> (snapshot: DirectSnapshot, savedAt: Date)? {
         guard let tail = directTails[id] else { return nil }
         let summary = DirectChatSummary(
@@ -1339,8 +1232,6 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-/// Serializes snapshot writes and deletes per pairing and drops stale writes from older revisions (including delayed
-/// background writes racing a synchronous refusal flush).
 public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
     public static let shared = CompanionThreadSnapshotWriteGate()
 
@@ -1353,7 +1244,6 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
 
     func read<T>(_ body: () -> T) -> T { queue.sync(execute: body) }
 
-    /// Claims the next strictly increasing revision for a pairing mutation.
     public func nextRevision(for key: String) -> UInt64 {
         queue.sync {
             let next = max(globalWatermark, max(issued[key, default: 0], committed[key, default: 0])) &+ 1
@@ -1362,8 +1252,6 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
         }
     }
 
-    /// Serializes a write for `key` at `revision`. Returns `false` without touching disk if a newer revision has
-    /// already been claimed or committed (including a `delete` or `deleteAll`).
     @discardableResult
     public func writeIfCurrent(_ key: String, revision: UInt64, write: () throws -> Bool) rethrows -> Bool {
         try queue.sync {
@@ -1400,7 +1288,6 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
         return didWrite
     }
 
-    /// Serializes deletion for `key`, advancing both revisions so no earlier in-flight write can land afterward.
     public func delete(_ key: String, perform: () -> Void) {
         queue.sync {
             let next = max(globalWatermark, max(issued[key, default: 0], committed[key, default: 0])) &+ 1
@@ -1410,8 +1297,6 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
         }
     }
 
-    /// Serializes wiping every key, advancing the global watermark so no earlier in-flight write for any pairing
-    /// can land afterward.
     public func deleteAll(perform: () -> Void) {
         queue.sync {
             let maxSeen = max(globalWatermark, max(issued.values.max() ?? 0, committed.values.max() ?? 0))
@@ -1423,9 +1308,6 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
     }
 }
 
-/// Persists one lightweight `CompanionThreadSnapshot` file per pairing inside the app's own Application Support container
-/// with complete file protection and backup exclusion. Protected by `CompanionThreadSnapshotWriteGate` (serialized per-pairing
-/// revisions) and `CompanionPairingTombstones` (deleted/signed-out pairings can never be recreated).
 public struct CompanionThreadSnapshotStore: Sendable {
     public let directory: URL
     public let tombstones: CompanionPairingTombstones
@@ -1456,14 +1338,11 @@ public struct CompanionThreadSnapshotStore: Sendable {
         directory.appendingPathComponent(Self.fileName(machineId: machineId, deviceId: deviceId))
     }
 
-    /// Claims the next per-pairing write revision for serialized background and synchronous flushes.
     public func nextRevision(machineId: String, deviceId: String) -> UInt64 {
         guard !machineId.isEmpty, !deviceId.isEmpty else { return 0 }
         return writeGate.nextRevision(for: CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId))
     }
 
-    /// Saves `snapshot` only if `revision` is still the latest claimed revision for its pairing (and newer than the
-    /// last committed write) and the pairing has not been tombstoned. Always writes `persisted()`: thread lists, never message bodies.
     @discardableResult
     public func save(_ snapshot: CompanionThreadSnapshot, revision: UInt64) throws -> Bool {
         guard !snapshot.machineId.isEmpty, !snapshot.deviceId.isEmpty, revision > 0 else { return false }
@@ -1474,7 +1353,6 @@ public struct CompanionThreadSnapshotStore: Sendable {
         }
     }
 
-    /// Convenience save that claims a fresh revision atomically under the write gate.
     @discardableResult
     public func save(_ snapshot: CompanionThreadSnapshot) throws -> Bool {
         guard !snapshot.machineId.isEmpty, !snapshot.deviceId.isEmpty else { return false }
@@ -1515,7 +1393,6 @@ public struct CompanionThreadSnapshotStore: Sendable {
         guard let snapshot = try? decoder.decode(CompanionThreadSnapshot.self, from: data),
               snapshot.v == CompanionThreadSnapshot.version
         else {
-            // An older file may hold message bodies (version 3 and earlier): remove it rather than leave it on disk.
             try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
             return nil
         }

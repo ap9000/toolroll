@@ -4,7 +4,6 @@ import SwiftUI
 import ToolrollCompanionCore
 import struct ToolrollShared.FeedbackNote
 
-/// Opens a route on the navigation stack that shows the current screen (set by the Work tab; elsewhere it does nothing).
 private struct OpenRouteKey: EnvironmentKey {
     static let defaultValue: @MainActor (Route) -> Void = { _ in }
 }
@@ -25,8 +24,6 @@ extension EnvironmentValues {
     }
 }
 
-/// How a failed write reads: maybe it reached the Mac (retry the same tap with the same key), or the Mac said no
-/// (final for that key; nothing was written).
 enum WorkWriteVerdict: Equatable {
     case ambiguous
     case refused(String)
@@ -44,9 +41,6 @@ enum WorkWriteVerdict: Equatable {
     }
 }
 
-/// One result's review on this phone: its files as they arrive part by part, the unchanged lines read on request, and
-/// the comments drafted on its lines. Drafts are kept on this phone per pairing, task and run (CompanionDiffDraftStore,
-/// as the Lead tab keeps its drafts), so they survive iOS closing the app; they go to the Mac only on a tap.
 @MainActor
 @Observable
 final class DiffReview {
@@ -55,13 +49,11 @@ final class DiffReview {
         var request: UUID?
         var loading: Bool { request != nil }
         var failure: String?
-        /// Unchanged lines read for this file (new line → text) and the file's length when a read said it.
         var known: [Int: String] = [:]
         var length: Int?
         var unfolded: Set<String> = []
         var gapLoading: Set<String> = []
         var gapProblem: String?
-        /// Why the lines between changes can't be read for this file (then gaps show their count only).
         var contextProblem: String?
         var content: DiffReviewLayout.Input?
         var prepared: DiffReviewLayout.Prepared?
@@ -75,12 +67,10 @@ final class DiffReview {
     struct Draft: Equatable, Identifiable {
         let key: DiffLineKey
         var note: String
-        /// The line's text, shown with the comment.
         let quote: String
         var id: DiffLineKey { key }
     }
 
-    /// Where one pairing's drafts are kept (nil: memory only, as in the demo).
     struct DraftsFile {
         let writer: CompanionDiffDraftWriter
         let machineId: String
@@ -150,19 +140,15 @@ final class DiffReview {
             save()
         }
     }
-    /// The app put text of its own in the note, so it isn't only the person's words, however much of it they change.
     @ObservationIgnored private var filledIn = false
     @ObservationIgnored private var restoring = true
     @ObservationIgnored private var retired = false
     private(set) var sending = false
     private(set) var sendProblem: String?
     private static let saveFailure = "Couldn’t save your draft on this iPhone. Try again."
-    /// The last send whose outcome isn't known: an unchanged retry reuses its key (kept on disk with the drafts, so a
-    /// retry after a restart can't file a second revision).
     @ObservationIgnored private var pending: TaskReviseRequest?
     @ObservationIgnored private var preparing: [Int: Task<Void, Never>] = [:]
 
-    /// The Mac (pairing) this review belongs to: every read and the send back go there only.
     @ObservationIgnored private let scope: String?
     @ObservationIgnored private let file: DraftsFile?
     @ObservationIgnored private let now: () -> Date
@@ -188,7 +174,6 @@ final class DiffReview {
             if let saved = try file.writer.entry(machineId: file.machineId, deviceId: file.deviceId, task: task, run: run) {
                 drafts = saved.comments.map { Draft(key: $0.key, note: $0.note, quote: $0.quote) }
                 overallNote = saved.note
-                // An older app didn't say whether it had put something in.
                 filledIn = saved.filledIn ?? !saved.note.isEmpty
                 pending = saved.pending
             }
@@ -256,9 +241,6 @@ final class DiffReview {
 
     func waitForRows(_ file: Int) async { await preparing[file]?.value }
 
-    // MARK: Reading
-
-    /// Reads the file's parts in order until it is whole (each part fits the Mac's frame limit). Stops when cancelled.
     func load(_ route: DiffRoute, app: CompanionAppState) async {
         let file = route.file, request = UUID()
         guard !retired, !Task.isCancelled, scope == app.chatScope, route.task == task, route.run == run,
@@ -270,7 +252,6 @@ final class DiffReview {
         }
         change(file) { $0.request = request; $0.failure = nil }
         defer { if state(file).request == request { change(file) { $0.request = nil } } }
-        // Never resume half of a moving file. Keep the last complete read until its replacement is ready.
         var assembly = route.isLiveRun ? DiffFileAssembly() : state(file).assembly
         do {
             while let part = assembly.nextPart, current() {
@@ -345,10 +326,8 @@ final class DiffReview {
                 let previousLength = state.length
                 for line in read.lines { state.known[line.line] = line.text }
                 if let count = read.lineCount { state.length = count }
-                // Nothing below the last change: the file ends there.
                 if read.lines.isEmpty, read.lineCount == nil, read.problem == nil, gap.newRange == nil { state.length = max(gap.from - 1, 0) }
                 if !read.lines.isEmpty || state.length != previousLength { state.updateContent() }
-                // The Mac can't read this file's other lines (no saved commit, not text): the gaps stay as counts.
                 if read.problem != nil { state.contextProblem = read.problem }
             }
         } catch let error as CompanionRPCError where error.code == CompanionRPCError.unsupported {
@@ -362,8 +341,6 @@ final class DiffReview {
             change(file) { $0.gapLoading.remove(gap.id); $0.gapProblem = loadFailureMessage(error) }
         }
     }
-
-    // MARK: Comments
 
     func draft(for key: DiffLineKey) -> Draft? { drafts.first { $0.key == key } }
 
@@ -390,15 +367,12 @@ final class DiffReview {
         return true
     }
 
-    /// What the person types in the note's own field.
     func type(_ note: String) { overallNote = note }
 
-    /// Adds words the person typed in another of this app's fields.
     func addTyped(_ words: String) {
         overallNote = [overallNote, words].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
-    /// Puts words that aren't the person's, the app's own or a reviewer's, before what they wrote.
     func fillIn(_ words: String) {
         guard !words.isEmpty, !overallNote.contains(words) else { return }
         filledIn = true
@@ -412,8 +386,6 @@ final class DiffReview {
         save()
     }
 
-    /// Sends the comments back as one revision; the revision's task on success. A send that may have reached the Mac
-    /// keeps its key, so tapping again with the same words can't file a second revision.
     func sendBack(source: String, app: CompanionAppState, decision: FindingPin? = nil) async -> TaskReviseResult? {
         guard !retired, !sending, canSend, scope == app.chatScope else { return nil }
         let session = app.canvasSession
@@ -425,7 +397,6 @@ final class DiffReview {
                                         note: note.isEmpty ? nil : note, idempotencyKey: UUID().uuidString.lowercased(), decision: decision)
         if app.readsConversations { request = request.typedHere(filledIn: filledIn) }
         if let pending, pending.sameAsk(request) { request = pending }
-        // A switch or interruption can happen after the Mac accepts the request but before it replies.
         pending = request
         guard save() else { return nil }
         let submittedDrafts = drafts, submittedNote = overallNote
@@ -465,8 +436,6 @@ final class DiffReview {
     }
 }
 
-/// The reviews open in this app session, one per pairing and result (comments survive moving between files and back).
-/// Their drafts are on disk too: a review made again (after a restart, or back on this Mac) starts from them.
 @MainActor
 final class DiffReviews {
     static let shared = DiffReviews()
@@ -477,7 +446,6 @@ final class DiffReviews {
         let scope = app.chatScope
         let key = "\(scope ?? "-")\u{0}\(task)#\(run)"
         if let found = reviews[key], !found.isRetired { return found }
-        // The demo (and a DEBUG frozen state) keeps drafts in memory only, as its Lead tab does; a pairing keeps its own file.
         let file = app.usesDemoData ? nil : app.pairedRecord.map { DiffReview.DraftsFile(writer: writer, machineId: $0.machineId, deviceId: $0.deviceId) }
         let made = DiffReview(task: task, run: run, scope: scope, file: file)
         if reviews.count > 12 { reviews = reviews.filter { $0.value.isVisible || $0.value.hasSomethingToSend || $0.value.sending } }
@@ -485,8 +453,6 @@ final class DiffReviews {
         return made
     }
 
-    /// Forgets the reviews held in memory (another Mac, or the pairing was refused). Drafts on disk stay with their
-    /// pairing until it is forgotten (CompanionAppState.dropData deletes them).
     func clear() {
         reviews.values.forEach { $0.retire() }
         reviews.removeAll()

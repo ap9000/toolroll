@@ -23,18 +23,6 @@ enum ThreadPage: Hashable {
     case route(Route)
 }
 
-/// The Lead tab: one conversation on screen (the central thread, a project or a task), its live reply, and this phone's sends.
-///
-/// Rules it keeps:
-/// - Nothing is sent without a tap. A message typed while the Mac can't be reached stays a draft ("Draft — tap Send when
-///   your Mac is back"); it is never queued (threat model invariant 8).
-/// - A tap makes one idempotency key. A send whose outcome is ambiguous (the connection dropped mid-call, no answer in
-///   time) is retried automatically with that same key, for at most 24 hours; after that it reads "Couldn't confirm —
-///   check the conversation". A refusal is final for that key; Retry is a new tap with a new key.
-/// - Drafts, sends and the last conversation read are kept per pairing and wiped when the pairing goes.
-/// - Attachments are prepared on the phone (photos re-encoded and stripped, PDFs' first pages rendered) and uploaded in
-///   the background as soon as they're added, two at a time; Send waits until each is on the Mac. An upload keeps one
-///   idempotency key for every retry, so a dropped connection resumes where the Mac got to.
 @MainActor
 @Observable
 final class LeadChatModel {
@@ -42,11 +30,8 @@ final class LeadChatModel {
         case idle
         case loading
         case loaded
-        /// The Mac's own words (or ours) for why the conversation couldn't be read.
         case failed(String)
-        /// The account is a viewer: the lead talks with approvers only.
         case notApprover
-        /// The Mac is older than lead chat.
         case unsupported
     }
 
@@ -74,8 +59,6 @@ final class LeadChatModel {
     @ObservationIgnored private var shelfIndex: [String: DirectChatSummary] = [:]
     @ObservationIgnored let directListBox = DirectListBox()
     private(set) var shelfChats: [String: LiveShelfModel.Lane] = [:]
-    /// Structural layout list for `WorkInboxView` and `ThreadsView`: updates only when thread
-    /// membership, ordering, `readOnly`, or status/bucket changes, never on live activity text ticks.
     var directLayoutList: [DirectChatSummary]? { directListBox.layoutList }
     func directItemBox(_ id: String) -> DirectChatItemBox { directListBox.itemBox(id) }
     var directList: [DirectChatSummary]? {
@@ -95,22 +78,16 @@ final class LeadChatModel {
     }
     private(set) var directListStale = false
     private(set) var directListSavedAt: Date?
-    /// Incremented ONLY when an authoritative `chat.direct.list` succeeds so refused screens can detect genuine
-    /// access restoration.
     private(set) var directListRevision: UInt64 = 0
-    /// Bumped whenever Direct Chat access is revoked, a thread is refused, or a cached Direct Chat disappears from the
-    /// Mac's list, prompting open screens to clear invalidated data immediately (never used as a retry trigger).
     private(set) var directAccessGeneration: UInt64 = 0
     private(set) var lastDirectAccessEvent: DirectAccessEvent?
     var directFailure: String?
     var reloadThreads = 0
 
-    /// What a chat's message box is waiting for or was told. It outlives the screen: an answer may come after someone left.
     @MainActor @Observable final class DirectBox {
         let secrets = ChatSecrets()
         var error: String?
         var busy = false
-        /// Bumped when your message has gone: the chat scrolls to it, unless you are reading further up.
         var sent = 0
     }
     @ObservationIgnored private var directBoxes: [String: DirectBox] = [:]
@@ -303,13 +280,11 @@ final class LeadChatModel {
         }
     }
 
-    /// Returns the cached message tail for a Direct Chat thread so cold open paints immediately before the relay connects.
     func cachedDirectSnapshot(for id: String) -> (snapshot: DirectSnapshot, savedAt: Date)? {
         ensureBook()
         return directAccess.cachedSnapshot(for: id, persisted: threadSnapshot)
     }
 
-    /// Message previews stay in memory. Only list changes need a thread file write.
     func recordDirectSnapshot(
         _ snapshot: DirectSnapshot,
         readTicket: Int,
@@ -335,9 +310,6 @@ final class LeadChatModel {
         }
     }
 
-    /// The ONE refusal purge entry point for every Direct Chat RPC (`list`, `read`, `diff`, `send`, `stop`, `start`).
-    /// Revalidates `ticket` and `scope` before touching state so a late error from another Mac can never purge the
-    /// active Mac, and invalidates every outstanding list and read ticket even on an individual refusal.
     @discardableResult
     func purgeDirectAccess(
         _ refusal: DirectAccessRefusal,
@@ -384,10 +356,8 @@ final class LeadChatModel {
         }
     }
     private(set) var phase: Phase = .idle
-    /// What's shown is the last conversation read (the Mac can't be reached right now).
     private(set) var stale = false
     private(set) var savedAt: Date?
-    /// The reply being written now, as the Mac last showed it.
     private(set) var live: ChatTurnSnapshot? {
         didSet {
             updateWatchdog()
@@ -401,8 +371,6 @@ final class LeadChatModel {
         }
     }
     @ObservationIgnored private var liveJoinedParts: [LeadWorkPart] = []
-    /// True while a reply is actively streaming (`live != nil && live?.done != true`). Observed by chrome/tabs so
-    /// per-token `live` updates don't invalidate views that only care whether streaming is active.
     private(set) var isStreaming = false
     private(set) var book = CompanionChatBook(machineId: "", deviceId: "") {
         didSet {
@@ -412,14 +380,9 @@ final class LeadChatModel {
             }
         }
     }
-    /// Cached timeline and nearest prior prompt timestamps; rebuilt only when `chat`, `thread`, or `book.outbox` changes
-    /// so composer keystrokes and streaming tokens never re-merge the full message list.
     private(set) var timeline: [ChatTimelineItem] = []
     private(set) var askedAtByMessageId: [Int: String] = [:]
-    /// The message that began the newest answer asked for from this phone, and when it was sent. The conversation keeps it
-    /// at the top with the answer growing below; one sent while an answer runs joins the end instead.
     private(set) var asked: (key: String, at: Date)?
-    /// When the answer still waited for was asked, until the Mac says how it is doing: the live row counts from here.
     var askedSince: Date? {
         guard let asked else { return nil }
         for item in timeline.reversed() {
@@ -439,16 +402,11 @@ final class LeadChatModel {
         }
         return nil
     }
-    /// An answer is on its way: the live row and Stop are on screen.
     var isWorking: Bool { !stale && (isStreaming || chat?.busy == true || askedSince != nil) }
-    /// A refusal to show above the composer (cleared on the next edit or send).
     var notice: String?
-    /// Cards currently being confirmed or dismissed on the Mac.
     private(set) var actingCards: Set<Int> = []
-    // The question each tapped answer is for, until the Mac's next read says it's answered.
     private var answeredAsks: [String: Int] = [:]
     func answered(_ ask: ChatAsk) -> Bool { answeredAsks.values.contains(ask.turn) }
-    /// The latest open, unanswered Lead question in this conversation, rendered in the docked QuestionDockTray.
     var activeAsk: ChatAsk? {
         for item in timeline.reversed() {
             if case .message(let message) = item, let ask = message.ask, ask.open, !answered(ask) {
@@ -457,11 +415,8 @@ final class LeadChatModel {
         }
         return nil
     }
-    /// Where "Back to Current Conversation" goes from an earlier conversation: the place it was opened from.
     private(set) var pastReturn: ChatThread = .lead
-    /// This person's earlier conversations, newest first, as the Mac last listed them (plus one just moved there).
     private(set) var earlierConversations: [ChatEarlierConversation] = []
-    /// The leads on this server (team.leads.v1), once read.
     private(set) var teamLeads: TeamLeadsRead?
     private(set) var pinnedLeads: [LeadPin] = []
     private(set) var leadLoadProblem: String?
@@ -518,18 +473,13 @@ final class LeadChatModel {
         if chat?.leadId == pin.id && !thread.isPast { return thread }
         return book.chats.values.first { $0.chat.leadId == pin.id && $0.chat.thread.thread?.isPast == false }?.chat.thread.thread
     }
-    /// A refusal to show as an alert (New Conversation while a reply runs).
     var alert: String?
-    /// The conversation New Conversation just moved to Earlier, listed here until the Mac lists it too.
     @ObservationIgnored private var justMoved: Int?
 
-    // Haptic triggers.
     private(set) var sentCount = 0
-    /// Bumped when you send or retry a message (never for a card): the conversation scrolls to it.
     private(set) var messageTick = 0
     private(set) var firstTokenCount = 0
     private(set) var errorCount = 0
-    /// Bumped when new reply content arrives (the view scrolls or shows "New reply").
     private(set) var replyTick = 0
 
     @ObservationIgnored private var bookIdentity: String?
@@ -546,7 +496,6 @@ final class LeadChatModel {
     }
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
-    // A protected file may be unavailable during a switch. Keep only what could go to disk.
     @ObservationIgnored private var failedSaves: [String: (book: CompanionChatBook, revision: UInt64)] = [:]
     @ObservationIgnored private var prewarmTask: Task<Void, Never>?
     @ObservationIgnored private var inFlight: Set<String> = []
@@ -555,12 +504,9 @@ final class LeadChatModel {
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     private var visible: Bool { lifetime.active }
     @ObservationIgnored private var tokenTurn: Int?
-    /// Invalidated whenever the shown thread changes or the Mac refuses access: anything started before is discarded.
     @ObservationIgnored private var readGate = ChatReadGate()
 
-    /// The conversation's images and files, read from the Mac (and this phone's own sends, known at once).
     let attachmentLoader = ChatAttachmentLoader()
-    /// Files waiting in the composer, by thread.
     private(set) var composerFiles: [String: [ComposerAttachment]] = [:] {
         didSet { updatePins() }
     }
@@ -570,10 +516,7 @@ final class LeadChatModel {
         attachmentLoader.pinUnsent(Set(book.outbox.flatMap(\.attachmentIds)).union(draft))
     }
     @ObservationIgnored private var uploadTasks: [UUID: Task<Void, Never>] = [:]
-    /// Per Mac (book scope): the upload ids each composer file began, and cancellations that Mac hasn't confirmed yet.
-    /// An upload is only ever cancelled on the Mac it was begun on.
     @ObservationIgnored private var cancellers: [String: ChatUploadCanceller] = [:]
-    /// Which book is current, and since when: every send, upload and drop takes a ticket and checks it after each await.
     @ObservationIgnored private var fence = CompanionSessionFence()
     @ObservationIgnored private let uploadGate = ChatUploadGate(limit: ChatAttachmentLimits.concurrentUploads)
 
@@ -585,13 +528,10 @@ final class LeadChatModel {
         return made
     }
 
-    /// A ticket for the book on screen now (a drop, a send, an upload).
     func ticket() -> CompanionSessionFence.Ticket? { fence.ticket() }
 
-    /// Whether `ticket` is for the book on screen now, in the same generation.
     func admits(_ ticket: CompanionSessionFence.Ticket?) -> Bool { fence.admits(ticket) }
 
-    /// Who a picker, the camera or a Quick Look read was opened for: this book (Mac) and this thread.
     struct AttachOwner: Equatable {
         let ticket: CompanionSessionFence.Ticket?
         let thread: ChatThread
@@ -599,7 +539,6 @@ final class LeadChatModel {
 
     func attachOwner() -> AttachOwner { AttachOwner(ticket: fence.ticket(), thread: thread) }
 
-    /// Still the same book, generation and thread as when `owner` was taken.
     func owns(_ owner: AttachOwner?) -> Bool {
         guard let owner else { return false }
         return fence.admits(owner.ticket) && thread == owner.thread
@@ -611,25 +550,18 @@ final class LeadChatModel {
         guard app.launchRestore == nil else { return }
         ensureBook(restored: restored)
         #if DEBUG
-        // DEBUG only, for screenshots: `--lead-tab` opens the Lead tab; `--lead-task <id>` a task's thread;
-        // `--lead-draft <text>` fills the composer; `--lead-send <text>` sends it once the conversation has loaded.
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--lead-tab") { tab = .lead }
         app.demoShelfSeen = args.contains("--shelf-seen")
         if let i = args.firstIndex(of: "--lead-task"), i + 1 < args.count { open(.task(args[i + 1])) }
-        // `--lead-past <id>`: an earlier conversation, read only; `--lead-new-lead`: the New Lead sheet once.
         if let i = args.firstIndex(of: "--lead-past"), i + 1 < args.count, let id = Int(args[i + 1]) { open(.past(id), title: "Earlier conversation") }
         debugShowNewLead = args.contains("--lead-new-lead")
-        // A draft is typed whether or not the Mac answers (an offline draft is the point of it).
         if let i = args.firstIndex(of: "--lead-draft"), i + 1 < args.count { draft = args[i + 1]; flushSave() }
         if let i = args.firstIndex(of: "--lead-send"), i + 1 < args.count { debugSend = args[i + 1] }
-        // `--lead-card-act <card id>`: tap that card's primary act once the conversation has loaded (an approval card opens
-        // its sheet; `--lead-card-confirm` then taps the sheet's button). `--lead-scroll-message <id>`: scroll it to the top.
         if let i = args.firstIndex(of: "--lead-card-act"), i + 1 < args.count { debugCardAct = Int(args[i + 1]) }
         debugCardConfirm = args.contains("--lead-card-confirm")
         if let i = args.firstIndex(of: "--lead-scroll-message"), i + 1 < args.count { debugScrollPending = "m\(args[i + 1])" }
         debugShowThreads = args.contains("--lead-threads")
-        // `--lead-attach <path>` (repeatable): a file from this Mac's disk, through the same preparation and upload.
         var index = 0
         while let found = args[index...].firstIndex(of: "--lead-attach"), found + 1 < args.count {
             debugAttach.append(args[found + 1])
@@ -643,18 +575,14 @@ final class LeadChatModel {
     #if DEBUG
     @ObservationIgnored private var debugSend: String?
     @ObservationIgnored private var debugAttach: [String] = []
-    /// DEBUG only: open the thread switcher once (`--lead-threads`).
     @ObservationIgnored var debugShowThreads = false
-    /// DEBUG only: open the New Lead sheet once (`--lead-new-lead`).
     @ObservationIgnored var debugShowNewLead = false
-    /// DEBUG only: open the conversation's first image full screen (`--lead-open-image`) or first file (`--lead-open-file`).
     @ObservationIgnored var debugOpenImage = false
     @ObservationIgnored var debugOpenFile = false
 
     @ObservationIgnored private var debugCardAct: Int?
     @ObservationIgnored private var debugCardConfirm = false
     @ObservationIgnored private var debugScrollPending: String?
-    /// DEBUG only: the row the screen scrolls to the top (`--lead-scroll-message`).
     private(set) var debugScrollTarget: String?
 
     private func applyDebugActions() {
@@ -696,8 +624,6 @@ final class LeadChatModel {
         }
     }
     #endif
-
-    // MARK: What the screen reads
 
     var homeDraft: String {
         get { book.homeDraft ?? "" }
@@ -749,7 +675,6 @@ final class LeadChatModel {
         }
     }
 
-    /// The keys this thread answers to (the one asked and, for a task, the Mac's root key).
     private var threadKeys: Set<String> { Set([thread.key, chat?.key].compactMap { $0 }) }
 
     private static func joinedParts(in live: ChatTurnSnapshot?) -> [LeadWorkPart] {
@@ -773,7 +698,6 @@ final class LeadChatModel {
         if asked != askedAtByMessageId { askedAtByMessageId = asked }
     }
 
-    /// Pre-parses assistant Markdown blocks off the main thread, newest-first so visible rows hit cache on first render.
     private func prewarmMarkdown() {
         prewarmTask?.cancel()
         prewarmTask = nil
@@ -784,7 +708,6 @@ final class LeadChatModel {
         prewarmTask = ChatMarkdownCache.shared.prewarm(entries)
     }
 
-    /// Every text of a lead message that is drawn as Markdown, under the key its row reads.
     private static func proseOf(_ message: PhoneChatMessage, scope: String) -> [(messageId: String, text: String)] {
         guard message.role != .operatorRole else { return [] }
         let key = "\(scope):m\(message.id)"
@@ -798,22 +721,16 @@ final class LeadChatModel {
 
     var recents: [ChatRecentThread] { book.recents.filter { $0.thread.taskId != nil } }
 
-    // MARK: New conversation and earlier ones
-
     static let newConversationFeature = "chat.new.v1"
     static let teamLeadsFeature = "team.leads.v1"
 
-    /// Whether New Conversation is offered here: the Mac starts one from the phone (the demo does too), and this isn't
-    /// an earlier conversation already.
     var canStartNewConversation: Bool {
         guard let app, !thread.isPast else { return false }
         return app.isDemoMode || app.macFeatures?.contains(Self.newConversationFeature) == true
     }
 
-    /// Whether "New Lead…" is offered: the server runs leads and this account may add one.
     var canAddLead: Bool { teamLeads?.canCreate == true && teamLeads?.projects.isEmpty == false }
 
-    /// New Conversation: this place's conversation moves to Earlier (listed at once), and the screen starts empty.
     func startNewConversation() async {
         guard let app, canStartNewConversation else { return }
         let scope = bookIdentity, target = thread
@@ -840,19 +757,16 @@ final class LeadChatModel {
         }
     }
 
-    /// Opens an earlier conversation, read only; Back returns to the place it was opened from.
     func openEarlier(_ conversation: ChatEarlierConversation) {
         if !thread.isPast { pastReturn = thread }
         open(.past(conversation.id), title: conversation.place ?? "Earlier conversation")
     }
 
-    /// From an earlier conversation back to the current one where it was opened.
     func backToCurrent() {
         let target = pastReturn
         open(target, title: target == .lead ? "Lead" : book.recents.first { $0.thread == target }?.title)
     }
 
-    /// Reads the leads on this server, when it runs them (team.leads.v1; the demo shows one).
     func loadTeamLeads() async {
         guard let app else { return }
         leadRead &+= 1
@@ -889,19 +803,14 @@ final class LeadChatModel {
         return app.usesDemoData ? nil : LeadPin(id: id, name: request.name)
     }
 
-    // MARK: Attachments
-
-    /// The files in the composer for the shown thread.
     var attachments: [ComposerAttachment] { composerFiles[thread.key] ?? [] }
 
-    /// Whether the Mac takes attachments (its hello lists chat.attach.v1; the demo always does).
     var canAttach: Bool {
         guard let app else { return false }
         if app.isDemoMode { return true }
         return app.macFeatures?.contains(ChatLimits.attachFeature) == true
     }
 
-    /// Single availability snapshot shared by Lead Chat controls (Send, Retry, Stop, Cards) and model guards.
     var actionAvailability: LeadChatAvailability {
         LeadChatAvailability(
             canRunActions: app?.canRunActions == true,
@@ -913,13 +822,10 @@ final class LeadChatModel {
         )
     }
 
-    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and the shown conversation is live.
     var canActOnCards: Bool { actionAvailability.canActOnCards }
 
-    /// Whether Stop can cancel the currently streaming reply (controls and `stopTurn()` share this exact rule).
     var canStopTurn: Bool { actionAvailability.canStop }
 
-    /// Whether Retry can resend a refused outbox message (controls and `retry(_:)` share this exact rule).
     var canRetry: Bool { actionAvailability.canRetry }
 
     func appendQuote(_ quote: String, task: String) {
@@ -954,7 +860,6 @@ final class LeadChatModel {
         let checkTicket = pairingTicket ?? owner.book
         try validateBeforeDispatch()
         let action = WorkAction.directSend(thread: thread, stamp: DirectChat.messageStamp(message))
-        // The Mac's yes for a message with a key in it is for the request it was asked with.
         if let request { owner.keys.restore(action, key: request) }
         let sent: (reply: DirectChatStartedResponse, request: String)
         do {
@@ -964,7 +869,6 @@ final class LeadChatModel {
                     signed?.secretProof = try await app.secretProof("chat.direct.send", ["threadId": thread, "message": message, "sendAnyway": anyway], source: session.source)
                 }
                 let confirmed = signed
-                // Revalidate right after any asynchronous passkey unlock or lock settlement, and again right before wire dispatch.
                 try validateBeforeDispatch()
                 let reply = try await app.chatFetch(scope: scope) { source in
                     try await MainActor.run { try validateBeforeDispatch() }
@@ -973,7 +877,6 @@ final class LeadChatModel {
                 return (reply, key)
             }
         } catch {
-            // Revalidate pairing ownership before propagating any RPC error so a switched Mac cannot be purged.
             guard fence.admits(checkTicket), app.isCurrent(owner.session), app.chatScope == scope else {
                 throw CompanionMacRoutingError.notActive
             }
@@ -993,8 +896,6 @@ final class LeadChatModel {
         cardOutcomes[cardId] = nil
         notice = nil
         cardTapTick += 1
-        // The card's Mac and book, taken at the tap: the confirm, any unlock it needs and its resend go to that Mac only,
-        // under that Mac's key; its outcome shows only while that book is still on screen.
         let owner = cardOwner(app)
         Task { [weak self] in
             defer { self?.actingCards.remove(cardId) }
@@ -1039,7 +940,6 @@ final class LeadChatModel {
         }
     }
 
-    /// Who a card act belongs to: this book (Mac) and the Mac's session, and that Mac's keys.
     struct CardOwner {
         let book: CompanionSessionFence.Ticket?
         let scope: String?
@@ -1051,9 +951,6 @@ final class LeadChatModel {
         CardOwner(book: fence.ticket(), scope: bookIdentity, session: app.sessionTicket(), keys: app.workKeys)
     }
 
-    /// A confirm under this card's own key (one per act: an unclear answer is tried again with it, and the Mac replays
-    /// what happened). If the Mac says this card needs approvals unlocked (a steer Resume), one passkey unlocks them, then
-    /// the same tap, under the same key, goes once more.
     private func confirmOnce(cardId: Int, app: CompanionAppState, owner: CardOwner, ridesWindow: Bool) async throws -> ChatCardConfirmResult {
         let scope = owner.scope
         return try await unlockedWrite(.cardConfirm(card: cardId), app: app, owner: owner, ridesWindow: ridesWindow) { key in
@@ -1067,8 +964,6 @@ final class LeadChatModel {
         let asked = app.alwaysAsk, original = app.currentSession(owner.session)
         defer { app.finishPhoneWrite(original, ticket: owner.session, asked: asked) }
         let keys = owner.keys, key = keys.key(for: action)
-        // A card that rides the approvals window (a steer Resume) waits for any lock owed to its Mac to be confirmed; if
-        // it can't be, it doesn't ride the window: one live passkey first, for that Mac only.
         if ridesWindow, !app.isDemoMode {
             guard let session = app.currentSession(owner.session) else { throw CompanionMacRoutingError.notActive }
             if await app.needsUnlock(session) {
@@ -1084,7 +979,6 @@ final class LeadChatModel {
                 if app.isDemoMode {
                     try await app.unlockApprovalsNow()
                 } else {
-                    // The unlock is for the card's own Mac, and only while it's still on screen.
                     guard let session = app.currentSession(owner.session) else { throw CompanionMacRoutingError.notActive }
                     try await app.unlockApprovalsNow(ticket: owner.session, session: session)
                 }
@@ -1125,9 +1019,6 @@ final class LeadChatModel {
         }
     }
 
-    // MARK: Approval cards (the passkey act bound to the card's own terms)
-
-    /// The approval waiting for the person's tap on its sheet: the Mac's bound terms, checked against the card.
     private(set) var pendingApproval: PendingCardApproval?
 
     struct PendingCardApproval: Identifiable, Equatable {
@@ -1138,7 +1029,6 @@ final class LeadChatModel {
         var id: Int { card.id }
     }
 
-    /// Step one: ask the Mac for exactly this card's terms (and whether the window covers it), then show them.
     func approve(_ card: PhoneChatCard) {
         guard let app, let act = card.approval, card.state == "pending", app.canRunActions, pendingApproval == nil else { return }
         cardTapTick += 1
@@ -1147,7 +1037,6 @@ final class LeadChatModel {
         Task { [weak self] in
             do {
                 let prepared = try await app.prepareCardApproval(card: card.id, act: act)
-                // Another book (Mac) on screen now: this card's terms aren't shown there.
                 guard let self, self.fence.admits(book), self.pendingApproval?.card.id == card.id else { return }
                 self.pendingApproval?.prepared = prepared
                 self.pendingApproval?.working = false
@@ -1159,12 +1048,10 @@ final class LeadChatModel {
         }
     }
 
-    /// Step two: the person's tap on the sheet. The card settles on the Mac once its exact proof exists.
     func confirmPendingApproval() {
         guard let app, let pending = pendingApproval, let prepared = pending.prepared, !pending.working else { return }
         pendingApproval?.working = true
         pendingApproval?.problem = nil
-        // The card's Mac and book: the settle goes to that Mac only, under its key; the outcome shows only on that book.
         let owner = cardOwner(app), scope = owner.scope
         Task { [weak self] in
             guard let outcome = await app.confirmCardApproval(prepared) else {
@@ -1176,7 +1063,6 @@ final class LeadChatModel {
                 guard let self, self.fence.admits(owner.book) else { return }
                 self.pendingApproval = nil
                 self.finish(pending.card.id, label: pending.card.label, outcome: .done(ApprovalCopy.confirmation(result)))
-                // Settling is bookkeeping the Mac proves itself; if it doesn't arrive, the next read still shows it done.
                 _ = try? await ActionRetry.run(WorkAction.cardSettle(card: pending.card.id), keys: owner.keys) { key in
                     try await app.chatFetch(scope: scope) { try await $0.confirmChatCard(ChatCardActRequest(card: pending.card.id, idempotencyKey: key)) }
                 }
@@ -1191,8 +1077,6 @@ final class LeadChatModel {
         }
     }
 
-    /// Whether an approval tapped now will show the passkey sheet: true unless this iPhone's approvals are unlocked (the
-    /// Mac decides in the end, and the sheet says so before anything is sent).
     var approvalAsksPasskey: Bool {
         guard let app else { return true }
         if app.isDemoMode { return true }
@@ -1204,14 +1088,11 @@ final class LeadChatModel {
         pendingApproval = nil
     }
 
-    // MARK: Card outcomes, haptics and VoiceOver
-
     enum CardOutcome: Equatable, Sendable {
         case done(String)
         case refused(String)
     }
 
-    /// What happened to a card tapped on this phone (the Mac's words), until the Mac's copy says where it went.
     private(set) var cardOutcomes: [Int: CardOutcome] = [:]
     private(set) var cardTapTick = 0
     private(set) var cardDoneTick = 0
@@ -1236,14 +1117,11 @@ final class LeadChatModel {
         return loadFailureMessage(error)
     }
 
-    /// Every file in the composer is on the Mac (none preparing, uploading or failed).
     var attachmentsReady: Bool { attachments.allSatisfy { $0.uploaded != nil } }
 
-    /// How many more photos and files the composer takes.
     var photosLeft: Int { max(0, ChatLimits.maxImages - attachments.filter(\.isImage).count) }
     var filesLeft: Int { max(0, ChatLimits.maxFiles - attachments.filter { !$0.isImage }.count) }
 
-    /// Photos (from the library, the camera or the clipboard): prepared off the main thread, then uploaded.
     func addPhotos(_ photos: [(data: Data, name: String)]) {
         addPhotos(photos, prepare: ChatImagePrep.prepare)
     }
@@ -1291,8 +1169,6 @@ final class LeadChatModel {
         if photos.count > room { notice = "A message takes up to \(ChatLimits.maxImages) photos." }
     }
 
-    /// Files from Files (PDFs, text, Markdown, JSON, logs): read off the main actor with a bound (a huge file is refused by
-    /// its size before anything is loaded), then prepared and uploaded.
     func addFiles(_ urls: [URL]) {
         let room = filesLeft
         for url in urls.prefix(room) {
@@ -1316,8 +1192,6 @@ final class LeadChatModel {
         if urls.count > room { notice = "A message takes up to \(ChatLimits.maxFiles) files." }
     }
 
-    /// Files dropped on the conversation (iPad), already read with the same bound as Files: prepared and uploaded the
-    /// same way. Returns how many were taken (the composer's room decides; the rest are refused, said once).
     @discardableResult
     func addFileData(_ files: [(data: Data, name: String)]) -> Int {
         let room = filesLeft
@@ -1339,13 +1213,10 @@ final class LeadChatModel {
         return min(room, files.count)
     }
 
-    /// Takes a file out of the composer (and off the Mac, when it was already uploaded and not sent).
     func removeAttachment(_ id: UUID) {
         uploadTasks.removeValue(forKey: id)?.cancel()
         guard let key = composerFiles.first(where: { $0.value.contains { $0.id == id } })?.key else { return }
         composerFiles[key]?.removeAll { $0.id == id }
-        // Every upload it began (the file's and its pages', finished, under way or interrupted) is cancelled on the Mac by
-        // its upload id; one the Mac doesn't confirm is kept and tried again when the Mac is back.
         let scope = bookIdentity, owner = canceller(scope)
         Task { [weak self] in
             await owner?.remove(id)
@@ -1353,8 +1224,6 @@ final class LeadChatModel {
         }
     }
 
-    /// The Mac named an upload for a composer file. It's recorded with the Mac it was begun on (`scope`), never the one on
-    /// screen now. A file removed meanwhile, or whose book was left, has it cancelled (on that Mac, when it can be).
     private func noteBegun(_ uploadId: String, for item: UUID, scope: String?) async {
         guard let owner = canceller(scope) else { return }
         await owner.began(uploadId, for: item)
@@ -1364,9 +1233,6 @@ final class LeadChatModel {
         }
     }
 
-    /// Cancels, on the Mac, every upload of a removed file it hasn't confirmed yet, through the one worker (it also takes
-    /// ids removed while it runs). A refusal that means it's gone there counts as done; anything else stays to try again
-    /// when the Mac is back, and says so once.
     private func cancelUnconfirmed(_ scope: String?) {
         guard let app, app.canRunActions, let canceller = canceller(scope) else { return }
         Task { [weak self] in
@@ -1417,7 +1283,6 @@ final class LeadChatModel {
         }
     }
 
-    /// Starts (or resumes) an upload when the Mac can be reached; otherwise it waits for the connection.
     private func startUpload(_ id: UUID) {
         guard uploadTasks[id] == nil, let item = find(id), item.prepared != nil, item.uploaded == nil else { return }
         guard app?.canRunActions == true else { update(id) { $0.state = .waiting }; return }
@@ -1427,7 +1292,6 @@ final class LeadChatModel {
         }
     }
 
-    /// Uploads waiting for the Mac start now (the connection came back), and removed files' cancellations go out.
     private func resumeUploads() {
         cancelUnconfirmed(bookIdentity)
         for item in composerFiles.values.flatMap({ $0 }) where item.state == .waiting { startUpload(item.id) }
@@ -1439,7 +1303,6 @@ final class LeadChatModel {
         defer { Task { await uploadGate.release() } }
         guard !Task.isCancelled, find(id) != nil else { return }
         update(id) { $0.state = .uploading(0) }
-        // Every part of this file goes to the Mac whose book it was added to, or nowhere.
         let scope = bookIdentity, ticket = fence.ticket()
         let uploader = ChatUploader(
             begin: { promise in try await app.chatFetch(scope: scope) { try await $0.chatUploadBegin(promise) } },
@@ -1465,7 +1328,6 @@ final class LeadChatModel {
                 done += pageSize
                 pages.append(uploadedPage.id)
             }
-            // Another book on screen now: nothing of this upload touches it (the file's uploads are cancelled on its Mac).
             guard fence.admits(ticket) else { return }
             await Task.yield()
             let uploadIds = await canceller(scope)?.uploads(of: id) ?? []
@@ -1493,10 +1355,8 @@ final class LeadChatModel {
         update(id) { $0.state = .uploading(min(1, fraction)) }
     }
 
-    /// Whether a tap on Send goes out now (the Mac is connected, the thread has an authoritative read, and it accepts messages).
     var canSendNow: Bool { actionAvailability.canSend }
 
-    /// The line under the composer when Send is off, or nil.
     var composerCaption: String? {
         guard let app else { return nil }
         if !app.canRunActions {
@@ -1512,9 +1372,6 @@ final class LeadChatModel {
         return CompanionHandoff.chatURL(consoleUrl: app.consoleUrl, thread: chat?.thread.thread ?? thread)
     }
 
-    // MARK: Navigation
-
-    /// Shows a thread in the Lead tab (from the inbox, a task's Ask Lead, or the switcher).
     func open(_ target: ChatThread, title: String? = nil) {
         ensureBook()
         direct.openLead()
@@ -1550,7 +1407,6 @@ final class LeadChatModel {
         }
     }
 
-    /// Foreground: read again and watch (when on screen); resume ambiguous sends.
     func foreground() {
         lifetime.setForeground(true)
         ensureBook()
@@ -1558,7 +1414,6 @@ final class LeadChatModel {
         scheduleRetries()
     }
 
-    /// Background: the socket closes; stop watching (what's shown stays).
     func background() {
         lifetime.setForeground(false)
         for box in directBoxes.values { box.secrets.leave() }
@@ -1581,7 +1436,6 @@ final class LeadChatModel {
         }
     }
 
-    /// The connection changed (reconnected, went offline).
     func connectionChanged() {
         guard let app else { return }
         if app.canRunActions {
@@ -1597,8 +1451,6 @@ final class LeadChatModel {
         }
     }
 
-    /// Another Mac came on screen: the book switches to that Mac's (nothing of the previous one stays on screen, and its
-    /// uploads and sends stop: each was addressed to its own Mac).
     func macChanged() {
         flushBeforeLeaving()
         if bookIdentity == nil { resetThreads() }
@@ -1616,21 +1468,17 @@ final class LeadChatModel {
         scheduleRetries()
     }
 
-    /// A Mac was removed from this iPhone: when the book on screen is its book, it's discarded now (so nothing can flush it
-    /// back after its file was deleted); its upload ledger goes either way.
     func retire(scope: String) {
         failedSaves[scope] = nil
         if bookIdentity == scope { forget() }
         cancellers[scope] = nil
     }
 
-    /// The pairing went (removed, refused, damaged): drafts, sends and cached conversations are wiped.
     func forget() {
         stopWatch()
         for task in uploadTasks.values { task.cancel() }
         uploadTasks = [:]
         composerFiles = [:]
-        // This Mac is gone: its upload ledger goes with it (its Mac drops unsent uploads of a removed iPhone).
         if let scope = bookIdentity { cancellers[scope] = nil }
         fence.retire()
         attachmentLoader.forget()
@@ -1645,7 +1493,6 @@ final class LeadChatModel {
         prewarmTask?.cancel()
         prewarmTask = nil
         ChatMarkdownCache.shared.clear()
-        // The forgotten Mac's own book file is deleted by AppState (dropData); other Macs' books stay.
         readGate.invalidate()
         bookIdentity = nil
         book = CompanionChatBook(machineId: "", deviceId: "")
@@ -1674,8 +1521,6 @@ final class LeadChatModel {
         pendingApproval = nil
         direct.openLead()
     }
-
-    // MARK: Reading and watching
 
     func leadSettingChanged() {
         guard visible else { return }
@@ -1725,12 +1570,10 @@ final class LeadChatModel {
         watchTask = nil
     }
 
-    /// Reads the shown thread again.
     func refresh() async {
         await refresh(gen: readGate.ticket())
     }
 
-    /// Pull-to-refresh or explicit retry: connects first when offline, then refreshes the conversation.
     func manualRefresh() async {
         guard let app else { return }
         if !app.isDemoMode && app.connection != .connected {
@@ -1763,7 +1606,6 @@ final class LeadChatModel {
         let observed = stream.live
         do {
             let read = try await app.chatFetch(scope: bookIdentity) { try await $0.chatRead(thread: target) }
-            // The running answer's words are on screen: its saved copy is ready to draw before it takes their place.
             if live != nil, let answer = read.messages.last(where: { $0.role == .assistant }) {
                 for one in Self.proseOf(answer, scope: target.key) {
                     _ = await ChatMarkdownCache.shared.parseAndCache(messageId: one.messageId, text: one.text)
@@ -1821,16 +1663,13 @@ final class LeadChatModel {
             if threadTitle != title { threadTitle = title }
             if !thread.isPast && chatChanged { book.noteOpened(thread, title: title, at: now) }
         }
-        // The Mac's list wins, keeping one just moved to Earlier that it doesn't list yet at the top.
         let listed = Set(read.conversations.map(\.id))
         let moved = earlierConversations.filter { $0.id == justMoved && !listed.contains($0.id) }
         if moved.isEmpty && justMoved != nil { justMoved = nil }
         let nextEarlier = moved + read.conversations
         if earlierConversations != nextEarlier { earlierConversations = nextEarlier }
-        // Sends the conversation now shows are done; the Mac's copy carries their state from here.
         let settled = ChatTimeline.settled(chat: read, outbox: book.outbox)
         if !settled.isEmpty { book.outbox.removeAll { settled.contains($0.key) } }
-        // A finished answer stays on screen until a read that holds it; then it goes even if the next one already runs.
         let finished = stream.live?.done == true
         if (clear && finished) || (!read.busy && (clear || finished)) {
             stream.clearLive()
@@ -1840,7 +1679,6 @@ final class LeadChatModel {
             book.cache(read, for: thread.key, at: now)
             scheduleSave()
         }
-        // The Mac answered: sends whose outcome was unclear try again now (same keys), not only on the next foreground.
         scheduleRetries()
         #if DEBUG
         applyDebugActions()
@@ -1866,10 +1704,6 @@ final class LeadChatModel {
         }
     }
 
-    /// The Mac refused access (review round 2): the refused conversation leaves memory and disk under every key it is
-    /// known by (`threadKeys`: the shown thread's by default, or a send's own thread captured when it was sent). When the
-    /// refusal reaches the screen, every read and watch started before it is void and watching stops — a delayed read
-    /// can't put it back, and an offline launch won't show it. A late send refusal for another thread leaves the screen be.
     private func refuse(_ refusal: ChatAccessRefusal, threadKeys submitted: Set<String>? = nil, purgeDirect: Bool = true) {
         let refused = book.forget(refusal, threadKeys: submitted ?? threadKeys)
         if refusal == .notApprover {
@@ -1898,7 +1732,6 @@ final class LeadChatModel {
         }
         flushSave()
         flushThreadSnapshotSave()
-        // Retries carry on for other threads' sends; the refused thread's are Not sent now, so nothing retries there.
         scheduleRetries()
     }
 
@@ -1930,7 +1763,6 @@ final class LeadChatModel {
                 updateWatchdog()
             }
         }
-        // Quick at first, then slower while the Mac keeps refusing; any record starts it over.
         var retry = ChatWatchRetry()
         while !Task.isCancelled, readGate.admits(gen), visible {
             guard let app else { return }
@@ -1939,8 +1771,6 @@ final class LeadChatModel {
                 var wait = 1
                 if app.canRunActions, case .failed = phase { wait = retry.next() }
                 do { try await Task.sleep(for: .seconds(wait)) } catch { return }
-                // A failed first read has no cached chat. The socket can still be
-                // connected, so there may never be a connectionChanged callback.
                 if app.canRunActions, readGate.admits(gen) { await refresh(gen: gen) }
                 continue
             }
@@ -1955,7 +1785,6 @@ final class LeadChatModel {
                     handle(record, gen: gen)
                 }
             } catch let error as CompanionRPCError where ChatAccessRefusal.of(code: error.code) != nil {
-                // The Mac ended or refused the watch because this account lost sight of the thread.
                 if readGate.admits(gen) { refuse(ChatAccessRefusal.of(code: error.code)!) }
                 return
             } catch let error as CompanionRPCError where error.code == ChatErrorCode.standingRevoked {
@@ -1965,7 +1794,6 @@ final class LeadChatModel {
             } catch {
                 if Task.isCancelled || !readGate.admits(gen) { return }
             }
-            // The stream ended (the Mac restarted it, the socket dropped): read again, then watch again.
             try? await Task.sleep(for: .seconds(retry.next()))
             guard !Task.isCancelled, readGate.admits(gen) else { return }
             await refresh(gen: gen)
@@ -1984,7 +1812,6 @@ final class LeadChatModel {
             }
             replyTick += 1
         case .reread:
-            // Finished after a read already brought the saved answer: there is nothing left to keep on screen.
             if let snapshot = stream.live, !(snapshot.done && live == nil) { live = snapshot }
             Task { [weak self] in
                 guard let self, self.visible, self.readGate.admits(gen) else { return }
@@ -1994,9 +1821,6 @@ final class LeadChatModel {
         }
     }
 
-    // MARK: Sending
-
-    /// The tap on Send: one new key, the bubble at once, then delivery.
     func reorder(_ target: ChatThread, expected: [Int], order: [Int]) async {
         guard let app, target == thread else { return }
         let scope = bookIdentity
@@ -2012,7 +1836,6 @@ final class LeadChatModel {
         }
     }
 
-    /// Takes back a message the lead hasn't read yet.
     func removeWaiting(_ message: Int) async {
         guard let app else { return }
         let scope = bookIdentity, target = thread
@@ -2041,7 +1864,6 @@ final class LeadChatModel {
 
     func send() { send(setup: nil) }
 
-    /// `crew`: the job whose agents get the message too. Words only. False when nothing was sent.
     @discardableResult
     func send(setup: SendSetup?, crew: LeadMessageCrew? = nil) -> Bool {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2065,7 +1887,6 @@ final class LeadChatModel {
         return true
     }
 
-    /// A tapped choice goes as the person's own message. What they were typing stays in the composer.
     func answer(_ ask: ChatAsk, with option: String) {
         guard ask.open, ask.options.contains(option), !answered(ask), canSendNow else { return }
         ensureBook()
@@ -2079,7 +1900,6 @@ final class LeadChatModel {
         if let attempt = beginDelivery(entry.key) { Task { await deliver(attempt) } }
     }
 
-    /// Retry after a refusal: a new tap, so a new key (the refused one is never reused).
     func retry(_ key: String) {
         guard canRetry, let old = book.outbox.first(where: { $0.key == key }), !old.isDropped else { return }
         let entry = old.again(key: UUID().uuidString.lowercased(), at: now())
@@ -2092,13 +1912,11 @@ final class LeadChatModel {
         if let attempt = beginDelivery(entry.key) { Task { await deliver(attempt) } }
     }
 
-    /// Puts a refused message back in the composer to change it.
     func edit(_ key: String) {
         guard let old = book.outbox.first(where: { $0.key == key }), !old.isDropped else { return }
         answeredAsks[key] = nil
         draft = old.text
         book.takeBack(old, to: thread.key)
-        // Its files go back in the composer as they are on the Mac (uploaded, not sent).
         for file in old.attachments {
             let preview = attachmentLoader.cached(file.id, variant: .full).map { PreparedAttachment(kind: file.kind, mime: file.mime, filename: file.filename, data: $0) }
             let restored = ComposerAttachment(id: UUID(), kind: file.kind, filename: file.filename, mime: file.mime, prepared: preview, state: .uploaded(file),
@@ -2164,9 +1982,6 @@ final class LeadChatModel {
             enqueueSave()
             return
         }
-        // This send belongs to this book's Mac: it goes out only while that Mac is on screen, and its answer lands only in
-        // this book. An answer that comes after a switch is dropped; the send stays in its own book (saved on the
-        // switch) and its retry, with the same key, gets the same message back when that Mac is on screen again.
         let scope = bookIdentity
         do {
             let ids = entry.attachmentIds
@@ -2182,8 +1997,6 @@ final class LeadChatModel {
             guard fence.admits(ticket) else { return }
         } catch {
             guard fence.admits(ticket) else { return }
-            // An authorization refusal on a send is a refusal of its thread (or of every thread, for a viewer): the same
-            // cleanup as a read's, keyed by the thread this send was made in, never by whatever is on screen now.
             if let rpc = error as? CompanionRPCError, let refusal = ChatAccessRefusal.of(code: rpc.code) {
                 update(key) { $0.state = .notSent(reason: rpc.message.isEmpty ? "This conversation isn't available to you any more." : rpc.message) }
                 refuse(refusal, threadKeys: [entry.threadKey, target.key])
@@ -2191,7 +2004,6 @@ final class LeadChatModel {
             }
             switch Self.verdict(error) {
             case .ambiguous:
-                // Maybe it reached the Mac: try again with the same key (the Mac answers a repeat with the same message).
                 inFlight.remove(key)
                 scheduleRetries()
             case .conflict:
@@ -2216,7 +2028,6 @@ final class LeadChatModel {
         case refused(String)
     }
 
-    /// Whether a failed send may have reached the Mac (retry with the same key) or was refused (final for this key).
     static func verdict(_ error: Error) -> SendVerdict {
         if let rpc = error as? CompanionRPCError {
             switch rpc.code {
@@ -2231,7 +2042,6 @@ final class LeadChatModel {
         return .ambiguous
     }
 
-    /// Retries ambiguous sends with their own keys while the Mac is reachable and the 24 hours haven't passed.
     private func scheduleRetries() {
         guard retryTask == nil, app?.appIsActive == true,
               book.nextRetry(excluding: inFlight) != nil else { return }
@@ -2250,15 +2060,11 @@ final class LeadChatModel {
                 }
             }
             guard self.app?.appIsActive == true, self.app?.canRunActions == true else { return }
-            // A suspension can outlast the Mac's idempotency window.
             if self.book.expireRetries(now: self.now()) { self.scheduleSave() }
             if let attempt = self.beginDelivery(key) { await self.deliver(attempt) }
         }
     }
 
-    // MARK: Keeping the book
-
-    /// The book for the current pairing (or an in-memory one in the demo), loaded once per pairing.
     private func ensureBook(restored: CompanionLaunchSnapshot? = nil) {
         guard let app, app.launchRestore == nil else { return }
         let identity = app.isTerminal ? nil : app.chatScope
@@ -2274,18 +2080,14 @@ final class LeadChatModel {
         bookIdentity = identity
         appliedPageThread = nil
         canvasFocusTarget = nil
-        // A new generation: every send, upload and drop ticket of the previous book is stale from here on.
         if let identity { fence.enter(identity) } else { fence.retire() }
         if switching {
             resetThreads()
-            // Another pairing (or the demo) took over: nothing of the old one stays on screen (its cards' outcomes and a
-            // card approval waiting on its sheet included).
             readGate.invalidate()
             cardOutcomes = [:]
             pendingApproval = nil
             for task in uploadTasks.values { task.cancel() }
             uploadTasks = [:]
-            // The left book's composer files are dropped: their uploads are cancelled on their own Mac when it's back.
             let dropped = composerFiles.values.flatMap { $0 }.map(\.id)
             if let owner = canceller(left) { Task { for item in dropped { await owner.remove(item) } } }
             composerFiles = [:]
@@ -2344,12 +2146,10 @@ final class LeadChatModel {
         }
     }
 
-    /// The Mac found a key this phone doesn't know by its shape.
     func holdDirectDraft(_ thread: String) {
         if book.drafts["direct:" + thread] != nil { saveDraft { $0.hold("direct:" + thread) } }
     }
 
-    /// What was saved of a box goes at once when it holds something like a key.
     private func saveDraft(_ change: (inout CompanionChatBook) -> Void) {
         guard app?.launchRestore == nil else { return }
         let held = book.held
@@ -2435,7 +2235,6 @@ final class LeadChatModel {
     }
 }
 
-/// At most `limit` uploads at a time; the rest wait their turn in order.
 actor ChatUploadGate {
     private let limit: Int
     private var running = 0
@@ -2454,7 +2253,6 @@ actor ChatUploadGate {
 }
 
 enum ChatImagePrepName {
-    /// The name a photo is sent under (always a JPEG).
     static func of(_ name: String) -> String {
         let base = (name as NSString).deletingPathExtension
         return (base.isEmpty ? "photo" : base) + ".jpg"

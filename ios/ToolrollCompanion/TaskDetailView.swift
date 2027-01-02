@@ -5,13 +5,11 @@ import ToolrollCompanionCore
 import ToolrollSharedUI
 import struct ToolrollShared.FeedbackNote
 
-/// Evaluates a section in its own SwiftUI frame so large conditional branches never stack on Thread 0.
 private struct DeferredTaskSection: View {
     let build: () -> AnyView
     var body: some View { build() }
 }
 
-/// Isolated draft notes so typing in question, plan-decision, or retry fields never redraws `TaskDetailView`.
 @MainActor
 @Observable
 final class TaskDetailDrafts {
@@ -66,12 +64,10 @@ struct TaskDetailView: View {
     @State private var writingRetry = false
     @State private var retryTarget: StepRetry?
     @State private var showReleaseChanges = false
-    /// The result a Send back was opened for (its run and revision source, pinned at the tap).
     @State private var sendBackTarget: SendBackTarget?
     @State private var deciding: StepRecovery?
     @State private var answered = 0
     @State private var decisionReason = ""
-    /// The current result's saved evidence, as its section loaded it: the failure above it is said from the same read.
     @State private var resultEvidence: TaskResultEvidence?
     @State private var showHandoff = false
     @State private var showFullReport = false
@@ -98,7 +94,6 @@ struct TaskDetailView: View {
         var id: Int { run }
     }
 
-    /// The result a Send back names: the run and the revision source the review read, never whatever is current later.
     struct SendBackTarget: Identifiable {
         let run: Int
         let source: String
@@ -106,7 +101,6 @@ struct TaskDetailView: View {
         var id: Int { run }
     }
 
-    /// The result an exception sheet was opened for (Codex C3: it never submits for another one).
     struct ExceptionTarget: Identifiable {
         let pin: PinnedResult
         var id: String { "\(pin.run):\(pin.receipt)" }
@@ -118,7 +112,6 @@ struct TaskDetailView: View {
     private var diff: Loadable<ResultDiff> { appState.diff(taskId) }
     private var next: NextStep {
         if awaitsMac { return .none }
-        // The Needs you refresh drops the answered row from the list but may leave it in the task cache.
         if let acceptedAnswer, steps.value?.question?.id == acceptedAnswer.id { return .none }
         let stale = acceptedAnswer != nil && row?.need?.ask == .answer
             && (row?.need?.question == nil || row?.need?.question?.id == acceptedAnswer?.id)
@@ -126,7 +119,6 @@ struct TaskDetailView: View {
                         stepsCurrent: steps.failure == nil)
     }
 
-    /// True from the list row alone, so the shelf doesn't open and then close while the steps load.
     private var asksSomething: Bool {
         guard !awaitsMac else { return false }
         return switch next {
@@ -136,7 +128,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// The approval page needs the original request without the rest of the conversation.
     private var planRequest: TaskChatWordsRow? {
         guard reviewingPlan, let conversation = chat.currentConversation(for: taskId, app: appState),
               case .request(_, _, let text, let cut, let by, let mine, let from) = conversation.items.first else { return nil }
@@ -152,13 +143,11 @@ struct TaskDetailView: View {
         !chat.failed && !reviewingPlan && (appState.readsConversations || (appState.awaitsMac && chat.loaded))
     }
 
-    /// The chat is what this phone kept, and the Mac hasn't said yet what is true now: nothing is asked, and nothing decided.
     private var awaitsMac: Bool {
         guard chat.loaded, chat.fromCopy, !chat.failed, appState.readsConversations || appState.awaitsMac else { return false }
         return appState.taskBox(taskId).stepsAreSaved || (steps.value == nil && chat.chat.isCopy)
     }
 
-    /// The page has what someone came for, so it can go there.
     private var arrived: TaskArrival? {
         guard let arrival = appState.taskArrival, arrival.task == taskId, loadedTask == taskId, !awaitsMac, steps.value != nil,
               !showsChat || (chat.loaded && chat.placed) else { return nil }
@@ -190,7 +179,6 @@ struct TaskDetailView: View {
         return TaskChatPlace.question(id, ask: ask, in: chat.chat.rows(elsewhere: belowChat))
     }
 
-    /// What this page shows in full below the chat.
     private var belowChat: TaskChat.Elsewhere {
         var below = TaskChat.Elsewhere()
         if waitingForAnswer {
@@ -203,7 +191,6 @@ struct TaskDetailView: View {
         return below
     }
 
-    /// The branch `bodyContent` takes, by what it shows of a result.
     private func bodyPage(_ cards: StepCards) -> TaskChat.Elsewhere.Page {
         if cards.movedToRoadmap != nil { return .moved }
         if liveAsk != nil || next == .approvePlan || (next == .answerQuestion && activeQuestion != nil) || (next == .unblockTask && cards.recovery != nil) { return .decision }
@@ -217,7 +204,6 @@ struct TaskDetailView: View {
 
     private var sendingAnswer: Bool { sendingQuestion != nil }
     private var waitingForAnswer: Bool { next == .answerQuestion && (activeQuestion != nil || liveAsk != nil) }
-    /// The answer is saved but the agent hasn't started again. The stages and steps stay on screen.
     private var waitingToContinue: Bool { acceptedAnswer != nil && next == .none && checkIssue == nil && row?.kind != .done }
     private var checkIssue: WorkCheck? { row?.checkIssue(steps.value) ?? steps.value?.check }
 
@@ -284,14 +270,12 @@ struct TaskDetailView: View {
         })
     }
 
-    /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
     private var finishOffer: FinishOffer? {
         guard steps.value?.movedToRoadmap == nil && row?.movedToRoadmap == nil else { return nil }
         return FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review, behind: steps.value?.behindMain, phoneMerge: appState.supportsChangeSessions)
     }
     private var reviewingPlan: Bool { next == .approvePlan && !isRelease && steps.value?.waitingTerms != nil }
     private var hasDecisionCard: Bool { reviewingPlan && steps.value?.waitingTerms?.decision != nil }
-    /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.
     private var isRelease: Bool { steps.value?.approvesRelease == true }
     private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
 
@@ -326,7 +310,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// What the task asks for or has made, below its chat.
     @ViewBuilder
     private func afterChat(_ proxy: ScrollViewProxy) -> some View {
         if let settledBefore { TaskArrivalReceipt(words: settledBefore) }
@@ -359,7 +342,6 @@ struct TaskDetailView: View {
             TaskChatAfter(change: changeAfter(cards), askLead: { appState.leadChat.open(.task(taskId), title: title) })
         }
         if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
-        // What the page asks for comes first. A plan places the cards itself, under its terms.
         if !reviewingPlan, asksSomething { pageCards }
     }
 
@@ -423,7 +405,6 @@ struct TaskDetailView: View {
 
     private func taskDock(_ proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 6) {
-            // Above the chat it would push down what is being read.
             if appState.isOffline, steps.value != nil || awaitsMac, showsChat {
                 StaleDataBanner(lastUpdated: appState.lastUpdated).frame(maxWidth: 680).pageGutter()
             }
@@ -472,7 +453,6 @@ struct TaskDetailView: View {
                             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).maxY } action: { chat.scroll.pageEnd(at: $0) }
                     }
                 }
-                // A short page (a title and nothing loaded yet) still fills the screen's width.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .pageGutter()
                 .padding(.top, 8)
@@ -480,11 +460,9 @@ struct TaskDetailView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { barBottom = $0 }
             .background { TaskChatReader(app: appState, task: taskId, chat: chat) }
-            // A planner's log can put the original request on an earlier page.
             .task(id: requestPage) {
                 if requestPage != nil { await chat.readOlder(appState) }
             }
-            // A chat opens at what it asks, where it was being read, or at its end. New words move it only at its end.
             .onChange(of: showsChat && chat.loaded) { _, shown in
                 guard shown else { return }
                 chat.scroll.connect(go: { id, anchor in
@@ -542,7 +520,6 @@ struct TaskDetailView: View {
             repeats: pageTitleShown && hasPageTitle,
             provider: headerProvider
         ))
-        // By where this page lives, not the tab on show: a task left open in Threads would hide the dock everywhere.
         .toolbar(inThreadsTab ? .visible : .hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { AskLeadButton(appState: appState, taskId: taskId, title: title) }
@@ -577,7 +554,6 @@ struct TaskDetailView: View {
             #endif
         }
         .task(id: taskId) {
-            // The stream joins this task's room while it is on show; a timed read runs only while the stream is down.
             appState.focusLiveTask(taskId)
             while !Task.isCancelled {
                 try? await Task.sleep(for: appState.fallbackPoll(legacy: 15))
@@ -670,7 +646,6 @@ struct TaskDetailView: View {
             showFullReport = false
         }
         .onChange(of: steps.value?.review) { _, review in
-            // The exception sheet is pinned to the result it showed: a new result closes it, nothing is submitted.
             if let target = exceptionTarget, !target.pin.isCurrent(review) {
                 exceptionTarget = nil
                 appState.noteResultChanged(task: taskId)
@@ -725,7 +700,6 @@ struct TaskDetailView: View {
                 blockers: steps.value?.review?.accept?.blockers ?? [],
                 inFlight: appState.actionInFlight
             ) { note in
-                // Only for the pinned result, and only while it's still the task's current result.
                 guard target.pin.isCurrent(steps.value?.review) else {
                     exceptionTarget = nil
                     appState.noteResultChanged(task: taskId)
@@ -861,7 +835,6 @@ struct TaskDetailView: View {
             }
             closedQuestion(cards)
             if !showsProgress { nowSection(cards) }
-            // A finished result that isn't ready (its check failed) still shows what it saved.
             if cards.liveRun == nil, cards.latestRun != nil {
                 ResultEvidenceSection(appState: appState, task: taskId, run: nil, latestRun: cards.latestRun)
             }
@@ -896,8 +869,6 @@ struct TaskDetailView: View {
         let project = row?.project ?? steps.value?.task.project.map(projectName)
         return project?.isEmpty == false ? project : nil
     }
-
-    // MARK: Status line
 
     @ViewBuilder
     private var statusLine: some View {
@@ -1002,8 +973,6 @@ struct TaskDetailView: View {
         }
     }
 
-    // MARK: Decide
-
     @ViewBuilder
     private func decideContent(terms: ApprovalTerms, cards: StepCards) -> some View {
         if let notice { NoticeView(notice: notice, verb: .approve).id("plan-notice") }
@@ -1024,7 +993,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// A tall dock can leave no room to read the plan in landscape or at accessibility sizes.
     private var pinTaskActions: Bool {
         verticalSizeClass != .compact && !dynamicTypeSize.isAccessibilitySize
     }
@@ -1081,7 +1049,6 @@ struct TaskDetailView: View {
                 } else {
                     let approvalTitle = cards.task.state == "done" ? "Approve plan" : "Approve and build"
                     let approve = Button {
-                        // Linked plans advance together. Capture the group before approval refreshes For you.
                         let inbox = appState.latestInbox(.needsYou).value ?? appState.latestInbox(.all).value
                         let linked = inbox?.groups?.groups.contains { $0.id == taskId } == true
                         let stayInChat = appState.readsConversations && !linked
@@ -1141,7 +1108,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// The rows that changed since the plan the person was reading (after a stale-plan refusal).
     private func changedLabels(_ terms: ApprovalTerms) -> Set<String> {
         guard let shown = notice?.shownTerms ?? lastPlan, shown != terms else { return [] }
         return ApprovalTermsChange.changedLabels(old: shown, new: terms)
@@ -1150,8 +1116,6 @@ struct TaskDetailView: View {
     private var rowDivider: some View {
         Divider().overlay(ToolrollTheme.hairline)
     }
-
-    // MARK: Review
 
     @ViewBuilder
     private func reviewContent(_ cards: StepCards) -> some View {
@@ -1198,15 +1162,11 @@ struct TaskDetailView: View {
         }
     }
 
-    // MARK: Result and findings
-
-    /// The result's own summary, said first in a review; nil for a scout's report, which has its own section.
     private var writtenConclusion: String? {
         guard let result = appState.result(taskId).value, result.run != nil, result.run == steps.value?.review?.run, result.report == nil else { return nil }
         return result.writtenSummary ?? result.handoffConclusionShown
     }
 
-    /// A review's handoff: its summary is already said above, so the agent's lists wait behind one line.
     @ViewBuilder
     private func reviewHandoff(_ cards: StepCards) -> some View {
         let result = appState.result(taskId).value
@@ -1235,9 +1195,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// The task's readable result (`task.result`): a scout's report, or a build's handoff (what changed and how it
-    /// was verified in view; risks and what wasn't done behind one disclosure) under the written summary when the Mac
-    /// sent one. Only a failed read needs an explanation.
     @ViewBuilder
     private var resultSection: some View {
         let loaded = appState.result(taskId)
@@ -1314,8 +1271,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// The scout's written report under its summary, with the chat's markdown (headings bold, code in its own block, links
-    /// never tappable). A long one shows its first lines and one Show full report control that opens it in place.
     private func reportBody(_ body: String, truncated: Bool) -> some View {
         let preview = ReportBodyPreview(body)
         return VStack(alignment: .leading, spacing: 6) {
@@ -1337,7 +1292,6 @@ struct TaskDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// A written summary or handoff conclusion.
     private func resultText(_ text: String) -> some View {
         Text(verbatim: text).font(.subheadline).lineSpacing(3).foregroundStyle(ToolrollTheme.ink)
             .fixedSize(horizontal: false, vertical: true)
@@ -1499,14 +1453,12 @@ struct TaskDetailView: View {
         }
     }
 
-    /// The build step's own summary of the result, when it wrote one.
     private func whatChanged(_ cards: StepCards) -> String? {
         guard let build = cards.cards?.last(where: { $0.key == .build && $0.state == .done }), !build.sentence.isEmpty,
               !build.sentence.localizedCaseInsensitiveContains("build finished") else { return nil }
         return build.sentence
     }
 
-    /// What holds this task up, in the Mac's words: a task past the loaded lists has only its steps to say it.
     private var waitsFor: [LinkedWords]? { steps.value == nil ? row?.waitsFor : steps.value?.waitsFor }
 
     private var subtitleLine: some View {
@@ -1544,8 +1496,6 @@ struct TaskDetailView: View {
         if x == y { return true }
         return min(x.count, y.count) >= 10 && (x.hasPrefix(y) || y.hasPrefix(x))
     }
-
-    // MARK: Now / steps (running)
 
     @ViewBuilder
     private func nowSection(_ cards: StepCards) -> some View {
@@ -1638,8 +1588,6 @@ struct TaskDetailView: View {
         }
     }
 
-    // MARK: Changes
-
     @inline(never)
     private func changesSectionView() -> AnyView {
         AnyView(changesSection)
@@ -1695,8 +1643,6 @@ struct TaskDetailView: View {
         return Text("\(files) · ") + Text("+\(added)").foregroundColor(ToolrollTheme.success) + Text(" ") + Text("−\(removed)").foregroundColor(ToolrollTheme.danger)
     }
 
-    // MARK: History
-
     @inline(never)
     private func historySectionView(_ cards: StepCards) -> AnyView {
         AnyView(historySection(cards))
@@ -1704,7 +1650,6 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private func historySection(_ cards: StepCards) -> some View {
-        // The chat already says what happened. Who approved it, and the ids behind it, stay under Details.
         let finished = showsChat ? [] : (cards.cards ?? []).filter {
             $0.inChain && ($0.state == .done || $0.state == .skipped) && !($0.key == .checks && checkIssue != nil)
         }
@@ -1849,7 +1794,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// The working page groups Terminal with the history, away from the primary action dock.
     @ViewBuilder
     private func taskTerminalRow(_ cards: StepCards) -> some View {
         if appState.supportsPhoneTerminals, let run = cards.liveRun ?? cards.latestRun {
@@ -1920,8 +1864,6 @@ struct TaskDetailView: View {
         }
         .accessibilityElement(children: .combine)
     }
-
-    // MARK: Dock
 
     @ViewBuilder
     private func planRecommendationBanner(terms: ApprovalTerms, cards: StepCards) -> some View {
@@ -1999,7 +1941,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// The next step has nothing to say or press yet (still loading), or any more (settled): no bar, not an empty one.
     private var dockIsEmpty: Bool {
         switch next {
         case .watchLive: return true
@@ -2011,21 +1952,16 @@ struct TaskDetailView: View {
     }
 
     private var stepsOnTheWay: Bool { steps.value == nil || steps.isLoading }
-    /// Unlocked, eligible, and not overridden by "Always ask": the tap won't prompt.
     private func unlockedUntil(alwaysAsks: AlwaysAsksReason?) -> Date? {
         if appState.isLoginOnlyPasskeys { return appState.isOffline ? nil : .distantFuture }
         guard alwaysAsks == nil, !appState.isOffline else { return nil }
         return appState.approvalsUnlockedUntil(now: Date())
     }
 
-    // MARK: Question & Unblock (Wave 2)
-
-    /// The agent that asked this question: the console's own word on the row, else the agent on the task now.
     private func asker(_ question: StepQuestion) -> String? {
         question.agent ?? (row?.need?.question?.id == question.id ? row?.need?.question?.agent : nil) ?? agent
     }
 
-    // The keyboard keeps the field in sight, but the shelf can cover the button immediately below it.
     private var pinLiveAnswer: Bool {
         pinDecisionActions && waitingForAnswer && steps.value?.movedToRoadmap == nil
             && !appState.isOffline && appState.shelfKeyboardUp
@@ -2427,7 +2363,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// Only plan decisions advance automatically. A question leaves its receipt on this task.
     private func advanceAfterPlanDecision(scope: String) async {
         guard drafts.visible, scope == appState.chatScope, loadedTask == taskId else { return }
         let owner = drafts
@@ -2499,8 +2434,6 @@ struct TaskDetailView: View {
             .id(request)
             .disabled(appState.actionInFlight || !appState.canRunActions)
         } else if let stopped = cards.stopped {
-            // A stopped attempt: Resume lifts exactly that stop (Gate 2 `task.resume`), with the passkey or inside the
-            // unlocked approvals window (ApprovalIntent.resume.alwaysLive is false).
             if needsPasskeySetup {
                 ApprovalsNeedPasskeyCard(appState: appState)
             } else {
@@ -2594,10 +2527,6 @@ struct TaskDetailView: View {
         }
     }
 
-    // MARK: Release
-
-    /// The release card as the Mac's sheet shows it: commit, pull request, CI, what approving does (visible before the
-    /// passkey), and the changes on demand. Without `release.v1` the dock says to update the Mac.
     @ViewBuilder
     private var releaseContent: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -2710,8 +2639,6 @@ struct TaskDetailView: View {
             caption(AlwaysAsksReason.release.caption)
         }
     }
-
-    // MARK: Approve
 
     @ViewBuilder
     private var approveDock: some View {
@@ -2859,7 +2786,6 @@ struct TaskDetailView: View {
         }
     }
 
-    /// Questions this task's agent asked that the Lead answered from what the person had settled.
     @ViewBuilder private var leadAnswers: some View {
         if let answered = steps.value?.leadAnswers, !answered.isEmpty {
             LeadSentList(answered.map { LeadSentCard(id: $0.card, sent: $0.sent) }, open: nil)
@@ -2875,13 +2801,11 @@ struct TaskDetailView: View {
         }, changed: { await appState.loadTask(taskId, quiet: true, changed: true) })
     }
 
-    /// A new answer the person gave after the agent had finished, once this page has loaded its task.
     private var answerToSendBack: AnswerToSendBack? {
         guard let answer = appState.answerToSendBack, let cards = steps.value, answer.matches(scope: appState.chatScope, task: cards.task.id) else { return nil }
         return answer
     }
 
-    /// Opens Send back with the answer in its note. A result that was taken or changed meanwhile has nothing to send back.
     private func sendBackWith(_ answer: AnswerToSendBack?) {
         guard let answer else { return }
         appState.answerToSendBack = nil
@@ -2891,13 +2815,11 @@ struct TaskDetailView: View {
         sendBackTarget = SendBackTarget(run: review.run, source: review.source)
     }
 
-    /// Change, once a run has ended: the same send back as a review, on the exact result shown.
     private func changeAfter(_ cards: StepCards) -> (() -> Void)? {
         guard canSendBack, let review = cards.review else { return nil }
         return { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
     }
 
-    /// Send back goes to a Mac that takes it (work.v1), never offline; the demo refuses it in plain words when sent.
     private var canSendBack: Bool {
         !isDemoDone && !appState.isOffline && (appState.usesDemoData || appState.macFeatures?.contains(WorkFeature.flag) == true)
     }
@@ -2951,7 +2873,6 @@ struct TaskDetailView: View {
         if owner === drafts, scope == appState.chatScope, result.task != taskId { replaceTaskRoute(result.task) }
     }
 
-    /// Update and check again: the same send back, with the Mac's own note about the branch, on the exact result shown.
     private func bringUpToDate(_ behind: BehindMain) async {
         guard steps.value?.behindMain == behind else { return }
         let owner = drafts
@@ -2974,7 +2895,6 @@ struct TaskDetailView: View {
         if owner === drafts, scope == appState.chatScope, result.task != taskId { replaceTaskRoute(result.task) }
     }
 
-    /// Finishing requires a review of the current terms from the Mac.
     @ViewBuilder
     private func finishDock(_ offer: FinishOffer) -> some View {
         if offer.isAct, appState.isOffline {
@@ -3087,8 +3007,6 @@ struct TaskDetailView: View {
         chat.scroll.release()
         withAnimation(ToolrollMotion.page(reduceMotion: reduceMotion || appState.scrollGate.isScrolling)) { proxy.scrollTo("changes", anchor: .top) }
     }
-
-    // MARK: Bits
 
     private func loadFailure(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -3209,7 +3127,6 @@ private struct TaskStages: View {
     }
 }
 
-/// A protected or release plan / result: outlined in ink, saying it always asks.
 private struct RiskBanner: View {
     let reason: AlwaysAsksReason
     let paths: [String]
@@ -3253,7 +3170,6 @@ private struct RiskBanner: View {
     }
 }
 
-/// The task's one notice: a confirmation (green), a changed plan/result (outlined), or why nothing happened.
 private struct NoticeView: View {
     let notice: TaskNotice
     let verb: PasskeyApprovalVerb
@@ -3309,7 +3225,6 @@ private struct NoticeView: View {
     }
 }
 
-/// Shown above the system passkey sheet: what this assertion signs, in the Mac's words (ADR 0005).
 struct SigningBanner: View {
     let wording: String?
 
@@ -3336,7 +3251,6 @@ struct SigningBanner: View {
     }
 }
 
-/// Accept with exception: failed checks first, the pinned result, then why it's OK.
 private struct ExceptionAcceptSheet: View {
     let title: String
     let pin: PinnedResult
@@ -3502,20 +3416,12 @@ extension String {
     }
 }
 
-// MARK: - Result evidence (work.result.v1)
-
-/// What the web's result shows besides the change: its proof screenshots and its check's output. Shown only when the
-/// Mac sends them; nothing at all when it doesn't (an older Mac) or the result saved neither.
 struct ResultEvidenceSection: View {
     let appState: CompanionAppState
     let task: String
-    /// The result run under review; nil: the task's current result, as the Mac picks it.
     let run: Int?
-    /// The task's latest result run: a retry that ends in another result reads that one's evidence.
     let latestRun: Int?
-    /// The review's "All 42 checks passed": said here, as the check's openable row once its output arrives.
     var passedSummary: String?
-    /// The failure is already said above: the output's row then only names what it opens.
     var failureSaid = false
     var onDemand = false
     var showEmpty = false
@@ -3607,7 +3513,6 @@ struct ResultEvidenceSection: View {
                 }
             } else if let evidence = current, !evidence.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
-                    // What it looks like before how it was checked.
                     beforeAfter(evidence)
                     if !shots.isEmpty {
                         screenshots(shots)
@@ -3632,7 +3537,6 @@ struct ResultEvidenceSection: View {
                 evidence = cached
                 loaded?(cached.evidence)
             } else if evidence?.key != key {
-                // Another result or scope: nothing of the last one stays on screen while this one loads.
                 evidence = nil
                 loaded?(nil)
             }
@@ -3698,7 +3602,6 @@ struct ResultEvidenceSection: View {
     }
 }
 
-/// One screenshot, read once and kept for the session; a spinner while it loads, and a retry when it can't be read.
 struct ResultShotImage: View {
     let appState: CompanionAppState
     let task: String
@@ -3713,7 +3616,6 @@ struct ResultShotImage: View {
     @State private var failed = false
     @State private var attempt = 0
 
-    /// The row's are small; full screen they can be zoomed.
     @State private var visible = false
     private var detail: ProofDetail { fit == .fill ? .row : .full }
     private var key: String { ResultImages.key(scope: scope, task: task, run: run, artifact: shot.artifact) }
@@ -3722,9 +3624,7 @@ struct ResultShotImage: View {
         ZStack {
             ToolrollTheme.raised
             if let image = (image ?? ResultImages.shared.picture(key, detail)).map({ Image(decorative: $0.image, scale: 1) }) {
-                // Filled, it shows the top of the screen, where a screen says what it is.
                 if fit == .fill {
-                    // Its overflow is clipped but would still take taps meant for the row below.
                     Color.clear.overlay(alignment: .top) { image.resizable().aspectRatio(contentMode: .fill).allowsHitTesting(false) }
                 } else {
                     image.resizable().aspectRatio(contentMode: fit)
@@ -3769,7 +3669,6 @@ struct ResultShotImage: View {
     }
 }
 
-/// A result's screenshots full screen: swipe between them, pinch or double-tap to zoom.
 struct ResultScreenshotViewer: View {
     let appState: CompanionAppState
     let task: String
@@ -3777,7 +3676,6 @@ struct ResultScreenshotViewer: View {
     let scope: String?
     let shots: [ResultScreenshot]
 
-    // Set before the pages exist: a page drawn first with no picture chosen stayed blank.
     @State private var current: Int
     @Environment(\.dismiss) private var dismiss
 
@@ -3822,7 +3720,6 @@ struct ResultScreenshotViewer: View {
     }
 }
 
-/// Pinch to zoom (1×–4×), drag while zoomed, double-tap to zoom in or back.
 private struct ZoomableShot<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @State private var scale: CGFloat = 1
@@ -3859,7 +3756,6 @@ private struct ZoomableShot<Content: View>: View {
     }
 }
 
-/// "All 42 checks passed", from the Checks step, when the Mac sent no check output to open.
 struct PassedChecksLabel: View {
     let text: String
 
@@ -3870,7 +3766,6 @@ struct PassedChecksLabel: View {
     }
 }
 
-/// A result's summary, kept to a few lines until it is opened, so the screenshots stay in view.
 private struct ResultSummaryText: View {
     let text: String
     @State private var open = false
@@ -3905,11 +3800,9 @@ private struct ResultSummaryText: View {
     }
 }
 
-/// Why the checks failed, in plain words, where the decision starts. Until the Mac sends the output it says what is known.
 private struct ResultFailureCard: View {
     let failure: ResultFailure?
     let command: String?
-    /// What else refuses it (a high-severity finding), in the Mac's own words.
     let others: [String]
 
     var body: some View {
@@ -3944,13 +3837,9 @@ private struct ResultFailureCard: View {
     }
 }
 
-/// The check's output, collapsed to one line that says how it went; open, its command and the lines up to the one it
-/// failed on (the whole log is on the Mac).
 struct ResultCheckDisclosure: View {
     let checks: ResultCheckOutput
-    /// Its one line ("Check failed · exit 1", or the review's "All 42 checks passed").
     var title: String?
-    /// Plain ink and no mark: the result's failure is said above.
     var quiet = false
     var fullOutput: URL?
     var earlier: ((Int) async throws -> [ResultCheckOutput.Line])?
@@ -4073,7 +3962,6 @@ private struct DoneToastGlass: ViewModifier {
 }
 
 extension LiveFleetTile {
-    /// The agent's plan as the shared view draws it; nil until the agent has one.
     var planSteps: [PlanProgress.Step]? {
         if let items = plan?.items, !items.isEmpty {
             return items.map { PlanProgress.Step(text: $0.text, status: $0.status) }
@@ -4086,7 +3974,6 @@ extension LiveFleetTile {
     }
 }
 
-/// A folding row whose arrow matches the rows that open a page, so the list reads as one set.
 private struct QuietDisclosure: DisclosureGroupStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -4138,7 +4025,6 @@ private struct DecisionNoteField<Actions: View>: View {
     }
 }
 
-/// Whether the page's own title is still on screen under the bar, so the bar doesn't say it a second time.
 private struct PageTitleWatch: ViewModifier {
     let barBottom: CGFloat
     @Binding var shown: Bool
@@ -4230,7 +4116,6 @@ private struct TaskRetryComposerView: View {
     }
 }
 
-/// Reads the drafts waiting on this task without taking any room on the page.
 private struct TaskProposalReader: View {
     let app: CompanionAppState
     let task: String

@@ -32,7 +32,6 @@ struct ToolrollCompanionApp: App {
                     guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
                           let screen = (note.object as? UIScreen) ?? UIApplication.shared.connectedScenes
                             .compactMap({ ($0 as? UIWindowScene)?.keyWindow?.screen }).first else { return }
-                    // The hardware shortcut strip leaves room for the drawer.
                     appState.shelfKeyboardUp = frame.intersection(screen.bounds).height > DesignTokens.targetTouch * 2
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
@@ -46,18 +45,12 @@ struct ToolrollCompanionApp: App {
                 .preferredColorScheme(appearance.preferredScheme)
                 .tint(appearance.tintText)
                 .background {
-                    // Cover the app as soon as it stops being active (C7), so the app switcher never keeps a snapshot
-                    // of a diff, a pairing code or a pasted payload: SwiftUI may not draw the cover in time if it waits
-                    // for .background. Not while a pairing, the scanner or a system prompt (camera, Local Network) is
-                    // up: those make the app inactive too, and the cover would hide what they're about.
                     PrivacyCurtain(drawn: scenePhase == .background || (scenePhase == .inactive && !appState.suppressesPrivacyCover))
                         .accessibilityHidden(true)
                 }
                 #if DEBUG
                 .task { SystemSurfaces.shared.publishDemoIfAsked() }
                 .task { await SystemSurfaces.shared.endActivitiesIfAsked() }
-                // DEBUG only: `--siri-draft <words>` routes an "Ask the lead" draft; `--roadmap-draft <title>` routes
-                // an AddToRoadmapIntent / Share extension draft (opens pre-filled sheet; never silent-submits).
                 .task {
                     let args = ProcessInfo.processInfo.arguments
                     #if DEBUG && targetEnvironment(simulator)
@@ -88,8 +81,6 @@ struct ToolrollCompanionApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     appState.protectedDataChanged(false)
                 }
-                // The app can initialize before protected data is available and first appear
-                // in an already active scene. The state transition is idempotent.
                 .onAppear { appState.protectedDataChanged(UIApplication.shared.isProtectedDataAvailable) }
                 .onChange(of: scenePhase) { _, phase in
                     appState.sceneChanged(inactive: phase == .inactive)
@@ -111,7 +102,6 @@ struct ToolrollCompanionApp: App {
 
 private struct RootView: View {
     #if DEBUG
-    /// `--page-width 320` draws the whole demo app that wide, for screens narrower than the Simulator's own.
     private static let pageWidth: CGFloat? = {
         let args = ProcessInfo.processInfo.arguments
         guard args.contains("--demo"), let i = args.firstIndex(of: "--page-width"), i + 1 < args.count else { return nil }
@@ -138,10 +128,8 @@ private struct RootView: View {
             } else if appState.connection == .unpaired {
                 WelcomePairingView(appState: appState).readableColumn()
             } else if appState.lockState != .open {
-                // Nothing of the work is drawn until the unlock finishes.
                 UnlockCover(appState: appState).readableColumn()
             } else if appState.approvalsSetup != nil {
-                // The pairing flow's last step: turn on approvals with a passkey.
                 TurnOnApprovalsView(appState: appState).readableColumn()
             } else {
                 #if DEBUG
@@ -159,7 +147,6 @@ private struct RootView: View {
         #if DEBUG
         .frame(width: Self.pageWidth)
         #endif
-        // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
         .onOpenURL { url in
             guard url.scheme == "https" else { SystemRouter.shared.open(url); return }
             guard pairingLink == nil, appState.pairing == .idle, appState.approvalsSetup == nil,
@@ -207,7 +194,6 @@ private struct RootView: View {
                         }
                     }
                     .id(appState.chatScope)
-                    // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
                     .sheet(item: $appState.flowDecision) { read in
                         FlowDecisionView(appState: appState, read: read)
                     }
@@ -219,8 +205,6 @@ private struct RootView: View {
                     .systemRoutes(app: appState)
                 }
                 #else
-                // Keyed by the Mac on screen: switching Macs rebuilds the screens, so nothing of the previous Mac (an
-                // open task, a sheet, a diff, a half-typed comment) stays up to act on the new one.
                 Group {
                     if sizeClass == .regular {
                         IPadRootView(appState: appState)
@@ -229,7 +213,6 @@ private struct RootView: View {
                     }
                 }
                 .id(appState.chatScope)
-                // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
                 .sheet(item: $appState.flowDecision) { read in
                     FlowDecisionView(appState: appState, read: read)
                 }
@@ -243,7 +226,6 @@ private struct RootView: View {
     }
 }
 
-/// A workflow step's questions or options, on the card they belong to.
 private struct SkillRunSheet: View {
     let appState: CompanionAppState
     let run: CompanionAppState.LiveSkillRun
@@ -262,7 +244,6 @@ private struct SkillRunSheet: View {
     }
 }
 
-/// "Unlock approvals when I open Toolroll": the app stays covered until one passkey (or, for viewing only, Face ID).
 private struct UnlockCover: View {
     let appState: CompanionAppState
 
@@ -275,8 +256,6 @@ private struct UnlockCover: View {
                     .font(.system(size: 26, weight: .semibold))
                     .tracking(-0.5)
                     .foregroundStyle(ToolrollTheme.ink)
-                // Viewing only is a possible outcome (offline, Always ask, the Mac asks every time): promise nothing about
-                // approvals here. What approvals do shows after the unlock, where they are.
                 Text("Unlock to see your work.")
                     .font(.subheadline)
                     .foregroundStyle(ToolrollTheme.muted)
@@ -317,8 +296,6 @@ private struct UnlockCover: View {
 }
 
 private extension View {
-    /// The one-column screens (pairing, unlock, turning on approvals) keep a readable width on a wide iPad window
-    /// instead of stretching their text and buttons edge to edge; the paper still fills the window.
     func readableColumn() -> some View {
         frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
@@ -326,8 +303,6 @@ private extension View {
     }
 }
 
-/// Holds the cover in a window of its own, above every sheet, its title and its search field. Drawn over the app's root
-/// view, it lies under whatever is presented.
 private struct PrivacyCurtain: UIViewRepresentable {
     let drawn: Bool
 
@@ -448,13 +423,10 @@ private struct DebugWorkflowPreviewHost: View {
 #endif
 
 extension View {
-    /// `opensMenu`: the screen has a `toolbarTitleMenu`. A title of our own is only text to VoiceOver, so it says it can be pressed.
-    /// Not `shown`: the bar draws no title, and VoiceOver still says it.
     func phoneTitle(_ title: String, opensMenu: Bool = false, shown: Bool = true) -> some View {
         phoneTitle(title, opensMenu: opensMenu, shown: shown) { if false { EmptyView() } }
     }
 
-    /// `instead`: what takes the whole title line while it is there.
     func phoneTitle<Instead: View>(_ title: String, opensMenu: Bool = false, shown: Bool = true, @ViewBuilder instead: () -> Instead?) -> some View {
         let instead = instead()
         return navigationTitle(title).toolbar {
@@ -505,8 +477,6 @@ struct SessionTitle<Title: View>: View {
     }
 }
 
-/// Pinned slim strip for screens using native iOS 26 navigationTitle/navigationSubtitle where the bar
-/// has no custom `.principal` slot, disappearing automatically the moment the session locks or expires.
 struct SessionIndicatorBar: View {
     @Environment(CompanionAppState.self) private var app
 
