@@ -387,6 +387,10 @@ public struct CanvasWorkspaceView: View {
         .background(ToolrollPalette.ground)
     }
 
+    private var staleCount: Int {
+        store.canvasArtboards.filter { $0.latestImagePath != nil && $0.cachedStateKey != store.canvasStateKey && !$0.isHydrating }.count
+    }
+
     @ViewBuilder
     private var captureControls: some View {
         if store.captureRoot == nil {
@@ -398,7 +402,7 @@ public struct CanvasWorkspaceView: View {
                 ProgressView().controlSize(.small).help(progress)
                 Text("Capturing…").font(.caption).help(progress)
             } else if store.canvasTarget != nil || store.canvasServer != nil {
-                Button("Capture") { store.captureOrSetUp() }
+                Button(staleCount > 0 ? "Refresh preview" : "Capture") { store.captureOrSetUp() }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     .disabled(!store.hydratingBoardIds.isEmpty)
             }
@@ -1217,7 +1221,6 @@ extension CanvasWorkspaceView {
     }
 
     fileprivate var webSectionHeader: some View {
-        let staleCount = store.canvasArtboards.filter { $0.latestImagePath != nil && $0.cachedStateKey != store.canvasStateKey && !$0.isHydrating }.count
         return HStack(spacing: 12) {
             sectionTitle("Web")
             sectionDetail((store.discoveredCanvasRoutes.count > store.canvasArtboards.count
@@ -1225,8 +1228,8 @@ extension CanvasWorkspaceView {
                            : "\(store.canvasArtboards.count) screens")
                           + (store.canvasHeadCommit.isEmpty ? "" : " · @\(store.canvasHeadCommit.prefix(7))"))
             if staleCount > 0 {
-                staleStatus("\(staleCount) stale · web files changed")
-                    .help("These files changed since the last capture.")
+                staleStatus("Preview out of date")
+                    .help(staleCount == 1 ? "One screen changed since the last capture." : "\(staleCount) screens changed since the last capture.")
             }
             Spacer(minLength: 0)
         }
@@ -1243,8 +1246,8 @@ extension CanvasWorkspaceView {
                               + (index.device.map { " · \($0)" } ?? ""))
                     .help("Captured \(index.capturedAt) at \(index.commit) on \(index.device ?? "the Simulator") \(index.os ?? "")")
                 if section.isStale {
-                    staleStatus("Stale · \(section.surface.paths.joined(separator: ", ")) changed")
-                        .help("The app's files changed since these screens were captured. Recapture to see the current app.")
+                    staleStatus("Preview out of date")
+                        .help("\(section.surface.paths.joined(separator: ", ")) changed since the last capture.")
                 }
             } else {
                 sectionDetail("not captured yet")
@@ -1277,7 +1280,7 @@ extension CanvasWorkspaceView {
                 if section.surface.kind == "mac" {
                     sectionDetail("Capture with scripts/canvas-capture-mac.sh").textSelection(.enabled)
                 } else {
-                    recaptureButton(section, label: "Recapture", prominent: section.captures == nil || section.isStale)
+                    recaptureButton(section, label: section.isStale ? "Refresh preview" : "Recapture", prominent: section.captures == nil || section.isStale)
                 }
             }
         }

@@ -108,10 +108,10 @@ private func checkShelfJourney(animated: Bool) async throws {
     try await press(summary)
     #expect(!store.primaryShelf.selection.expanded)
     #expect(store.workDraftText == draft)
-    try await until("the folded height after leaving the project") { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
+    try await until("the folded height after leaving the project") { abs(scroll.documentVisibleRect.height - fullHeight) < 1 && atEnd(scroll) }
     scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.documentVisibleRect.minY - 250))
     scroll.reflectScrolledClipView(scroll.contentView)
-    try await until("Jump to latest after scrolling up") { shelfFrame("Jump to latest", in: screen.window.contentView) != nil }
+    try await until("Scroll to end after scrolling up") { shelfFrame("Scroll to end", in: screen.window.contentView) != nil }
     let reading = scroll.documentVisibleRect.minY
     let readingHeight = scroll.documentVisibleRect.height
     try await press(summary)
@@ -123,7 +123,7 @@ private func checkShelfJourney(animated: Bool) async throws {
     try await press("Fold shelf")
     try await until("the original height while reading earlier messages") { abs(scroll.documentVisibleRect.height - readingHeight) < 1 }
     #expect(abs(scroll.documentVisibleRect.minY - reading) < 1)
-    try await press("Jump to latest")
+    try await press("Scroll to end")
     try await until("the full height after jumping to the latest message") { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
     try await press(summary)
     try await press("toolroll, Start workflow on preset task creation")

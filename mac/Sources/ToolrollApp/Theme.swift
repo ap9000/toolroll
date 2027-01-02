@@ -359,7 +359,7 @@ public enum ToolrollPalette {
     public static var onTint: Color {
         if let hex = custom?.tint, let rgb = WorkspaceThemeStore.parseHex(hex) {
             let lum = ToolrollColor.relativeLuminance(r: rgb.r, g: rgb.g, b: rgb.b)
-            return lum > 0.36 ? Color.black : Color.white
+            return ButtonTheme.contrastingInk(luminance: lum)
         }
         let choice = WorkspaceThemeEngine.shared.appearance.value.accentChoice
         return choice == .ink || (choice == .theme && theme != .system) ? base.surfaceWindow : DesignTokens.tintOnAction
@@ -765,6 +765,18 @@ private struct ToolrollIconButtonBody: View {
 }
 
 public extension View {
+    @MainActor
+    internal func composerSurface(dropping: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusComposer, style: .continuous)
+        return background(ToolrollPalette.paper, in: shape)
+            .overlay {
+                if dropping {
+                    shape.strokeBorder(ToolrollPalette.live, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+
     func toolrollHoverSurface(cornerRadius: CGFloat = 5, isSelected: Bool = false) -> some View {
         modifier(ToolrollHoverSurfaceModifier(cornerRadius: cornerRadius, isSelected: isSelected))
     }
@@ -802,7 +814,6 @@ private struct FloatingInsetSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let borderOpacity = colorScheme == .dark ? 0.55 : 0.45
         let shadowOpacity = colorScheme == .dark ? 0.28 : 0.06
         content
             .background {
@@ -815,11 +826,6 @@ private struct FloatingInsetSurfaceModifier: ViewModifier {
                 }
             }
             .clipShape(shape)
-            .overlay {
-                if kind == .sidebar {
-                    shape.strokeBorder(ToolrollPalette.line.opacity(borderOpacity), lineWidth: 0.75)
-                }
-            }
             .shadow(color: kind == .sidebar ? Color.black.opacity(shadowOpacity) : .clear, radius: 6, y: 1.5)
     }
 }

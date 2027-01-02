@@ -118,13 +118,15 @@ public struct InboxSidebarView: View {
                         store.selectedProject = nil
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 11, weight: .semibold))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ToolrollIconButtonStyle(size: 28))
+                    .accessibilityLabel("Clear project filter")
+                    .help("Clear project filter")
                 }
                 .foregroundStyle(ToolrollPalette.ink)
                 .padding(.horizontal, 9)
-                .frame(height: 26)
+                .frame(minHeight: 28)
                 .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
@@ -277,7 +279,7 @@ public struct InboxSidebarView: View {
                                 }
                             } header: {
                                 CollapsibleBucketHeader(
-                                    title: ThreadBucket.waiting.rawValue,
+                                    title: "Queued",
                                     count: store.queuedRows.count,
                                     isExpanded: $store.isWaitingExpanded
                                 )
@@ -544,7 +546,8 @@ public struct InboxSidebarView: View {
                 ForEach(chats) { thread in chatThreadRow(thread) }
                 ForEach(store.settledRows.prefix(store.settledDisplayLimit)) { row in settledRow(row) }
                 if store.settledRows.count > store.settledDisplayLimit {
-                    Button("Show \(store.settledRows.count - store.settledDisplayLimit) more") { store.settledDisplayLimit += 15 }
+                    let batch = min(15, store.settledRows.count - store.settledDisplayLimit)
+                    Button("Show \(batch) more") { store.settledDisplayLimit += batch }
                 }
             }
         } header: {
@@ -699,24 +702,9 @@ public struct InboxSidebarView: View {
                     Label("Project Settings…", systemImage: "folder.badge.gearshape")
                 }
                 Button {
-                    store.showWorkspacePairing()
-                } label: {
-                    Label("Connect Remote Workspace…", systemImage: "network")
-                }
-                Button {
-                    store.isAddProjectSheetOpen = true
-                } label: {
-                    Label("Add Local Project…", systemImage: "folder.badge.plus")
-                }
-                Button {
                     PermissionPanel.shared.show(store: store)
                 } label: {
                     Label("Permissions…", systemImage: "lock.shield")
-                }
-                Button {
-                    store.showChatIntegration()
-                } label: {
-                    Label("Connect a Chat App…", systemImage: "iphone")
                 }
                 Divider()
                 Button {
@@ -1230,7 +1218,7 @@ struct SidebarCountHeader: View {
                 .foregroundColor(ToolrollPalette.isThemed ? ToolrollPalette.muted : nil)
             Text("\(count)")
                 .monospacedDigit()
-                .foregroundStyle(ToolrollPalette.isThemed ? AnyShapeStyle(ToolrollPalette.muted) : AnyShapeStyle(.tertiary))
+                .foregroundStyle(DesignTokens.textSecondaryOpaque)
                 .contentTransition(.numericText(countsDown: true))
                 .animation(.snappy, value: count)
         }

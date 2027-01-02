@@ -161,7 +161,7 @@ extension AccountSwitchTests {
             try await until(id) { screen.containsIdentifier(id) && screen.control(id)?.accessibilityPerformPress?() == true }
         }
         let cursor = Cursor(screen.window)
-        try await press("agent." + lane.id)
+        try await until("Open the chat controls") { screen.press("Steer or stop " + lane.title) }
         if steer {
             do {
                 try await until("the note") {

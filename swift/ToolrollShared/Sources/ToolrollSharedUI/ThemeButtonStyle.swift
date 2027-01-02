@@ -72,7 +72,11 @@ public struct ButtonTheme: Sendable, Equatable {
             if a >= 0.40 { return (fill, .black) }
             return (darkenedForWhite(fill, in: env), .white)
         }
-        return (fill, (a + 0.05) / 0.05 >= 1.05 / (a + 0.05) ? .black : .white)
+        return (fill, Self.contrastingInk(luminance: a))
+    }
+
+    public static func contrastingInk(luminance: Double) -> Color {
+        (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? .black : .white
     }
 
     // Find the brightest passing shade, scaling all sRGB channels together to preserve hue.
@@ -178,20 +182,12 @@ private struct TactileButtonChrome: ButtonStyle {
     let plain: Bool
     let enabled: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.toolrollScrolling) private var scrolling
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed && enabled
-        let borderOpacity: Double = {
-            if plain { return 0 }
-            switch role {
-            case .primary: return enabled ? 0.16 : 0.08
-            case .secondary: return hovered && enabled ? 0.22 : 0.12
-            case .stop: return hovered && enabled ? 0.34 : 0.22
-            }
-        }()
-        let borderColor: Color = role == .primary ? .white : (role == .stop ? DesignTokens.diffRemoved : .primary)
         configuration.label
             .background {
                 if !plain {
@@ -199,7 +195,9 @@ private struct TactileButtonChrome: ButtonStyle {
                     if hovered && enabled && !pressed {
                         shape.fill(Color.primary.opacity(role == .primary ? 0.06 : 0.055))
                     }
-                    shape.stroke(borderColor.opacity(borderOpacity), lineWidth: 0.75)
+                    if contrast == .increased {
+                        shape.stroke(Color.primary, lineWidth: 1)
+                    }
                 } else if hovered && enabled {
                     shape.fill(Color.primary.opacity(0.06))
                 }

@@ -145,7 +145,7 @@ public struct SlashCommandItem: Identifiable, Equatable, Hashable, Sendable {
             SlashCommandItem(name: "swarm", description: "Start a multi-agent swarm on a shared brief", kind: .builtin, argsHint: "<brief>"),
             SlashCommandItem(name: "goal", description: "Create a task with a drafted plan first", kind: .builtin, argsHint: "<objective>"),
             SlashCommandItem(name: "workflow", description: "Run a saved project workflow", kind: .builtin, argsHint: "[prompt]"),
-            SlashCommandItem(name: "task", description: "Create a task in an isolated worktree", kind: .builtin, argsHint: "<description>"),
+            SlashCommandItem(name: "task", description: "Start a task in a separate copy", kind: .builtin, argsHint: "<description>"),
         ]
         if includeWorkspace {
             items.append(contentsOf: [
@@ -168,6 +168,8 @@ public struct SlashCommandMenu: View {
     let onDismiss: (() -> Void)?
 
     @State private var hoveredID: String?
+    @Environment(\.toolrollInterface) private var interface
+    @Environment(\.accessibilityReduceTransparency) private var reduced
     @Environment(\.toolrollThemeColors) private var colors
 
     public init(
@@ -236,16 +238,14 @@ public struct SlashCommandMenu: View {
             }
         }
         .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(colors.surfaceCell.opacity(0.86))
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            if interface == .classic || reduced {
+                shape.fill(colors.surfaceCell)
+            } else if #available(iOS 26, macOS 26, *) {
+                Color.clear.glassEffect(.regular, in: shape)
+            } else {
+                shape.fill(.regularMaterial)
             }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(DesignTokens.separator.opacity(0.75), lineWidth: 0.75)
         }
         .shadow(color: Color.black.opacity(0.22), radius: 16, x: 0, y: 6)
         .accessibilityElement(children: .contain)

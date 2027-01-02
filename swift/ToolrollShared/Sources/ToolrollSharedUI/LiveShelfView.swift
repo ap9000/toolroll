@@ -142,6 +142,10 @@ public struct ShelfRow<Shelf: View, Pill: View>: View {
     private let pill: Pill
     @Environment(\.dynamicTypeSize) private var size
 
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var width
+    #endif
+
     /// `shown`: false while the message doesn't go to the Lead, so its model says nothing.
     public init(expanded: Bool, shown: Bool = true, @ViewBuilder shelf: () -> Shelf, @ViewBuilder pill: () -> Pill) {
         self.expanded = expanded
@@ -154,6 +158,13 @@ public struct ShelfRow<Shelf: View, Pill: View>: View {
         let paired = shown && !expanded
         ShelfRowLayout(stacked: size >= .xLarge) {
             VStack(spacing: 0) { shelf }.environment(\.pairedShelf, paired)
+                #if os(iOS)
+                .transformEnvironment(\.liveShelfHeight) { height in
+                    if width == .compact && !size.isAccessibilitySize {
+                        height = min(height, 4 * DesignTokens.targetTouch + DesignTokens.spaceMd)
+                    }
+                }
+                #endif
             if paired { VStack(spacing: 0) { pill } }
         }
     }
@@ -415,7 +426,7 @@ public struct LiveShelfView: View {
 
     #if os(iOS)
     private let target = DesignTokens.targetTouch
-    private let rowHeight: CGFloat = 62
+    private let rowHeight = DesignTokens.targetTouch
     #else
     private let target: CGFloat = 40
     private let rowHeight: CGFloat = 60
@@ -593,14 +604,13 @@ public struct LiveShelfView: View {
         return Button {
             if compact { dismissInput() } else { change { $0.expanded.toggle() } }
         } label: {
-            Group {
-                if pill {
-                    ViewThatFits(in: .horizontal) {
-                        summaryLine(pill, timed: true)
-                        summaryLine(pill, timed: false)
-                    }
-                } else {
+            ViewThatFits(in: .horizontal) {
+                if earliestRunningSince != nil {
                     summaryLine(pill, timed: true)
+                }
+                summaryLine(pill, timed: false)
+                if let asks = model.asks {
+                    summaryLine(pill, timed: false, priority: asks)
                 }
             }
             .padding(.horizontal, pill ? DesignTokens.spaceMd : LiveShelfView.inset)
@@ -621,12 +631,13 @@ public struct LiveShelfView: View {
         #endif
     }
 
-    private func summaryLine(_ pill: Bool, timed: Bool) -> some View {
+    private func summaryLine(_ pill: Bool, timed: Bool, priority: String? = nil) -> some View {
         HStack(spacing: DesignTokens.spaceSm) {
-            if model.live != nil {
+            if model.live != nil && priority == nil {
                 ActiveWorkRing(size: pill ? DesignTokens.spaceMd : 13, lineWidth: 1.6, color: DesignTokens.statusWorking)
             }
-            words.font(pill ? DesignTokens.typeCallout.weight(.medium) : DesignTokens.typeFootnote).monospacedDigit()
+            (priority.map { Text(verbatim: $0).fontWeight(.medium).foregroundStyle(primary) } ?? words)
+                .font(pill ? DesignTokens.typeCallout.weight(.medium) : DesignTokens.typeFootnote).monospacedDigit()
                 .lineLimit(pill ? 1 : nil).fixedSize(horizontal: false, vertical: !pill)
             if !pill { Spacer(minLength: 0) }
             if timed, let earliest = earliestRunningSince {
@@ -644,7 +655,7 @@ public struct LiveShelfView: View {
     private var words: Text {
         guard let asks = model.asks else { return Text(verbatim: model.summary) }
         let ask = Text(verbatim: asks).fontWeight(.medium).foregroundStyle(primary)
-        return model.live.map { Text(verbatim: $0 + " · ") + ask } ?? ask
+        return model.live.map { ask + Text(verbatim: " · " + $0) } ?? ask
     }
 
     private var earliestRunningSince: Date? {
@@ -671,7 +682,7 @@ public struct LiveShelfView: View {
                 }
                 Image(systemName: "chevron.right").font(DesignTokens.typeCaption).foregroundStyle(muted)
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, large ? 8 : 2)
             .frame(minHeight: rowHeight).contentShape(Rectangle())
         }
         .accessibilityIdentifier("shelf.project.\(group.id)")

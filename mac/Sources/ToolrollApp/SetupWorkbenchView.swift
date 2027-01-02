@@ -36,7 +36,7 @@ public struct SetupWorkbenchView: View {
             HStack {
                 Menu("More options") {
                     if !store.isLocalSession && (store.client != nil || store.activeProfile.isDemo) {
-                        Button(store.activeProfile.isDemo ? "Leave demo and start local engine" : "Start local engine") {
+                        Button(store.activeProfile.isDemo ? "Leave demo and start Toolroll on this Mac" : "Start Toolroll on this Mac") {
                             Task { await store.startLocalEngine() }
                         }
                     }

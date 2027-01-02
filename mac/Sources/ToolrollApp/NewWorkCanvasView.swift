@@ -32,7 +32,7 @@ public struct NewWorkCanvasView: View {
             case .lead: "Coordinate work across repos or let Lead pick the best setup."
             case .crew: "Drafted multi-agent steps with agents collaborating as a swarm."
             case .workflow: "Run a saved project workflow or draft custom steps."
-            case .task: "Plan before building in an isolated worktree."
+            case .task: "Plan first, then build in a separate copy."
             }
         }
     }
@@ -48,6 +48,7 @@ public struct NewWorkCanvasView: View {
     @State private var isComposerDropTargeted: Bool = false
     @State private var workflows = TaskWorkflowSelection()
     @FocusState private var promptFocused: Bool
+    @State private var voiceField = UUID()
     @State private var slashIndex: Int = 0
     @State private var slashDismissed: String? = nil
     @State private var swarmRoster = SwarmRoster()
@@ -116,6 +117,7 @@ public struct NewWorkCanvasView: View {
                             if (mode != .lead && mode != .crew) || store.leadChat.canSend || store.activeProfile.isDemo, let problem = composer.problem {
                                 Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                             }
+                            VoiceListeningPill()
                             if !composer.attachments.isEmpty {
                                 ComposerAttachmentStrip(attachments: composer.attachments) { removedId in
                                     composer.attachments.removeAll { $0.id == removedId }
@@ -126,7 +128,7 @@ public struct NewWorkCanvasView: View {
                                 if composer.text.isEmpty {
                                     Text(promptPlaceholder)
                                         .font(.system(size: 14))
-                                        .foregroundStyle(ToolrollPalette.muted.opacity(0.8))
+                                        .foregroundStyle(DesignTokens.textSecondaryOpaque)
                                         .padding(.horizontal, 5)
                                         .padding(.top, composer.attachments.isEmpty ? 4 : 0)
                                         .allowsHitTesting(false)
@@ -207,13 +209,6 @@ public struct NewWorkCanvasView: View {
                                                 selected ? ToolrollPalette.tint.opacity(0.14) : ToolrollPalette.field,
                                                 in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
                                             )
-                                            .overlay {
-                                                RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
-                                                    .strokeBorder(
-                                                        selected ? ToolrollPalette.tint.opacity(0.55) : ToolrollPalette.line.opacity(0.45),
-                                                        lineWidth: selected ? 1 : 0.75
-                                                    )
-                                            }
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
@@ -226,19 +221,16 @@ public struct NewWorkCanvasView: View {
                                 attachButton
                                 Spacer(minLength: 8)
                                 modelPickerButton
-                                sendButton
+                                if composer.isEmpty || VoiceDictationController.shared.isListening {
+                                    VoiceMicButton(compact: false)
+                                        .frame(width: 28, height: 28)
+                                } else {
+                                    sendButton
+                                }
                             }
                         }
                         .padding(14)
-                        .toolrollGlassPanel(cornerRadius: 18, interactive: true)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .strokeBorder(
-                                    isComposerDropTargeted ? ToolrollPalette.live : Color.primary.opacity(0.12),
-                                    style: isComposerDropTargeted ? StrokeStyle(lineWidth: 1.5, dash: [5, 4]) : StrokeStyle(lineWidth: 0.75)
-                                )
-                        )
-                        .shadow(color: Color.black.opacity(0.24), radius: 14, y: 4)
+                        .composerSurface(dropping: isComposerDropTargeted)
                         .onComposerPaste(isActive: !store.activeProfile.isDemo && promptFocused) { incoming in
                             appendUniqueAttachments(incoming, to: &composer.attachments)
                         }
@@ -322,6 +314,10 @@ public struct NewWorkCanvasView: View {
             }
             return true
         }
+        .onChange(of: store.accountMark, initial: true) { _, _ in
+            VoiceDictationController.shared.write(into: store.newWorkDraft.text, as: voiceField)
+        }
+        .onDisappear { VoiceDictationController.shared.leave(voiceField) }
         .onAppear {
             if store.activeProject == nil {
                 store.activeProject = store.selectedProject ?? store.allProjects.first

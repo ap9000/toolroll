@@ -179,7 +179,7 @@ struct WorkHomeView: View {
                 homeCanvas
             }
         }
-        .background(ToolrollPalette.isThemed ? ToolrollPalette.ground : ToolrollPalette.ground.opacity(0.45))
+        .background(ToolrollPalette.ground)
         .shelfPane(store, store.primaryShelf, focused: quickPromptFocused)
         .onAppear {
             if let pending = store.pendingComposerDraft, !pending.isEmpty {
@@ -211,13 +211,9 @@ struct WorkHomeView: View {
             .pageColumn()
             .padding(.vertical, DesignTokens.spaceXs)
 
-            ZStack(alignment: .bottom) {
-                LeadTranscript(store: store, crew: crew, wide: true, bottomInset: composerDockHeight + 16)
-
-                composerDock
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerDockHeight = max(84, $0) }
-                    .padding(.bottom, 10)
-            }
+            LeadTranscript(store: store, crew: crew, wide: true)
+            composerDock
+                .padding(.bottom, 10)
         }
     }
 
@@ -602,22 +598,7 @@ struct WorkHomeView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill((store.showLeadConversation ? ToolrollPalette.field : ToolrollPalette.paper).opacity(0.72))
-            }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    isComposerDropTargeted ? ToolrollPalette.live : Color.primary.opacity(0.12),
-                    lineWidth: isComposerDropTargeted ? 1.5 : 0.75
-                )
-        }
-        .shadow(color: Color.black.opacity(0.22), radius: 18, x: 0, y: 6)
+        .composerSurface(dropping: isComposerDropTargeted)
         .onComposerPaste(isActive: !store.activeProfile.isDemo && quickPromptFocused) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
@@ -637,14 +618,12 @@ struct WorkHomeView: View {
     }
 
     private var homePromptField: some View {
-        TextField(
-            currentGear == .lead ? crewBox?.placeholder ?? "Message Lead"
-                : currentGear == .crew ? "Describe the work for a multi-agent swarm…"
-                : currentGear == .chat ? "Message \(store.defaultChatProvider.displayName)…"
-                : "Describe the task…",
-            text: $store.workDraftText,
-            axis: .vertical
-        )
+        let placeholder = currentGear == .lead ? crewBox?.placeholder ?? "Message Lead"
+            : currentGear == .crew ? "Describe the work for a multi-agent swarm…"
+            : currentGear == .chat ? "Message \(store.defaultChatProvider.displayName)…"
+            : "Describe the task…"
+        return TextField(placeholder, text: $store.workDraftText,
+                         prompt: Text(placeholder).foregroundColor(DesignTokens.textSecondaryOpaque), axis: .vertical)
         .textFieldStyle(.plain)
         .font(.system(size: 14))
         .foregroundStyle(ToolrollPalette.ink)
@@ -710,16 +689,22 @@ struct WorkHomeView: View {
                 MacLeadModel(store: store, scope: scope, onDemand: true).equatable().id(scope).id(store.accountMark)
             }
 
-            if store.workDraft.isSending { working }
+            deliverySlot
+        }
+    }
 
-            VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
-
+    @ViewBuilder private var deliverySlot: some View {
+        if store.workDraft.isSending {
+            working
+        } else if store.workDraft.isEmpty || VoiceDictationController.shared.isListening {
+            VoiceMicButton(compact: false)
+                .frame(width: 28, height: 28)
+        } else {
             let sendDisabled = (currentGear == .workflow && (!workflows.ready(workflowProject) || workflows.preset == nil))
-                || store.workDraft.isEmpty || store.workDraft.isSending
                 || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo) || crewBox?.sends == false
             Button { submitQuickPrompt() } label: {
                 Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 28)
                     .foregroundStyle(sendDisabled ? ToolrollPalette.muted : ToolrollPalette.onTint)
                     .background(sendDisabled ? ToolrollPalette.raised : ToolrollPalette.tint, in: Circle())
             }
@@ -739,11 +724,9 @@ struct WorkHomeView: View {
             }
             .composerLine()
 
-            TextField(
-                currentGear == .lead ? crewBox?.placeholder ?? "Message Lead" : "Describe the task…",
-                text: $store.workDraftText,
-                axis: .vertical
-            )
+            let placeholder = currentGear == .lead ? crewBox?.placeholder ?? "Message Lead" : "Describe the task…"
+            TextField(placeholder, text: $store.workDraftText,
+                      prompt: Text(placeholder).foregroundColor(DesignTokens.textSecondaryOpaque), axis: .vertical)
             .textFieldStyle(.plain)
             .font(.system(size: 13.5))
             .foregroundStyle(ToolrollPalette.ink)
@@ -789,9 +772,6 @@ struct WorkHomeView: View {
             .composerLine()
 
             if store.showLeadConversation { composerSettings.composerLine().layoutPriority(currentGear == .lead ? 0 : 1) }
-            if store.workDraft.isSending { working.composerLine() }
-
-            VoiceMicButton(controller: VoiceDictationController.shared, compact: true).composerLine()
 
             if store.showLeadConversation, store.leadIsWorking {
                 Button {
@@ -811,22 +791,7 @@ struct WorkHomeView: View {
                 .composerLine()
             }
 
-            let sendDisabled = (currentGear == .workflow && (!workflows.ready(workflowProject) || workflows.preset == nil))
-                || store.workDraft.isEmpty || store.workDraft.isSending
-                || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo) || crewBox?.sends == false
-            Button { submitQuickPrompt() } label: {
-                Image(systemName: "arrow.up").font(.system(size: 12.5, weight: .bold))
-                    .frame(width: 28, height: 28)
-                    .foregroundStyle(sendDisabled ? ToolrollPalette.muted : ToolrollPalette.onTint)
-                    .background(sendDisabled ? ToolrollPalette.raised : ToolrollPalette.tint, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("home.send")
-            .accessibilityLabel(submitLabel)
-            .help(submitLabel)
-            .sendSetupMenu(currentGear == .chat || crewBox?.agent != nil || crewBox?.crew != nil ? nil : { submitQuickPrompt(setup: $0) })
-            .disabled(sendDisabled)
-            .composerLine()
+            deliverySlot.composerLine()
         }
     }
 
@@ -928,7 +893,7 @@ struct WorkHomeView: View {
             .toolrollHoverSurface(cornerRadius: DesignTokens.Radius.small)
         }
         .buttonStyle(.plain)
-        .fixedSize(horizontal: true, vertical: false)
+        .frame(minWidth: currentGear == .lead ? 96 : nil)
         .help(submitLabel)
         .accessibilityLabel("Send to")
         .accessibilityValue(submitLabel)

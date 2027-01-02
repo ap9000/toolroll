@@ -315,41 +315,19 @@ private struct ThemeLivePreview: View {
             e.colorScheme = scheme
             return e
         }())
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
-                Circle()
-                    .fill(colors.surfaceRaised)
-                    .frame(width: 28, height: 28)
-                    .overlay {
-                        ActiveWorkRing(size: 32, lineWidth: 1.5, color: DesignTokens.statusWorking)
-                    }
-                    .overlay {
-                        Image(systemName: "sparkles")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(colors.tint)
-                    }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Refresh cookie policy")
-                        .font(DesignTokens.typeFootnote.weight(.semibold))
-                        .foregroundStyle(DesignTokens.textPrimary)
-                        .lineLimit(1)
-                    HStack(spacing: 4) {
-                        Text("api-gateway ·")
-                            .foregroundStyle(DesignTokens.textSecondaryOpaque)
-                        Text("Plan ready")
-                            .fontWeight(.medium)
-                            .foregroundStyle(DesignTokens.textNeeds)
-                    }
-                    .font(DesignTokens.typeCaption)
-                }
-                Spacer(minLength: 4)
-                Text("Approve")
-                    .font(DesignTokens.typeCaption.weight(.semibold))
-                    .foregroundStyle(pair.text)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(pair.fill, in: Capsule())
-            }
+        HStack(spacing: 10) {
+            StatusGlyph(.needs, animate: false, size: 20)
+            Text("Plan ready")
+                .font(DesignTokens.typeHeadline)
+                .foregroundStyle(DesignTokens.textPrimary)
+            Spacer(minLength: 4)
+            Text("Review plan")
+                .font(DesignTokens.typeCaption.weight(.semibold))
+                .foregroundStyle(pair.text)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(pair.fill, in: Capsule())
+                .fixedSize()
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -662,12 +662,9 @@ struct LeadMessageRow: View {
                 .padding(.top, 2)
             }
         }
-        .padding(12)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
+        .padding(isPending ? 12 : 0)
+        .background(isPending ? ToolrollPalette.paper : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func leadAskView(_ ask: LeadChatAsk) -> some View {
@@ -695,7 +692,7 @@ struct LeadMessageRow: View {
                         LeadAskOptionButton(
                             index: index + 1,
                             label: parsed.label,
-                            recommended: parsed.recommended,
+                            recommended: ask.open && parsed.recommended,
                             open: ask.open
                         ) {
                             onSelectAskOption?(raw)
@@ -704,12 +701,9 @@ struct LeadMessageRow: View {
                 }
             }
         }
-        .padding(14)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
+        .padding(ask.open ? 14 : 0)
+        .background(ask.open ? ToolrollPalette.paper : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func linkButton(_ label: String, act: @escaping () -> Void) -> some View {
@@ -762,12 +756,6 @@ private struct LeadAskOptionButton: View {
         return open ? ToolrollPalette.ink : ToolrollPalette.muted
     }
 
-    private var borderColor: Color {
-        if hovered && open { return ToolrollPalette.tint.opacity(0.5) }
-        if recommended && open { return DesignTokens.statusDone.opacity(0.38) }
-        return ToolrollPalette.line
-    }
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
@@ -806,14 +794,12 @@ private struct LeadAskOptionButton: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-            .background(
-                hovered && open ? ToolrollPalette.tint.opacity(0.08) : ToolrollPalette.field,
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: hovered && open ? 1.25 : 1)
-            )
+            .background {
+                if open {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(hovered ? ToolrollPalette.tintSoft : ToolrollPalette.field)
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)

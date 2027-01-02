@@ -305,7 +305,7 @@ public struct BeforeAfterProofView: View {
             .foregroundStyle(ToolrollPalette.ink)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
+            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 4))
     }
 
     private func computeDiff() async {
@@ -515,7 +515,7 @@ public struct BeforeAfterProofLightbox: View {
                 .font(.system(size: 11, weight: .semibold))
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
+                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 4))
                 .padding(14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -680,7 +680,7 @@ struct TaskBeforeAfterProofLoader: View {
                 if let resolved, resolved.key == key {
                     if let proof = resolved.proof {
                         BeforeAfterProofView(
-                            title: proof.title.isEmpty ? (row.project ?? "Visual proof") : proof.title,
+                            title: proof.title.isEmpty ? (row.project ?? "Before and after") : proof.title,
                             beforeImage: proof.before,
                             afterImage: proof.after,
                             compact: compact,

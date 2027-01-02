@@ -321,7 +321,7 @@ struct CardOverlayView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .toolrollGlassCapsule(interactive: false)
+            .background(ToolrollPalette.paper, in: Capsule())
             .shadow(color: floatingShadowColor, radius: 24, y: 8)
 
             Spacer(minLength: 4)
@@ -339,7 +339,7 @@ struct CardOverlayView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .toolrollGlassCapsule(interactive: true)
+                .background(ToolrollPalette.paper, in: Capsule())
                 .shadow(color: floatingShadowColor, radius: 24, y: 8)
             }
             .buttonStyle(.plain)
@@ -359,7 +359,7 @@ struct CardOverlayView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .toolrollGlassCapsule(interactive: true)
+                .background(ToolrollPalette.paper, in: Capsule())
                 .shadow(color: floatingShadowColor, radius: 24, y: 8)
             }
             .buttonStyle(.plain)
@@ -393,7 +393,7 @@ struct CardOverlayView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .toolrollGlassPanel(cornerRadius: 16, interactive: false)
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: floatingShadowColor, radius: 24, y: 8)
     }
 
@@ -518,6 +518,9 @@ struct CardOverlayView: View {
                 }
             }
         }
+        .opacity(showSendBackField ? 0 : 1)
+        .disabled(showSendBackField)
+        .accessibilityHidden(showSendBackField)
         .sheet(isPresented: $showSendBackField) {
             if let review = editingReview, let task = store.stepCards?.task.id {
                 RevisionFeedbackEditor(store: store, root: row.id, task: task, review: review)
@@ -588,14 +591,15 @@ struct CardOverlayView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Previous card")
                 .help("Previous card (← or ⌘[)")
 
                 if stack.count <= 8 {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 0) {
                         ForEach(Array(stack.enumerated()), id: \.element.id) { idx, entry in
                             let selected = idx == currentIndex
                             Button {
@@ -604,6 +608,8 @@ struct CardOverlayView: View {
                                 Capsule()
                                     .fill(selected ? ToolrollPalette.tint : (entry.isDecision ? ToolrollPalette.muted.opacity(0.55) : ToolrollPalette.live.opacity(0.55)))
                                     .frame(width: selected ? 16 : 6, height: 6)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Card \(idx + 1) of \(stack.count): \(entry.title)")
@@ -623,7 +629,8 @@ struct CardOverlayView: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Next card")
@@ -631,7 +638,7 @@ struct CardOverlayView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .toolrollGlassCapsule(interactive: true)
+            .background(ToolrollPalette.paper, in: Capsule())
             .shadow(color: floatingShadowColor, radius: 24, y: 8)
 
             Button {
@@ -647,7 +654,7 @@ struct CardOverlayView: View {
                 .foregroundStyle(ToolrollPalette.muted)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .toolrollGlassCapsule(interactive: true)
+                .background(ToolrollPalette.paper, in: Capsule())
                 .shadow(color: floatingShadowColor, radius: 24, y: 8)
             }
             .buttonStyle(.plain)
@@ -853,6 +860,7 @@ struct CardOverlayView: View {
             TextField(
                 "Message \(store.leadChat.leadName)…",
                 text: $store.workDraftText,
+                prompt: Text("Message \(store.leadChat.leadName)…").foregroundColor(DesignTokens.textSecondaryOpaque),
                 axis: .vertical
             )
             .accessibilityLabel("Message \(store.leadChat.leadName)")
@@ -869,37 +877,33 @@ struct CardOverlayView: View {
 
                 Spacer()
 
-                VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
-
-                Button {
-                    sendOverlayMessage()
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(store.workDraft.isSending ? "Sending…" : store.workDraft.problem == nil ? "Send" : "Retry")
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 10, weight: .bold))
-                            .accessibilityHidden(true)
+                if !store.workDraft.isSending && (store.workDraft.isEmpty || VoiceDictationController.shared.isListening) {
+                    VoiceMicButton(compact: false)
+                } else {
+                    Button {
+                        sendOverlayMessage()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(store.workDraft.isSending ? "Sending…" : store.workDraft.problem == nil ? "Send" : "Retry")
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 10, weight: .bold))
+                                .accessibilityHidden(true)
+                        }
+                        .font(.system(size: 11.5, weight: .semibold))
                     }
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .sendSetupMenu { _ = sendOverlayMessage(setup: $0) }
+                    .disabled(
+                        store.workDraft.isEmpty || store.workDraft.isSending
+                            || (!store.leadChat.canSend && !store.activeProfile.isDemo)
+                    )
                 }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .sendSetupMenu { _ = sendOverlayMessage(setup: $0) }
-                .disabled(
-                    store.workDraft.isEmpty || store.workDraft.isSending
-                        || (!store.leadChat.canSend && !store.activeProfile.isDemo)
-                )
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .toolrollGlassPanel(cornerRadius: 16, interactive: false)
-        .overlay {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(ToolrollPalette.tint, lineWidth: 2)
-            }
-        }
-        .shadow(color: floatingShadowColor, radius: 24, y: 8)
+        .composerSurface(dropping: isDropTargeted)
+        .shadow(color: floatingShadowColor, radius: 6, y: 2)
         .onComposerPaste(isActive: controller.isVisible && !store.activeProfile.isDemo && focusedArea == .composer) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }

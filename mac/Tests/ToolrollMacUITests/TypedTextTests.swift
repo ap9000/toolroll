@@ -360,6 +360,7 @@ extension AccountSwitchTests {
     @Test("Dictation stays with the box it began in", arguments: ["alice", "sam"])
     func dictation(account: String) {
         let store = opened(), voice = VoiceDictationController.shared
+        voice.teardown()
         voice.bind(store: store)
         defer { voice.teardown() }
         store.workDraftText = "Alice's words"

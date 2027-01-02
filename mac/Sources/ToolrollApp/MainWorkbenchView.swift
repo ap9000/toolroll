@@ -7,7 +7,6 @@ public struct MainWorkbenchView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var setupWasOpen = false
     @AppStorage("toolroll.bottomTerminalHeight") private var bottomTerminalHeight: Double = 260
     @State private var dragStartTerminalHeight: Double? = nil
     @Bindable var store: WorkbenchStore
@@ -179,24 +178,13 @@ public struct MainWorkbenchView: View {
         }
         .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
         .tint(ToolrollPalette.tint)
-        .sheet(isPresented: Binding(get: { WorkspaceThemeEngine.shared.appearance.customizing }, set: { _ in })) {
-            CustomizeLook(WorkspaceThemeEngine.shared.appearance)
-        }
         .workspaceTheme(mainWindow: true)
-        .task(id: store.client.map(ObjectIdentifier.init)) {
-            if store.isSetupOpen { setupWasOpen = true }
-            else if let client = store.client {
-                await WorkspaceThemeEngine.shared.synchronize(client, firstRun: setupWasOpen)
-                setupWasOpen = false
-            }
-        }
         .onChange(of: store.isSetupOpen) { wasOpen, open in
-            if open { setupWasOpen = true }
-            if wasOpen && !open, let client = store.client {
-                Task {
-                    await WorkspaceThemeEngine.shared.synchronize(client, firstRun: true)
-                    setupWasOpen = false
-                }
+            if wasOpen && !open { store.completeSetup() }
+        }
+        .task(id: store.isSetupOpen ? nil : store.client.map(ObjectIdentifier.init)) {
+            if !store.isSetupOpen {
+                await WorkspaceThemeEngine.shared.synchronize(store.client, firstRun: false)
             }
         }
         .onChange(of: scenePhase) { _, phase in

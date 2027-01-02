@@ -826,7 +826,7 @@ public struct TaskCockpitView: View {
             .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm)
         }
         .buttonStyle(.plain)
-        .help("Copy worktree branch \(branch)")
+        .help("Copy branch name")
     }
 
     private func parallelWorktreesMenu(row: WorkRow, siblings: [WorkRow]) -> some View {
@@ -841,7 +841,7 @@ public struct TaskCockpitView: View {
                 }
             }
             Divider()
-            Button("Fork another parallel approach…") {
+            Button("Try another approach…") {
                 store.isForkSheetOpen = true
             }
         } label: {
@@ -944,7 +944,7 @@ public struct TaskCockpitView: View {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.system(size: 10.5))
-                Text("Fork")
+                Text("Try another approach…")
                     .font(.system(size: 11.5, weight: .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -957,7 +957,7 @@ public struct TaskCockpitView: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .help("Fork into a parallel worktree (⌘⇧F)")
+        .help("Try another approach… (⌘⇧F)")
     }
 
     private func movedInfo(for row: WorkRow) -> TaskMovedToRoadmapInfo? {
@@ -999,12 +999,12 @@ public struct TaskCockpitView: View {
     private func overflowTaskMenu(row: WorkRow, branch: String) -> some View {
         let isMoved = store.stepCards?.movedToRoadmap != nil || row.movedToRoadmap != nil
         return Menu {
-            Button("Copy worktree branch (\(branch))") {
+            Button("Copy branch name") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(branch, forType: .string)
             }
             if !isMoved {
-                Button("Fork approach into parallel worktree…") {
+                Button("Try another approach…") {
                     store.isForkSheetOpen = true
                 }
             }
@@ -1404,7 +1404,9 @@ public struct TaskCockpitView: View {
         )
         return VStack(alignment: .leading, spacing: 12) {
             HomePlanTerms(version: card.digest ?? "", plan: plan)
-            DecisionRecommendationBanner(planRecommendation, compact: true)
+            if planRecommendation.action == .reviewWarnings {
+                DecisionRecommendationBanner(planRecommendation, compact: true)
+            }
             if let pin, let image = resolvePinnedPreviewImage(pin: pin, projectName: row.project) {
                 PinnedScreenPreviewCard(routeLabel: pin.isAppPin ? pin.artboardRoute : pin.artboardPath,
                                         image: image, pinXFrac: pin.xFrac, pinYFrac: pin.yFrac) {
@@ -1497,7 +1499,7 @@ public struct TaskCockpitView: View {
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
             } else {
-                Button("Ping phone") {
+                Button("Notify my phone") {
                     Task { [sender = store.sender] in await store.pingApproval(taskId: taskId, from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))

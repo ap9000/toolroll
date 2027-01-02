@@ -551,7 +551,7 @@ public struct LiveSpecPreviewView: View {
                 }
             } else if let digest = spec.digest {
                 HStack(spacing: DesignTokens.spaceSm) {
-                    Text("Digest")
+                    Text("Version ID")
                         .font(DesignTokens.typeCaption)
                         .foregroundStyle(DesignTokens.textSecondary)
                     Text(verbatim: digest)
