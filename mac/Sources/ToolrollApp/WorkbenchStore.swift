@@ -1102,9 +1102,6 @@ public final class WorkbenchStore {
             if oldValue !== client {
                 pinnedLeads = []
                 pendingAdviceCount = 0
-                domainLead = nil
-                domainDrafts = [:]
-                isNewLeadSheetOpen = false
                 runtimeInventory = []
                 versionsUnavailable = false
                 teamUnavailable = false
@@ -5467,6 +5464,7 @@ public final class WorkbenchStore {
         pendingSendBackPrefill = nil
         bulkSelection = []
         isForkSheetOpen = false
+        domainDrafts = [:]
         isNewLeadSheetOpen = false
         isSetPasswordOpen = false
         isPhonePairSheetOpen = false
