@@ -1730,6 +1730,70 @@ struct ToolrollCoreTests {
         )
         #expect(npxSpec?.executable == "/opt/homebrew/bin/npx")
         #expect(npxSpec?.arguments == ["--yes", "toolroll", "up", "--laptop", "--no-open"])
+
+        #expect(LocalDaemonBootstrapper.shouldRefreshBundledDaemon(
+            runningVersion: "0.9.271", bundledVersion: "0.9.272", activeWorkCount: 0, isManagedBundledService: true
+        ) == true)
+        #expect(LocalDaemonBootstrapper.shouldRefreshBundledDaemon(
+            runningVersion: "0.9.271", bundledVersion: "0.9.272", activeWorkCount: 1, isManagedBundledService: true
+        ) == false)
+        #expect(LocalDaemonBootstrapper.shouldRefreshBundledDaemon(
+            runningVersion: "0.9.271", bundledVersion: "0.9.272", activeWorkCount: 0, isManagedBundledService: false
+        ) == false)
+        #expect(LocalDaemonBootstrapper.shouldRefreshBundledDaemon(
+            runningVersion: "0.9.272", bundledVersion: "0.9.272", activeWorkCount: 0, isManagedBundledService: true
+        ) == false)
+    }
+
+    @Test("ToolrollCLIShim installs safely, refuses DMG mounts, symlinks, and foreign files")
+    func toolrollCLIShimSafetyAndIdempotency() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("toolroll-cli-shim-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("home").path
+        let app = root.appendingPathComponent("Applications/Toolroll.app")
+        let launcher = app.appendingPathComponent("Contents/Resources/bin/toolroll")
+        try fm.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\necho ok\n".write(to: launcher, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
+
+        let dmgRefusal = ToolrollCLIShim.install(bundleURL: URL(fileURLWithPath: "/Volumes/Toolroll 0.9.272/Toolroll.app"), home: home, envPATH: "/usr/bin")
+        #expect(dmgRefusal == .refused("Move Toolroll.app to Applications first, then install the CLI."))
+
+        let first = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "/usr/bin")
+        let expectedPath = "\(home)/.local/bin/toolroll"
+        #expect(first == .installed(path: expectedPath, pathAlreadyConfigured: false, shadowedBy: nil))
+        #expect(ToolrollCLIShim.isInstalled(home: home) == true)
+
+        let second = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "\(home)/.local/bin:/usr/bin")
+        #expect(second == .installed(path: expectedPath, pathAlreadyConfigured: true, shadowedBy: nil))
+
+        let earlierBin = root.appendingPathComponent("homebrew-bin")
+        try fm.createDirectory(at: earlierBin, withIntermediateDirectories: true)
+        let earlierCLI = earlierBin.appendingPathComponent("toolroll")
+        try "#!/bin/sh\necho old\n".write(to: earlierCLI, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: earlierCLI.path)
+        let shadowed = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "\(earlierBin.path):\(home)/.local/bin:/usr/bin")
+        #expect(shadowed == .installed(path: expectedPath, pathAlreadyConfigured: true, shadowedBy: earlierCLI.path))
+
+        try "#!/bin/sh\necho foreign\n".write(toFile: expectedPath, atomically: true, encoding: .utf8)
+        let foreign = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "/usr/bin")
+        if case .refused(let reason) = foreign {
+            #expect(reason.contains("wasn’t created by Toolroll"))
+        } else {
+            Issue.record("Expected refusal on foreign file, got \(foreign)")
+        }
+
+        try fm.removeItem(atPath: expectedPath)
+        try fm.createSymbolicLink(atPath: expectedPath, withDestinationPath: "/usr/bin/true")
+        let symlink = ToolrollCLIShim.install(bundleURL: app, home: home, envPATH: "/usr/bin")
+        if case .refused(let reason) = symlink {
+            #expect(reason.contains("symlink already exists"))
+        } else {
+            Issue.record("Expected refusal on symlink, got \(symlink)")
+        }
     }
 
     @Test("DiffReviewEngine parses unified git diffs with line numbers and formats multi-file line-range review batches")

@@ -2,9 +2,11 @@
 
 ## Install
 
-There is no signed Mac download yet. Until one appears on [GitHub Releases](https://github.com/ap9000/toolroll/releases/latest), build the app with `bash mac/build-app.sh`. A copy built from source doesn’t update itself and makes no update request.
+Download **Toolroll-&lt;version&gt;-macos.dmg** from [GitHub Releases](https://github.com/ap9000/toolroll/releases/latest) (macOS 14 or later), drag **Toolroll** to **Applications**, and open it. The app bundles the Toolroll server, Rust engine, and Node 24 runtime—no terminal setup or Homebrew install is required.
 
-Once a signed image is published, download **Toolroll-&lt;version&gt;-macos.dmg** (macOS 14 or later), drag **Toolroll** to **Applications** and open it there. Replace an app you built from source the same way, once.
+To also run `toolroll` in your terminal, choose **Toolroll → Install “toolroll” CLI…** (or install via Homebrew Cask: `brew install --cask ap9000/toolroll/toolroll`, which links both `Toolroll.app` and the bundled `toolroll` CLI).
+
+To build from source instead, run `bash mac/build-app.sh`. A copy built from source doesn’t update itself and makes no update request.
 
 ## Updates
 
@@ -12,7 +14,7 @@ Once a signed image is published, download **Toolroll-&lt;version&gt;-macos.dmg*
 
 - Downloading and restarting are separate choices. A downloaded update installs when you choose **Restart to Update** or next quit the app.
 - Restarting asks first, because text you haven’t sent or saved may be lost. Keeping that text across a restart is planned.
-- Only the Mac app is updated. Update the Toolroll service on this Mac as before.
+- The app ships its matching Toolroll server and CLI inside the bundle. If you run an independent external Toolroll service, update it separately as before.
 - “Couldn’t check for updates” can also mean the newest GitHub release has no Mac download yet. Try again later.
 
 ## Set up once on the owner’s Mac

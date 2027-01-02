@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { verifyTag } from "../../scripts/release-verify.mjs";
 import { refuseTrial, verifyUpdateSettings } from "./verify-update.mjs";
 import { signFeed } from "./appcast.mjs";
+import { verifyBundledDaemon } from "./bundle-daemon.mjs";
 import { renderHomebrewCask } from "./render-homebrew-cask.mjs";
 
 const repo = "ap9000/toolroll";
@@ -142,6 +143,7 @@ function macTools(tag, directory) {
         run("/usr/sbin/spctl", ["--assess", "--type", "execute", app]);
         const plist = JSON.parse(run("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(app, "Contents/Info.plist")]));
         verifyUpdateSettings(plist, version, sha, key);
+        verifyBundledDaemon(join(app, "Contents/Resources"), ["arm64", "x64"]);
       } finally {
         run("/usr/bin/hdiutil", ["detach", mount]);
       }

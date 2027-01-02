@@ -10,6 +10,7 @@ UNIVERSAL=0
 TARGET_ARCH=""
 REQUIRE_SIGNING=0
 PREPARE_VERIFICATION=0
+BUNDLE_DAEMON=1
 PAIRING_PROFILE=""
 APP_VERSION="${TOOLROLL_APP_VERSION:-}"
 BUILD_NUMBER="${TOOLROLL_BUILD_NUMBER:-}"
@@ -52,6 +53,10 @@ while [[ $# -gt 0 ]]; do
     --build-number)
       BUILD_NUMBER="${2:-}"
       shift 2
+      ;;
+    --no-bundle-daemon)
+      BUNDLE_DAEMON=0
+      shift
       ;;
     --output)
       APP_OUT="${2:-}"
@@ -204,6 +209,36 @@ if [[ ! -f "$RESOURCES_DIR/THIRD_PARTY_NOTICES.md" || "$HAS_GHOSTTY_RESOURCES" -
   exit 1
 fi
 
+if [[ "$PREPARE_VERIFICATION" -eq 1 || -n "$TRIAL_FOLDER" ]]; then
+  BUNDLE_DAEMON=0
+fi
+if [[ "$REQUIRE_SIGNING" -eq 1 && "$BUNDLE_DAEMON" -eq 0 ]]; then
+  echo "error: signed releases must bundle the local Toolroll daemon (remove --no-bundle-daemon)." >&2
+  exit 2
+fi
+
+if [[ "$BUNDLE_DAEMON" -eq 1 ]]; then
+  if command -v node >/dev/null 2>&1 && [[ -f "$SCRIPT_DIR/scripts/bundle-daemon.mjs" ]]; then
+    echo "==> Bundling Toolroll server, Rust engine, and Node 24 runtime..."
+    BUNDLE_ARGS=(--resources "$RESOURCES_DIR" --version "$APP_VERSION")
+    if [[ "$UNIVERSAL" -eq 1 ]]; then
+      BUNDLE_ARGS+=(--universal)
+    elif [[ -n "$TARGET_ARCH" ]]; then
+      BUNDLE_ARGS+=(--arch "$TARGET_ARCH")
+    fi
+    if [[ "$REQUIRE_SIGNING" -eq 1 ]]; then
+      BUNDLE_ARGS+=(--require-pinned-node)
+    fi
+    if [[ -n "${TOOLROLL_RELEASE_COMMIT:-}" ]]; then
+      BUNDLE_ARGS+=(--commit "$TOOLROLL_RELEASE_COMMIT")
+    fi
+    node "$SCRIPT_DIR/scripts/bundle-daemon.mjs" "${BUNDLE_ARGS[@]}"
+  elif [[ "$REQUIRE_SIGNING" -eq 1 ]]; then
+    echo "error: node is required to bundle the local Toolroll daemon into a signed release." >&2
+    exit 1
+  fi
+fi
+
 ICON_SRC="$SCRIPT_DIR/Assets/AppIcon.icns"
 if [[ -f "$ICON_SRC" ]]; then
   cp "$ICON_SRC" "$RESOURCES_DIR/AppIcon.icns"
@@ -265,7 +300,16 @@ private_tool() {
 
 # Sparkle's downloader keeps its own entitlements, so nested code is signed first and never with --deep.
 sign_with_developer_id() {
-  local inner="$SPARKLE/Versions/Current" nested
+  local inner="$SPARKLE/Versions/Current" nested daemon_bin
+  if [[ -d "$RESOURCES_DIR/daemon" ]]; then
+    while IFS= read -r daemon_bin; do
+      [[ -n "$daemon_bin" ]] || continue
+      private_tool codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$daemon_bin"
+    done < <(find "$RESOURCES_DIR/daemon" -type f \( -name '*.node' -o -name '*.dylib' -o -name 'spawn-helper' -o -name 'toolroll-engine' \) | LC_ALL=C sort)
+    if [[ -f "$RESOURCES_DIR/daemon/node" ]]; then
+      private_tool codesign --force --options runtime --timestamp --entitlements "$SCRIPT_DIR/entitlements-node.plist" --sign "$SIGN_ID" "$RESOURCES_DIR/daemon/node"
+    fi
+  fi
   private_tool codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_ID" "$inner/XPCServices/Downloader.xpc"
   for nested in "$inner/XPCServices/Installer.xpc" "$inner/Autoupdate" "$inner/Updater.app" "$SPARKLE"; do
     private_tool codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$nested"

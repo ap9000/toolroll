@@ -240,6 +240,29 @@ private extension WorkbenchStore {
     }
 }
 
+@MainActor
+private func installBundledCLIWithAlert() {
+    let alert = NSAlert()
+    switch ToolrollCLIShim.install() {
+    case .installed(let path, let configured, let shadowedBy):
+        alert.alertStyle = .informational
+        alert.messageText = "Installed “toolroll” CLI"
+        if let shadowedBy {
+            alert.informativeText = "Linked at \(path), but \(shadowedBy) comes earlier in PATH. Uninstall the separate CLI or put ~/.local/bin first to use Toolroll.app’s CLI."
+        } else if configured {
+            alert.informativeText = "Linked at \(path). Open a terminal and run toolroll --version."
+        } else {
+            alert.informativeText = "Linked at \(path). Add ~/.local/bin to your shell PATH:\nexport PATH=\"$HOME/.local/bin:$PATH\""
+        }
+    case .refused(let reason):
+        alert.alertStyle = .warning
+        alert.messageText = "Could not install “toolroll” CLI"
+        alert.informativeText = reason
+    }
+    alert.addButton(withTitle: "OK")
+    alert.runModal()
+}
+
 @main
 struct ToolrollMacApp: App {
     #if CU_SIGNED_VERIFICATION
@@ -307,6 +330,11 @@ struct ToolrollMacApp: App {
             CommandGroup(after: .appInfo) {
                 if AutoUpdater.shared.phase != .off || AutoUpdater.shared.newerService != nil {
                     Button(AutoUpdater.shared.menuTitle) { store.showUpdates() }
+                }
+                if LocalDaemonBootstrapper.hasBundledDaemon() {
+                    Button("Install “toolroll” CLI…") {
+                        installBundledCLIWithAlert()
+                    }
                 }
                 Button("What's New") {
                     Task { await ToolrollWindowCoordinator.shared.showWhatsNew(store: store) }
