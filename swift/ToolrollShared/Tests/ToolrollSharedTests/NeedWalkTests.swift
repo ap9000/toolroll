@@ -29,8 +29,12 @@ private struct Walk: Decodable {
         let entry = phone ? try source(app + "ToolrollCompanionApp") : views
         #expect(views.contains(phone ? "TaskDetailView(appState: appState, taskId: id)" : "TaskCockpitView(store: store)"))
         #expect(entry.contains(flow + "("))
-        #expect(cockpit.contains("QuestionAnswers("))
-        if !phone { #expect(cockpit.contains("ResultAcceptanceButton(")) }
+        if phone {
+            #expect(cockpit.contains("question.option."))
+        } else {
+            #expect(cockpit.contains("QuestionAnswers("))
+            #expect(cockpit.contains("ResultAcceptanceButton("))
+        }
         let core = "ios/Packages/ToolrollCompanionCore/Sources/ToolrollCompanionCore/"
         let routes = try (phone ? ["CompanionDataSource", "CompanionWorkSource", "CompanionFlow", "DirectTurbo"].map { try source(core + $0) }.joined()
                                  : source("mac/Sources/ToolrollCore/ToolrollClient") + source("mac/Sources/ToolrollCore/FlowDecisions"))
@@ -55,7 +59,7 @@ private struct Walk: Decodable {
                     (!phone && ["launch", "storage", "agent-question"].contains(reason)) {
                     #expect(cockpit.contains("TaskRecoveryButton("))
                     screen = try source("swift/ToolrollShared/Sources/ToolrollSharedUI/TaskRecoveryButton")
-                } else if reason == "answer" || reason == "questions" { screen = shared }
+                } else if reason == "answer" || reason == "questions" { screen = phone ? cockpit : shared }
                 else if !phone && reason == "review-result" { screen = try source(app + "CardDecisions") }
                 else { screen = cockpit }
             }
