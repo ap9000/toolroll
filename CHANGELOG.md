@@ -5,6 +5,29 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.272 — 2027-01-01
+
+Native Domain Leads on Mac and iPhone, faster 1–2 tap iOS reviews, clearer Mac approvals, and faster Apple launches and scrolling.
+
+### New
+- **Native Domain Leads.** List, pin, create, and message scoped Domain Leads directly in Lead chat on Mac and iPhone
+  without opening a browser.
+- **Multi-request advice review.** Step through every pending advice request in Advice requests from For you or Lead
+  chat on Mac and iPhone.
+- **Outdated CLI guidance.** See when an installed coding CLI has a newer release directly inside the Mac model picker.
+
+### Changed
+- Review diffs faster on iPhone with wrapped lines, a single gutter, saved per-line drafts, and a 1-tap Live output
+  button on running tasks.
+- Switch Macs from the iPhone For you bar, paste a pairing code directly on welcome, and jump between For you, Lead,
+  and Threads at the top of the iPad sidebar.
+- Mac composers use a single contextual Mic or Send control, show exact network host changes before approval, and
+  display truthful check statuses across Mac and iPhone.
+
+### Fixed
+- Restored the paired Mac when iOS first makes protected data available, eliminated Mac direct-chat polling storms,
+  and moved iOS cold-launch restore, draft saves, diff layout, and Mac attachment prep off the main thread.
+
 ## 0.9.271 — 2027-01-01
 
 Lead can save research, ask another Lead for advice and follow up on changes to your work.
