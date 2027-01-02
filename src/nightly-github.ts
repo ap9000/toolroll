@@ -105,7 +105,7 @@ export function githubNightlyOf(store: Store, repo: string): { slug: string; url
 
 /** Every project that ever opted in (a broken or superseded record still counts here: its debt still holds). */
 export function githubNightlyRepos(store: Store): string[] {
-  return store.handle.prepare("SELECT DISTINCT repo FROM action_ledger WHERE action = ? AND repo IS NOT NULL").all(GITHUB_NIGHTLY_ON).map(row => String(row["repo"]));
+  return store.handle.prepare("SELECT DISTINCT repo FROM action_ledger INDEXED BY work_completion WHERE action = ? AND repo IS NOT NULL").all(GITHUB_NIGHTLY_ON).map(row => String(row["repo"]));
 }
 
 /** A lane's stable id: its workflow file and the required check's name when it was seeded. */

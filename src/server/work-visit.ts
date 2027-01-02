@@ -46,13 +46,14 @@ function opensPage(ctx: HandlerContext): boolean {
  * busy workspace still opens. A rejected job is not a request to try another execution path. */
 export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock" | "liveCeiling" | "workAccess" | "managedRepos">
     & Partial<Pick<ServerRuntime, "workReader" | "workRevision" | "workSnapshots" | "identities">>, ctx: HandlerContext | null, make: (now: Date) => WorkRead,
-  deliver: (result: WorkResult) => T, preview?: BuildDecideDeckInput["planAuthPreview"], deviceProof?: () => void): Promise<T | null> {
+  deliver: (result: WorkResult, snapshot?: object) => T, preview?: BuildDecideDeckInput["planAuthPreview"], deviceProof?: () => void): Promise<T | null> {
   const { store, workReader, clock } = runtime;
   const response = ctx?.response;
   const prove: (() => boolean | void) | undefined = ctx?.proveWork ?? deviceProof;
   const controller = new AbortController();
   const abort = () => controller.abort();
   response?.once("close", abort);
+  let snapshot: object | undefined;
   let ready: WorkResult | undefined;
   try {
     const started = ctx?.now ?? clock();
@@ -144,6 +145,7 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
           if (priorRev === null || (answerRev !== null && answerRev < priorRev)) facts.liveRevision = answer.revision;
         }
         list?.keep?.(answer);
+        snapshot = list?.identity;
         if (answer.firstBuiltAt !== undefined) store.recordInstallationFact("first-success-at", answer.firstBuiltAt, now);
         ready = result;
         break;
@@ -172,5 +174,5 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
     response?.off("close", abort);
   }
   // No waits between the last proof and synchronous delivery. Never retry a handler or a write.
-  return deliver(ready);
+  return deliver(ready, snapshot);
 }

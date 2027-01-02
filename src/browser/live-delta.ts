@@ -189,7 +189,10 @@ export function sequenceLiveEvent(
   if (event === "reload") { cursors.clear(); return data; }
   if (room === null) return data;
   if (event === "gone") { cursors.delete(room); return data; }
-  const resync = (cursorGap: boolean) => ({ ...data, delta: { kind: "resync" }, ...(cursorGap ? { cursorGap: true } : {}) });
+  const resync = (cursorGap: boolean) => {
+    const { entityId: _ignored, ...frame } = data;
+    return { ...frame, delta: { kind: "resync" }, ...(cursorGap ? { cursorGap: true } : {}) };
+  };
   if (event === "turn" && data["cursor"] !== undefined) {
     const cursor = readLiveCursor(data);
     if (cursor === null) { cursors.delete(room); return { ...data, anchor: true, cursorGap: true }; }

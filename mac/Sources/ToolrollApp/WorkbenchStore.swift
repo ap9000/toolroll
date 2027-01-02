@@ -7,6 +7,8 @@ import struct ToolrollShared.DemoProposal
 import enum ToolrollShared.SendSetup
 import struct ToolrollShared.LeadMessageCrew
 import AppKit
+import ImageIO
+import struct ToolrollShared.TaskChat
 import Combine
 import CryptoKit
 import Foundation
@@ -314,14 +316,22 @@ public final class WorkbenchStore {
     }
     var composerProject: String? { activeProject ?? selectedProject ?? allProjects.first }
     var leadProjectPath: String? { resolvedProjectPath(for: composerProject) }
-    var pickerProject: String? { selectedChatThread?.projectName ?? composerProject }
-    private func pickerProjectChanged(pushed: Bool = false) {
+    var pickerProject: String? { selectedChatHeader?.projectName ?? composerProject }
+    @ObservationIgnored private var inventories: [String: (models: [DirectChatModelOption], agents: AgentsReadResponse, at: ContinuousClock.Instant)] = [:]
+
+    private func pickerProjectChanged() {
         guard !activeProfile.isDemo, let project = pickerProject, client != nil, isLocalSession else { return }
         if pickerReadProject != project {
             pickerReads.reset()
             pickerReadProject = project
         }
-        pickerReads.request(pushed: pushed) { [weak self] in
+        if let cached = inventories[project], cached.at.duration(to: .now) < .seconds(60) {
+            directChatModels = cached.models
+            agentsRead = cached.agents
+            reconcileDefaultChatModel()
+            return
+        }
+        pickerReads.request { [weak self] in
             try? await self?.refreshDirectChatPicker(project: project)
         }
     }
@@ -338,7 +348,11 @@ public final class WorkbenchStore {
         }
     }
     public var teamFilter: TeamFilter = .everyone
-    public var sidebarSearch: String = ""
+    private(set) var searchTerm = ""
+    public var sidebarSearch: String = "" {
+        didSet { searchTerm = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    }
+    let sidebarCache = SidebarCache()
     public var isSidebarVisible: Bool = true {
         didSet { if !activeProfile.isDemo { preferences.set(isSidebarVisible, forKey: "toolroll.sidebarVisible") } }
     }
@@ -444,6 +458,7 @@ public final class WorkbenchStore {
     var drawerFocused = false
     var drawerTerminalId: String?
     var drawerTaskId: String?
+    @ObservationIgnored private var drawerSelection: String?
     var drawerProgram = "shell"
     var pendingEndTerminalId: String?
     var terminalDragScope = UUID()
@@ -453,7 +468,7 @@ public final class WorkbenchStore {
     @ObservationIgnored private var suppressInspectorTerminalAutoEnsure = false
     var supportsProjectTerminals: Bool { activeProfile.isDemo || isLocalSession }
     var terminalProject: String? {
-        selectedChatThread?.projectName ?? selectedRow?.project ?? activeProject ?? selectedProject
+        selectedChatHeader?.projectName ?? selectedRow?.project ?? activeProject ?? selectedProject
     }
 
     func isReattachingTerminal(_ id: String) -> Bool {
@@ -532,8 +547,9 @@ public final class WorkbenchStore {
     }
     public var pendingDroppedFolderURL: URL? = nil
     public private(set) var isTakingBackLeadMessage: Bool = false
-    public var liveLeadTurn: LiveLeadTurn? = nil {
-        didSet { menuBarTranscript.updateLive(liveLeadTurn, messages: leadChat.messages) }
+    public var liveLeadTurn: LiveLeadTurn? {
+        get { chats.live.turn }
+        set { chats.setLive(newValue) }
     }
     var menuBarTranscript: LeadMenuBarTranscript { chats.menuBarTranscript }
     public var leadTurnStartedAt: Date? = nil
@@ -576,12 +592,25 @@ public final class WorkbenchStore {
     public private(set) var agentsRead: AgentsReadResponse = AgentsReadResponse()
     public private(set) var modelsRead: ModelsReadResponse = ModelsReadResponse()
     var leadRecord: TaskResultResponse?
+    @ObservationIgnored private var taskCopies: [(id: String, chat: TaskChat)] = []
     var taskChat = TaskChatSession()
     var selectedTaskRequest: String?
     public internal(set) var selectedTaskId: String? {
         didSet {
             if oldValue != selectedTaskId {
+                if let oldValue, taskChat.loaded, !taskChat.chat.isCopy, client != nil {
+                    taskCopies.removeAll { $0.id == oldValue }
+                    var copy = taskChat.chat
+                    copy.expire()
+                    taskCopies.insert((oldValue, copy), at: 0)
+                    if taskCopies.count > 6 { taskCopies.removeLast() }
+                }
                 taskChat = TaskChatSession()
+                if let id = selectedTaskId, let cached = taskCopies.first(where: { $0.id == id }) {
+                    taskChat.take(cached.chat, reset: true)
+                    taskChat.resetNeeded = true
+                }
+                drawerSelection = nil
                 if let task = selectedTaskId, drawerTaskId != nil || drawerVisible {
                     if canUseTaskBuildTerminal(task) {
                         drawerTaskId = task
@@ -590,7 +619,9 @@ public final class WorkbenchStore {
                         drawerTaskId = nil
                         drawerTerminalId = reusableDrawerProjectTerminalId(for: currentTerminalContextProjectPath)
                     }
-                    if drawerVisible {
+                    if drawerVisible && isLocalSession && !canUseTaskBuildTerminal(task) {
+                        drawerSelection = task
+                    } else if drawerVisible {
                         if drawerTerminalId == nil { isPreparingDrawerTerminal = canPrepareDrawerTerminal }
                         Task { await ensureDrawerTerminalForCurrentContext() }
                     }
@@ -626,6 +657,8 @@ public final class WorkbenchStore {
     private(set) var isApproving = false
     public var taskOverview: TaskOverviewResponse? = nil
     public private(set) var taskEvidenceImages: [String: Data] = [:]
+    @ObservationIgnored private var evidenceCosts = ByteBudget<String>(64 * 1024 * 1024)
+    @ObservationIgnored private var decodedEvidence: [String: NSImage] = [:]
     private(set) var endedLiveRuns = Set<Int>()
     public internal(set) var selectedLiveRunId: Int? = nil
     public internal(set) var liveRunRecords: [LiveAgentRecord] = []
@@ -726,8 +759,10 @@ public final class WorkbenchStore {
     }
     var turboSending: Set<String> = []
     var demoStepHistory: [String: [TurboStep]] = [:]
+    @ObservationIgnored private var deletionRevision = 0
     @ObservationIgnored private var detailVersions: [String: Int] = [:]
     public private(set) var chatArtifactImages: [String: Data] = [:]
+    @ObservationIgnored private var artifactCosts = ByteBudget<String>(32 * 1024 * 1024)
     public private(set) var chatGitBindingErrors: [String: String] = [:]
     public private(set) var directChatAvailable: Bool = true
     public private(set) var directChatProblem: String? = nil
@@ -894,9 +929,17 @@ public final class WorkbenchStore {
     public var standaloneTerminalRows: [TerminalSummary] {
         var items: [TerminalSummary] = []
         var seen = Set<String>()
-        let activeTaskIds = Set(workRowsResponse.rows.compactMap { taskTerminalId($0.id) })
-        let boundToChatIds = Set(chatThreads.compactMap { terminalStore.terminalId(forChatThreadId: $0.id) })
-            .union(terminalStore.paneOwnedTerminalIds)
+        let owned = terminalStore.paneOwnedTerminalIds
+        let byTask = terminalStore.summariesByTask
+        let bindings = terminalStore.threadTerminalBindings
+        let activeTaskIds = Set(workRowsResponse.rows.compactMap { row -> String? in
+            guard byTask[row.id] != nil || bindings[TerminalSessionStore.taskThreadKey(row.id)] != nil else { return nil }
+            return taskTerminalId(row.id, excluding: owned)
+        })
+        let boundToChatIds = Set(chats.summaries.compactMap { chat -> String? in
+            let key = TerminalSessionStore.chatThreadKey(chat.id)
+            return bindings[key] == nil ? nil : terminalStore.boundTerminalId(forThreadKey: key)
+        }).union(owned)
 
         for summary in terminalStore.summaries {
             if summary.threadId != nil {
@@ -949,9 +992,9 @@ public final class WorkbenchStore {
         if let selected = selectedProject, !selected.isEmpty {
             guard project.caseInsensitiveCompare(selected) == .orderedSame else { return false }
         }
-        let trimmed = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = searchTerm
         if !trimmed.isEmpty {
-            return queryTarget.lowercased().contains(trimmed.lowercased())
+            return queryTarget.lowercased().contains(trimmed)
         }
         return true
     }
@@ -967,16 +1010,16 @@ public final class WorkbenchStore {
         !isLocalSession || taskBuildRun(taskId) != nil
     }
 
-    func taskTerminalId(_ taskId: String) -> String? {
+    func taskTerminalId(_ taskId: String, excluding ownedIDs: Set<String>? = nil) -> String? {
         let run = taskBuildRun(taskId)
-        let owned = terminalStore.paneOwnedTerminalIds
+        let owned = ownedIDs ?? terminalStore.paneOwnedTerminalIds
         let key = TerminalSessionStore.taskThreadKey(taskId)
         if let id = terminalStore.boundTerminalId(forThreadKey: key), !owned.contains(id) {
             guard let summary = terminalStore.summariesById[id] else { return id }
             if summary.run == run || run == nil || !isLocalSession { return id }
         }
-        let matches = terminalStore.summaries.filter {
-            $0.task == taskId && !owned.contains($0.id) && (run == nil || $0.run == run || !isLocalSession)
+        let matches = (terminalStore.summariesByTask[taskId] ?? []).filter {
+            !owned.contains($0.id) && (run == nil || $0.run == run || !isLocalSession)
         }
         let live = matches.filter { $0.endedAt == nil }
         return live.count == 1 ? live.first?.id : (matches.count == 1 ? matches.first?.id : nil)
@@ -1033,7 +1076,10 @@ public final class WorkbenchStore {
     func resetPageDrafts(session: String? = nil) {
         pageSessionID = UUID()
         taskEvidenceImages.removeAll()
+        decodedEvidence.removeAll()
+        evidenceCosts = ByteBudget(64 * 1024 * 1024)
         chatArtifactImages.removeAll()
+        artifactCosts = ByteBudget(32 * 1024 * 1024)
         pageReturnPosition = nil
         pageDraftIdentity = nil
         pageDrafts?.endSession()
@@ -1073,6 +1119,9 @@ public final class WorkbenchStore {
                 disconnectReads.reset()
                 pickerReads.reset()
                 pickerReadProject = nil
+                inventories.removeAll()
+                taskCopies.removeAll()
+                pinMutation = nil
                 appliedChatRead.removeAll()
                 review.chatThreadDiffs.removeAll()
                 review.chatTurnDiffs.removeAll()
@@ -1606,29 +1655,25 @@ public final class WorkbenchStore {
 
     public var filteredRows: [WorkRow] {
         let above = forYou.map { Set(waitingRows.map(\.id)).union($0.grouped) } ?? []
+        let project = selectedProject, filter = teamFilter, query = searchTerm, people = presence
         return workRowsResponse.rows.filter { row in
             if above.contains(row.id) { return false }
-            if let proj = selectedProject, row.project != proj {
-                return false
+            if let project, row.project != project { return false }
+            let owner = people.owners[row.id] ?? nil
+            switch filter {
+            case .everyone: break
+            case .mine: if owner != people.me { return false }
+            case .team: if owner == nil || owner == people.me { return false }
+            case .unassigned: if owner != nil { return false }
             }
-            switch teamFilter {
-            case .everyone:
-                break
-            case .mine:
-                if owner(of: row) != presence.me { return false }
-            case .team:
-                if owner(of: row) == nil || owner(of: row) == presence.me { return false }
-            case .unassigned:
-                if owner(of: row) != nil { return false }
-            }
-            return matchesSearch(row)
+            return query.isEmpty || "\(row.title) \(row.id) \(row.project ?? "") \(owner ?? "")".lowercased().contains(query)
         }
     }
 
     private func owner(of row: WorkRow) -> String? { presence.owners[row.id] ?? nil }
 
     private func matchesSearch(_ row: WorkRow) -> Bool {
-        let q = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = searchTerm
         return q.isEmpty || "\(row.title) \(row.id) \(row.project ?? "") \(owner(of: row) ?? "")".lowercased().contains(q)
     }
 
@@ -1644,7 +1689,7 @@ public final class WorkbenchStore {
 
     public var needsRows: [WorkRow] {
         guard let forYou else { return needsOrder.sorted(waitingRows) { $0.need?.at } }
-        return forYou.groups.map(headRow) + otherWaitingRows
+        return headRows(forYou) + otherWaitingRows
     }
     public var runningRows: [WorkRow] { filteredRows.filter { !$0.isWaiting && $0.status == .running } }
     public var queuedRows: [WorkRow] { filteredRows.filter { !$0.isWaiting && $0.status == .queued } }
@@ -1670,7 +1715,7 @@ public final class WorkbenchStore {
                 let matchPath = thread.projectPath?.localizedCaseInsensitiveContains(proj) == true
                 if !matchName && !matchPath { return false }
             }
-            let q = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+            let q = searchTerm
             if !q.isEmpty {
                 let hay = "\(thread.title) \(thread.projectName) \(thread.provider.displayName) \(thread.branch ?? "")"
                 if !hay.localizedCaseInsensitiveContains(q) { return false }
@@ -1725,24 +1770,26 @@ public final class WorkbenchStore {
 
     public var isShowingWorkHome: Bool { !isComposingNewWork && selectedTaskId == nil && selectedCliThreadId == nil && selectedChatThreadId == nil && !showingStandaloneTerminal }
 
+    var selectedChatHeader: AgentChatThread? {
+        selectedChatThreadId.flatMap { chats.detail($0)?.header }
+    }
+
     public var selectedChatThread: AgentChatThread? {
         guard let id = selectedChatThreadId else { return nil }
         return chats.indexedThread(id)
     }
 
     public var filteredChatThreads: [AgentChatThread] {
-        chatThreads.filter { thread in
-            if let proj = selectedProject, !proj.isEmpty {
-                guard thread.projectName.caseInsensitiveCompare(proj) == .orderedSame else { return false }
-            }
-            let trimmed = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                let q = trimmed.lowercased()
-                return thread.title.lowercased().contains(q)
-                    || thread.projectName.lowercased().contains(q)
-                    || thread.agentName.lowercased().contains(q)
-            }
-            return true
+        sidebarChats.compactMap { chats.indexedThread($0.id) }
+    }
+
+    var sidebarChats: [SidebarChat] {
+        let query = searchTerm
+        let project = selectedProject
+        return chats.summaries.filter { thread in
+            if let project, !project.isEmpty, thread.projectName.caseInsensitiveCompare(project) != .orderedSame { return false }
+            return query.isEmpty || thread.title.lowercased().contains(query)
+                || thread.projectName.lowercased().contains(query) || thread.agentName.lowercased().contains(query)
         }
     }
 
@@ -1825,6 +1872,7 @@ public final class WorkbenchStore {
             chatThreadViewMode = .chat
         }
         selectedChatThreadId = id
+        trimChatDetails()
         detachHiddenTerminals()
         if let thread = chats.indexedThread(id) {
             if activeProject == thread.projectName { pickerProjectChanged() }
@@ -1839,6 +1887,7 @@ public final class WorkbenchStore {
         async let inventory = client.fetchAgents(project: project)
         let (models, agents) = try await (list, inventory)
         guard !Task.isCancelled, self.client === client, pickerProject == project else { return }
+        inventories[project] = (models.models, agents, .now)
         directChatModels = models.models
         agentsRead = agents
         reconcileDefaultChatModel()
@@ -1988,7 +2037,7 @@ public final class WorkbenchStore {
         if workspaceMode != .workbench {
             workspaceMode = .workbench
         }
-        let project = selectedChatThread?.projectName ?? selectedRow?.project ?? activeProject ?? selectedProject
+        let project = selectedChatHeader?.projectName ?? selectedRow?.project ?? activeProject ?? selectedProject
         let requested = content.flatMap { PaneWorkspaceState.splittable($0) ? $0 : nil }
         let nextContent = requested ?? PaneWorkspaceState.defaultSplitContent(
             existing: paneWorkspace.allLeaves.map(\.content),
@@ -2085,7 +2134,7 @@ public final class WorkbenchStore {
     }
 
     private var quietPermissions: Int {
-        let opened = Set(chatThreads.filter { $0.seen == true }.map(\.id))
+        let opened = Set(chats.summaries.filter { $0.seen == true }.map(\.id))
         return turboNeeds.filter { opened.contains($0.turboThreadId ?? "") }.count
     }
 
@@ -2204,14 +2253,16 @@ public final class WorkbenchStore {
             let previousRunning = runningChatThreadIds
             let cutoff = Date.now
             let beforeList = chatReadOrder
+            let revision = deletionRevision
             let list = try await client.fetchDirectChats()
-            guard self.client === client else { return }
+            guard self.client === client, revision == deletionRevision else { return }
             directChatAvailable = list.available
             directChatProblem = list.problem
             directChatBackgroundOn = list.backgroundOn
-            if !list.models.isEmpty {
+            if !list.models.isEmpty, pickerProject.flatMap({ inventories[$0] }) == nil {
                 directChatModels = list.models
             }
+            guard list.available || !list.threads.isEmpty else { return }
             let existingById = Dictionary(uniqueKeysWithValues: chatThreads.map { ($0.id, $0) })
             let pendingThreads = chatThreads.filter { $0.id.hasPrefix("pending-") && !deletingChatThreadIds.contains($0.id) }
             let serverThreads = list.threads
@@ -2221,13 +2272,21 @@ public final class WorkbenchStore {
                     if appliedChatRead[summary.id, default: 0] > beforeList, let existing { return existing }
                     return AgentChatThread(summary: summary, preserving: existing)
                 }
-            chatThreads = pendingThreads + serverThreads
-            pickerProjectChanged(pushed: true)
+            let listed = Set(list.threads.map(\.id))
+            let newer = existingById.values.filter {
+                !listed.contains($0.id) && !$0.id.hasPrefix("pending-") && appliedChatRead[$0.id, default: 0] > beforeList
+            }
+            let kept = listed.union(newer.map(\.id)).union(pendingThreads.map(\.id)).union(deletingChatThreadIds)
+            let gone = Set(existingById.keys).union(directChatSessionViews.keys).union(review.chatTurnDiffs.keys)
+                .union(review.chatThreadDiffs.keys).subtracting(kept)
+            chatThreads = pendingThreads + newer + serverThreads
+            if !gone.isEmpty { clearDeletedChats(gone) }
+            if pickerReadProject != pickerProject { pickerProjectChanged() }
             quietDirectChats(Set(serverThreads.filter { $0.seen == true }.map(\.id)), before: cutoff)
             for summary in list.threads where !deletingChatThreadIds.contains(summary.id) {
                 guard appliedChatRead[summary.id, default: 0] <= beforeList else { continue }
                 if let sv = summary.sessionView {
-                    directChatSessionViews[summary.id] = sv
+                    if directChatSessionViews[summary.id] != sv { directChatSessionViews[summary.id] = sv }
                     if let openId = sv.activeTerminalId {
                         _ = terminalStore.bind(terminalId: openId, toThreadKey: TerminalSessionStore.chatThreadKey(summary.id), project: nil)
                     } else if !sv.open {
@@ -2237,7 +2296,7 @@ public final class WorkbenchStore {
             }
             let nextRunning = Set(chatThreads.filter(\.running).map(\.id))
             runningChatThreadIds = nextRunning
-            let newlyFinished = previousRunning.subtracting(nextRunning)
+            let newlyFinished = previousRunning.subtracting(nextRunning).subtracting(gone)
             for finishedId in newlyFinished where !deletingChatThreadIds.contains(finishedId) {
                 await enqueueLiveRead(.directChat(finishedId)).value
                 guard self.client === client else { return }
@@ -2258,7 +2317,7 @@ public final class WorkbenchStore {
     }
 
     public func sessionView(for chatThreadId: String) -> SessionView? {
-        directChatSessionViews[chatThreadId] ?? chats.indexedThread(chatThreadId)?.sessionView
+        directChatSessionViews[chatThreadId] ?? chats.summary(chatThreadId)?.sessionView
     }
 
     public func isWaitingToOpenDirectChatTerminal(_ threadId: String) -> Bool {
@@ -2298,7 +2357,7 @@ public final class WorkbenchStore {
         do {
             let detail = try await client.fetchDirectChatDetail(threadId: threadId)
             guard self.client === client else { return false }
-            let updated = await AccountChats.render(detail, preserving: chats.indexedThread(threadId))
+            let (updated, detailBytes) = await AccountChats.render(detail, preserving: chats.indexedThread(threadId))
             guard self.client === client, !deletingChatThreadIds.contains(threadId),
                   version == detailVersions[threadId, default: 0], openIfCurrent?() != false else { return false }
             guard detail.thread.id == threadId else { throw ToolrollClientError.decoding("Wrong chat.") }
@@ -2308,6 +2367,7 @@ public final class WorkbenchStore {
                 return true
             }
             appliedChatRead[threadId] = order
+            let wasSeen = chats.summary(threadId)?.seen
             let priorStep = chats.indexedThread(threadId)?.pendingStep
             if priorStep?.id != updated.pendingStep?.id {
                 Task { await refreshTurboNeeds() }
@@ -2318,13 +2378,14 @@ public final class WorkbenchStore {
             } else if selectedChatThreadId == threadId, pickerReadProject != updated.projectName {
                 pickerProjectChanged()
             }
-            if updated.seen ?? legacyChatVisible(threadId) {
+            if updated.seen ?? legacyChatVisible(threadId), wasSeen != true || chats.directChatAlerts.contains(where: { $0.threadId == threadId && !$0.isRead }) {
                 quietDirectChats([threadId], before: cutoff)
             }
             placeSecretCard(in: threadId)
-            review.chatThreadDiffs[threadId] = AgentChatGitDiff(dto: detail.diff)
+            let diff = AgentChatGitDiff(dto: detail.diff)
+            if review.chatThreadDiffs[threadId] != diff { review.chatThreadDiffs[threadId] = diff }
             if let sv = detail.sessionView {
-                directChatSessionViews[threadId] = sv
+                if directChatSessionViews[threadId] != sv { directChatSessionViews[threadId] = sv }
                 if let openId = sv.activeTerminalId {
                     _ = terminalStore.bind(terminalId: openId, toThreadKey: TerminalSessionStore.chatThreadKey(threadId), project: nil)
                 } else if !sv.open {
@@ -2342,9 +2403,9 @@ public final class WorkbenchStore {
                 chats.queuedTerminalMessagesByThread.removeValue(forKey: threadId)
             }
             if updated.running {
-                runningChatThreadIds.insert(threadId)
+                if !runningChatThreadIds.contains(threadId) { runningChatThreadIds.insert(threadId) }
             } else {
-                runningChatThreadIds.remove(threadId)
+                if runningChatThreadIds.contains(threadId) { runningChatThreadIds.remove(threadId) }
                 if let targetMode = waitingToOpenChatTerminal.removeValue(forKey: threadId) {
                     Task { [sender] in await self.openDirectChatTerminal(threadId: threadId, targetMode: targetMode, from: sender) }
                 }
@@ -2357,6 +2418,11 @@ public final class WorkbenchStore {
                 }
             }
             ensureDirectChatPolling()
+            defer {
+                if self.client === client, version == detailVersions[threadId, default: 0], appliedChatRead[threadId] == order {
+                    budgetChatDetail(threadId, bytes: detailBytes)
+                }
+            }
             if chatDiffScope == .turn {
                 let turnDetail = try? await client.fetchDirectChatDetail(threadId: threadId, diffScope: .turn)
                 guard !Task.isCancelled, self.client === client, !deletingChatThreadIds.contains(threadId),
@@ -2364,7 +2430,8 @@ public final class WorkbenchStore {
                 if let turnDetail {
                     guard turnDetail.thread.id == threadId else { return false }
                     if appliedChatRead[threadId] == order {
-                        review.chatTurnDiffs[threadId] = AgentChatGitDiff(dto: turnDetail.diff)
+                        let diff = AgentChatGitDiff(dto: turnDetail.diff)
+                        if review.chatTurnDiffs[threadId] != diff { review.chatTurnDiffs[threadId] = diff }
                     }
                 }
             }
@@ -2460,8 +2527,11 @@ public final class WorkbenchStore {
     }
 
     private var hasOpenDirectChatTerminal: Bool {
-        directChatSessionViews.values.contains(where: \.open)
-            || terminalStore.summaries.contains(where: { $0.threadId != nil && $0.endedAt == nil })
+        directChatSessionViews.contains { $0.value.open && chats.summary($0.key) != nil }
+            || terminalStore.summaries.contains { summary in
+                guard let id = summary.threadId, summary.endedAt == nil else { return false }
+                return chats.summary(id) != nil
+            }
     }
 
     struct ChatPolling: Equatable {
@@ -2479,7 +2549,7 @@ public final class WorkbenchStore {
     private func ensureDirectChatPolling() {
         let pending = Set(queuedChatIDs).union(waitingToOpenChatTerminal.keys)
             .union(chats.queuedTerminalMessagesByThread.keys)
-            .union(directChatSessionViews.compactMap { $0.value.isWaitingToSwitch ? $0.key : nil })
+            .union(directChatSessionViews.compactMap { $0.value.isWaitingToSwitch && chats.summary($0.key) != nil ? $0.key : nil })
         let active = !runningChatThreadIds.isEmpty || !pending.isEmpty || hasOpenDirectChatTerminal
         guard !activeProfile.isDemo, isLocalSession, client != nil, active else {
             directChatPollTask?.cancel()
@@ -2726,12 +2796,13 @@ public final class WorkbenchStore {
             chats.selected = threadId
             restartSSE()
         }
+        if self.chats === chats { budgetChatDetail(threadId) }
         ensureDirectChatPolling()
     }
 
     @discardableResult
     public func sendChatMessage(threadId: String) -> Task<Void, Never>? {
-        guard let thread = chatThreads.first(where: { $0.id == threadId }), readyToSend(in: threadId) else { return nil }
+        guard let thread = chats.indexedThread(threadId), readyToSend(in: threadId) else { return nil }
         let running = runningChatThreadIds.contains(threadId) || thread.running
         let turn = thread.messages.last.flatMap { running && $0.isStreaming && !threadId.hasPrefix("pending-") ? $0.turnID : nil }
         guard let sent = chatReplyDrafts[threadId]?.begin(running: running, turn: turn) else {
@@ -2765,7 +2836,13 @@ public final class WorkbenchStore {
             return nil
         }
 
+        let detail = chats.detail(threadId)
+        if anyway == nil, cut == nil, !sent.text.isEmpty, !sent.text.hasPrefix("/"),
+           !SecretText.mayHoldKey(sent.text), SecretText.command(sent.text) == nil {
+            detail?.pending = AgentChatMessage(id: sent.key, role: .user, text: SecretText.plainLines(sent.text))
+        }
         return Task {
+            defer { if detail?.pending?.id == sent.key { detail?.pending = nil } }
             var prompt = ""
             let request = anyway?.request ?? sent.key
             do {
@@ -2803,7 +2880,7 @@ public final class WorkbenchStore {
                 )
                 chats.secrets(in: threadId).edited("")
                 chats.drafts[threadId]?.finish(sent, .sent)
-                guard self.client === client, self.chats === chats, !deletingChatThreadIds.contains(threadId) else { return }
+                guard self.client === client, self.chats === chats, chats.summary(threadId) != nil, !deletingChatThreadIds.contains(threadId) else { return }
                 if reply.queued == true {
                     chats.queuedTerminalMessagesByThread[threadId] = reply.queuedFollowUp?.prompt ?? prompt
                 } else if let slash = reply.slashCommand {
@@ -3069,15 +3146,61 @@ public final class WorkbenchStore {
         }
     }
 
-    public func deleteChatThread(id: String, discardChanges: Bool = false, keepBranch: Bool = false) {
-        if activeProfile.isDemo {
-            chatThreads.removeAll { $0.id == id }
-            review.chatThreadDiffs.removeValue(forKey: id)
-            chatDeleteConfirmationThread = nil
+    func budgetChatDetail(_ id: String, bytes cost: Int? = nil) {
+        guard let chat = chats.indexedThread(id) else { return }
+        let bytes = (cost ?? chat.detailBytes) + (review.chatThreadDiffs[id]?.diffText.utf8.count ?? 0)
+            + (review.chatTurnDiffs[id]?.diffText.utf8.count ?? 0)
+        chats.costs.record(id, bytes: bytes)
+        trimChatDetails()
+    }
+
+    func trimChatDetails() {
+        guard chats.costs.total > chats.costs.limit else { return }
+        let panes = Set(paneWorkspace.allLeaves.compactMap { pane -> String? in
+            if case .agentChat(let id) = pane.content { return id }
+            return nil
+        })
+        let evicted = chats.costs.trim { id in
+            let draft = chats.drafts[id]
+            return id == chats.selected || panes.contains(id) || chats.running.contains(id)
+                || draft?.isEmpty == false || draft?.isQueued == true || draft?.isSending == true
+                || chats.unsent[id] != nil || chats.pendingChatReviewComments[id]?.isEmpty == false
+                || chats.queuedTerminalMessagesByThread[id] != nil || directChatSessionViews[id]?.open == true
+        }
+        for key in evicted {
+            if let thread = chats.indexedThread(key) { chats.replaceDetail(thread.unloaded) }
+            review.chatThreadDiffs[key] = nil
+            review.chatTurnDiffs[key] = nil
+        }
+    }
+
+    func clearDeletedChats(_ ids: Set<String>) {
+        deletionRevision &+= 1
+        for id in ids {
+            detailVersions[id, default: 0] &+= 1
+            appliedChatRead[id] = nil
+            directChatSessionViews[id] = nil
+            review.chatThreadDiffs[id] = nil
+            review.chatTurnDiffs[id] = nil
+            chatGitBindingErrors[id] = nil
+            if pendingTerminalStart?.directChatThreadId == id { pendingTerminalStart = nil }
+            waitingToOpenChatTerminal[id] = nil
+            chats.queuedTerminalMessagesByThread[id] = nil
+            chats.costs.remove(id)
+            chats.running.remove(id)
+            if chats.drafts[id]?.isQueued == true { chats.drafts[id]?.failQueue("Chat deleted. Your message wasn’t sent.") }
             if selectedChatThreadId == id { selectedChatThreadId = nil }
+        }
+        ensureDirectChatPolling()
+    }
+
+    public func deleteChatThread(id: String, discardChanges: Bool = false, keepBranch: Bool = false) {
+        if activeProfile.isDemo || chats.unsent[id] != nil {
+            chats.forgetUnsent(id)
+            clearDeletedChats([id])
+            chatDeleteConfirmationThread = nil
             return
         }
-        if chats.unsent[id] != nil { return chats.forgetUnsent(id) }
         guard let client, isLocalSession else { return }
         guard !deletingChatThreadIds.contains(id) else { return }
 
@@ -3119,6 +3242,12 @@ public final class WorkbenchStore {
                 let res = try await client.deleteDirectChat(threadId: id, discard: discardChanges, keepBranch: keepBranch)
                 deletingChatThreadIds.remove(id)
                 guard self.chats === chats else { return }
+                defer {
+                    if chats.summary(id) != nil {
+                        budgetChatDetail(id)
+                        ensureDirectChatPolling()
+                    }
+                }
                 if !res.ok {
                     if shouldOptimisticallyHide, let thread = existingThread {
                         if !chats.threads.contains(where: { $0.id == id }) {
@@ -3141,9 +3270,7 @@ public final class WorkbenchStore {
                 }
                 chatDeleteConfirmationThread = nil
                 chats.threads.removeAll { $0.id == id }
-                review.chatThreadDiffs.removeValue(forKey: id)
-                chatGitBindingErrors.removeValue(forKey: id)
-                chats.running.remove(id)
+                clearDeletedChats([id])
                 if wasSelected {
                     if chats.selected == id {
                         chats.selected = nil
@@ -3153,6 +3280,12 @@ public final class WorkbenchStore {
             } catch {
                 deletingChatThreadIds.remove(id)
                 guard self.chats === chats else { return }
+                defer {
+                    if chats.summary(id) != nil {
+                        budgetChatDetail(id)
+                        ensureDirectChatPolling()
+                    }
+                }
                 if shouldOptimisticallyHide, let thread = existingThread {
                     if !chats.threads.contains(where: { $0.id == id }) {
                         let targetIndex = min(existingIndex ?? 0, chats.threads.count)
@@ -3413,6 +3546,7 @@ public final class WorkbenchStore {
 
     public func loadDirectChatArtifactData(for artifact: DirectChatArtifact) async -> Data? {
         if let cached = chatArtifactImages[artifact.url] {
+            artifactCosts.touch(artifact.url)
             return cached
         }
         if activeProfile.isDemo {
@@ -3423,7 +3557,9 @@ public final class WorkbenchStore {
         let session = pageSessionID
         if let bytes = try? await client.fetchDirectChatArtifactData(urlPath: artifact.url), !bytes.isEmpty,
            self.client === client, pageSessionID == session, !Task.isCancelled, NSImage(data: bytes) != nil {
+            artifactCosts.record(artifact.url, bytes: bytes.count)
             chatArtifactImages[artifact.url] = bytes
+            for key in artifactCosts.trim(keeping: { _ in false }) { chatArtifactImages[key] = nil }
             return bytes
         }
         return nil
@@ -4609,14 +4745,19 @@ public final class WorkbenchStore {
         sessionInfo.close()
         sessionFocus = nil
         accountMark = UUID()
+        taskCopies.removeAll()
+        inventories.removeAll()
         canvas.reset()
         browser.reset()
         review.reset(in: chats)
         leadRecord = nil
         selectedTaskRequest = nil
         taskEvidenceImages.removeAll()
+        decodedEvidence.removeAll()
+        evidenceCosts = ByteBudget(64 * 1024 * 1024)
         lastLiveDiffFetchAt.removeAll()
         chatArtifactImages.removeAll()
+        artifactCosts = ByteBudget(32 * 1024 * 1024)
         pendingAgentRequests = []
         closeChatShip()
         chatDeleteConfirmationThread = nil
@@ -5137,7 +5278,7 @@ public final class WorkbenchStore {
         taskOverview = nil
         resetRunReads()
         approvalCard = nil
-        openingTaskId = client == nil ? nil : taskId
+        openingTaskId = client == nil || taskChat.loaded ? nil : taskId
         let session = client
         await loadSelectedTaskDetails(taskId: taskId, steps: steps)
         guard self.client === session, selectedTaskRequest == taskId, let selectedTaskId,
@@ -5255,8 +5396,31 @@ public final class WorkbenchStore {
 
     private func liveDiffVisibilityChanged() {
         liveDiffRead = nil
-        guard liveDiffVisible, let run = stepCards?.liveRun ?? (selectedRow?.status == .running ? selectedLiveRunId : nil) else { return }
-        Task { [weak self] in await self?.refreshLiveRunDiff(runId: run, force: true) }
+        guard let id = selectedTaskId, !activeProfile.isDemo, let client else { return }
+        if isInspectorVisible, inspectorTab == .session, taskOverview == nil {
+            Task {
+                let overview = try? await client.fetchTaskOverview(taskId: id)
+                guard self.client === client, selectedTaskId == id, taskOverview == nil, overview?.taskId == id else { return }
+                taskOverview = overview
+            }
+        }
+        guard liveDiffVisible else { return }
+        if let run = stepCards?.liveRun ?? (selectedRow?.status == .running ? selectedLiveRunId : nil) {
+            Task { [weak self] in await self?.refreshLiveRunDiff(runId: run, force: true) }
+        } else {
+            Task {
+                let receipt = stepCards?.review?.receipt
+                if receipt == nil, let diff = try? await client.fetchDiff(taskId: id) {
+                    guard self.client === client, selectedTaskId == id, liveDiffVisible,
+                          diff.task == id, stepCards?.review == nil else { return }
+                    review.diffResponse = diff
+                }
+                guard self.client === client, selectedTaskId == id, liveDiffVisible,
+                      stepCards?.review?.receipt == receipt, selectedDiffFile == nil,
+                      let path = effectiveDiffResponse?.files.first?.path else { return }
+                await selectDiffFile(path: path)
+            }
+        }
     }
 
     public func refreshLiveRunDiff(runId: Int, force: Bool = false) async {
@@ -5342,6 +5506,8 @@ public final class WorkbenchStore {
     }
 
     func removeTaskChat(signedOut: Bool) {
+        taskChat = TaskChatSession()
+        taskCopies.removeAll()
         openWorkHome()
         resetRunReads()
         taskResult = nil
@@ -5434,11 +5600,8 @@ public final class WorkbenchStore {
             if let steps { return steps }
             return try await client.fetchSteps(taskId: taskId)
         }()
-        async let candsReq = client.fetchCandidates(taskId: taskId)
-        async let diffReq = client.fetchDiff(taskId: taskId)
-        async let resultReq = client.fetchTaskResult(taskId: taskId)
-        async let overviewReq = client.fetchTaskOverview(taskId: taskId)
-
+        let initialChat = refreshTaskChat()
+        let requested = taskId
         var activeLiveRun: Int? = nil
         let fetchedSteps = try? await stepsReq
         guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
@@ -5447,14 +5610,34 @@ public final class WorkbenchStore {
             if selectedTaskId != taskId { restoreSteerDraft(taskId) }
             selectedTaskId = taskId
         }
-        let chatRead = refreshTaskChat()
+        let chatRead = taskId == requested ? initialChat : refreshTaskChat()
+        let hasReview = fetchedSteps?.review != nil
+        let needsResult = hasReview || selectedRow?.status != .running && selectedRow?.status != .queued
+        let needsDiff = hasReview || liveDiffVisible
+        async let diffReq = needsDiff ? client.fetchDiff(taskId: taskId) : nil
+        async let resultReq = needsResult ? client.fetchTaskResult(taskId: taskId) : nil
+        async let candsReq = needsResult ? client.fetchCandidates(taskId: taskId) : nil
         if let steps = fetchedSteps {
             if let review = steps.review, review.run != taskResult?.run || review.receipt != stepCards?.review?.receipt {
                 taskResult = nil
                 self.review.clearResultDiff(in: chats)
             }
+            if steps.review == nil && stepCards?.review != nil {
+                taskResult = nil
+                self.review.clearResultDiff(in: chats)
+            }
             let previousLive = stepCards?.liveRun
             stepCards = steps
+            if drawerSelection == taskId {
+                drawerSelection = nil
+                if drawerVisible, workspaceMode == .workbench, selectedChatThreadId == nil {
+                    if canUseTaskBuildTerminal(taskId) {
+                        drawerTaskId = taskId
+                        drawerTerminalId = reusableDrawerTaskTerminalId(for: taskId)
+                    }
+                    Task { if selectedTaskId == taskId { await ensureDrawerTerminalForCurrentContext() } }
+                }
+            }
             if drawerTaskId == taskId, drawerTerminalId == nil {
                 drawerTerminalId = reusableDrawerTaskTerminalId(for: taskId)
             }
@@ -5492,12 +5675,17 @@ public final class WorkbenchStore {
                 liveRunRecords = []
                 liveRunSubRecords = []
             }
+        } else {
+            approvalCard = nil
         }
+        await chatRead?.value
+        guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
+        let needsOverview = !taskChat.loaded || (isInspectorVisible && inspectorTab == .session)
+        async let overviewReq = needsOverview ? client.fetchTaskOverview(taskId: taskId) : nil
         let fetchedResult = try? await resultReq
-        let fetchedOverview = (try? await overviewReq) ?? nil
+        let fetchedOverview = try? await overviewReq
         let fetchedCandidates = try? await candsReq
         let fetchedDiff = try? await diffReq
-        await chatRead?.value
         let previousDiff = effectiveDiffResponse
         guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
         detailRead = nil
@@ -5528,7 +5716,7 @@ public final class WorkbenchStore {
         } else {
             review.liveRunDiff = nil
         }
-        if activeLiveRun == nil || liveDiffVisible, let activeDiff = effectiveDiffResponse,
+        if liveDiffVisible, let activeDiff = effectiveDiffResponse,
            let first = activeDiff.files.first?.path,
            !isShowingLiveRunDiff {
             if let path = selectedDiffPath, activeDiff.files.contains(where: { $0.path == path }) {
@@ -5586,18 +5774,38 @@ public final class WorkbenchStore {
         }
     }
 
+    @concurrent
+    private static func decodeEvidence(_ bytes: Data) async -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
     public func loadTaskEvidenceImage(urlPath: String) async -> Data? {
-        if let cached = taskEvidenceImages[urlPath] {
-            return cached
+        await evidence(urlPath)?.data
+    }
+
+    func evidence(_ path: String) async -> (data: Data, image: NSImage)? {
+        if let bytes = taskEvidenceImages[path], let image = decodedEvidence[path] {
+            evidenceCosts.touch(path)
+            return (bytes, image)
         }
         guard !activeProfile.isDemo, let client else { return nil }
         let session = pageSessionID
-        if let bytes = try? await client.fetchAuthenticatedBytes(path: urlPath),
-           self.client === client, pageSessionID == session, !Task.isCancelled, NSImage(data: bytes) != nil {
-            taskEvidenceImages[urlPath] = bytes
-            return bytes
+        guard let bytes = try? await client.fetchAuthenticatedBytes(path: path),
+              !Task.isCancelled, let pixels = await Self.decodeEvidence(bytes),
+              self.client === client, pageSessionID == session, !Task.isCancelled else { return nil }
+        let image = NSImage(cgImage: pixels, size: .zero)
+        let cost = bytes.count + pixels.bytesPerRow * pixels.height
+        if cost <= evidenceCosts.limit {
+            evidenceCosts.record(path, bytes: cost)
+            decodedEvidence[path] = image
+            taskEvidenceImages[path] = bytes
+            for key in evidenceCosts.trim(keeping: { _ in false }) {
+                taskEvidenceImages[key] = nil
+                decodedEvidence[key] = nil
+            }
         }
-        return nil
+        return (bytes, image)
     }
 
     static let planChangedWords = "The plan changed. Review it, then approve."
@@ -6242,7 +6450,7 @@ public final class WorkbenchStore {
                let path = registeredTerminalProjectPath(for: cli.projectPath ?? cli.projectName) {
                 return path
             }
-            if let chat = selectedChatThread,
+            if let chat = selectedChatHeader,
                let path = registeredTerminalProjectPath(for: chat.projectName) {
                 return path
             }
@@ -6268,7 +6476,7 @@ public final class WorkbenchStore {
         }
         if workspaceMode == .workbench {
             if let cli = selectedCliThread { return cli.projectName }
-            if let chat = selectedChatThread { return chat.projectName }
+            if let chat = selectedChatHeader { return chat.projectName }
             if let row = selectedRow { return row.project }
             if let stepProject = stepCards?.task.project, !stepProject.isEmpty { return stepProject }
         }
@@ -6749,14 +6957,16 @@ public final class WorkbenchStore {
         }
         if let threadId = pending.directChatThreadId {
             let targetMode = pending.directChatTargetMode ?? .terminal
-            let thread = chatThreads.first(where: { $0.id == threadId })
+            let thread = chats.indexedThread(threadId)
+            let version = detailVersions[threadId, default: 0]
             do {
                 let result = try await boundClient.startDirectChatTerminal(
                     threadId: threadId,
                     waitForTurn: false,
                     password: password
                 )
-                guard terminalStore.isCurrent(generation: generation, client: boundClient) else {
+                guard terminalStore.isCurrent(generation: generation, client: boundClient),
+                      version == detailVersions[threadId, default: 0] else {
                     pendingTerminalStart = nil
                     return nil
                 }
@@ -7123,13 +7333,15 @@ public final class WorkbenchStore {
         defer { terminalStartInFlight.remove(placement) }
         let generation = terminalStore.sessionGeneration
         let bound = connectionBinding
+        let version = detailVersions[threadId, default: 0]
         do {
             let result = try await boundClient.startDirectChatTerminal(
                 threadId: threadId,
                 waitForTurn: false,
                 password: nil
             )
-            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            guard terminalStore.isCurrent(generation: generation, client: boundClient),
+                  version == detailVersions[threadId, default: 0] else { return }
             switch result {
             case .started(let termId, let sv):
                 if let sv { directChatSessionViews[threadId] = sv }
@@ -7654,9 +7866,10 @@ public final class WorkbenchStore {
     private(set) var pinnedLeads: [LeadPin] = []
     private(set) var pinsUnavailable = false
     @ObservationIgnored private var pinRead = 0
+    @ObservationIgnored private var pinMutation: UUID?
 
     func refreshLeadPins() async {
-        guard let client, !activeProfile.isDemo else { return }
+        guard let client, !activeProfile.isDemo, pinMutation == nil else { return }
         if isLocalSession { Task { _ = try? await client.adviceInbox() } }
         pinRead &+= 1
         let read = pinRead
@@ -7681,11 +7894,25 @@ public final class WorkbenchStore {
 
     func pinLead(_ id: String, pinned: Bool) async throws {
         guard let client else { throw ToolrollClientError.unauthenticated }
-        let pins = try await client.setLeadPin(id, pinned: pinned)
-        guard self.client === client else { throw ToolrollClientError.unauthenticated }
+        guard pinMutation == nil else { throw ToolrollClientError.refused("Wait for the previous pin to finish saving.") }
+        let previous = pinnedLeads
+        let mutation = UUID()
+        pinMutation = mutation
         pinRead &+= 1
-        pinnedLeads = pins
-        pinsUnavailable = false
+        defer { if pinMutation == mutation { pinMutation = nil } }
+        if !pinned { pinnedLeads.removeAll { $0.id == id } }
+        else if !previous.contains(where: { $0.id == id }), let lead = teamLeads.leads.first(where: { $0.id == id }) {
+            pinnedLeads.append(LeadPin(id: id, name: lead.name))
+        }
+        do {
+            let pins = try await client.setLeadPin(id, pinned: pinned)
+            guard self.client === client, pinMutation == mutation else { throw ToolrollClientError.unauthenticated }
+            pinnedLeads = pins
+            pinsUnavailable = false
+        } catch {
+            if self.client === client, pinMutation == mutation { pinnedLeads = previous }
+            throw error
+        }
     }
 
     func openPinnedLead(_ pin: LeadPin) {
@@ -8171,7 +8398,7 @@ public final class WorkbenchStore {
         chats.sendingLeadMessage.flatMap { $0.id > newestOperatorLeadMessageId ?? 0 ? $0 : nil }
     }
 
-    var leadCanStop: Bool { leadChat.busy || liveLeadTurn != nil }
+    var leadCanStop: Bool { leadChat.busy || chats.live.active }
 
     var leadIsWorking: Bool { leadCanStop || chats.sendingLeadMessage != nil }
 

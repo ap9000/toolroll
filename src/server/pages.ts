@@ -110,6 +110,7 @@ import { dismissHarnessProblem } from "../harness-problems.js";
 import { movedToRoadmapLabel } from "../move-to-roadmap.js";
 import { workIndexPage } from "../work-index.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type WorkRows } from "../contracts/engine-api.js";
+import { conditionalReads } from "./conditional-read.js";
 import { readRunLive } from "./engine-api.js";
 import { searchDirectChats } from "../direct-chat-search.js";
 import { FOUND_PLACES_MAX,FOUND_REPOS_MAX,foundReposCache } from "./found-repos.js";
@@ -122,6 +123,7 @@ export type WorkListDeps = { showOrder: (ctx: HandlerContext) => Promise<void>;
   directChatSearchScope?: (ctx: HandlerContext) => { owner: string; reachable: (repo: string) => boolean } | null };
 
 export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) {
+  const conditional = conditionalReads(runtime);
   const { identities, clock, lastChecks, store, visible, consoleProjects, deferredProjectVisible, blockedProjectVisible, restricted, ceiling, options, projectFamilyPeek, sendScreen, chromeFor, unscopedMode, admissionList, taskRepoOf, runVisible, evidenceRoot, workAccess, identify, liveCeiling, sessions, deletedRepos, authenticateApprover, authenticateCredential, consumeApprovalNonce, projectOf, lookupSession, firstRunStepsNow, outsideAdmissions } = runtime;
 
   // The filesystem browser (operator request): pick a project folder by
@@ -1717,7 +1719,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   type WorkList = Extract<WorkResult, { kind: "list" }>;
 
   /** One admission and view builder for the document, workspace, engine rows and paired phone. */
-  async function visitList<T>(ctx: HandlerContext, deliver: (list: WorkList) => T): Promise<T | null> {
+  async function visitList<T>(ctx: HandlerContext, deliver: (list: WorkList, snapshot?: object) => T): Promise<T | null> {
     const { project, who } = ctx;
     const options = listOptions(ctx.url, ctx.request.headers.cookie);
     if (!options) { refuse(ctx.response, who, 400, "no such state", "/"); return null; }
@@ -1736,9 +1738,9 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
         welcome: !rows && (asks ? asks.steps : firstRunStepsNow(now, runtime.workReader !== null)) !== null, asks,
       };
     };
-    return workVisit(runtime, ctx, make, result => {
+    return workVisit(runtime, ctx, make, (result, snapshot) => {
       if (result.kind !== "list") throw Error("Missing Work list");
-      return deliver(result);
+      return deliver(result, snapshot);
     });
   }
 
@@ -1748,10 +1750,12 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       const found = resolveAlert(runtime, who.name, url.searchParams.get("alert"));
       return respond(response, 200, "application/json", JSON.stringify(found ? { ...found.target, project: found.project } : {}));
     }
-    await visitList(ctx, built => {
+    await visitList(ctx, (built, snapshot) => {
+      const read = conditional(ctx, null, request.headers["x-toolroll-alerts"] === "1" ? undefined : snapshot);
+      if (read.hit()) return;
       const rows = workRowsBodyOf(built, request.headers["x-toolroll-agents"] === "1");
       if (request.headers["x-toolroll-alerts"] === "1") rows.alerts = recentAlerts(runtime, who.name, ctx.now);
-      respond(response, 200, "application/json", JSON.stringify(rows));
+      read.reply(rows);
     });
   }
 

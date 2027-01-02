@@ -182,7 +182,7 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
         case .agentChat(let threadId):
             if threadId == store.selectedChatThreadId {
                 ContentUnavailableView("Open in the main pane", systemImage: "bubble.left")
-            } else if let thread = store.chatThreads.first(where: { $0.id == threadId }) {
+            } else if let thread = store.chats.detail(threadId)?.header {
                 AgentChatView(store: store, thread: thread, paneFocused: isFocused)
                     .id(thread.id)
                     .id(store.accountMark)
@@ -193,10 +193,10 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
     }
 
     private func paneHeaderInfo(for pane: WorkbenchPane) -> (symbol: String, name: String, folder: String?) {
-        let fallbackFolder = store.selectedChatThread?.projectName ?? store.activeProject ?? store.selectedProject ?? store.selectedRow?.project
+        let fallbackFolder = store.selectedChatHeader?.projectName ?? store.activeProject ?? store.selectedProject ?? store.selectedRow?.project
         switch pane.content {
         case .activeWork:
-            if let chat = store.selectedChatThread {
+            if let chat = store.selectedChatHeader {
                 return (providerSymbol(chat.provider.rawValue), chat.agentName, chat.projectName)
             }
             if store.taskViewMode == .terminal {
@@ -218,7 +218,7 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
             }
             return ("terminal", "Local Session", fallbackFolder)
         case .agentChat(let threadId):
-            if let chat = store.chatThreads.first(where: { $0.id == threadId }) {
+            if let chat = store.chats.detail(threadId)?.header {
                 return (providerSymbol(chat.provider.rawValue), chat.agentName, chat.projectName)
             }
             return ("bubble.left.and.bubble.right", "Direct Chat", fallbackFolder)

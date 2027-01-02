@@ -4,10 +4,6 @@ import Testing
 @testable import ToolrollCompanionCore
 @testable import ToolrollCompanionTransport
 
-// Refusals, session ends, relay errors, the token, timers on a manual clock, stream caps and chunk ordering.
-
-// MARK: - msg2 refusals and session ends
-
 @Test("A padded msg2 `refused` on the direct path is terminal: no hosted fallback, no session", arguments: ["device_revoked", "account_revoked"])
 func msg2RefusedIsTerminal(_ reason: String) async throws {
     let h = try Harness(clock: ManualClock())
@@ -46,7 +42,6 @@ func streamZeroRekey() async throws {
     await h.client.setSessionEndHandler { ends.add($0) }
     await h.mac.pushStreamZeroError("rekey", h.box.socket!)
     try await waitUntil("rekey reported") { ends.all == [.rekey] }
-    // A fresh connect works straight away.
     _ = try await h.connectResult(paths: [hostedRelay])
     #expect(await h.client.isConnected)
 }
@@ -90,8 +85,6 @@ func disconnectClosesDial() async throws {
     await #expect(throws: CompanionConnectionError.self) { _ = try await connecting.value }
 }
 
-// MARK: - Relay refusals
-
 fileprivate struct RefusalCase: Sendable, CustomTestStringConvertible {
     let status: Int
     let code: String?
@@ -127,7 +120,6 @@ func refusalHeaderParsing() throws {
     #expect(refusal.isClockSkew)
     #expect(refusal.retryAfter == 7)
     #expect(refusal.serverDate == Date(timeIntervalSince1970: 1_922_011_200))
-    // A header that isn't a code is ignored.
     #expect(CompanionRelayRefusal(status: 403, headers: ["Toolroll-Relay-Error": "Device Revoked!"]).code == nil)
 }
 
@@ -189,8 +181,6 @@ func deviceTokenClaims() async throws {
     #expect(CompanionRelayAuth.audience(forHostedURL: "wss://Relay.Example.invalid:8443/v1/connect") == "relay.example.invalid:8443")
 }
 
-// MARK: - Timers on a manual clock
-
 @Test("PING every interval; no PONG within 10 s ends the session (A6)")
 func pongDeadlineOnManualClock() async throws {
     let clock = ManualClock()
@@ -222,8 +212,6 @@ func checkAlivePings() async throws {
     #expect(await h.client.isConnected)
 }
 
-// MARK: - Streams, chunks, cancellation
-
 @Test("A ninth concurrent call waits for a free stream instead of exceeding the Mac's 8 (B2)")
 func ninthCallWaitsForSlot() async throws {
     let h = try Harness()
@@ -234,12 +222,22 @@ func ninthCallWaitsForSlot() async throws {
     let client = h.client
     let slow = (0..<8).map { i in Task { try await client.call("slow", params: TaskParams(task: "\(i)"), as: Small.self) } }
     try await waitUntil("eight calls on the Mac") { await h.mac.methods.filter { $0 == "slow" }.count == 8 }
+    let background = Task {
+        try await CompanionRelayClient.$speculative.withValue(true) {
+            try await client.call("slow", params: TaskParams(task: "prefetch"), as: Small.self)
+        }
+    }
+    try await waitUntil("the prefetch waits for a slot") { await client.callsWaitingForSlot == 1 }
     let ninth = Task { try await client.call("ninth", params: TaskParams(task: "9"), as: Small.self) }
-    try await waitUntil("the ninth waits for a slot") { await h.client.callsWaitingForSlot == 1 }
+    try await waitUntil("the ninth waits for a slot") { await h.client.callsWaitingForSlot == 2 }
     #expect(!(await h.mac.methods.contains("ninth")))
-    await gate.fire()
+    slow[0].cancel()
+    try await waitUntil("interactive call uses the first release") { await h.mac.methods.contains("ninth") }
     #expect(try await ninth.value.name == "ninth")
-    for task in slow { _ = try await task.value }
+    #expect(await h.mac.methods.filter { $0 == "slow" }.count == 8)
+    await gate.fire()
+    #expect(try await background.value.name == "slow")
+    for task in slow.dropFirst() { _ = try await task.value }
 }
 
 @Test("A fifth watch is refused locally with too_many_streams (the Mac allows 4: a build, the lead chat and the room stream fit)")
@@ -277,7 +275,6 @@ func unaryOverOneMiB() async throws {
         _ = try await h.client.call("big", params: TaskParams(task: "t"), as: Small.self)
     }
     try await waitUntil("CANCEL for stream 3") { await h.mac.cancels.contains(3) }
-    // Two batches of 8 chunks were credited before the cap.
     #expect(await h.mac.creditFrames[3] == 2)
 }
 
@@ -336,8 +333,6 @@ func unknownRecordKindSkipped() async throws {
     for try await record in try await LiveCompanionSource(client: h.client).watchRun(run: 1, cursor: nil) { kinds.append(record.kind) }
     #expect(kinds == [.say, .over])
 }
-
-// MARK: - Bonjour fallback, hints, stored-state checks
 
 @Test("When no stored direct path answers, a Bonjour-found address is health-checked and used for that dial only (C3)")
 func bonjourFallback() async throws {
@@ -425,4 +420,71 @@ func helloConsoleUrl() async throws {
     await h.mac.setHelloConsoleUrl("http://127.0.0.1:4180")
     let hello = try await h.connectResult(paths: [hostedRelay]).hello
     #expect(hello.consoleUrl == "http://127.0.0.1:4180")
+}
+
+@Test("Relay upgrade and fallback consume one deadline, including the direct head start")
+func relayPreparationDeadline() async throws {
+    let clock = ManualClock()
+    let h = try Harness(clock: clock)
+    h.box.answer("192.168.1.20", machineId: "m-1")
+    h.box.setMode(.direct, .stallBeforeReply)
+    h.box.setMode(.hosted, .stallOpen)
+    let dial = Task { try await h.connectResult() }
+    defer { dial.cancel() }
+    try await waitUntil("direct and head start") { clock.deadlines == [.milliseconds(200), .seconds(4)] }
+    clock.advance(by: .milliseconds(200))
+    try await waitUntil("upgrade uses remaining budget") { clock.deadlines == [.seconds(4), .seconds(15)] }
+    clock.advance(by: .seconds(15))
+    try await waitUntil("no second relay dial") { h.box.sockets.last?.isClosed == true || h.box.sockets.count > 2 }
+    #expect(h.box.sockets.count == 2)
+    if case .failure(let error) = await dial.result {
+        #expect(error as? CompanionConnectionError == .unreachable(.generic))
+    } else { Issue.record("An expired dial connected") }
+
+    let refusal = CompanionRelayRefusal(status: 403, code: "device_revoked")
+    func prepare(_ mode: SocketMode, budget: Duration) async -> CompanionRelayClient.RelayPreparation {
+        let socket = PipeSocket(mac: h.mac, mode: mode, request: URLRequest(url: URL(string: hostedRelay.url)!))
+        return await CompanionRelayClient.prepareSocket(socket, deadline: clock.instant + budget,
+            instant: { clock.instant }, sleep: { try await clock.sleep($0) })
+    }
+    guard case .timeout = await prepare(.stallOpen, budget: .zero),
+          case .refused(refusal) = await prepare(.relayRefusal(refusal), budget: .seconds(1)),
+          case .ready(let open) = await prepare(.normal, budget: .seconds(1)) else {
+        Issue.record("Upgrade outcomes must stay distinct")
+        return
+    }
+    open.close()
+    let cancelled = Task { await prepare(.stallOpen, budget: .seconds(1)) }
+    cancelled.cancel()
+    guard case .cancelled = await cancelled.value else { Issue.record("Lost cancellation"); return }
+}
+
+@Test("Concurrent deck triggers share a wire read and collapse newer events into one follow-up")
+@MainActor
+func sharedDecisionRead() async throws {
+    let h = try Harness()
+    _ = try await h.connectResult(paths: [hostedRelay])
+    let gate = Signal()
+    let deck = DecideDeckResponse(generatedAt: "now", projectName: "Work", totalCount: 0, needsYouCount: 0,
+                                  roadmapInboxCount: 0, canAct: false, undoWindowMs: 0, room: "work")
+    let payload = String(decoding: try JSONEncoder().encode(deck), as: UTF8.self)
+    await h.mac.set("decide.deck", .gated(payload, gate))
+    let flights = CompanionReadFlights<String, Int>()
+    let source = LiveCompanionSource(client: h.client)
+    func trigger(_ stamp: Int) -> Task<Bool, Never> {
+        flights.request("studio/work/oldest/1", revision: stamp) {
+            let query = DecideDeckQuery(project: "work")
+            return (try? await query.read(pages: 1) { try await source.decideDeck($0) }) == deck
+        }
+    }
+    let first = trigger(1)
+    try await waitUntil("deck request arrived") { await h.mac.methods.contains("decide.deck") }
+    for _ in 0..<20 { #expect(trigger(1) == first) }
+    await gate.fire()
+    #expect(await first.value)
+    #expect(await h.mac.methods.filter { $0 == "decide.deck" }.count == 1)
+    let next = trigger(2)
+    for revision in 3...20 { #expect(trigger(revision) == next) }
+    #expect(await next.value)
+    #expect(await h.mac.methods.filter { $0 == "decide.deck" }.count == 3)
 }

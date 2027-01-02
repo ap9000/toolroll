@@ -60,6 +60,16 @@ private struct DirectChatModeSegmentedControl: NSViewRepresentable {
     }
 }
 
+private struct ChatMessages<Content: View>: View {
+    let detail: ChatDetail?
+    let fallback: AgentChatThread
+    @ViewBuilder let content: (AgentChatThread, AgentChatMessage?) -> Content
+
+    var body: some View {
+        content(detail?.thread ?? fallback, detail?.pending)
+    }
+}
+
 public struct AgentChatView: View {
     @Bindable var store: WorkbenchStore
     let thread: AgentChatThread
@@ -77,9 +87,17 @@ public struct AgentChatView: View {
     @State private var isDiffBatchExpanded: Bool = false
     @AppStorage("toolroll.mac.diffDisplayMode") private var diffDisplayModeRaw: String = DiffDisplayMode.unified.rawValue
     @State private var cachedDiffRawText: String = ""
-    @State private var cachedParsedDiffFiles: [ParsedUnifiedDiffFile] = []
-    @State private var cachedDiffRowsByPath: [String: [DiffRow]] = [:]
-    @State private var cachedSideBySideByPath: [String: [DiffSideBySideRow]] = [:]
+    @State private var patch = MacPatchIndex(files: [], fallback: [])
+    @State private var chatDiffMatchTargets: [String] = []
+    @State private var chatDiffHunkTargets: [String] = []
+    private struct DiffRequest: Equatable {
+        let revision: UUID
+        let mode: DiffDisplayMode
+        let filter: String?
+        var query: String?
+        var unfolded: [String: Set<String>] = [:]
+    }
+
     @State private var unfoldedChatDiffByPath: [String: Set<String>] = [:]
     @State private var isDiffFindOpen: Bool = false
     @State private var diffFindQuery: String = ""
@@ -165,33 +183,22 @@ public struct AgentChatView: View {
     }
 
     private var visibleParsedDiffFiles: [ParsedUnifiedDiffFile] {
-        guard let targetFile = selectedDiffFileFilter else { return cachedParsedDiffFiles }
-        return cachedParsedDiffFiles.filter { $0.path == targetFile }
+        guard cachedDiffRawText.utf8.elementsEqual(activeDiffRawText.utf8) else { return [] }
+        guard let targetFile = selectedDiffFileFilter else { return patch.files }
+        return patch.files.filter { $0.path == targetFile }
     }
 
-    private func rebuildChatDiffCache() {
+    private func rebuildChatDiffCache() async {
         let raw = activeDiffRawText
-        guard raw != cachedDiffRawText else { return }
+        guard !raw.utf8.elementsEqual(cachedDiffRawText.utf8) else { return }
+        let next = await MacPatchIndex.read(raw)
+        guard !Task.isCancelled, raw.utf8.elementsEqual(activeDiffRawText.utf8) else { return }
         cachedDiffRawText = raw
-        cachedParsedDiffFiles = DiffReviewEngine.parseUnifiedDiff(raw)
-        cachedDiffRowsByPath = [:]
-        cachedSideBySideByPath = [:]
+        patch = next
         unfoldedChatDiffByPath = [:]
         diffActiveHunkIndex = -1
         diffActiveMatchIndex = 0
-        for file in cachedParsedDiffFiles { rebuildChatDiffRows(file) }
-    }
-
-    private func rebuildChatDiffRows(_ file: ParsedUnifiedDiffFile) {
-        let path = file.path
-        let body = ResultDiffFileBody(file: 0, path: file.path, meta: ["+++ /dev/null"], hunks: file.hunks)
-        let rows = DiffReviewLayout.rows(
-            body: body,
-            complete: false,
-            unfolded: unfoldedChatDiffByPath[path] ?? []
-        )
-        cachedDiffRowsByPath[path] = rows
-        cachedSideBySideByPath[path] = DiffReviewLayout.sideBySideRows(from: rows)
+        diffScrollTargetID = nil
     }
 
     private var queuedReviewComments: [InlineDiffComment] {
@@ -259,7 +266,7 @@ public struct AgentChatView: View {
             let mode = store.chatMode(for: thread.id)
             if store.isChatDiffDrawerOpen && mode != .terminal && (!gitDiff.isEmpty || !activeScopedDiff.isEmpty || !queuedReviewComments.isEmpty || selectionPatch != nil) {
                 diffPreviewDrawer
-                    .onChange(of: activeDiffRawText, initial: true) { _, _ in rebuildChatDiffCache() }
+                    .task(id: activeDiffRawText) { await rebuildChatDiffCache() }
                 HairlineDivider()
             }
 
@@ -319,7 +326,7 @@ public struct AgentChatView: View {
                                 chat: store.chatMode(for: thread.id) == .terminal || pages.open ? nil : thread.id))
         .onDisappear { store.leftChat(thread.id) }
         .onAppear {
-            if store.chatMode(for: thread.id) == .chat && paneFocused != false && thread.messages.last?.secretCard == nil {
+            if store.chatMode(for: thread.id) == .chat && paneFocused != false && store.chats.indexedThread(thread.id)?.messages.last?.secretCard == nil {
                 replyFocused = true
             }
             if store.selectedChatThreadId != thread.id, !thread.id.hasPrefix("pending-") {
@@ -328,7 +335,7 @@ public struct AgentChatView: View {
         }
         .onChange(of: store.chatMode(for: thread.id)) { _, newMode in
             if newMode == .terminal { replyFocused = false }
-            if newMode == .chat && paneFocused != false && thread.messages.last?.secretCard == nil {
+            if newMode == .chat && paneFocused != false && store.chats.indexedThread(thread.id)?.messages.last?.secretCard == nil {
                 replyFocused = true
             }
         }
@@ -351,86 +358,8 @@ public struct AgentChatView: View {
 
     private var structuredChatPane: some View {
         ZStack(alignment: .bottom) {
-            ScrollViewReader { proxy in
-                ShelfThreadScroll(proxy) {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if !thread.attachments.isEmpty {
-                            threadAttachmentsStrip
-                        }
-                        ForEach(thread.messages.filter { $0.role != .user || !$0.text.isEmpty || $0.switchedFromProvider != nil }) { msg in
-                            messageRow(msg)
-                                .id(msg.id)
-                        }
-                        CanvasPageCards(store: store, pages: pages, namespace: pageTransition)
-                        Color.clear.frame(height: max(21, composerOverlayHeight + 20)).id("chat-bottom-anchor")
-                    }
-                    .padding(.top, 18)
-                    .pageColumn()
-                    .background(ChatScrollProbe(observer: chatScroll))
-                    .onGeometryChange(for: DirectChatViewport?.self) { geometry in
-                        guard let bounds = geometry.bounds(of: .scrollView), bounds.height > 0 else { return nil }
-                        return DirectChatViewport(top: bounds.minY, height: geometry.size.height, viewport: bounds.height)
-                    } action: { frame in
-                        guard let frame else { return }
-                        let follow = frame.followsGrowth(from: chatScroll.last, scrolling: chatScroll.scrolling)
-                        chatScroll.last = frame
-                        if follow {
-                            var transaction = Transaction(animation: nil)
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) { proxy.scrollTo("chat-bottom-anchor", anchor: .bottom) }
-                        } else {
-                            if showJump == frame.atEnd { showJump = !frame.atEnd }
-                            if frame.atEnd && hasUnseenReply { hasUnseenReply = false }
-                        }
-                    }
-                }
-                .background(ToolrollPalette.codeBg)
-                .overlay(alignment: .bottom) {
-                    if showJump && !thread.messages.isEmpty {
-                        Button {
-                            hasUnseenReply = false
-                            let still = reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion || chatScroll.scrolling
-                            withAnimation(still ? nil : .spring(response: DesignTokens.motionPage, dampingFraction: 1)) {
-                                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(ToolrollPalette.ink)
-                                Text(hasUnseenReply ? "New reply" : "Scroll to end")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(ToolrollPalette.ink)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 30)
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .toolrollGlassCapsule(interactive: true)
-                        .fixedSize()
-                        .help(hasUnseenReply ? "New reply" : "Scroll to end")
-                        .accessibilityLabel(hasUnseenReply ? "Jump to new reply" : "Scroll to end")
-                        .padding(.bottom, composerOverlayHeight + 12)
-                        .transition(.opacity)
-                    }
-                }
-                .onAppear {
-                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                }
-                .onChange(of: thread.messages.count) { _, _ in
-                    if showJump { hasUnseenReply = true }
-                }
-                .onChange(of: thread.messages.last?.text.count) { _, _ in
-                    if showJump { hasUnseenReply = true }
-                }
-                .onDisappear {
-                    chatScroll.last = nil
-                    showJump = false
-                    hasUnseenReply = false
-                }
+            ChatMessages(detail: store.chats.detail(thread.id), fallback: thread) { thread, pending in
+                transcript(thread, pending: pending)
             }
 
             VStack(spacing: 6) {
@@ -524,6 +453,94 @@ public struct AgentChatView: View {
         }
         .shelfPane(store, shelfPane, focused: replyFocused || paneFocused == true)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { chatSize = $0 }
+    }
+
+    private func transcript(_ thread: AgentChatThread, pending: AgentChatMessage?) -> some View {
+        ScrollViewReader { proxy in
+            ShelfThreadScroll(proxy) {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if !thread.attachments.isEmpty {
+                        threadAttachmentsStrip
+                    }
+                    ForEach(thread.messages.filter { $0.role != .user || !$0.text.isEmpty || $0.switchedFromProvider != nil }) { msg in
+                        messageRow(msg)
+                            .id(msg.id)
+                    }
+                    if let pending {
+                        messageRow(pending)
+                        Text("Sending…").font(.caption).foregroundStyle(.secondary)
+                    }
+                    CanvasPageCards(store: store, pages: pages, namespace: pageTransition)
+                    Color.clear.frame(height: max(21, composerOverlayHeight + 20)).id("chat-bottom-anchor")
+                }
+                .padding(.top, 18)
+                .pageColumn()
+                .background(ChatScrollProbe(observer: chatScroll))
+                .onGeometryChange(for: DirectChatViewport?.self) { geometry in
+                    guard let bounds = geometry.bounds(of: .scrollView), bounds.height > 0 else { return nil }
+                    return DirectChatViewport(top: bounds.minY, height: geometry.size.height, viewport: bounds.height)
+                } action: { frame in
+                    guard let frame else { return }
+                    let follow = frame.followsGrowth(from: chatScroll.last, scrolling: chatScroll.scrolling)
+                    chatScroll.last = frame
+                    if follow {
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { proxy.scrollTo("chat-bottom-anchor", anchor: .bottom) }
+                    } else {
+                        if showJump == frame.atEnd { showJump = !frame.atEnd }
+                        if frame.atEnd && hasUnseenReply { hasUnseenReply = false }
+                    }
+                }
+            }
+            .background(ToolrollPalette.codeBg)
+            .overlay(alignment: .bottom) {
+                if showJump && !thread.messages.isEmpty {
+                    Button {
+                        hasUnseenReply = false
+                        let still = reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion || chatScroll.scrolling
+                        withAnimation(still ? nil : .spring(response: DesignTokens.motionPage, dampingFraction: 1)) {
+                            proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.ink)
+                            Text(hasUnseenReply ? "New reply" : "Scroll to end")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.ink)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .toolrollGlassCapsule(interactive: true)
+                    .fixedSize()
+                    .help(hasUnseenReply ? "New reply" : "Scroll to end")
+                    .accessibilityLabel(hasUnseenReply ? "Jump to new reply" : "Scroll to end")
+                    .padding(.bottom, composerOverlayHeight + 12)
+                    .transition(.opacity)
+                }
+            }
+            .onAppear {
+                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+            }
+            .onChange(of: thread.messages.count) { _, _ in
+                if showJump { hasUnseenReply = true }
+            }
+            .onChange(of: thread.messages.last?.text.utf8.count) { _, _ in
+                if showJump { hasUnseenReply = true }
+            }
+            .onDisappear {
+                chatScroll.last = nil
+                showJump = false
+                hasUnseenReply = false
+            }
+        }
     }
 
     private var chatModeGlassSwitch: some View {
@@ -862,31 +879,6 @@ public struct AgentChatView: View {
         .padding(.vertical, 7)
     }
 
-    private var chatDiffMatchTargets: [String] {
-        guard isDiffFindOpen else { return [] }
-        let files = visibleParsedDiffFiles
-        return files.flatMap { file -> [String] in
-            if diffDisplayMode == .sideBySide {
-                let sbs = cachedSideBySideByPath[file.path] ?? []
-                return DiffReviewLayout.matchingRowIDs(in: sbs, query: diffFindQuery).map { "\(file.path)|\($0)" }
-            }
-            let rows = cachedDiffRowsByPath[file.path] ?? []
-            return DiffReviewLayout.matchingRowIDs(in: rows, query: diffFindQuery).map { "\(file.path)|\($0)" }
-        }
-    }
-
-    private var chatDiffHunkTargets: [String] {
-        let files = visibleParsedDiffFiles
-        return files.flatMap { file -> [String] in
-            if diffDisplayMode == .sideBySide {
-                let sbs = cachedSideBySideByPath[file.path] ?? []
-                return DiffReviewLayout.hunkAnchorIDs(in: sbs).map { "\(file.path)|\($0)" }
-            }
-            let rows = cachedDiffRowsByPath[file.path] ?? []
-            return DiffReviewLayout.hunkAnchorIDs(in: rows).map { "\(file.path)|\($0)" }
-        }
-    }
-
     private func jumpChatDiff(to compositeID: String) {
         diffScrollTargetID = compositeID
         diffScrollTick &+= 1
@@ -1117,16 +1109,23 @@ public struct AgentChatView: View {
                 .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
             }
 
-            if !parsed.isEmpty {
+            if !activePatch.utf8.elementsEqual(cachedDiffRawText.utf8) {
+                ProgressView().controlSize(.small)
+            } else if !parsed.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
+                        LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(parsed) { file in
-                                chatDiffFileSection(
-                                    file: file,
-                                    commentIndex: commentIndex,
-                                    activeCompositeMatch: activeCompositeMatch
-                                )
+                                let target = diffScrollTargetID.flatMap { $0.hasPrefix(file.path + "|") ? $0 : nil }
+                                LazyPatchFile(file: file, revision: patch.revision, mode: diffDisplayMode,
+                                              unfolded: unfoldedChatDiffByPath[file.path] ?? [],
+                                              target: target, tick: diffScrollTick, proxy: proxy, delivered: { tick in
+                                    if diffScrollTick == tick { diffScrollTargetID = nil }
+                                }) { prepared in
+                                    chatDiffFileSection(file: file, prepared: prepared, commentIndex: commentIndex,
+                                                        activeCompositeMatch: activeCompositeMatch)
+                                }
+                                .id(file.path)
                             }
                         }
                         .padding(6)
@@ -1134,10 +1133,8 @@ public struct AgentChatView: View {
                     .frame(maxHeight: 280)
                     .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
                     .onChange(of: diffScrollTick) { _, _ in
-                        guard let target = diffScrollTargetID else { return }
-                        withAnimation(reduceMotion ? nil : .snappy(duration: DesignTokens.motionFast, extraBounce: 0)) {
-                            proxy.scrollTo(target, anchor: .center)
-                        }
+                        guard let target = diffScrollTargetID, let path = target.lastIndex(of: "|") else { return }
+                        proxy.scrollTo(String(target[..<path]), anchor: .top)
                     }
                 }
             } else if let path = selectedDiffFileFilter {
@@ -1148,7 +1145,7 @@ public struct AgentChatView: View {
             } else if !activePatch.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(Array(activePatch.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                        ForEach(Array(patch.fallback.enumerated()), id: \.offset) { _, line in
                             Text(line.isEmpty ? " " : line)
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(diffLineForeground(line))
@@ -1186,19 +1183,31 @@ public struct AgentChatView: View {
             if let next, next != diffSelectionFile { clearChatDiffSelection() }
             diffActiveMatchIndex = 0
         }
-        .onChange(of: diffFindQuery) { _, _ in
+        .task(id: DiffRequest(revision: patch.revision, mode: diffDisplayMode, filter: selectedDiffFileFilter)) {
+            chatDiffHunkTargets = []
+            let ids = await MacPatchIndex.targets(parsed, mode: diffDisplayMode, query: nil)
+            if !Task.isCancelled { chatDiffHunkTargets = ids }
+        }
+        .task(id: DiffRequest(revision: patch.revision, mode: diffDisplayMode, filter: selectedDiffFileFilter,
+                              query: isDiffFindOpen ? diffFindQuery : nil, unfolded: unfoldedChatDiffByPath)) {
             diffActiveMatchIndex = 0
-            if let first = chatDiffMatchTargets.first { jumpChatDiff(to: first) }
+            chatDiffMatchTargets = []
+            guard isDiffFindOpen else { return }
+            let ids = await MacPatchIndex.targets(parsed, mode: diffDisplayMode, query: diffFindQuery, unfolded: unfoldedChatDiffByPath)
+            guard !Task.isCancelled else { return }
+            chatDiffMatchTargets = ids
+            if let first = ids.first { jumpChatDiff(to: first) }
         }
     }
 
     private func chatDiffFileSection(
         file: ParsedUnifiedDiffFile,
+        prepared: MacDiffRows,
         commentIndex: MacDiffCommentIndex,
         activeCompositeMatch: String?
     ) -> some View {
-        let rows = cachedDiffRowsByPath[file.path] ?? []
-        let sideBySide = cachedSideBySideByPath[file.path] ?? []
+        let rows = prepared.unified
+        let sideBySide = prepared.paired
         let activeRange = chatSelectionRange(for: file.path)
         let draft = store.chats.reviewDraft(scope: "chat:\(thread.id):\(store.chatDiffScope.rawValue)",
                                             path: file.path, old: quoteOld, anchor: diffSelectionStart)
@@ -1268,7 +1277,6 @@ public struct AgentChatView: View {
                     var set = unfoldedChatDiffByPath[file.path] ?? []
                     set.insert(foldID)
                     unfoldedChatDiffByPath[file.path] = set
-                    rebuildChatDiffRows(file)
                 },
                 onExpandGap: nil,
                 onQuote: {
@@ -1533,7 +1541,7 @@ public struct AgentChatView: View {
                                 .lineSpacing(3)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
-                            NativeMarkdownView(markdown: msg.text, compact: true, bodyFontSize: 13.5)
+                            NativeMarkdownView(markdown: msg.text, compact: true, bodyFontSize: 13.5, streaming: msg.isStreaming)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contextMenu {
                                     let paths = gitDiff.changedFiles.filter { DiffReviewEngine.mentions($0, in: msg.text) }
@@ -1567,7 +1575,7 @@ public struct AgentChatView: View {
                             return try await client.directSecretChoices(threadId: thread.id, turn: turn, secretCard: card.id, item: item?.id)
                         }) { take in
                             guard let client, store.client === client, store.isLocalSession,
-                                  let last = store.chatThreads.first(where: { $0.id == thread.id })?.messages.last,
+                                  let last = store.chats.indexedThread(thread.id)?.messages.last,
                                   last.turnID == turn, last.secretCard == card
                             else { throw DirectSecretFailure.changed }
                             defer {
@@ -2551,4 +2559,45 @@ private struct ChatScrollProbe: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: Probe, context: Context) {}
+}
+
+private struct LazyPatchFile<Content: View>: View {
+    struct Request: Equatable {
+        let revision: UUID
+        let mode: DiffDisplayMode
+        let unfolded: Set<String>
+    }
+
+    let file: ParsedUnifiedDiffFile
+    let revision: UUID
+    let mode: DiffDisplayMode
+    let unfolded: Set<String>
+    let target: String?
+    let tick: Int
+    let proxy: ScrollViewProxy
+    let delivered: (Int) -> Void
+    @ViewBuilder let content: (MacDiffRows) -> Content
+    @State private var cached: (Request, MacDiffRows)?
+
+    var body: some View {
+        let request = Request(revision: revision, mode: mode, unfolded: unfolded)
+        Group {
+            if let cached, cached.0 == request {
+                content(cached.1)
+                    .task(id: tick) {
+                        if let target, !Task.isCancelled {
+                            proxy.scrollTo(target, anchor: .center)
+                            delivered(tick)
+                        }
+                    }
+            } else {
+                ProgressView().controlSize(.small).frame(minHeight: 100)
+            }
+        }
+        .task(id: request) {
+            guard cached?.0 != request else { return }
+            let rows = await MacDiffRows.chat(file, mode: mode, unfolded: unfolded)
+            if !Task.isCancelled { cached = (request, rows) }
+        }
+    }
 }

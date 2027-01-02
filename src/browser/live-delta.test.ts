@@ -591,7 +591,7 @@ describe("LiveHub strict cursor sequencing (M3), handover, and reconnect", () =>
       sse("hello", { incarnation: "s1", tick: 15_000 })
       + sse("change", { room: "workspace", at: "v1:1", cursor: 1, seq: 1 })
       + sse("change", { room: "workspace", at: "v1:2", cursor: 2, seq: 2, delta: { kind: "noop" } })
-      + sse("change", { room: "workspace", at: "v1:5", cursor: 5, seq: 5, delta: { kind: "noop" } }),
+      + sse("change", { room: "workspace", at: "v1:5", cursor: 5, seq: 5, entityId: "proposed-change", delta: { kind: "noop" } }),
     );
     await vi.advanceTimersByTimeAsync(0);
 

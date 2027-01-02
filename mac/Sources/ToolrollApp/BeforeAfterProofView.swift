@@ -705,11 +705,11 @@ struct TaskBeforeAfterProofLoader: View {
 
     private func resolveImages(board: CanvasArtboard?) async -> Proof? {
         if let pair = screenshotPair {
-            async let bData = store.loadTaskEvidenceImage(urlPath: pair.before.url)
-            async let aData = store.loadTaskEvidenceImage(urlPath: pair.after.url)
+            async let bData = store.evidence(pair.before.url)
+            async let aData = store.evidence(pair.after.url)
             let (b, a) = await (bData, aData)
             guard !Task.isCancelled else { return nil }
-            if let b, let a, let bImg = NSImage(data: b), let aImg = NSImage(data: a) {
+            if let bImg = b?.image, let aImg = a?.image {
                 return Proof(before: bImg, after: aImg, title: pair.title)
             }
         }
@@ -719,8 +719,8 @@ struct TaskBeforeAfterProofLoader: View {
            let after = await CanvasThumbnailCache.shared.load(atPath: latest, maxPixelDimension: 1440, revision: board.captureKey) {
             return Proof(before: before, after: after, title: board.title ?? board.route)
         }
-        if let shot = screenshots.first, let data = await store.loadTaskEvidenceImage(urlPath: shot.url),
-           !Task.isCancelled, let after = NSImage(data: data) {
+        if let shot = screenshots.first, let after = await store.evidence(shot.url)?.image,
+           !Task.isCancelled {
             return Proof(before: before, after: after, title: board.title ?? board.route)
         }
         return nil

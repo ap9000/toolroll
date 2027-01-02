@@ -84,7 +84,7 @@ struct CardOverlayView: View {
 
     private var recentRoundMessages: [LeadMessage] {
         guard sentInThisOpening else { return [] }
-        let joined = LeadTranscriptLayout.joinedMessageIDs(messages: store.leadChat.messages, live: store.liveLeadTurn)
+        let joined = store.chats.layout().joinedIDs
         return Array(store.leadChat.messages.filter {
             $0.id > sentMessageBaselineId && !($0.isOperator && joined.contains($0.id))
         }.suffix(2))

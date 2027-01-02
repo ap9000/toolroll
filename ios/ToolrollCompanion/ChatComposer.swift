@@ -6,7 +6,6 @@ import UIKit
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
-/// Where an attachment comes from (the composer's + menu).
 enum ChatAttachSource {
     case library
     case camera
@@ -14,15 +13,11 @@ enum ChatAttachSource {
     case paste
 }
 
-/// A filled, rounded composer: an attach + on the left, files waiting above the text with their upload progress, grows to
-/// six lines, shows a counter near the limit, and sends with the arrow inside it. Dictation is the keyboard's own
-/// microphone; the app asks for no microphone access.
 struct ChatComposer: View {
     @Binding var text: String
     let canSend: Bool
     let placeholder: String
     var attachments: [ComposerAttachment] = []
-    /// The Mac takes attachments (chat.attach.v1).
     var canAttach = false
     var photosLeft = ChatLimits.maxImages
     var filesLeft = ChatLimits.maxFiles
@@ -30,11 +25,9 @@ struct ChatComposer: View {
     var onRemoveAttachment: (UUID) -> Void = { _ in }
     var onRetryAttachment: (UUID) -> Void = { _ in }
     var onStop: (() -> Void)?
-    /// Stop stands beside Send (the Lead chat) instead of taking its place while nothing is written.
     var stopBesideSend = false
     var stopping = false
     var canStop = true
-    /// The Mac kept the message back because it holds a key: said in the box, with the key marked.
     var question: ChatSecrets.Question?
     var questionBusy = false
     var onSaveKey: () -> Void = {}
@@ -44,7 +37,6 @@ struct ChatComposer: View {
     var setupThread: String?
     var everyone: (() -> Void)?
     var onSetup: ((SendSetup) -> Void)?
-    /// Allows tapping Send (or showing a labeled Confirm/Next pill) to commit a selected option in a docked tray.
     var canSubmitSelection = false
     var selectionSendLabel: String? = nil
     let onSend: () -> Void
@@ -74,7 +66,6 @@ struct ChatComposer: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
                 }
-                // Keep the same field mounted while the recipient changes so the keyboard stays up.
                 if setupThread != nil { messageField.padding(.horizontal, DesignTokens.spaceMd) }
                 HStack(alignment: .bottom, spacing: 4) {
                     if canAttach {
@@ -104,8 +95,6 @@ struct ChatComposer: View {
                     if stopBesideSend || onStop == nil || count > 0 || !attachments.isEmpty {
                         SetupSendButton(
                             uploading ? "Send, waiting for attachments to upload" : onStop == nil ? "Send" : "Queue message",
-                            // ⌘↵ sends from a hardware keyboard (iPad, or an iPhone with one): a deliberate keypress, like a tap,
-                            // and only while typing in this composer (never from another screen, never on an approval).
                             shortcut: focused ? KeyboardShortcut(.return, modifiers: .command) : nil,
                             send: send,
                             choose: onSetup.map { action in { choice in
@@ -180,7 +169,6 @@ struct ChatComposer: View {
 
     private func stopButton(_ onStop: @escaping () -> Void) -> some View {
         let active = canStop || stopping
-        // Beside Send it is the quieter of the two, filled like Attach.
         let ink = stopBesideSend ? ToolrollTheme.ink : ToolrollTheme.onInk
         let fill = stopBesideSend ? colors.surfaceWindow : ToolrollTheme.ink
         return Button(action: onStop) {
@@ -209,7 +197,6 @@ struct ChatComposer: View {
     }
 }
 
-/// Keep one UIKit editor through SwiftUI updates so marked text, the caret and undo stay with the draft.
 private struct MarkdownField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
@@ -251,18 +238,26 @@ private struct MarkdownField: UIViewRepresentable {
         view.textColor = UIColor(ToolrollTheme.ink)
         if view.markedTextRange == nil, view.message != text || (markingSecret && view.text != text) {
             view.text = text
+            view.invalidateMeasurement()
             view.accessibilityCustomActions = nil
             view.undoManager?.removeAllActions(withTarget: view)
         }
         view.prompt.isHidden = !view.text.isEmpty
-        if focused && enabled && !view.isFirstResponder { view.becomeFirstResponder() }
-        if !focused && view.isFirstResponder { view.resignFirstResponder() }
+        if focused != view.isFirstResponder {
+            Task { @MainActor [weak view, weak coordinator = context.coordinator] in
+                guard let view, view.window != nil, let coordinator, view.delegate === coordinator else { return }
+                if coordinator.owner.focused {
+                    if view.isEditable && !view.isFirstResponder { view.becomeFirstResponder() }
+                } else if view.isFirstResponder {
+                    view.resignFirstResponder()
+                }
+            }
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Editor, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0, let line = uiView.font?.lineHeight else { return nil }
-        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: width, height: max(ceil(line), min(height, ceil(line * 6))))
+        guard let width = proposal.width, width > 0 else { return nil }
+        return uiView.measure(width)
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -274,6 +269,7 @@ private struct MarkdownField: UIViewRepresentable {
             textViewDidChange(view)
         }
         func textViewDidChange(_ view: UITextView) {
+            (view as? Editor)?.invalidateMeasurement()
             (view as? Editor)?.prompt.isHidden = !view.text.isEmpty
             owner.composing = view.markedTextRange != nil
             let message = (view as? Editor)?.message ?? view.text ?? ""
@@ -302,6 +298,34 @@ private struct MarkdownField: UIViewRepresentable {
         let prompt = UILabel()
         var pasteImage: (() -> Void)?
         private var pasting = false
+        private var revision = 0
+        private var measured: (width: CGFloat, font: UIFont, revision: Int, height: CGFloat)?
+
+        func invalidateMeasurement() { revision &+= 1 }
+
+        func measure(_ width: CGFloat) -> CGSize? {
+            guard let font else { return nil }
+            if let measured, measured.width == width, measured.font == font, measured.revision == revision {
+                return CGSize(width: width, height: measured.height)
+            }
+            let cap = ceil(font.lineHeight * 6)
+            let height: CGFloat
+            if let manager = textLayoutManager {
+                var bottom: CGFloat = 0
+                if textContainer.size.width != width { textContainer.size.width = width }
+                manager.enumerateTextLayoutFragments(from: manager.documentRange.location,
+                    options: [.ensuresLayout, .ensuresExtraLineFragment]) { fragment in
+                    bottom = max(bottom, fragment.layoutFragmentFrame.maxY)
+                    return bottom < cap
+                }
+                height = bottom
+            } else {
+                height = sizeThatFits(CGSize(width: width, height: cap)).height
+            }
+            let result = max(ceil(font.lineHeight), min(ceil(height), cap))
+            measured = (width, font, revision, result)
+            return CGSize(width: width, height: result)
+        }
 
         var message: String {
             guard text.contains("\u{FFFC}") else { return text }
@@ -570,7 +594,6 @@ extension View {
         modifier(ComposerFill())
     }
 
-    /// `softEdge`: the content scrolls on under the bar and fades there, instead of ending at a filled strip.
     func composerBar<Bar: View>(surface: Color? = nil, softEdge: Bool = false, @ViewBuilder _ bar: @escaping () -> Bar) -> some View {
         modifier(ComposerBar(surface: surface, softEdge: softEdge, bar: bar))
     }
@@ -579,10 +602,8 @@ extension View {
         modifier(SoftTopScrollEdge(toolbarBackdrop: toolbarBackdrop))
     }
 
-    /// The one side margin of a page: its text, cards, live panel and dock all start and end here.
     func pageGutter() -> some View { padding(.horizontal, DesignTokens.phoneGutter) }
 
-    /// The same margin for a list, whose own changes with the phone's width.
     func listGutter() -> some View { modifier(ListGutter()) }
 
     func composerDock(compact: Bool = false) -> some View {
@@ -593,7 +614,6 @@ extension View {
     }
 }
 
-// The parent owns the draft and the action. Only an explicitly opened editor takes focus.
 struct InlineComposer: View {
     @Binding var text: String
     let prompt: String
@@ -671,8 +691,6 @@ struct InlineComposer: View {
     }
 }
 
-// The window supplies one palette through the environment. A paired Mac may supply
-// it after these views have appeared, including while a field has keyboard focus.
 private struct ComposerFill: ViewModifier {
     var liveWatch = false
     @Environment(\.colorScheme) private var scheme
@@ -680,7 +698,6 @@ private struct ComposerFill: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: liveWatch ? DesignTokens.Radius.composer : 24, style: .continuous)
-        // The system fill is translucent. Composite it on a cell, never on scrolling text.
         content.background(liveWatch ? colors.surfaceField : colors.composerFill(scheme), in: shape)
             .background(colors.surfaceCell, in: shape)
     }
@@ -738,8 +755,6 @@ private struct SoftTopScrollEdge: ViewModifier {
     }
 }
 
-// Keeps scrolled bubbles from bleeding unreadably behind the toolbar title, glass buttons and clock while preserving a
-// short top fade right under the navigation bar.
 private struct TopToolbarBackdrop: View {
     @Environment(\.toolrollThemeColors) private var colors
 
@@ -767,8 +782,6 @@ private struct TopToolbarBackdrop: View {
 }
 
 #if DEBUG
-/// XCTest waits for animations to finish before returning from tap(). Sample the actual
-/// presentation layers inside the demo instead, from willShow through didShow.
 struct ChatKeyboardProbe: UIViewRepresentable {
     var composer = false
     private static weak var field: UIView?
@@ -851,8 +864,6 @@ struct ChatKeyboardProbe: UIViewRepresentable {
 }
 #endif
 
-/// iOS 26's bottom bar only reports a text field's focus while the bar holds something that scrolls. Without this,
-/// a page with no running agents never learned that its message box had the keyboard.
 private struct FocusCarrier: View {
     var body: some View {
         ScrollView(.horizontal) { Color.clear.frame(width: 1, height: 1) }

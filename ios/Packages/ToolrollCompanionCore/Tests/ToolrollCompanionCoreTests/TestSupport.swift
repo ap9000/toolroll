@@ -4,9 +4,6 @@ import Testing
 @testable import ToolrollCompanionCore
 @testable import ToolrollCompanionTransport
 
-// An in-memory phone socket wired to a fake Mac that speaks Noise IKpsk2, the padded msg2, the pairing exchange and the
-// 13-byte framing. Placeholder addresses and ids only.
-
 actor Mailbox {
     private var items: [Data] = []
     private var waiter: CheckedContinuation<Data, Error>?
@@ -35,8 +32,6 @@ actor Mailbox {
     }
 }
 
-/// Waits until `condition` holds, polling, and fails the test if it doesn't within `timeout`. Every wait in these
-/// tests waits on a fact (a frame the fake Mac saw, a flag the client set), never on a fixed sleep.
 func waitUntil(
     _ what: String,
     timeout: Duration = .seconds(5),
@@ -52,9 +47,6 @@ func waitUntil(
     }
 }
 
-/// Wakes a test each time something it watches changed, so the wait ends on the fact itself and no clock takes part: a
-/// suite that starts hundreds of tests at once can hold a test back for seconds without failing it. One waiter at a
-/// time. A fact that never comes is stopped by the test's own `.timeLimit`.
 struct Changes: Sendable {
     private let stream: AsyncStream<Void>
     private let continuation: AsyncStream<Void>.Continuation
@@ -75,7 +67,6 @@ struct Changes: Sendable {
 }
 
 extension Task where Failure == Error {
-    /// The task's own answer. A test stopped by its time limit stops the task too, so the run ends.
     var outcome: Success {
         get async throws {
             try await withTaskCancellationHandler { try await value } onCancel: { cancel() }
@@ -83,7 +74,6 @@ extension Task where Failure == Error {
     }
 }
 
-/// A one-shot signal one side awaits and the other fires (also used as a gate the test opens).
 actor Signal {
     private var fired = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -103,8 +93,6 @@ actor Signal {
     }
 }
 
-/// A clock the test advances by hand: every timer the client starts (ping interval, PONG deadline, call and pairing
-/// deadlines, keepalive) sleeps on it, so timing tests never wait on wall time.
 final class ManualClock: @unchecked Sendable {
     private struct Sleeper {
         let id: Int
@@ -119,11 +107,9 @@ final class ManualClock: @unchecked Sendable {
     private var nextId = 0
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     private let origin = ContinuousClock.now
-    /// Noted each time a timer starts waiting.
     let slept = Changes()
 
     var pending: Int { lock.withLock { sleepers.count } }
-    /// The deadlines of the timers waiting now (relative to the clock's start).
     var deadlines: [Duration] { lock.withLock { sleepers.map(\.deadline).sorted() } }
 
     var instant: ContinuousClock.Instant { lock.withLock { origin + elapsed } }
@@ -169,24 +155,15 @@ final class ManualClock: @unchecked Sendable {
     }
 }
 
-/// How a fake socket behaves on its way to the Mac.
 enum SocketMode: Sendable {
     case normal
-    /// The relay refuses the upgrade with this status and headers.
     case relayRefusal(CompanionRelayRefusal)
-    /// The network fails before the handshake reply arrives.
     case dropBeforeReply
-    /// The handshake completes, then the socket dies as `device.hello` goes out.
     case dropOnHello
-    /// Something (not the Mac) answers msg1 with bytes that aren't a valid msg2.
     case garbageReply
-    /// The socket closes after msg1, before any msg2.
     case closeBeforeReply
-    /// msg1 goes nowhere and nothing ever answers.
     case stallBeforeReply
-    /// The handshake completes, then `device.hello` is never answered.
     case stallHello
-    /// The socket never opens: sending message 1 hangs.
     case stallOpen
 }
 
@@ -207,6 +184,14 @@ final class PipeSocket: CompanionSocket, @unchecked Sendable {
         self.mac = mac
         self.mode = mode
         self.request = request
+    }
+
+    func ready() async throws {
+        switch mode {
+        case .stallOpen: _ = try await toPhone.take()
+        case .relayRefusal(let refusal): throw refusal
+        default: break
+        }
     }
 
     func send(_ data: Data) async throws {
@@ -257,11 +242,9 @@ final class PipeSocket: CompanionSocket, @unchecked Sendable {
 enum Behavior: Sendable {
     case result(String)
     case chunked(String, chunkBytes: Int)
-    /// CHUNK frames with these seq numbers and payloads, then END if `end`.
     case rawChunks([(UInt32, String)], end: Bool)
     case error(code: String, message: String)
     case silent
-    /// Answers only once the test opens the gate.
     case gated(String, Signal)
     case watch([String])
     case watchEnd([String])
@@ -269,7 +252,6 @@ enum Behavior: Sendable {
     case reply(@Sendable ([String: String]) -> String)
 }
 
-/// How the fake Mac answers `pair.ready`.
 enum PairReady: Sendable {
     case success
     case error(String)
@@ -277,7 +259,6 @@ enum PairReady: Sendable {
     case dropSocket
 }
 
-/// The pairing side of the fake Mac (when set, every socket is a pairing socket).
 struct FakePairing: Sendable {
     let pairPsk = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
     let pskEntropy = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
@@ -292,42 +273,32 @@ actor FakeMac {
     let prologue: Data
     var terminalFrames: [CompanionFrame] = []
     var helloDeviceId = "dev-1"
-    /// Raw JSON for the hello's `paths`, or nil for none.
     var helloPaths: String?
     var helloConsoleUrl: String?
-    /// The Mac refuses this device at hello.
     var helloError: (code: String, message: String)?
-    /// The next hello this many sockets send goes unanswered.
     var helloHolds = 0
-    /// Fired when a held hello arrives.
     let helloHeld = Signal()
     var answerPings = true
     var behaviors: [String: Behavior] = [:]
-    /// The session msg2: `awaiting_hello`, or `refused` with this reason.
     var refuseWith: String?
 
     var pairing: FakePairing?
     var pairReady: PairReady = .success
     var answerPairDone = true
-    /// Fired when `pair.ready` arrives.
     let pairReadyArrived = Signal()
-    /// Gate the test opens to let the pair.ready outcome go out.
     var pairReadyGate: Signal?
-    /// msg1's fields as text (`deviceName` present → "deviceName").
     private(set) var pairMsg1: [String: String] = [:]
     private(set) var pairReadyName: String?
     private(set) var pairDoneDeviceId: String?
     private(set) var pairCode: String?
     private(set) var pairHandshakeHash: Data?
 
-    /// One Noise session per socket, so a fallback socket gets its own handshake.
     private var sessions: [ObjectIdentifier: NoiseTransportSession] = [:]
     private(set) var credits: [UInt32: Int] = [:]
     private(set) var creditFrames: [UInt32: Int] = [:]
     private(set) var cancels: [UInt32] = []
     private(set) var pings = 0
     private(set) var methods: [String] = []
-    /// Each request's params as the Mac read them (values in words), in order.
     private(set) var params: [[String: String]] = []
     private(set) var lastTerminalSave: Data?
     private(set) var events: [String] = []
@@ -485,7 +456,6 @@ actor FakeMac {
         }
     }
 
-    /// The device PSK the Mac derives for the paired phone.
     func pairedDevicePsk() throws -> Data? {
         guard let pairing, let hash = pairHandshakeHash else { return nil }
         return try CompanionDerivations.deriveDevicePsk(pskEntropy: pairing.pskEntropy, handshakeHash: hash, workspaceId: "ws-1", deviceId: pairing.deviceId)
@@ -540,12 +510,10 @@ actor FakeMac {
         await pushRaw(ct, socket)
     }
 
-    /// A session-level ERROR (stream 0) to the phone.
     func pushStreamZeroError(_ code: String, _ socket: PipeSocket) async {
         await push(CompanionFrame(type: .error, streamId: 0, seq: 0, payload: Data(#"{"code":"\#(code)","message":"bye"}"#.utf8)), socket)
     }
 
-    /// Encrypts any plaintext (a frame this build may not know) and sends it to the phone.
     func pushRaw(_ plaintext: Data, _ socket: PipeSocket) async {
         guard let session = sessions[ObjectIdentifier(socket)], let ct = try? session.encrypt(plaintext) else { return }
         await socket.toPhone.put(ct)
@@ -559,7 +527,6 @@ actor FakeMac {
         )
     }
 
-    /// A pairing code for this fake Mac.
     func pairingQR(paths: [[String: String]] = PairingFixtures.defaultPaths, token: String? = "pct-1") -> PairingQRPayload {
         let pairing = self.pairing ?? FakePairing()
         let json = PairingFixtures.json(paths: paths, token: token) { object in
@@ -567,7 +534,6 @@ actor FakeMac {
             object["pairPsk"] = CompanionRelayAuth.base64UrlEncode(pairing.pairPsk)
             if let expires = pairing.expiresAtMs { object["expiresAtMs"] = expires }
         }
-        // A test that sets an expiry sets it two minutes after its own clock's start (the manual clock).
         let now = pairing.expiresAtMs.map { Date(timeIntervalSince1970: ($0 - 120_000) / 1000) } ?? Date()
         return try! PairingQRPayload.parse(json, now: now)
     }
@@ -578,7 +544,6 @@ let directTailnet = CompanionPath(kind: .direct, url: "ws://100.101.102.103:4199
 let hostedRelay = CompanionPath(kind: .hosted, url: "wss://relay.invalid/v1/connect")
 let testPaths = [directLAN, directTailnet, hostedRelay]
 
-/// Every socket the client opened, which Mac each health probe named, and how sockets per kind behave.
 final class SocketBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _sockets: [PipeSocket] = []
@@ -593,10 +558,8 @@ final class SocketBox: @unchecked Sendable {
     var requests: [URLRequest] { lock.withLock { _requests } }
     var probed: [String] { lock.withLock { _probed } }
 
-    /// `host` answers `/v1/health` naming `machineId`.
     func answer(_ host: String, machineId: String) { lock.withLock { _healthy[host] = machineId } }
     func setMode(_ kind: CompanionPath.Kind, _ mode: SocketMode) { lock.withLock { _modes[kind] = mode } }
-    /// The next socket of `kind` behaves like `mode` (then the default applies again).
     func queueMode(_ kind: CompanionPath.Kind, _ mode: SocketMode) { lock.withLock { _queued[kind, default: []].append(mode) } }
 
     func probe(_ url: URL) -> String? {
@@ -651,6 +614,7 @@ struct Harness {
         }
         client = CompanionRelayClient(
             timing: timing, acceptTerminals: terminals,
+            instant: { clock?.instant ?? .now },
             uptime: { clock.map { $0.date.timeIntervalSince($0.start) } ?? ProcessInfo.processInfo.systemUptime },
             healthProbe: { url, _ in box.probe(url) },
             discover: discover,
@@ -693,7 +657,6 @@ final class EndLog: @unchecked Sendable {
     func add(_ end: CompanionSessionEnd) { lock.withLock { ends.append(end) } }
 }
 
-/// The JSON claims of a `Bearer <token>` header.
 func tokenClaims(_ request: URLRequest?) -> [String: Any]? {
     guard let header = request?.value(forHTTPHeaderField: "Authorization"), header.hasPrefix("Bearer "),
           let part = header.dropFirst(7).split(separator: ".").first,
@@ -702,7 +665,6 @@ func tokenClaims(_ request: URLRequest?) -> [String: Any]? {
     return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
 }
 
-/// Walks up from this file to the repo root and reads `test/fixtures/<name>`.
 func repoFixture(_ name: String, file: String = #filePath) throws -> Data {
     var dir = URL(fileURLWithPath: file).deletingLastPathComponent()
     while dir.path != "/" {
@@ -714,7 +676,6 @@ func repoFixture(_ name: String, file: String = #filePath) throws -> Data {
 }
 
 extension CompanionPathRules {
-    /// One path from raw strings (an unknown kind is invalid). Tests only: the shared table names kinds as strings.
     static func validate(kind: String, url: String) throws {
         guard let kind = CompanionPath.Kind(rawValue: kind) else { throw PairingPayloadError.invalid("unknown path kind") }
         try validate(CompanionPath(kind: kind, url: url))

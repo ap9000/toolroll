@@ -171,7 +171,7 @@ type Flight = {
   abort: (() => void) | null;
   promise: Promise<WorkSnapshot | null>;
 };
-type Kept = { job: SnapshotJob; latest: WorkSnapshot | null; flights: Flight[]; askedAt: number; version?: number };
+type Kept = { job: SnapshotJob; latest: WorkSnapshot | null; flights: Flight[]; askedAt: number; version?: number; identity?: object };
 
 /**
  * The server's snapshots, one per reader, scope and address (snapshotKey): each job reads the chrome and the pages that
@@ -222,15 +222,16 @@ export class WorkSnapshots {
       const value = entry.latest;
       if (entry.version === version && value && stands(value)) {
         this.#kept.set(key, entry);
-        return { hit: structuredClone(value), current: () => current() && stands(value) };
+        return { identity: entry.identity, hit: structuredClone(value), current: () => current() && stands(value) };
       }
     }
+    const identity = {};
     return {
-      current,
+      identity, current,
       keep: (value: WorkSnapshot) => {
         if (value.work?.kind !== 'list' || value.now !== job.now || !stands(value) || !current()) return;
         this.#kept.delete(key);
-        if (this.#room()) this.#kept.set(key, { job, latest: structuredClone(value), version, flights: [], askedAt: 0 });
+        if (this.#room()) this.#kept.set(key, { identity, job, latest: structuredClone(value), version, flights: [], askedAt: 0 });
       },
     };
   }

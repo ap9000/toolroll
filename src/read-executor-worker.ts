@@ -1,12 +1,13 @@
 import { dashboardRows } from "./page-dashboard.js";
 import { parentPort, workerData } from 'node:worker_threads';
-import type { Store } from './store.js';
+import { ownedRunsSql, type Store } from './store.js';
+import { withPageSnapshot, workReadsOf } from "./work-reads.js";
 import { openReadWorkerStore } from './read-worker-connection.js';
 import { workCountsByProject, workIndexPage, workIndexHeadlines } from './work-index.js';
 import { projectSummaryOf } from './console-chrome.js';
 import { verifyLedgerChain } from './ledger-chain.js';
 import { readSnapshot } from './work-snapshots.js';
-import { leadObservations } from './lead-follow.js';
+import { leadObservations, type LeadObservationJob } from './lead-follow.js';
 import { proveReadOnly, type ReadJob, type ReadReply } from './read-executor.js';
 import { cacheStatements } from './worker-statement-cache.js';
 
@@ -33,6 +34,26 @@ function ledgerWalk(store: Store, job: Extract<ReadJob, { kind: 'ledger-chain' }
   finally { db.exec('ROLLBACK'); }
 }
 
+function observePage(store: Store, job: LeadObservationJob) {
+  return withPageSnapshot(store, () => {
+    const ids = store.handle.prepare(`SELECT r.id FROM task_ref t JOIN run r ON r.id = (
+        SELECT MAX(x.id) FROM run x WHERE x.task_ref=t.id AND x.role IN ('builder','scout') AND x.finished_at IS NOT NULL)
+      WHERE t.backend='built-in' AND t.external_id IN (SELECT value FROM json_each(?))
+        AND t.repo IN (SELECT value FROM json_each(?))`).all(JSON.stringify(job.ids), JSON.stringify(job.grant.repos));
+    if (ids.length) {
+      const groups = new Map<number, Record<string, unknown>[]>();
+      for (const row of store.handle.prepare(ownedRunsSql(true)).all(JSON.stringify(ids.map(row => row["id"])))) {
+        const root = Number(row["root"]);
+        const group = groups.get(root) ?? [];
+        group.push(row);
+        groups.set(root, group);
+      }
+      workReadsOf(store)?.seed(ownedRunsSql(false), "all", [...groups].map(([id, rows]) => [[id], rows] as const));
+    }
+    return leadObservations(store, job);
+  });
+}
+
 parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
   let reply: ReadReply;
   try {
@@ -44,7 +65,7 @@ parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
       : job.kind === 'project-summary' ? projectSummaryOf(connection(), now, job.access, job.actor, job.projects, job.evidenceRoot ?? undefined)
       : job.kind === 'ledger-chain' ? ledgerWalk(connection(), job)
       : job.kind === 'snapshot' ? readSnapshot(connection(), job.job)
-      : job.kind === 'lead-observations' ? leadObservations(connection(), job.job)
+      : job.kind === 'lead-observations' ? observePage(connection(), job.job)
       // Warm-up (read-executor.ts warm): open the connection and run one Work count that is thrown away.
       : job.kind === 'warm' ? (workCountsByProject(connection(), now, { principal: 'operator', repos: null, includeUnplaced: true }), null)
       : (() => { throw new Error('Unknown read.'); })();

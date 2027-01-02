@@ -158,6 +158,10 @@ func canvasOptionsReceipt() async throws {
     #expect(pin.isDraft && pin.linkedTaskId == nil)
     let project = root.appendingPathComponent("Alpha")
     #expect(YouiCanvasStorage.loadPins(projectRoot: project.path).first?.isDraft == true)
+    let empty = try #require(await CanvasPinIndex.read(root: project.path, previous: nil))
+    #expect(empty.byTask.isEmpty)
+    let cached = await CanvasPinIndex.read(root: project.path, previous: empty)
+    #expect(cached?.revision == empty.revision)
     let file = project.appendingPathComponent(".youi/requests/\(pin.id).json")
     var old = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
     old["canvas"] = ["isDraft": false, "state": "mobile"]
@@ -171,6 +175,11 @@ func canvasOptionsReceipt() async throws {
     await store.loadCanvasForCurrentProject()
     let accepted = try #require(store.canvasPins.first)
     #expect(!accepted.isDraft && accepted.linkedTaskId == "chosen")
+    let linked = try #require(await CanvasPinIndex.read(root: project.path, previous: cached))
+    #expect(linked.byTask["chosen"]?.first?.id == pin.id)
+    try FileManager.default.removeItem(at: receipt)
+    let removed = await CanvasPinIndex.read(root: project.path, previous: linked)
+    #expect(removed?.byTask.isEmpty == true)
 }
 
 private final class CanvasFilingProtocol: URLProtocol {

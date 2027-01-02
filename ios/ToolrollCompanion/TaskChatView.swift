@@ -7,7 +7,6 @@ import ToolrollCompanionCore
 import ToolrollSharedUI
 import UIKit
 
-/// The exact offset of a measured row belongs to the enclosing scroll view.
 private struct ChatScrollReference: UIViewRepresentable {
     let scroll: TaskChatScroll
 
@@ -20,27 +19,20 @@ private struct ChatScrollReference: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) { scroll.reference = view }
 }
 
-/// Where the page stands, and what keeps it there when it changes by itself. A person's own scrolling always goes first.
 @MainActor
 @Observable
 final class TaskChatScroll {
     enum Hold: Equatable {
         case none
-        /// The newest is in view, and stays in view.
         case end
-        /// What the task asks for begins at the top.
         case ask
         case row(TaskChatPlace.Row)
     }
-    /// The page's last point, and the one right after the chat.
     nonisolated static let end = "task.end"
     nonisolated static let ask = "task.chat.end"
 
-    /// New words may move the page: its end is what is being read.
     private(set) var following = false
-    /// More than a screen away from the end.
     private(set) var away = false
-    /// The chat's last words are in view, or above it.
     private(set) var pastChat = false
 
     @ObservationIgnored private var hold = Hold.none
@@ -56,7 +48,6 @@ final class TaskChatScroll {
     private let motion = TaskChatScrollWait()
     private var scrolling: Bool { motion.isScrolling }
     @ObservationIgnored private var afterOpening: (() -> Void)?
-    /// Markdown can change a row's height after the page first appears.
     @ObservationIgnored private var steps = 0
     @ObservationIgnored private var go: ((String, UnitPoint) -> Void)?
     @ObservationIgnored private var named: ((String) -> String?)?
@@ -64,7 +55,6 @@ final class TaskChatScroll {
     @ObservationIgnored private var latest = TaskChatScroll.end
 
     func connect(go: @escaping (String, UnitPoint) -> Void) { self.go = go }
-    /// `named`: the row that has a row's place now.
     func connect(named: @escaping (String) -> String?) {
         self.named = named
         if case .row = hold {
@@ -89,8 +79,6 @@ final class TaskChatScroll {
         if following { apply() }
     }
 
-    // MARK: What the page does
-
     func open(asks: Bool, at place: TaskChatPlace.Row?, placed: (() -> Void)? = nil) {
         afterOpening = placed
         set(asks ? .ask : place.map(Hold.row) ?? .end)
@@ -107,10 +95,8 @@ final class TaskChatScroll {
         apply()
     }
 
-    /// The page goes somewhere for another reason.
     func release() { set(.none) }
 
-    /// A question that comes while its end is being read is what the page shows next.
     func asks(_ asks: Bool) {
         switch hold {
         case .end where asks: set(.ask)
@@ -120,21 +106,17 @@ final class TaskChatScroll {
         apply()
     }
 
-    /// Changes the chat's rows with what is being read left where it is.
     func keeping(_ change: () -> Void) {
         settle()
         let place = reading
         change()
-        // A refresh can finish before the saved row has even been laid out.
         if hold == .none {
-            // Someone still above the chat, at the task's title, has nothing in it to keep.
             set(place.map(Hold.row) ?? .none)
         }
         steps = 0
         apply()
     }
 
-    /// Where someone was reading, for the next time. Nil at the end.
     var place: TaskChatPlace.Row? {
         settle()
         if case .row(let row) = hold { return row }
@@ -142,7 +124,6 @@ final class TaskChatScroll {
     }
 
     func apply() {
-        // Scrolling from a geometry callback can make SwiftUI repeat the same layout within one frame.
         guard hold != .none, !restorePending else { return }
         restorePending = true
         Task { [weak self] in self?.restore() }
@@ -178,7 +159,6 @@ final class TaskChatScroll {
         return scroll.isTracking || scroll.isDragging || scroll.isDecelerating
     }
 
-    /// A proportional anchor alone drifts as the navigation bar, shelf or measured row height changes.
     private func align(_ distance: CGFloat) -> Bool {
         guard abs(distance) > 1 else { return true }
         guard let scroll = scrollView else { return false }
@@ -204,8 +184,6 @@ final class TaskChatScroll {
         if following != (next == .end) { following = next == .end }
     }
 
-    // MARK: What the page tells
-
     func row(_ id: String, at rect: CGRect) {
         rows[id] = rect
         moved = true
@@ -214,7 +192,6 @@ final class TaskChatScroll {
     }
 
     func left(_ id: String) {
-        // The rows also leave one by one when the page goes: what was being read is told before the first one does.
         settle()
         rows[id] = nil
     }
@@ -270,7 +247,6 @@ final class TaskChatScroll {
 
     private func correct(_ distance: CGFloat) {
         guard !scrolling, !restorePending, abs(distance) > 1 else { return }
-        // One that can't be reached, as near the page's end, is left where it is.
         guard steps < 6 else { return }
         steps += 1
         apply()
@@ -284,25 +260,30 @@ final class TaskChatScroll {
     }
 }
 
-/// One task's chat: its pages, the running agent's records after them, and the message being written.
 @MainActor
 @Observable
 final class TaskChatModel {
-    private(set) var chat = TaskChat()
+    private(set) var chat = TaskChat() {
+        didSet {
+            if chat.items != oldValue.items || chat.live != oldValue.live || chat.agent != oldValue.agent { layout = nil }
+        }
+    }
+    @ObservationIgnored private var layout: TaskChatRows.Layout?
+
+    func history(_ elsewhere: TaskChat.Elsewhere) -> TaskChatRows.Layout {
+        if let layout, layout.elsewhere == elsewhere { return layout }
+        let built = TaskChatRows.Layout(chat, elsewhere: elsewhere)
+        layout = built
+        return built
+    }
     private(set) var loaded = false
-    /// It opened with what this phone kept.
     private(set) var fromCopy = false
-    /// The first read failed: the page shows the task as it did before chats.
     private(set) var failed = false
     private(set) var readingOlder = false
     private(set) var olderProblem: String?
-    /// The page has scrolled to where it opens, so being near the chat's beginning means someone went there.
     private(set) var placed = false
-    /// Only the message box writes it, so its words are the person's own.
     private(set) var draft = TaskChatDraft()
-    /// More came than could be joined to what someone is reading further up: the newest pages, to go to when they ask.
     private(set) var newest: TaskChat?
-    /// Something came at the end while someone was reading further up.
     private(set) var unseen = false
     private(set) var sending = false
     private(set) var sendProblem: String?
@@ -314,13 +295,11 @@ final class TaskChatModel {
     @ObservationIgnored private var opened: Opened?
     @ObservationIgnored private var visible = false
     @ObservationIgnored let scroll = TaskChatScroll()
-    /// Where this chat was being read last time.
     @ObservationIgnored private(set) var place: TaskChatPlace.Row?
     @ObservationIgnored private var reconnect = TaskChatReconnect()
     @ObservationIgnored private var reads = LiveRead()
     @ObservationIgnored private var watch: Task<Void, Never>?
 
-    /// Pages read on past an empty one before the person is asked to go on.
     private static let emptyPages = 4
     private static let gapPages = 4
 
@@ -357,7 +336,6 @@ final class TaskChatModel {
             }
         }
         visible = true
-        // Before the Mac has answered there is only what this phone kept.
         guard app.readsConversations else { return }
         await refresh(app)
     }
@@ -366,15 +344,12 @@ final class TaskChatModel {
         visible = false
         scroll.leave()
         stopWatching()
-        // At its end the newest page, kept when it was read, is enough: the earlier ones come by themselves on the way up.
         guard let asked = opened, loaded, let place = placed ? scroll.place : place else { return }
         app.keepChat(.init(chat: chat, place: place), of: asked.task, scope: asked.scope)
     }
 
-    /// The end is on screen again.
     func seen() { if unseen { unseen = false } }
 
-    /// Reads the newest page. Requests made while one runs become one more read.
     func refresh(_ app: CompanionAppState) async {
         await requestRead(app).value
     }
@@ -392,23 +367,19 @@ final class TaskChatModel {
             let unread = next.live.map { $0.cursor == nil && !next.hasNoLog($0.run) } ?? false
             if next.items.isEmpty || unread, next.older != nil {
                 next = try await Self.filled(next, task: asked.task, app: app)
-                // A long log the Mac had to read whole first. It knows its end now, and what to follow from there.
                 page = try await app.taskConversation(asked.task)
                 next.showAgain(page)
             }
             guard asked == opened, asked.scope == app.chatScope else { return }
             if !page.items.isEmpty { app.storeChat(page, of: asked.task, scope: asked.scope) }
-            // More than a page came since: read back to what is here, so that nothing between goes missing.
             for _ in 0..<Self.gapPages {
                 guard asked == opened, !chat.joins(next), let cursor = next.older else { break }
                 guard next.addOlder(try await app.taskConversation(asked.task, before: cursor), before: cursor) else { break }
             }
             guard asked == opened, asked.scope == app.chatScope else { return }
             if !loaded { await Self.prepareReplies(next.items) }
-            // Rows never change under a moving finger.
             try await scroll.rest()
             guard asked == opened, asked.scope == app.chatScope else { return }
-            // `chat` as it is now: earlier pages may have come in while these were read.
             let last = chat.items.last?.key
             if chat.joins(next) || scroll.following {
                 scroll.keeping { chat.take(next) }
@@ -426,14 +397,12 @@ final class TaskChatModel {
         } catch {
             guard !lost(error, asked, app: app), asked == opened, !(error is CancellationError) else { return }
             if !loaded { failed = true }
-            // Nothing else reads again while the connection itself stays up.
             stopWatching()
             let moved = (error as? CompanionRPCError)?.code == CompanionRPCError.invalidCursor
             if chat.live != nil || !loaded || moved { later(app) }
         }
     }
 
-    /// The Mac says this task, or this iPhone's access, is gone: so is everything of it here.
     private func lost(_ error: Error, _ asked: Opened, app: CompanionAppState) -> Bool {
         guard TaskChatAccess.isGone((error as? CompanionRPCError)?.code) else { return false }
         app.keepChat(nil, of: asked.task, scope: asked.scope)
@@ -456,7 +425,6 @@ final class TaskChatModel {
         scroll.toEnd()
     }
 
-    /// The first measurement needs the final paragraph breaks and code blocks, especially above the reader.
     private static func prepareReplies(_ items: [ConversationItem]) async {
         let entries: [(messageId: String, text: String)] = items.compactMap { item in
             guard case .agent(let key, _, _, let text, _, _) = item else { return nil }
@@ -465,7 +433,6 @@ final class TaskChatModel {
         if !entries.isEmpty { await ChatMarkdownCache.shared.prewarm(entries).value }
     }
 
-    /// A page can be empty with more before it. Reads at least one more, and on until something shows.
     private static func filled(_ start: TaskChat, task: String, app: CompanionAppState) async throws -> TaskChat {
         var chat = start
         for read in 0..<emptyPages {
@@ -483,7 +450,6 @@ final class TaskChatModel {
         }
     }
 
-    /// Reads the page before the oldest one here. What is on screen stays where it is.
     func readOlder(_ app: CompanionAppState) async {
         guard let asked = opened, !readingOlder, chat.older != nil else { return }
         readingOlder = true
@@ -498,14 +464,12 @@ final class TaskChatModel {
                 await Self.prepareReplies(page.items)
                 try await scroll.rest()
                 guard asked == opened, asked.scope == app.chatScope else { return }
-                // The newest page was read meanwhile and starts elsewhere: this one answers an old question.
                 var added = false
                 scroll.keeping { added = chat.addOlder(page, before: cursor) }
                 guard added else { return }
             }
         } catch let error as CompanionRPCError where error.code == CompanionRPCError.invalidCursor {
             guard asked == opened else { return }
-            // The place no longer exists, as after a log was replaced. The newest page is always right.
             chat.expire()
             await refresh(app)
         } catch {
@@ -513,8 +477,6 @@ final class TaskChatModel {
             olderProblem = loadFailureMessage(error)
         }
     }
-
-    // MARK: The running agent
 
     private func stopWatching() {
         watch?.cancel()
@@ -525,7 +487,6 @@ final class TaskChatModel {
         stopWatching()
         guard visible, newest == nil, let asked = opened, let live = chat.live else { return }
         guard let cursor = live.cursor else {
-            // A run that just began has no log yet, unless the page says it never will.
             return chat.hasNoLog(live.run) ? () : later(app)
         }
         reconnect.recovered(.page)
@@ -548,13 +509,11 @@ final class TaskChatModel {
                 guard let self, !Task.isCancelled, asked == self.opened else { return }
                 if self.lost(error, asked, app: app) { return }
             }
-            // The run ended, the connection dropped or the tail is full: the newest page says what is true now.
             guard let self, !Task.isCancelled, asked == self.opened else { return }
             if full { await self.refresh(app) } else { self.later(app, after: .watch) }
         }
     }
 
-    /// Reads the newest page again, less and less often.
     private func later(_ app: CompanionAppState, after source: TaskChatReconnect.Source = .page) {
         guard visible, let asked = opened else { return }
         let delay = reconnect.nextDelay(source)
@@ -565,18 +524,13 @@ final class TaskChatModel {
         }
     }
 
-    // MARK: Writing
-
-    /// Whether the chat on screen is that attempt's, as the Mac last told it. Only then does it take a message.
     func shows(attempt run: Int) -> Bool { newest == nil && chat.shows(attempt: run) }
 
-    /// The words are for the attempt on screen, never for one that isn't.
     func write(_ text: String, app: CompanionAppState) {
         guard text != draft.text else { return }
         change(app) { $0.write(text, seen: chat.attempt) }
     }
 
-    /// The person chose the attempt that works now, after theirs ended.
     func sendToNewAttempt(run: Int, app: CompanionAppState) async {
         guard shows(attempt: run) else { return }
         change(app) { $0.move(to: run) }
@@ -593,7 +547,6 @@ final class TaskChatModel {
     func send(run: Int, app: CompanionAppState) async {
         let original = draft.text
         let note = FeedbackNote(original)
-        // Never to an attempt the writer didn't see. The Mac checks again that this one is still working.
         guard let asked = opened, draft.run == run, shows(attempt: run), note.canSend, !sending, app.canRunActions else { return }
         sending = true
         sendProblem = nil
@@ -610,7 +563,6 @@ final class TaskChatModel {
     }
 }
 
-/// Keeps the chat read while its task is on screen. It draws nothing, so its reads never redraw the page.
 struct TaskChatReader: View {
     let app: CompanionAppState
     let task: String
@@ -647,12 +599,10 @@ struct TaskChatView: View {
     let app: CompanionAppState
     let model: TaskChatModel
     let elsewhere: TaskChat.Elsewhere
-    /// Opens a run's changed files, when they are on this page.
     let openChanges: (Int) -> (() -> Void)?
     @State private var open: Set<String> = []
     @State private var nearStart = false
     @Namespace private var chatSpace
-    /// How far before the chat's beginning the page before it is read, in screens.
     private nonisolated static let ahead: CGFloat = 1.5
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -660,18 +610,13 @@ struct TaskChatView: View {
 
     var body: some View {
         let chat = model.chat
-        let rows = chat.rows(elsewhere: elsewhere)
+        let layout = model.history(elsewhere)
+        let rows = layout.rows(tail: chat.tail)
         let scroll = model.scroll
         let space = chatSpace
         VStack(spacing: 0) {
-            // Only fetched pages are here. Estimated heights oscillate when long replies alternate with single-line steps.
             VStack(alignment: .leading, spacing: 14) {
-                if let agent = chat.agent, !chat.items.contains(where: { item in
-                    if case .started(_, _, _, _, let provider, _, let model) = item {
-                        return provider == agent.provider && model == agent.model
-                    }
-                    return false
-                }) { header(agent) }
+                if let agent = chat.agent, layout.showsHeader { header(agent) }
                 if !model.loaded {
                     HStack { Spacer(); ProgressView(); Spacer() }.padding(.vertical, 16)
                 }
@@ -703,19 +648,16 @@ struct TaskChatView: View {
             guard let height = geometry.bounds(of: .scrollView)?.height, height > 0 else { return false }
             return geometry.frame(in: .scrollView).minY > -height * Self.ahead
         } action: { nearStart = $0 }
-        // A page that adds little leaves the beginning near, and its new cursor asks for the one before it. A failed one
-        // leaves the same cursor: the person tries again.
         .onChange(of: model.placed && nearStart && !app.isOffline ? chat.older : nil) { _, cursor in
             if cursor != nil { readOlder() }
         }
-        .onChange(of: rows.map(\.id), initial: true) {
-            scroll.connect(named: { TaskChatPlace.id(of: $0, in: rows) })
+        .onChange(of: "\(layout.id)#\(chat.tail.count)", initial: true) {
+            scroll.connect(named: { TaskChatPlace.id(of: $0, in: Array(rows)) })
         }
         .onChange(of: latest(in: rows), initial: true) { _, id in scroll.follow(id) }
     }
 
-    /// The build controls below a running chat can fill the screen, especially with the keyboard up.
-    private func latest(in rows: [TaskChatRow]) -> String {
+    private func latest(in rows: TaskChatRows) -> String {
         guard model.chat.attempt != nil else { return TaskChatScroll.end }
         if app.shelfKeyboardUp || typeSize.isAccessibilitySize, case .steps = rows.last {
             switch rows.dropLast().last {
@@ -742,7 +684,6 @@ struct TaskChatView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Earlier pages come by themselves on the way up. This is for a failed one, and for anyone who gets here first.
     private var olderButton: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button(action: readOlder) {
@@ -761,8 +702,6 @@ struct TaskChatView: View {
             if let problem = model.olderProblem { quiet(problem) }
         }
     }
-
-    // MARK: One thing in the chat
 
     @ViewBuilder
     private func item(_ id: String, _ item: ConversationItem, live: Int?) -> some View {
@@ -789,7 +728,6 @@ struct TaskChatView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         case .answer(_, _, _, let text, let note, let cut, let by, let mine, let from):
-            // The choice is the person's act; the words sent with it are theirs only when the server proved it.
             VStack(alignment: .trailing, spacing: 6) {
                 Label(TaskChatWords.chose(text, from: from, by: by, mine: mine), systemImage: "checkmark")
                     .font(.subheadline.weight(.medium)).foregroundStyle(ToolrollTheme.ink)
@@ -827,8 +765,6 @@ struct TaskChatView: View {
         }
     }
 
-    /// An agent's words look like nobody else's. VoiceOver says whose they are on the way in, before anything they claim, and
-    /// still goes through their paragraphs and code one by one.
     private func spoken<Words: View>(by agent: String?, @ViewBuilder words: () -> Words) -> some View {
         VStack(alignment: .leading, spacing: 4) { words() }
             .accessibilityElement(children: .contain)
@@ -842,8 +778,6 @@ struct TaskChatView: View {
     private func quiet(_ words: String) -> some View {
         Text(verbatim: words).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
     }
-
-    // MARK: Steps
 
     private func steps(_ group: TaskChatSteps) -> some View {
         TaskStepsDisclosureRow(group: group, compactTouch: true, expandedIDs: $open)
@@ -863,7 +797,6 @@ struct TaskChatView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            // As tall as its words on the page, 44 points to the finger.
             .padding(.vertical, -8)
             .accessibilityValue(shown ? "Expanded" : "Collapsed")
             if shown {
@@ -912,8 +845,6 @@ struct TaskChatView: View {
     }
 }
 
-/// Someone's words. Only words the server proved the reader typed read as "You". A name shows only where it tells something:
-/// touch and hold, and VoiceOver, always say whose they are.
 struct TaskChatWordsRow: View {
     let text: String
     let cut: Bool
@@ -922,7 +853,6 @@ struct TaskChatWordsRow: View {
     let from: String
     var context: String?
     var place: String?
-    /// What the task asks for, at the beginning of its chat.
     var request = false
 
     var body: some View {
@@ -1011,7 +941,6 @@ private struct TaskChatFiles: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 8)
-                            // A picture or another binary file has no counts.
                             if let added = file.additions, let removed = file.deletions { counts(added, removed) }
                         }
                         .padding(.horizontal, 12)
@@ -1053,7 +982,6 @@ private struct TaskChatFiles: View {
     }
 }
 
-/// Tells when a finger, or something it started, moves the page. The app's own changes to it don't count.
 struct ScrollPhases: ViewModifier {
     let scroll: TaskChatScroll
     @GestureState private var dragging = false
@@ -1093,7 +1021,6 @@ struct ScrollPhases: ViewModifier {
     }
 }
 
-/// The way back to the end from further up. Apart, so that it redraws nothing else.
 struct TaskChatJump: View {
     let app: CompanionAppState
     let model: TaskChatModel
@@ -1109,11 +1036,9 @@ struct TaskChatJump: View {
     }
 }
 
-/// A message to the agent that is working now. When its attempt ends first, the words stay, and say so.
 struct TaskChatComposer: View {
     let app: CompanionAppState
     let model: TaskChatModel
-    /// The attempt that takes messages now. Nil: none does, and there are unsent words.
     let run: Int?
 
     var body: some View {
@@ -1158,7 +1083,6 @@ struct TaskChatComposer: View {
     }
 }
 
-/// After a run: its agent can't answer here yet, so these are the two ways on.
 struct TaskChatAfter: View {
     let change: (() -> Void)?
     let askLead: () -> Void

@@ -152,6 +152,8 @@ public struct LeadTranscriptLayout: Equatable, Sendable {
     public let afterLive: [WaitingItem]
     public let deliveryByMessageId: [Int: LeadDeliveryStatus]
     public let joinedIDs: Set<Int>
+    public let savedKeys: [Int: String]
+    public let liveKey: String
 
     public static func joinedMessageIDs(messages: [LeadMessage], live: LiveLeadTurn? = nil) -> Set<Int> {
         var ids = Set<Int>()
@@ -238,7 +240,9 @@ public struct LeadTranscriptLayout: Equatable, Sendable {
             visibleSending: visibleSending,
             afterLive: afterLive,
             deliveryByMessageId: deliveryByMessageId,
-            joinedIDs: joinedIDs
+            joinedIDs: joinedIDs,
+            savedKeys: LeadAnswerKey.saved(beforeLive),
+            liveKey: LeadAnswerKey.live(after: beforeLive + (visibleSending.map { [$0] } ?? []))
         )
     }
 }

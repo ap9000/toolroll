@@ -5,17 +5,12 @@ import UIKit
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
-/// A file in the composer before it is sent: prepared on the phone (photos re-encoded and stripped, PDFs' first pages
-/// rendered), then uploaded to the Mac in the background. Send waits until every one is uploaded.
 struct ComposerAttachment: Identifiable, Equatable {
     enum State: Equatable {
-        /// Being prepared on the phone.
         case preparing
-        /// Waiting for the Mac (offline), or for its turn (two upload at a time).
         case waiting
         case uploading(Double)
         case uploaded(ChatOutboxAttachment)
-        /// Refused or interrupted, in plain words. `retry`: whether trying again can help (a refusal of the file can't).
         case failed(String, retry: Bool)
     }
 
@@ -23,10 +18,8 @@ struct ComposerAttachment: Identifiable, Equatable {
     let kind: String
     let filename: String
     let mime: String
-    /// The bytes as they go to the Mac (kept for the preview and for a retry).
     var prepared: PreparedAttachment?
     var state: State
-    /// One idempotency key per upload, made when the file was added and reused for every retry of it.
     let uploadKey: String
     let pageKeys: [String]
 
@@ -43,8 +36,6 @@ struct ComposerAttachment: Identifiable, Equatable {
     }
 }
 
-/// Images and files of the conversation, read from the Mac in pieces (checked against its hash) and kept in memory;
-/// files are written to a private temporary folder for Quick Look and Share. A send's own files are known at once.
 @MainActor
 @Observable
 final class ChatAttachmentLoader {
@@ -58,9 +49,12 @@ final class ChatAttachmentLoader {
 
     @ObservationIgnored private weak var app: CompanionAppState?
     @ObservationIgnored private var data: [String: Data] = [:]
+    @ObservationIgnored private var budget = ByteBudget<String>(limit: 32 * 1024 * 1024)
+    @ObservationIgnored private var unsent: Set<String> = []
+    @ObservationIgnored private var viewers: [UUID: String] = [:]
+    private let files = DispatchQueue(label: "dev.toolroll.attachment-files", qos: .userInitiated)
     private let inFlight = AttachmentReads()
     @ObservationIgnored private var decoding: [String: Task<UIImage?, Never>] = [:]
-    // Only visible controls and the evictable cache own decoded pixels.
     @ObservationIgnored private let imageBoxes = NSMapTable<NSString, ImageBox>.strongToWeakObjects()
     @ObservationIgnored private let decoded: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -88,17 +82,36 @@ final class ChatAttachmentLoader {
         return UIImage(cgImage: image)
     }
 
+    func pinUnsent(_ ids: Set<String>) {
+        unsent = Set(ids.map { key($0, .full) })
+        trim()
+    }
+
+    func viewing(_ id: String?, owner: UUID) {
+        viewers[owner] = id.map { key($0, .full) }
+        trim()
+    }
+
+    func trim(pressure: Bool = false) {
+        for slot in budget.trim(pinned: unsent.union(viewers.values), pressure: pressure) { data[slot] = nil }
+        if pressure { decoded.removeAllObjects() }
+    }
+
+    private func store(_ bytes: Data?, in slot: String) {
+        data[slot] = bytes
+        budget.record(slot, cost: bytes.map { max(1, $0.count) } ?? 0)
+        trim()
+    }
+
     func macReachable() { reachable += 1 }
 
     func attach(_ app: CompanionAppState) { self.app = app }
 
-    /// Keyed by the Mac's pairing too: two Macs may use the same attachment id for different bytes.
     private func key(_ id: String, _ variant: ChatAttachmentVariant) -> String { "\(app?.chatScope ?? "-")|\(variant.rawValue):\(id)" }
 
-    /// The bytes of one of this phone's own sends (shown before the Mac's copy comes back).
     func remember(_ id: String, data bytes: Data) {
-        data[key(id, .full)] = bytes
-        data[key(id, .thumb)] = nil
+        store(bytes, in: key(id, .full))
+        store(nil, in: key(id, .thumb))
         for variant in [ChatAttachmentVariant.full, .thumb] {
             let slot = key(id, variant)
             inFlight.cancel(slot)
@@ -112,7 +125,10 @@ final class ChatAttachmentLoader {
     }
 
     func cached(_ id: String, variant: ChatAttachmentVariant) -> Data? {
-        data[key(id, variant)] ?? (variant == .thumb ? data[key(id, .full)] : nil)
+        var slot = key(id, variant)
+        if data[slot] == nil, variant == .thumb { slot = key(id, .full) }
+        budget.touch(slot)
+        return data[slot]
     }
 
     func imageBox(_ id: String, variant: ChatAttachmentVariant) -> ImageBox {
@@ -148,8 +164,7 @@ final class ChatAttachmentLoader {
         decoding[slot] = nil
         guard !task.isCancelled, slot == key(id, variant) else { return }
         guard let image else {
-            // A retry must fetch fresh bytes if the full image couldn't be decoded.
-            if variant == .full { data[slot] = nil }
+            if variant == .full { store(nil, in: slot) }
             return
         }
         let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
@@ -160,7 +175,6 @@ final class ChatAttachmentLoader {
         }
     }
 
-    /// Reads it from the Mac (once at a time per file), or nil when it can't be read now.
     private func load(_ attachment: PhoneChatAttachment, variant: ChatAttachmentVariant) async -> Data? {
         if let have = cached(attachment.id, variant: variant) { return have }
         guard let app, !attachment.unavailable else { return nil }
@@ -172,7 +186,9 @@ final class ChatAttachmentLoader {
             do {
                 return try await PictureReads.shared.load(opened: variant == .full) {
                     try await ChatAttachmentDownload.read(id: id, variant: variant) { offset in
-                        try await app.picturePiece(scope: scope) { try await $0.chatAttachmentRead(id: id, offset: offset, variant: variant) }
+                        try await CompanionRelayClient.$speculative.withValue(variant == .thumb) {
+                            try await app.picturePiece(scope: scope) { try await $0.chatAttachmentRead(id: id, offset: offset, variant: variant) }
+                        }
                     }.data
                 }
             } catch {
@@ -181,19 +197,25 @@ final class ChatAttachmentLoader {
         }
         guard started == generation, !Task.isCancelled, slot == key(id, variant) else { return nil }
         if let remembered = cached(id, variant: variant) { return remembered }
-        if let read { data[slot] = read }
+        if let read { store(read, in: slot) }
         return read
     }
 
-    /// A file on disk for Quick Look or Share, written only inside the private ChatFiles folder (ChatAttachmentFiles:
-    /// the Mac's hash and name are never trusted as a path, and the bytes must match the attachment's hash).
     func fileURL(_ attachment: PhoneChatAttachment) async -> URL? {
-        let started = generation
+        let started = generation, owner = UUID()
+        viewing(attachment.id, owner: owner)
+        defer { viewing(nil, owner: owner) }
         guard let bytes = await load(attachment, variant: .full) else { return nil }
-        // Forgotten meanwhile: ChatFiles was deleted and must not come back (checked with no await before the write).
         guard started == generation else { return nil }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true)
-        return try? ChatAttachmentFiles.write(bytes, sha256: attachment.sha256, filename: attachment.filename, mime: attachment.mime, root: root)
+        let url: URL? = await withCheckedContinuation { continuation in
+            files.async {
+                continuation.resume(returning: try? ChatAttachmentFiles.write(bytes, sha256: attachment.sha256,
+                    filename: attachment.filename, mime: attachment.mime, root: root))
+            }
+        }
+        guard started == generation, !Task.isCancelled else { return nil }
+        return url
     }
 
     func clearMemory() {
@@ -205,17 +227,19 @@ final class ChatAttachmentLoader {
         for box in imageBoxes.dictionaryRepresentation().values { box.image = nil }
         imageBoxes.removeAllObjects()
         data = [:]
+        viewers.removeAll()
+        unsent.removeAll()
+        budget = ByteBudget(limit: 32 * 1024 * 1024)
     }
 
     func forget() {
         clearMemory()
-        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true))
+        files.sync {
+            try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true))
+        }
     }
 }
 
-// MARK: - Showing attachments
-
-/// One image of a message, loaded as a thumbnail (the full image opens in the viewer).
 struct ChatAttachmentThumb: View {
     let attachment: PhoneChatAttachment
     let loader: ChatAttachmentLoader
@@ -266,7 +290,6 @@ struct ChatAttachmentThumb: View {
     }
 }
 
-/// A file on a message: its kind, name and size. Tap opens Quick Look.
 struct ChatFileChip: View {
     let filename: String
     let mime: String
@@ -337,7 +360,6 @@ struct ChatFileChip: View {
     }
 }
 
-/// A message's attachments: images as a grid (one large, or up to four as squares), files as chips.
 struct ChatAttachmentGroup: View {
     let attachments: [PhoneChatAttachment]
     let loader: ChatAttachmentLoader
@@ -374,9 +396,6 @@ struct ChatAttachmentGroup: View {
     }
 }
 
-// MARK: - The composer's tray
-
-/// The files waiting in the composer: thumbnails with their upload progress, a remove button, and Retry on a failure.
 struct ComposerAttachmentTray: View {
     let attachments: [ComposerAttachment]
     let onRemove: (UUID) -> Void
@@ -509,10 +528,6 @@ private struct ComposerAttachmentTile: View {
     }
 }
 
-// MARK: - Camera
-
-/// The camera, for a photo to send (shown only where there is one). The photo is prepared like any other: re-encoded,
-/// downscaled and stripped.
 struct CameraPicker: UIViewControllerRepresentable {
     let onImage: (UIImage) -> Void
     @Environment(\.dismiss) private var dismiss

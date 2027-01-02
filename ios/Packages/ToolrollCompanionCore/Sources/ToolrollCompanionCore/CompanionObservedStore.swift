@@ -2,7 +2,6 @@ import Foundation
 import Observation
 import ToolrollShared
 
-/// Where one screen's data stands. `value` survives a failed refresh, so cached data stays visible (dimmed).
 public enum LoadPhase: Equatable, Sendable {
     case idle
     case loading
@@ -28,8 +27,6 @@ public struct Loadable<Value: Equatable>: Equatable {
 
 extension Loadable: Sendable where Value: Sendable {}
 
-/// Saved result evidence keyed by the exact load key (`scope + task + run + latestRun`) so revisiting
-/// an already-opened task draws saved screenshots and checks on the first frame with no spinner.
 public struct CachedTaskEvidence: Equatable, Sendable {
     public let key: String
     public let evidence: TaskResultEvidence
@@ -40,10 +37,6 @@ public struct CachedTaskEvidence: Equatable, Sendable {
     }
 }
 
-/// Structural fingerprint of an `InboxPage`: changes only when row identity, ordering, section
-/// placement, group/need membership, pagination, or load phase changes. Content-only updates to a
-/// single row (such as a running build's `detail`, `age`, or `seen`) keep the same structure so
-/// list containers do not redraw; only that row's `TaskItemBox` notifies.
 public struct InboxStructure: Equatable, Sendable {
     public struct RowSlot: Equatable, Sendable {
         public let id: String
@@ -98,9 +91,6 @@ public struct InboxStructure: Equatable, Sendable {
     }
 }
 
-// MARK: - Fine-grained per-item @Observable models
-
-/// Tab badge and global inbox counts. Views reading badge counts observe only this box.
 @MainActor
 @Observable
 public final class CountsBox {
@@ -139,8 +129,6 @@ public final class CountsBox {
     }
 }
 
-/// One Work view's structural state. `layoutPage` and `structureRevision` change only when list
-/// structure changes; `latestPage` always holds the newest rows for snapshots and cursor merges.
 @MainActor
 @Observable
 public final class InboxBox {
@@ -174,8 +162,6 @@ public final class InboxBox {
         Loadable(value: latestPage, phase: phase)
     }
 
-    /// Returns cached `InboxSection`s for the current structural layout, avoiding re-filtering and
-    /// re-sorting hundreds of rows when unrelated view state invalidates the list body.
     public func cachedSections(
         for page: InboxPage,
         pendingArchived: Set<String>,
@@ -281,10 +267,6 @@ public final class InboxBox {
     }
 }
 
-/// Structural fingerprint of the Direct Chat list: changes only when thread membership, ordering,
-/// `readOnly`, or `ThreadStatus` (bucket / Work visibility) changes. Content-only updates (such as
-/// a running direct chat's `activity` or `signalAt`) leave the structure intact so `WorkInboxView`
-/// and `ThreadsView` do not redraw their enclosing list; only that row's `DirectChatItemBox` notifies.
 public struct DirectListStructure: Equatable, Sendable {
     public struct Slot: Equatable, Sendable {
         public let id: String
@@ -309,7 +291,6 @@ public struct DirectListStructure: Equatable, Sendable {
     }
 }
 
-/// Per-thread observable model for Direct Chat list rows.
 @MainActor
 @Observable
 public final class DirectChatItemBox {
@@ -329,7 +310,6 @@ public final class DirectChatItemBox {
     }
 }
 
-/// Splits the Direct Chat list into structural layout (`layoutList`) and per-thread `DirectChatItemBox`es.
 @MainActor
 @Observable
 public final class DirectListBox {
@@ -382,8 +362,6 @@ public final class DirectListBox {
     }
 }
 
-/// Per-task observable model: updating one running task's row, steps, diff, result, live tile, or
-/// list state invalidates only views observing this specific task.
 @MainActor
 @Observable
 public final class TaskItemBox {
@@ -391,18 +369,15 @@ public final class TaskItemBox {
     public private(set) var row: WorkRow?
     public private(set) var canArchive = false
     public private(set) var steps: Loadable<StepCards> = Loadable()
-    /// `steps` are what this phone saved last time. The Mac hasn't said yet what is true now.
     public private(set) var stepsAreSaved = false
-    /// What the task asked for when `steps` were read (NeedRow.asked).
     public private(set) var stepsAsked: String?
     public private(set) var diff: Loadable<ResultDiff> = Loadable()
     public private(set) var result: Loadable<PhoneTaskResult> = Loadable()
     public private(set) var liveTile: LiveFleetTile?
+    public private(set) var groupingTile: LiveFleetTile?
     public private(set) var listState: ListState = .normal
     public private(set) var cachedEvidence: CachedTaskEvidence?
     public private(set) var liveTick: Int = 0
-    /// The task's chat as it was read last, to show at once when it is opened again. A snapshot never holds it, as it never
-    /// holds the words of any other chat (CompanionThreadSnapshot) or a written result.
     @ObservationIgnored public var chat: SavedTaskChat?
 
     public init(id: String) {
@@ -467,6 +442,13 @@ public final class TaskItemBox {
     @discardableResult
     public func setLiveTile(_ next: LiveFleetTile?) -> Bool {
         guard liveTile != next else { return false }
+        if groupingTile?.id != next?.id || groupingTile?.runId != next?.runId ||
+            groupingTile?.state != next?.state || groupingTile?.why != next?.why ||
+            groupingTile?.isPaused != next?.isPaused || groupingTile?.provider != next?.provider ||
+            groupingTile?.subagentCount != next?.subagentCount || groupingTile?.startedAt != next?.startedAt ||
+            groupingTile?.isActive != next?.isActive {
+            groupingTile = next
+        }
         liveTile = next
         return true
     }
@@ -498,7 +480,6 @@ public final class TaskItemBox {
     }
 }
 
-/// Per-run observable model: O(1) lookup for live tiles and live worktree diffs by run id.
 @MainActor
 @Observable
 public final class LiveRunBox {
@@ -537,7 +518,6 @@ public final class LiveRunBox {
     }
 }
 
-/// Observable wrapper for `ListPreferences` with equality check before writes.
 @MainActor
 @Observable
 public final class ListPreferencesBox {
@@ -564,14 +544,16 @@ public final class ListPreferencesBox {
     }
 }
 
-/// Observable fleet list for views that render the whole fleet; O(1) indices stay non-observed.
 @MainActor
 @Observable
 public final class LiveFleetBox {
+    public struct Family: Equatable {
+        public let id, taskId: String
+        public let rootId: String?
+        public let parentRun: Int?
+    }
+    public private(set) var families: [Family] = []
     public private(set) var tiles: [LiveFleetTile] = []
-    /// Only populated when a running task's live tile overrides its default `.running` bucket
-    /// (e.g. failed/stopped/done/blocked). Stays equal during normal running updates so list
-    /// containers like `ThreadsView` do not redraw on live progress ticks.
     public private(set) var taskBucketOverrides: [String: ThreadBucket] = [:]
     @ObservationIgnored public private(set) var byTask: [String: LiveFleetTile] = [:]
     @ObservationIgnored public private(set) var byRun: [Int: LiveFleetTile] = [:]
@@ -610,6 +592,11 @@ public final class LiveFleetBox {
             changed = true
         }
         if tiles != next {
+            let layout = next.compactMap { tile -> Family? in
+                guard tile.parentRun != nil || (tile.rootId != nil && tile.rootId != tile.taskId) else { return nil }
+                return Family(id: tile.id, taskId: tile.taskId, rootId: tile.rootId, parentRun: tile.parentRun)
+            }
+            if families != layout { families = layout }
             tiles = next
             changed = true
         }
@@ -621,10 +608,10 @@ public final class LiveFleetBox {
         byRun.removeAll()
         if !taskBucketOverrides.isEmpty { taskBucketOverrides = [:] }
         if !tiles.isEmpty { tiles = [] }
+        if !families.isEmpty { families = [] }
     }
 }
 
-/// Generic observable box for single `Loadable<Value>` slices with equality checks before writes.
 @MainActor
 @Observable
 public final class LoadableBox<Value: Equatable> {
@@ -651,10 +638,6 @@ public final class LoadableBox<Value: Equatable> {
     }
 }
 
-// MARK: - Split store container (not @Observable itself)
-
-// Keep the identity of boxes in loaded pages. Only a small working set of other
-// destinations needs to survive navigation, including a detail opened by a link.
 @MainActor
 private struct BoxCache<Key: Hashable, Box: AnyObject> {
     private(set) var boxes: [Key: Box] = [:]
@@ -663,7 +646,6 @@ private struct BoxCache<Key: Hashable, Box: AnyObject> {
 
     mutating func pin(_ keys: Set<Key>) {
         guard keys != pinned else { return }
-        // A run that just ended may still be on screen.
         recent.append(contentsOf: pinned.subtracting(keys).filter { boxes[$0] != nil })
         pinned = keys
         recent.removeAll { keys.contains($0) }
@@ -687,8 +669,6 @@ private struct BoxCache<Key: Hashable, Box: AnyObject> {
     }
 }
 
-/// Holds all fine-grained `@Observable` boxes for one workspace mode (live or demo).
-/// Looking up a box never creates a container-level observation dependency.
 @MainActor
 public final class CompanionObservedStore {
     public let counts = CountsBox()
@@ -697,10 +677,8 @@ public final class CompanionObservedStore {
     public let decideDeck = LoadableBox<DecideDeckResponse>()
     public let roadmapBoard = LoadableBox<RoadmapBoardResponse>()
 
-    /// The decisions put off or answered on this phone. They are in no figure until they come back.
     public private(set) var away: [DecideCard] = []
 
-    /// Whether a figure changed.
     @discardableResult
     public func setAway(_ cards: [DecideCard], demo: Bool) -> Bool {
         guard away != cards else { return false }
@@ -745,8 +723,6 @@ public final class CompanionObservedStore {
         }
     }
 
-    // MARK: Box lookups (O(1), non-observing)
-
     public func inboxBox(_ view: WorkView) -> InboxBox {
         if let existing = inboxes[view] { return existing }
         let box = InboxBox(view: view)
@@ -787,17 +763,10 @@ public final class CompanionObservedStore {
         WorkView.allCases.filter { inboxes[$0]?.latestPage != nil || inboxes[$0]?.phase != .idle }
     }
 
-    // MARK: Targeted mutations with equality checks
-
-    /// True when `tile` belongs to `taskId` directly or via its task family root (`rootId`),
-    /// which the inbox uses as the row identifier for revision runs.
     public static func tileMatchesTask(_ tile: LiveFleetTile, taskId: String) -> Bool {
         tile.taskId.isEmpty || tile.taskId == taskId || tile.rootId == taskId
     }
 
-    /// Resolves the live tile for a task row. When `threadRun` is specified, ONLY that exact run
-    /// may match (matching `taskId` or family `rootId`) — never falling back to a different run
-    /// of the same task or family so Pause/Resume/Stop controls always target the exact run shown.
     public static func resolvedTile(
         for taskId: String,
         threadRun: Int?,
@@ -863,14 +832,12 @@ public final class CompanionObservedStore {
             }
             if !tile.taskId.isEmpty {
                 if let existing = byTask[tile.taskId], existing.isActive && !tile.isActive {
-                    // Prefer active tile over recently ended one for the same task.
                 } else {
                     byTask[tile.taskId] = tile
                 }
             }
             if let root = tile.rootId, !root.isEmpty, root != tile.taskId {
                 if let existing = byTask[root], existing.isActive && !tile.isActive {
-                    // Prefer active tile over recently ended one for the same family.
                 } else if byTask[root]?.taskId != root || !byTask[root]!.isActive {
                     byTask[root] = tile
                 }
@@ -951,8 +918,6 @@ public final class CompanionObservedStore {
         pinLoadedTasks()
     }
 
-    /// Clears every existing box and drops all references immediately on Mac/account/mode switch so
-    /// even a view still tearing down can never see the previous scope's data.
     public func reset() {
         invalidateListReads()
         counts.clear()
@@ -974,8 +939,6 @@ public final class CompanionObservedStore {
         roadmapViews = nil
         roadmapNextUp = nil
     }
-
-    // MARK: Snapshot export / restore helpers
 
     public func exportSnapshot(
         machineId: String,
@@ -1052,7 +1015,6 @@ public final class CompanionObservedStore {
     }
 }
 
-// Compare whole values after removing only progress fields so new facts default to immediate.
 public enum CompanionUrgentChange {
     public static func inboxRequiresImmediateApply(current: InboxPage?, next: InboxPage) -> Bool {
         guard var current, current.rows.count == next.rows.count else { return true }

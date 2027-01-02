@@ -62,7 +62,6 @@ struct WorkInboxView: View {
     @State private var showBrowser = false
     @State private var showWorkflows = false
     @State private var showNewTask = false
-    /// A workflow just started, opened once the New task sheet is gone.
     @State private var startedRun: String?
     @State private var promptFocused = false
     @State private var composerHeight: CGFloat = 0
@@ -75,7 +74,6 @@ struct WorkInboxView: View {
     @State private var activityRetry = 0
     @State private var activityCached = false
     @Environment(\.scenePhase) private var scenePhase
-    /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
     @State private var canvasDebugProject: CanvasProject?
     @State private var canvasDebugScreen: String?
     @State private var showScanner = false
@@ -90,7 +88,6 @@ struct WorkInboxView: View {
     @State private var adviceFailed = false
     @State private var adviceRead = UUID()
     @State private var watchTarget: LiveWatchTarget?
-    /// Which "Up first" lists are open.
     @State private var folds = ForYouFolds()
     @State private var workReload = LiveRead()
     @State private var rowDialogs = RowActionDialogs()
@@ -121,7 +118,6 @@ struct WorkInboxView: View {
     private static let homeTestWidth = [320, 375, 390].first { ProcessInfo.processInfo.arguments.contains("--home-width-\($0)") }.map { CGFloat($0) }
     #endif
 
-    /// Compact project scope control placed directly in the single navigation bar row.
     @ViewBuilder
     private var navScopeControl: some View {
         let shortTitle = appState.workProject?.name ?? (appState.isDemoMode ? "Demo" : headerTitle)
@@ -331,7 +327,6 @@ struct WorkInboxView: View {
             .cancelAlertOnPresentation(watchTarget != nil || showSettings || showCanvas || showBrowser || showWorkflows ||
                       showNewTask || showActivity || showScanner || showAllMacs || showProjects || showAdvice)
             .onChange(of: appState.needsOrder) { _, _ in
-                // Changing the order reloads Needs you in AppState. All also uses that order.
                 if filter == .all { Task { await appState.loadInbox(.all) } }
                 Task { await appState.loadDecideDeck(quiet: appState.decideDeckState.value != nil) }
             }
@@ -352,10 +347,8 @@ struct WorkInboxView: View {
                 await appState.loadLiveFleet(quiet: true)
                 await prefetchRowDetails()
             }
-            // The projects the filter offers: once per Mac (and again on pull to refresh).
             .task(id: "\(appState.refreshTick)#\(appState.isDemoMode)") { await appState.loadWorkProjects() }
             .task(id: "\(filter.rawValue)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
-                // The Mac pushes changes (workspace.events): a timed read runs only while that stream is down.
                 while !Task.isCancelled {
                     try? await Task.sleep(for: appState.fallbackPoll(legacy: filter == .running ? 5 : 15))
                     guard !Task.isCancelled else { return }
@@ -369,7 +362,6 @@ struct WorkInboxView: View {
                 }
             }
             #if DEBUG
-            // DEBUG only, for screenshots: `--screen settings` opens Settings once.
             .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; promptFocused = false; showSettings = true } }
             #endif
             .sheet(isPresented: $showActivity) {
@@ -437,7 +429,6 @@ struct WorkInboxView: View {
             .alert(
                 appState.pairingErrorTitle,
                 isPresented: Binding(
-                    // Only while a new scan from this screen is the context (not over an unrelated inbox later).
                     get: {
                         appState.pairingError != nil && appState.isPaired
                             && (showScanner || appState.isTerminal || pairedFromHere || appState.pairingFromPairedApp)
@@ -453,11 +444,9 @@ struct WorkInboxView: View {
         }
         #if DEBUG
         .frame(width: appState.isDemoMode ? Self.homeTestWidth : nil)
-        // UIKit measures the title's margin from the window edge, so a narrow test screen has to start there.
         .frame(maxWidth: .infinity, alignment: .leading)
         #endif
         .environment(\.openRoute, { route in
-            // A send-back's revision takes the diff's place: Back goes to the task, not to drafts already sent.
             if case .diff = path.last { path.removeLast() }
             path.append(route)
         })
@@ -475,8 +464,6 @@ struct WorkInboxView: View {
         .onAppear(perform: applyDebugScreen)
     }
 
-    /// Whether Running should be refreshed alongside the active inbox so Live Activity never relies
-    /// on a stale Running page or an All page that truncated before finishing running rows.
     private var shouldRefreshRunning: Bool {
         if filter == .needsYou { return true }
         guard filter == .all else { return false }
@@ -489,7 +476,6 @@ struct WorkInboxView: View {
         return false
     }
 
-    /// The lists on show and the running fleet, coalesced into at most one read per visible resource.
     private func reloadQuietly(fromLive: Bool = false) async {
         await workReload.request {
             await appState.loadLists(quiet: true)
@@ -504,7 +490,6 @@ struct WorkInboxView: View {
         }.value
     }
 
-    /// Waiting cards load as they become visible. Keep the running rows ready below the deck.
     private func prefetchRowDetails() async {
         guard !appState.isOffline else { return }
         let runningRows = filter == .all ? [] : (appState.inbox(.running).value?.rows ?? [])
@@ -514,12 +499,14 @@ struct WorkInboxView: View {
         let app = appState
         await withTaskGroup(of: Void.self) { group in
             for row in wanted where app.steps(row.id).value == nil {
-                group.addTask { await app.loadSteps(row.id, quiet: true) }
+                group.addTask {
+                    await CompanionRelayClient.$speculative.withValue(true) {
+                        await app.loadSteps(row.id, quiet: true)
+                    }
+                }
             }
         }
     }
-
-    // MARK: Header
 
     private var activitySheet: some View {
         NavigationStack {
@@ -635,7 +622,6 @@ struct WorkInboxView: View {
         showNewTask = true
     }
 
-    /// New task shows once the Mac says it takes filings from the phone (work.v1), and in the demo (which says it can't).
     private var canStartWork: Bool {
         guard !appState.isTerminal, !appState.isOffline else { return false }
         return appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true
@@ -738,7 +724,6 @@ struct WorkInboxView: View {
                     Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
                     if !appState.isOffline {
                         Section("Status") {
-                            // Needs you and All live on the segmented control; this narrows All.
                             Picker("Status", selection: $filter) {
                                 Text("Any status").tag(scope.wrappedValue)
                                 Text("Running").tag(WorkFilter.running)
@@ -856,7 +841,6 @@ struct WorkInboxView: View {
                 case .pinned: pinned.append(entry)
                 case .normal: entries.append(entry)
                 case .archived, .deleted:
-                    // Only the family archive can hide a real task.
                     if case .task = entry, !appState.usesDemoData { entries.append(entry) }
                 }
             }
@@ -957,7 +941,6 @@ struct WorkInboxView: View {
             .themedRowSurface()
     }
 
-    /// Its id is what the list picks: a task's own, never a name every group shares.
     private struct GroupedItem: Identifiable {
         let id: String
         let item: ForYouItem
@@ -1065,9 +1048,6 @@ struct WorkInboxView: View {
         .card()
     }
 
-    // MARK: Filters
-
-    /// Running and Finished narrow All. Selecting Needs you or following a system route resets that choice.
     private var scope: Binding<WorkFilter> {
         Binding(get: { filter == .needsYou ? .needsYou : .all }, set: { filter = $0 })
     }
@@ -1115,8 +1095,6 @@ struct WorkInboxView: View {
         }
         .padding(.horizontal, 4)
     }
-
-    // MARK: Rows
 
     @ViewBuilder
     private func content(_ display: Display, hasChats: Bool) -> some View {
@@ -1167,8 +1145,6 @@ struct WorkInboxView: View {
         }
     }
 
-    /// The stack takes the place of the waiting rows. They come back as rows to pick several, and while there are no cards
-    /// to show (an older Mac, or one that can't be reached).
     private func showsStack(_ page: InboxPage) -> Bool {
         guard !isStatusNarrowed, !selection.active, appState.showsDeck else { return false }
         let deck = appState.decideDeckState
@@ -1243,13 +1219,11 @@ struct WorkInboxView: View {
         }
     }
 
-    /// Pinned cards first, then the Mac's order. What was archived or put away here is left out.
     private func shownCards(_ deck: DecideDeckResponse, page: InboxPage) -> [DecideCard] {
         let lists = appState.lists
         var pinned = [DecideCard](), rest = [DecideCard]()
         for card in deck.cards {
             let key = page.otherNeeds.first { $0.id == card.id }?.listKey ?? card.listedTask.map { "task:" + $0 } ?? card.id
-            // Only the Mac's own archive hides a task, as in the lists.
             guard !appState.isArchiving(card), !lists[key].hidden || (card.listedTask != nil && !appState.usesDemoData) else { continue }
             if lists[key] == .pinned { pinned.append(card) } else { rest.append(card) }
         }
@@ -1264,7 +1238,6 @@ struct WorkInboxView: View {
         }
     }
 
-    /// Pin, Archive, Delete and Select, behind press and hold: the card's own swipes answer it.
     private func menu(for card: DecideCard, page: InboxPage) -> DecisionMenu.Item? {
         if let need = page.otherNeeds.first(where: { $0.id == card.id }) {
             guard need.turboThread == nil else { return nil }
@@ -1283,7 +1256,6 @@ struct WorkInboxView: View {
         }
         guard let id = card.listedTask else { return nil }
         guard let row = page.rows.first(where: { $0.id == id }) ?? appState.row(id) else {
-            // A finished task isn't among what waits. Its card says enough to pin and archive it.
             let stamp = card.familyStamp
             return .ask(ListActions(app: appState, id: "task:" + id, title: card.headline, part: .hold, link: appState.handoffURL(task: id),
                                     canFile: appState.supportsLists && (stamp?.isEmpty == false || appState.usesDemoData),
@@ -1302,7 +1274,6 @@ struct WorkInboxView: View {
         ))
     }
 
-    /// What waits on a decision above, one list for each.
     private func behind(_ groups: [ForYouGroup], rows: [String: WorkRow]) -> some View {
         ForEach(groups, id: \.id) { group in
             let items = groupedItems(group, in: rows).dropFirst()
@@ -1451,7 +1422,6 @@ struct WorkInboxView: View {
     @ViewBuilder
     private func failedState(_ message: String) -> some View {
         if appState.isOffline {
-            // The offline card above already says what's wrong and what to do.
             EmptyView()
         } else {
             VStack(spacing: 12) {
@@ -1599,13 +1569,11 @@ struct WorkInboxView: View {
     }
 }
 
-/// Isolated home composer so typing into `chat.homeDraft` does not redraw the Work inbox list.
 private struct HomeWorkComposer: View {
     let app: CompanionAppState
     @Bindable var chat: LeadChatModel
     let canStartWork: Bool
     @Binding var promptFocused: Bool
-    /// The field's own focus, passed to the page as a plain value.
     @FocusState private var focused: Bool
     let openRun: (String) -> Void
     @AppStorage("home.destination") private var mode = "lead"
@@ -1682,7 +1650,6 @@ private struct HomeWorkComposer: View {
                     .homeSolid(DesignTokens.Radius.field, field: false)
             }
             VStack(spacing: 0) {
-                // The largest text keeps the choices on Send's own line, so the cards keep the screen.
                 let slim = typeSize.isAccessibilitySize
                 if let q = SlashCommandItem.query(in: chat.homeDraft) {
                     let matches = SlashCommandItem.filter(SlashCommandItem.homeCommands(includeWorkspace: false), query: q)
@@ -1713,7 +1680,6 @@ private struct HomeWorkComposer: View {
                     ) {
                         Text(promptLabel)
                     }
-                        // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
                         .composerInput(lines: slim ? 2 : 4, focus: $focused).accessibilityIdentifier("work.prompt")
                         .onChange(of: focused) { promptFocused = focused }
                         .onChange(of: promptFocused) { focused = promptFocused }
@@ -1760,7 +1726,6 @@ private struct HomeWorkComposer: View {
         .pageGutter().padding(.vertical, DesignTokens.spaceXs)
     }
 
-    /// A tap on Task or Workflow with nothing written yet goes straight to writing. Nothing else opens the keyboard.
     private var chosen: Binding<String> {
         Binding(get: { mode }, set: {
             plan = nil
@@ -1891,8 +1856,6 @@ private struct HomeWorkComposer: View {
     }
 }
 
-/// Per-row observer for For you task rows: observes only this task's `TaskItemBox` so updates to
-/// a single running build redraw only that row and never the enclosing list or sibling rows.
 private struct ForYouTaskRow: View {
     let appState: CompanionAppState
     let taskBox: TaskItemBox
@@ -1980,8 +1943,6 @@ private final class SelectionPosition {
     }
 }
 
-/// Stops UIKit's `UICollectionView` idle prefetching from batch-creating and self-sizing offscreen
-/// SwiftUI rows in one main-thread turn mid-scroll; rows instead materialize as they enter view.
 private struct DisableListPrefetch: UIViewRepresentable {
     let position: SelectionPosition
     final class ProbeView: UIView {
@@ -2025,7 +1986,6 @@ private struct DisableListPrefetch: UIViewRepresentable {
     }
 }
 
-/// Per-row observer for For you rows in multi-select mode.
 private struct ForYouSelectionTaskRow: View {
     let appState: CompanionAppState
     let taskBox: TaskItemBox
@@ -2040,7 +2000,6 @@ private struct ForYouSelectionTaskRow: View {
     }
 }
 
-/// One line about what just happened to a Mac (removed, pairing outcome), with a close button.
 struct MacNoticeCard: View {
     let text: String
     let dismiss: () -> Void
@@ -2090,8 +2049,6 @@ struct LocalNetworkCard: View {
     }
 }
 
-/// Paired, but the account has no passkey yet: approvals can't work until one is set up. Says how to finish, with the
-/// Set up act when the Mac's setup window is open for this iPhone. Shown in Work and in place of Approve / Accept.
 struct ApprovalsNeedPasskeyCard: View {
     let appState: CompanionAppState
 
@@ -2128,7 +2085,6 @@ struct ApprovalsNeedPasskeyCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
-        // Learns when the Mac opens setup (the person clicks Set up there): checks every few seconds while shown.
         .task(id: open) {
             guard !open else { return }
             while !Task.isCancelled {
@@ -2155,7 +2111,6 @@ struct StatusLabel: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if tone.systemImage != nil {
-                // A figure stands as tall as a capital, so the mark centres on the first line's letters.
                 Text(verbatim: "0").hidden().frame(width: glyph).overlay { StatusGlyph(tone: tone) }.accessibilityHidden(true)
             }
             Text(word).foregroundStyle(.secondary)
@@ -2246,7 +2201,6 @@ struct WorkRowCard: View, Equatable {
     }
 }
 
-/// Mac unreachable: what's shown is saved, approvals are paused, nothing is queued — and the one useful act.
 struct OfflineCard: View {
     let appState: CompanionAppState
     let hint: CompanionUnreachableHint
@@ -2306,8 +2260,6 @@ struct OfflineCard: View {
     }
 }
 
-/// Needs you's sort: Newest first or Oldest first, by when each was raised (the Mac sorts and pages it; kept on this
-/// device). A pill like the filters beside it; `compact`: the arrows alone, for a narrow sidebar.
 struct NeedsOrderMenu: View {
     @Binding var order: NeedsOrder
     var compact = false
@@ -2336,7 +2288,6 @@ struct NeedsOrderMenu: View {
     }
 }
 
-/// Work's project filter: every project, or one (its name on the button while chosen).
 struct WorkProjectMenu: View {
     @Binding var project: WorkProject?
     let choices: [WorkProject]
@@ -2370,7 +2321,6 @@ struct WorkProjectMenu: View {
     }
 }
 
-/// A waiting request that isn't a task.
 struct NeedOnlyRow: View {
     let need: NeedRow
     var pinned = false
@@ -2378,7 +2328,6 @@ struct NeedOnlyRow: View {
     var onOpenChat: ((String) -> Void)?
     var onOpenInbox: (() -> Void)?
     var onDismiss: (@MainActor (String) async -> (ok: Bool, message: String))? = nil
-    /// Opens a workflow card's decision; a refusal comes back as words.
     var onDecide: (@MainActor (NeedRow) async -> String?)? = nil
     @State private var dismissal: LoadPhase = .idle
     @State private var opening: LoadPhase = .idle
@@ -2389,8 +2338,6 @@ struct NeedOnlyRow: View {
         if decidable { flowRow } else { askRow }
     }
 
-    /// A workflow decision reads like a task waiting on you: glyph, title, project and age, what it waits for; the row
-    /// opens its decision sheet.
     private var flowRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -2507,7 +2454,6 @@ struct NeedOnlyRow: View {
 
 }
 
-/// Zero-`@State` row actions for `ForYouTaskRow` when the enclosing list owns `RowActionDialogs`.
 private struct WorkRowHostedActions: ViewModifier {
     let appState: CompanionAppState
     let row: WorkRow
@@ -2558,7 +2504,6 @@ private struct WorkRowHostedActions: ViewModifier {
     }
 }
 
-/// Long-press Peek preview + quick actions (`Watch live`, `Pause`/`Resume`, `Stop`, `Open`).
 struct WorkRowPeekContextMenu: ViewModifier {
     let appState: CompanionAppState
     let row: WorkRow
@@ -2572,9 +2517,7 @@ struct WorkRowPeekContextMenu: ViewModifier {
     var onFiled: (() -> Void)? = nil
     var allowFiling = true
     var select: (() -> Void)?
-    /// Select as a menu item, where a hold opens the menu.
     var menuSelect: (() -> Void)?
-    /// The run a Stop was tapped for, waiting on the confirmation (used only when no list-level `dialogs` host is supplied).
     @State private var stopRun: Int?
     @State private var failure: Failure?
 
@@ -2630,7 +2573,6 @@ struct WorkRowPeekContextMenu: ViewModifier {
         if dialogs != nil {
             base
         } else {
-            // Stop ends the attempt: ask first, and send only after the person confirms.
             base
                 .confirmationDialog("Stop this task?", isPresented: Binding(get: { stopRun != nil }, set: { if !$0 { stopRun = nil } }), titleVisibility: .visible, presenting: stopRun) { run in
                     Button("Stop task", role: .destructive) {
@@ -2655,14 +2597,12 @@ struct WorkRowPeekContextMenu: ViewModifier {
         }
     }
 
-    /// What the Mac said when Pause, Resume or Stop didn't go through (its plain message, never swallowed).
     private struct Failure: Equatable {
         let title: String
         let message: String
     }
 }
 
-/// Concise Layer-1 Peek preview card rendered on long-press.
 struct PeekSummaryPreviewCard: View {
     let row: WorkRow
     let steps: StepCards?
@@ -2746,7 +2686,6 @@ struct PeekSummaryPreviewCard: View {
     }
 }
 
-
 private struct CaughtUpMark: View {
     var body: some View {
         Image(systemName: "checkmark.circle.fill")
@@ -2756,7 +2695,6 @@ private struct CaughtUpMark: View {
     }
 }
 
-/// A success tap only when the number of things waiting on you goes down.
 private struct CountDownFeedback: ViewModifier {
     let count: Int
     let muted: Bool
@@ -2766,12 +2704,10 @@ private struct CountDownFeedback: ViewModifier {
     }
 }
 
-/// A card's press-and-hold menu: a task's, or a request's.
 private struct DecisionMenu: ViewModifier {
     enum Item {
         case ask(ListActions<AnyView, EmptyView>)
         case task(WorkRowPeekContextMenu)
-        /// An idea for the Roadmap is only ever archived from here. It has no row to pin or select.
         case idea(archive: () -> Void)
     }
     let content: Item?

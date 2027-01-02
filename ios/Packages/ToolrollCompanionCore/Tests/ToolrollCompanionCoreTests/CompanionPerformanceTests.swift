@@ -8,7 +8,6 @@ private final class ObservationFiredBox: @unchecked Sendable {
     var fired = false
 }
 
-/// Synchronously observes whether `mutation` triggers `withObservationTracking`'s `onChange` callback.
 @MainActor
 private func triggersObservation<T>(_ read: () -> T, during mutation: () -> Void) -> Bool {
     let box = ObservationFiredBox()
@@ -133,7 +132,6 @@ struct CompanionObservedStoreTests {
         let siblingBox = store.taskBox("t-review")
         let liveRunBox = store.runBox(41)
 
-        // Running row's detail and live tile progress change, while list structure stays identical.
         let runRow2 = Self.makeRow(id: "t-run", title: "Run build", detail: "Step 2", threadRun: 41)
         let page2 = InboxPage(rows: [siblingRow, runRow2], otherNeeds: [], next: nil)
         let tile2 = Self.makeTile(runId: 41, taskId: "t-run", now: "Step 2")
@@ -142,7 +140,6 @@ struct CompanionObservedStoreTests {
             _ = store.applyInbox(.all, page: page2, phase: .loaded, updatedAt: Date(), needsCount: 1, alertBadge: 1, updateCounts: true, demo: false)
         }, "Content-only update to a running row must not invalidate list layout")
 
-        // Apply another content change and verify only the running task's box notifies, not its sibling.
         let runRow3 = Self.makeRow(id: "t-run", title: "Run build", detail: "Step 3", threadRun: 41)
         let page3 = InboxPage(rows: [siblingRow, runRow3], otherNeeds: [], next: nil)
         #expect(triggersObservation({ runBox.row }) {
@@ -155,7 +152,6 @@ struct CompanionObservedStoreTests {
             _ = store.applyInbox(.all, page: page4, phase: .loaded, updatedAt: Date(), needsCount: 1, alertBadge: 1, updateCounts: true, demo: false)
         })
 
-        // Fleet progress update notifies the running task & run box, not sibling rows or bucket overrides.
         #expect(triggersObservation({ runBox.liveTile }) {
             _ = store.applyLiveFleet([tile2])
         })
@@ -168,7 +164,7 @@ struct CompanionObservedStoreTests {
             _ = store.applyLiveFleet([tile4])
         })
         let tile5 = Self.makeTile(runId: 41, taskId: "t-run", now: "Step 5")
-        #expect(!triggersObservation({ store.fleet.taskBucketOverrides }) {
+        #expect(!triggersObservation({ (store.fleet.taskBucketOverrides, store.fleet.families, runBox.groupingTile) }) {
             _ = store.applyLiveFleet([tile5])
         })
         #expect(!triggersObservation({ store.counts.hasActiveLocalRun }) {
@@ -188,7 +184,6 @@ struct CompanionObservedStoreTests {
         let inboxBox = store.inboxBox(.all)
         let taskBox = store.taskBox("t-run")
 
-        // Moving the task from Building to Needs you changes structure and counts.
         let readyRow = Self.makeRow(id: "t-run", title: "Run build", group: .review, rank: 0, statusToken: "review", threadRun: 41)
         let page2 = InboxPage(rows: [readyRow], otherNeeds: [], next: nil)
         #expect(triggersObservation({ inboxBox.layoutPage }) {
@@ -196,7 +191,6 @@ struct CompanionObservedStoreTests {
         })
         #expect(store.counts.visibleNeeds == 1)
 
-        // Mac / account switch resets existing held boxes immediately.
         store.reset()
         #expect(inboxBox.layoutPage == nil)
         #expect(inboxBox.latestPage == nil)
@@ -222,10 +216,8 @@ struct LiveWatchFeedBuilderTests {
             LiveWatchEntry(id: 1, record: LiveRecord(kind: .step, at: "2026-12-28T18:10:05Z", stepId: "s1", stepKind: "shell", target: "swift test")),
             LiveWatchEntry(id: 2, record: LiveRecord(kind: .say, at: "2026-12-28T18:10:06Z", text: ["Building target...", ""])),
             LiveWatchEntry(id: 3, record: LiveRecord(kind: .step, at: "2026-12-28T18:10:15Z", stepId: "s2", stepKind: "edit", target: "AppState.swift")),
-            // Out-of-order completion for earlier step s1 while s2 is active.
             LiveWatchEntry(id: 4, record: LiveRecord(kind: .done, at: "2026-12-28T18:10:20Z", stepId: "s1", ok: true, out: ["42 passed"])),
             LiveWatchEntry(id: 5, record: LiveRecord(kind: .done, at: "2026-12-28T18:11:02Z", stepId: "s2", ok: false, out: ["conflict"])),
-            // Orphan done with no active step.
             LiveWatchEntry(id: 6, record: LiveRecord(kind: .done, at: "2026-12-28T18:11:05Z", stepId: "orphan", ok: true, out: ["clean"])),
             LiveWatchEntry(id: 7, record: LiveRecord(kind: .cut, at: "2026-12-28T18:11:10Z", dropped: 12)),
             LiveWatchEntry(id: 8, record: LiveRecord(kind: .over, at: "2026-12-28T18:12:00Z")),
@@ -238,7 +230,6 @@ struct LiveWatchFeedBuilderTests {
         let batch = LiveWatchFeedBuilder.buildBlocks(from: records, formatMinute: Self.utcMinute)
         #expect(incremental.blocks == batch)
 
-        // Verify out-of-order s1 was patched in place and s2 was marked failed.
         let commands = incremental.blocks.compactMap { block -> LiveWatchCommandBlock? in
             if case .command(let cmd) = block { return cmd }
             return nil
@@ -251,7 +242,6 @@ struct LiveWatchFeedBuilderTests {
         #expect(commands[1].status == .failed)
         #expect(commands[1].lines == ["conflict"])
 
-        // Verify timestamps deduplicated per minute (18:10, 18:11, 18:12).
         let stamps = incremental.blocks.compactMap { block -> String? in
             if case .timestamp(_, let label) = block { return label }
             return nil
@@ -354,7 +344,6 @@ struct LiveWatchFeedBuilderTests {
         #expect(feed.recordCount == LiveWatchFeedBuilder.defaultKeep)
         #expect(feed.fullRebuildCount == 0)
 
-        // Stream 150 more records past the 500-record cap across steps, say, done, and minute boundaries.
         for seq in 0..<150 {
             let at = String(format: "2026-12-28T18:%02d:%02dZ", 35 + seq / 20, (seq * 3) % 60)
             let rec: LiveRecord
@@ -381,7 +370,6 @@ struct LiveWatchFeedBuilderTests {
         )
         #expect(feed.blocks == expectedMain)
 
-        // Full 500-record helper window streaming 150 more records across streams (including exhausting stream 1).
         var allSub: [LiveWatchEntry] = []
         var helper = LiveWatchHelperBuilder(keep: LiveWatchFeedBuilder.defaultKeep, formatMinute: Self.utcMinute)
         var subId = 0
@@ -413,7 +401,7 @@ struct LiveWatchFeedBuilderTests {
         #endif
 
         for seq in 0..<150 {
-            let stream = (seq % 3) + 2 // streams 2..4 so stream 1 completely evicts out of the 500 window
+            let stream = (seq % 3) + 2
             let at = String(format: "2026-12-28T18:%02d:%02dZ", 40 + seq / 20, (seq * 3) % 60)
             let rec: LiveRecord = seq % 2 == 0
                 ? LiveRecord(kind: .step, at: at, stepId: "sub-live-\(seq)", stepKind: "read", target: "M\(seq).swift", stream: stream)
@@ -704,7 +692,6 @@ struct CompanionOrderingAndSafetyTests {
         let flag = InMemoryScrubFlag()
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
-        // 1. Detached write claimed before unpair/remove must never resurrect glance after remove().
         let revBeforeUnpair = writer.nextRevision()
         let removed = writer.remove(files: files, flag: flag)
         #expect(removed == .removed)
@@ -720,7 +707,6 @@ struct CompanionOrderingAndSafetyTests {
         #expect(writer.read(files: files, flag: flag) == nil)
         #expect(!files.glanceExists())
 
-        // 2. Older detached revision arriving after a newer detached revision is dropped.
         let revOld = writer.nextRevision()
         let revNew = writer.nextRevision()
         #expect(writer.writeIfCurrent(Self.makeGlance(label: "Newer", needsCount: 2), revision: revNew, files: files, flag: flag, now: t0.addingTimeInterval(1)) == .written)
@@ -728,7 +714,6 @@ struct CompanionOrderingAndSafetyTests {
         #expect(writer.read(files: files, flag: flag)?.workspaceLabel == "Newer")
         #expect(writer.read(files: files, flag: flag)?.needsCount == 2)
 
-        // 3. Synchronous refresh(fresh:) advances watermark so earlier detached revision cannot overwrite it.
         let revBeforeRefresh = writer.nextRevision()
         #expect(writer.refresh(fresh: Self.makeGlance(label: "Refreshed", needsCount: 1), files: files, flag: flag, now: t0.addingTimeInterval(2)) == .written)
         #expect(writer.writeIfCurrent(Self.makeGlance(label: "Stale", needsCount: 7), revision: revBeforeRefresh, files: files, flag: flag, now: t0) == nil)
@@ -751,7 +736,6 @@ struct CompanionOrderingAndSafetyTests {
         var newBook = CompanionChatBook(machineId: "mac-a", deviceId: "dev-1")
         newBook.setDraft("newer draft", for: ChatThread.lead.key)
 
-        // Delayed detached rev1 cannot overwrite newer synchronous save.
         let chatRev1 = chatStore.nextRevision(machineId: "mac-a", deviceId: "dev-1")
         try chatStore.save(newBook)
         #expect(try chatStore.save(oldBook, revision: chatRev1) == false)
@@ -785,7 +769,6 @@ struct CompanionOrderingAndSafetyTests {
             CompanionChatBookStore.fileName(machineId: "mac-a", deviceId: "dev-1")))
         #expect(!String(decoding: data, as: UTF8.self).contains("private words"))
 
-        // Delayed detached rev2 cannot resurrect book after delete(machineId:deviceId:).
         let chatRev2 = chatStore.nextRevision(machineId: "mac-a", deviceId: "dev-1")
         let pending = chatStore.enqueue(newBook)
         chatStore.delete(machineId: "mac-a", deviceId: "dev-1")
@@ -794,7 +777,6 @@ struct CompanionOrderingAndSafetyTests {
         #expect(try chatStore.save(newBook, revision: chatRev2) == false)
         #expect(chatStore.load(machineId: "mac-a", deviceId: "dev-1").drafts.isEmpty)
 
-        // Delayed detached rev3 on another pairing cannot resurrect after deleteAll().
         var bookB = CompanionChatBook(machineId: "mac-b", deviceId: "dev-1")
         bookB.setDraft("secret draft", for: ChatThread.lead.key)
         let chatRev3 = chatStore.nextRevision(machineId: "mac-b", deviceId: "dev-1")
@@ -802,7 +784,6 @@ struct CompanionOrderingAndSafetyTests {
         #expect(try chatStore.save(bookB, revision: chatRev3) == false)
         #expect(chatStore.load(machineId: "mac-b", deviceId: "dev-1").drafts.isEmpty)
 
-        // Same invariants for CompanionSnapshotStore.
         let snapStore = CompanionSnapshotStore(
             directory: dir.appendingPathComponent("snap", isDirectory: true),
             tombstones: CompanionPairingTombstones(),
@@ -858,11 +839,9 @@ struct CompanionOrderingAndSafetyTests {
         let initialTicket = coord.beginListRead()
         #expect(coord.applyList([d1, d2], ticket: initialTicket, pairingTicket: pairingTicket, fence: fence, at: t0, persisted: &persisted).applied)
 
-        // Cosmetic activity update can wait while scrolling.
         let d1Progress = DirectChatSummary(id: "d-1", agent: "Claude", title: "One", project: "toolroll", changed: 0, readOnly: false, live: ThreadLive(state: "running", activity: "Step 2"))
         #expect(!coord.listRequiresImmediateApply([d1Progress, d2], persisted: persisted))
 
-        // Revoked/vanished thread, readOnly access change, asking, or stuck must apply immediately.
         #expect(coord.listRequiresImmediateApply([d1], persisted: persisted))
         let d2ReadOnly = DirectChatSummary(id: "d-2", agent: "Codex", title: "Two", project: "toolroll", changed: 0, readOnly: true, live: ThreadLive(state: "completed", activity: nil))
         #expect(coord.listRequiresImmediateApply([d1, d2ReadOnly], persisted: persisted))
@@ -871,20 +850,17 @@ struct CompanionOrderingAndSafetyTests {
         let d1Stuck = DirectChatSummary(id: "d-1", agent: "Claude", title: "One", project: "toolroll", changed: 0, readOnly: false, live: ThreadLive(state: "stopped", activity: nil))
         #expect(coord.listRequiresImmediateApply([d1Stuck, d2], persisted: persisted))
 
-        // Concurrent list reads: #2 finishes first and is accepted before buffering; older #1 finishing later is rejected.
         let ticket1 = coord.beginListRead()
         let ticket2 = coord.beginListRead()
         #expect(coord.acceptListRead(ticket2, pairingTicket: pairingTicket, fence: fence) == true)
         #expect(coord.acceptListRead(ticket1, pairingTicket: pairingTicket, fence: fence) == false)
 
-        // When scroll ends, applying #2 succeeds and #1 is rejected.
         let res1 = coord.applyAcceptedList([d1, d2], ticket: ticket1, pairingTicket: pairingTicket, fence: fence, at: t0.addingTimeInterval(2), persisted: &persisted)
         #expect(!res1.applied)
         let res2 = coord.applyAcceptedList([d1Progress, d2], ticket: ticket2, pairingTicket: pairingTicket, fence: fence, at: t0.addingTimeInterval(3), persisted: &persisted)
         #expect(res2.applied)
         #expect(coord.directList?.first?.live?.activity == "Step 2")
 
-        // A refusal purge while a read is buffered invalidates it so refused threads never reappear.
         let ticket3 = coord.beginListRead()
         #expect(coord.acceptListRead(ticket3, pairingTicket: pairingTicket, fence: fence) == true)
         _ = coord.purge(.allDirect, pairingTicket: pairingTicket, fence: fence, persisted: &persisted)
@@ -1012,12 +988,10 @@ struct CompanionOrderingAndSafetyTests {
         let page = InboxPage(rows: [rowPinnedTo41], otherNeeds: [], next: nil)
         let tile42 = Self.makeFleetTile(runId: 42, taskId: "t-1", state: "working", now: "New run 42")
 
-        // Run 41 is gone; fleet only has run 42 for t-1. Store must NOT attach run 42 to the row showing run 41.
         _ = store.applyInbox(.all, page: page, phase: .loaded, updatedAt: Date(), needsCount: 0, alertBadge: 0, updateCounts: true, demo: false)
         _ = store.applyLiveFleet([tile42])
         #expect(store.taskBox("t-1").liveTile == nil)
 
-        // When exact run 41 is present alongside 42, it binds strictly to run 41.
         let tile41 = Self.makeFleetTile(runId: 41, taskId: "t-1", state: "working", now: "Exact run 41")
         _ = store.applyLiveFleet([tile41, tile42])
         #expect(store.taskBox("t-1").liveTile?.runId == 41)
@@ -1029,7 +1003,6 @@ struct CompanionOrderingAndSafetyTests {
                          updatedAt: nil, needsCount: nil, alertBadge: nil, updateCounts: false, demo: false)
         #expect(store.fleet.taskBucketOverrides["t-1"] == nil)
 
-        // When threadRun is nil, falling back to byTask is allowed.
         let unpinnedRow = Self.makeWorkRow(id: "t-2", threadRun: nil)
         let tile99 = Self.makeFleetTile(runId: 99, taskId: "t-2", state: "working", now: "Run 99")
         _ = store.applyInbox(.all, page: InboxPage(rows: [unpinnedRow], otherNeeds: [], next: nil), phase: .loaded, updatedAt: Date(), needsCount: 0, alertBadge: 0, updateCounts: true, demo: false)
@@ -1044,7 +1017,6 @@ struct CompanionOrderingAndSafetyTests {
         let runningRow = Self.makeWorkRow(id: "t-run", title: "Finished build", group: .building, rank: 1, statusToken: "running")
         let doneRow = Self.makeWorkRow(id: "t-run", title: "Finished build", group: .rest, rank: 3, statusToken: "finished")
 
-        // Stale Running page still shows t-run; newer All page shows t-run is now completed (0 running).
         let snapAllNewer = CompanionSnapshot(
             machineId: "mac-a",
             deviceId: "dev-1",
@@ -1064,7 +1036,6 @@ struct CompanionOrderingAndSafetyTests {
         #expect(glanceAllNewer.runningCount == 0)
         #expect(glanceAllNewer.running.isEmpty)
 
-        // Conversely, when Running page is fresher than All, Running page wins.
         let snapRunningNewer = CompanionSnapshot(
             machineId: "mac-a",
             deviceId: "dev-1",
@@ -1101,7 +1072,6 @@ struct CompanionOrderingAndSafetyTests {
         let liveItem = box.itemBox("d-live")
         let settledItem = box.itemBox("d-done")
 
-        // Activity-only change on running direct chat must NOT invalidate layoutList or sibling item.
         let live2 = DirectChatSummary(
             id: "d-live", agent: "Claude", title: "Live thread", project: "toolroll",
             changed: 2, readOnly: false, live: ThreadLive(state: "running", activity: "Pass 2")
@@ -1125,7 +1095,6 @@ struct CompanionOrderingAndSafetyTests {
             _ = box.apply([live4, settled])
         })
 
-        // Status transition to asking or removal DOES invalidate layoutList immediately.
         let liveAsking = DirectChatSummary(
             id: "d-live", agent: "Claude", title: "Live thread", project: "toolroll",
             changed: 4, readOnly: false, live: ThreadLive(state: "asking", activity: "Need answer")
@@ -1212,11 +1181,9 @@ struct CompanionOrderingAndSafetyTests {
         )
         _ = store.applyLiveFleet([revTile, otherRunTile])
 
-        // Exact run 55 belongs to family root t-root -> must resolve and expose live progress/controls.
         #expect(store.taskBox("t-root").liveTile?.runId == 55)
         #expect(store.taskBox("t-root").liveTile?.now == "Running revision")
 
-        // When exact run 55 ends/disappears, must NOT fall back to different run 56 of the same family.
         _ = store.applyLiveFleet([otherRunTile])
         #expect(store.taskBox("t-root").liveTile == nil)
     }
@@ -1228,7 +1195,6 @@ struct CompanionOrderingAndSafetyTests {
         let oldRunning = Self.makeWorkRow(id: "t-run", title: "Finished build", group: .building, rank: 1, statusToken: "running")
         let doneRow = Self.makeWorkRow(id: "t-done-1", title: "Shipped patch", group: .rest, rank: 3, statusToken: "finished")
 
-        // All page is newer, has zero running rows, has completed rows, and has more completed pages (next != nil).
         let snap = CompanionSnapshot(
             machineId: "mac-a",
             deviceId: "dev-1",
@@ -1355,23 +1321,19 @@ struct CompanionOrderingAndSafetyTests {
         var gate = ChatReadGate()
         let ticket = gate.ticket()
 
-        // Read #1 succeeds while scrolling and is buffered awaiting scroll idle.
         let r1 = gate.beginRead(ticket: ticket)!
         let accepted1 = gate.acceptRead(r1, ticket: ticket)
         #expect(accepted1)
         #expect(gate.hasPendingBuffered)
 
-        // Read #2 fails with a passing network error -> buffered read #1 stays queued and is marked stale.
         let r2 = gate.beginRead(ticket: ticket)!
         let transient = gate.handleFailure(r2, ticket: ticket, isRefusal: false, isUnsupported: false, hasShown: false)
         #expect(transient == .keepBufferedAndMarkStale)
 
-        // Scrolling ends: read #1 commits and keeps stale == true because newer read #2 failed.
         let commit1 = gate.commitRead(r1, ticket: ticket)
         #expect(commit1.commit)
         #expect(commit1.markStale)
 
-        // Later read #3 succeeds and commits cleanly -> stale clears.
         let r3 = gate.beginRead(ticket: ticket)!
         let accepted3 = gate.acceptRead(r3, ticket: ticket)
         #expect(accepted3)
@@ -1379,7 +1341,6 @@ struct CompanionOrderingAndSafetyTests {
         #expect(commit3.commit)
         #expect(!commit3.markStale)
 
-        // Access refusal drops buffered reads and clears immediately.
         let r4 = gate.beginRead(ticket: ticket)!
         let accepted4 = gate.acceptRead(r4, ticket: ticket)
         #expect(accepted4)
@@ -1404,12 +1365,10 @@ struct CompanionOrderingAndSafetyTests {
         let initial = try decodeChat(title: "Original title", seen: false)
         _ = box.apply([initial])
 
-        // Accessing itemBox lazily after apply already reflects the latest summary.
         let itemBox = box.itemBox("d-arch")
         #expect(itemBox.summary?.title == "Original title")
         #expect(itemBox.summary?.seen == false)
 
-        // Updating title and seen updates only this item box (archived rows observe it via LiveDirectThreadRow).
         let renamed = try decodeChat(title: "Renamed archived chat", seen: true)
         #expect(!triggersObservation({ box.layoutList }) {
             _ = box.apply([renamed])
@@ -1435,4 +1394,143 @@ struct CompanionOrderingAndSafetyTests {
         #expect(counts.epoch <= 256)
         #expect(counts.utc > 0 && counts.epoch > 0)
     }
+}
+
+@Test("Idle output batches on one frame deadline and urgent records cancel it")
+@MainActor
+func idleRecordDelivery() async throws {
+    let clock = ManualClock()
+    let gate = ScrollPauseGate(scope: "studio")
+    let buffer = LiveWatchStreamBuffer(sleep: { try await clock.sleep($0) })
+    buffer.start(run: 1, gate: gate, scope: gate.scope)
+    let line = LiveRecord(kind: .say, text: ["Reading the project"])
+    for _ in 0..<100 { buffer.append(line, file: .main) }
+    try await waitUntil("one timer") { clock.deadlines == [.milliseconds(40)] }
+    clock.advance(by: .milliseconds(39))
+    #expect(buffer.feed.recordCount == 0)
+    clock.advance(by: .milliseconds(1))
+    try await waitUntil("whole batch delivered") { await buffer.feed.recordCount == 100 }
+    buffer.append(line, file: .main)
+    buffer.append(.init(kind: .you, text: ["Which project?"]), file: .main)
+    #expect(buffer.feed.recordCount == 102)
+    buffer.stop()
+}
+
+@Test("Attachment and diff eviction keep active files and drop only disposable bytes")
+func pinnedCacheEviction() {
+    var cache = ByteBudget<String>(limit: 10)
+    cache.record("draft", cost: 4)
+    cache.record("recent", cost: 3)
+    cache.record("old", cost: 3)
+    cache.touch("recent")
+    cache.record("viewing", cost: 3)
+    #expect(cache.trim(pinned: ["draft", "viewing"]) == ["old"])
+    #expect(cache.bytes == 10)
+    #expect(cache.trim(pinned: ["draft", "viewing"], pressure: true) == ["recent"])
+    #expect(cache.trim(pressure: true) == ["draft", "viewing"])
+    var files = ByteBudget<Int>(limit: 10)
+    files.record(1, cost: 5)
+    files.record(2, cost: 4)
+    files.record(2, cost: 8)
+    #expect(files.trim(pinned: [2]) == [1])
+    #expect(files.bytes == 8)
+    files.record(3, cost: 12)
+    #expect(files.trim(pinned: [3]) == [2])
+    #expect(files.trim() == [3])
+}
+
+@Test("Cached task history preserves a step ending in the live tail and its row identity")
+func liveHistoryLayout() {
+    let items: [ConversationItem] = [
+        .agent(key: "a", at: "", run: 4, text: "Reading"),
+        .step(key: "first", at: "", run: 4, tool: "read", endedAt: nil, ok: nil, live: "opening"),
+        .agent(key: "b", at: "", run: 4, text: "Checking"),
+        .step(key: "next", at: "", run: 4, tool: "edit", endedAt: nil, ok: nil)
+    ]
+    let history = (0..<800).map { ConversationItem.agent(key: String($0), at: "", run: 3, text: "Checked the project.") }
+    var chat = TaskChat(TaskConversation(task: "build", root: "root", items: history + items, live: .init(run: 4, cursor: "cursor")))
+    let layout = TaskChatRows.Layout(chat, elsewhere: .init())
+    let records: [LiveRecord] = [.init(kind: .step, stepId: "second"), .init(kind: .done, stepId: "opening"),
+                                 .init(kind: .say, text: ["Ready"])]
+    for record in records {
+        chat.append(record)
+        #expect(Array(layout.rows(tail: chat.tail)) == chat.rows())
+    }
+    var baseline = chat, actual = chat
+    var before = 0, after = 0
+    let full = ContinuousClock().measure {
+        for i in 0..<100 {
+            baseline.append(.init(kind: .say, text: ["Step \(i)"]))
+            before += baseline.rows().count
+        }
+    }
+    let incremental = ContinuousClock().measure {
+        let cached = TaskChatRows.Layout(actual, elsewhere: .init())
+        for i in 0..<100 {
+            actual.append(.init(kind: .say, text: ["Step \(i)"]))
+            after += cached.rows(tail: actual.tail).count
+        }
+    }
+    #expect(before == after)
+    print("Task chat 804 items, 100 updates: full \(full), cached \(incremental)")
+}
+
+@Test("Streaming Markdown reuses finished prose and fenced code, and resets on a replacement")
+func streamingMarkdownBenchmark() {
+    let fence = String(repeating: "`", count: 3)
+    let paragraph = "Reviewed **the order** and checked the [report](https://example.com). No changes needed.\n\n"
+    let sample = paragraph + fence + "swift\nlet total = 42\n\nprint(total)\n" + fence + "\n\n"
+    let source = String(repeating: sample, count: 130)
+    let ticks = stride(from: 0, to: source.utf8.count, by: 192).map { String(source.prefix(min($0 + 192, source.utf8.count))) }
+    #expect((15000...20480).contains(source.utf8.count))
+    var baseline: [ChatMarkdownCache.ParsedBlock] = []
+    let full = ContinuousClock().measure {
+        for tick in ticks { baseline = ChatMarkdownCache.parseBlocks(tick) }
+    }
+    var parser = StreamingMarkdown()
+    var result: [ChatMarkdownCache.ParsedBlock] = []
+    let incremental = ContinuousClock().measure {
+        for tick in ticks { result = parser.render(tick) }
+        result = ChatMarkdownCache.parseBlocks(source)
+    }
+    print("Markdown \(source.utf8.count) bytes, \(ticks.count) ticks: full \(full), incremental plus settle \(incremental)")
+    #expect(baseline == result)
+    #expect(parser.render(source) == baseline)
+    #expect(parser.render("Changed **reply**") == ChatMarkdownCache.parseBlocks("Changed **reply**"))
+    #expect(parser.render("Changed **reply**\n\n" + fence + "swift\nlet name = \"👋\"").count == 2)
+}
+
+@Test("Streaming direct previews remain non-authoritative and never retain a superseded disk tail")
+func directPreviewBenchmark() throws {
+    var fence = CompanionSessionFence()
+    fence.enter("studio")
+    let ticket = try #require(fence.ticket())
+    var coordinator = DirectChatAccessCoordinator()
+    let read = coordinator.beginThreadRead()
+    let summary = DirectChatSummary(id: "thread", agent: "Lead", title: "Updates", project: "Work", changed: 0, readOnly: false)
+    let history = (0..<29).map { DirectTurn(id: $0, prompt: "Check the order", reply: "The order is ready for review.") }
+    let ticks = (1...20).map { index in
+        DirectSnapshot(chat: summary, version: String(index), running: true, stopping: false, earlier: false,
+                       turns: history + [DirectTurn(id: 29, prompt: "Check again", reply: "Update \(index)")])
+    }
+    let now = Date(timeIntervalSince1970: 0)
+    var saved = CompanionThreadSnapshot(machineId: "studio", deviceId: "phone")
+    var memory = DirectSnapshotMemoryCache()
+    let full = ContinuousClock().measure {
+        for tick in ticks {
+            memory.store(tick, at: now)
+            saved.updateDirectTail(from: tick, at: now)
+        }
+    }
+    var persisted: CompanionThreadSnapshot? = saved
+    let optimized = ContinuousClock().measure {
+        for tick in ticks {
+            coordinator.recordSnapshot(tick, readTicket: read, pairingTicket: ticket, fence: fence, at: now, persisted: &persisted)
+        }
+    }
+    let preview = try #require(coordinator.cachedSnapshot(for: summary.id, persisted: persisted)?.snapshot)
+    #expect(!preview.running && preview.version.isEmpty)
+    #expect(preview.turns.last?.reply == memory.peek(for: summary.id)?.snapshot.turns.last?.reply)
+    #expect(persisted?.directTails.isEmpty == true)
+    print("Direct chat 30 turns, 20 updates: sanitize all \(full), memory preview \(optimized)")
 }

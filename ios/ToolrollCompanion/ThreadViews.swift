@@ -185,8 +185,6 @@ private struct ThreadCardLabel: View, Equatable {
     }
 }
 
-/// One thread in any list: themed agent avatar with live ring/unread mark, title and elapsed/age time,
-/// concise project + status line, and compact capability chips (subagents, diff stats, terminal, steps).
 struct ThreadRowLabel: View {
     let mark: String?
     let title: String
@@ -329,7 +327,6 @@ struct ThreadRowLabel: View {
         }
     }
 
-    /// Quiet inline metadata (non-interactive): avoids fake tappable capsules on passive stats.
     @ViewBuilder
     private var inlineMetadataRow: some View {
         let layout = typeSize.isAccessibilitySize
@@ -377,7 +374,6 @@ struct ThreadRowLabel: View {
     }
 }
 
-/// A thread's bar: the agent's logo, then the title over the project and what comes after it.
 struct ThreadBarTitle: View {
     let mark: String?
     let title: String
@@ -404,7 +400,6 @@ struct ThreadBarTitle: View {
     }
 }
 
-/// Wake at the next displayed second, minute or hour, aligned to this signal.
 private struct SignalSchedule: TimelineSchedule {
     let signal: Date
 
@@ -512,7 +507,7 @@ struct ThreadsView: View {
 
     private var groupedThreads: GroupedThreads {
         var out = GroupedThreads(sections: ThreadSections(query: query, project: showArchived ? nil : app.workProject?.name))
-        for tile in app.liveFleetTiles {
+        for tile in app.threadFamilies {
             if let parentRun = tile.parentRun {
                 out.childSubagentsByParentRun[parentRun, default: []].insert(tile.id)
             }
@@ -549,7 +544,8 @@ struct ThreadsView: View {
                           (app.usesDemoData && app.lists["task:" + row.id].hidden)) { continue }
             let override = row.kind == .running ? overrides[row.id] : nil
             let checking = override == .settled && ["Checking", "Reviewing"].contains(row.kind.word(for: row))
-            out.sections.add(ThreadCard(row, tile: app.taskBox(row.id).liveTile, fallbackProject: fallback), override: checking ? nil : override)
+            let box = app.taskBox(row.id)
+            out.sections.add(ThreadCard(row, tile: query.isEmpty ? box.groupingTile : box.liveTile, fallbackProject: fallback), override: checking ? nil : override)
             out.taskFallbacks[row.id] = row
         }
         return out
@@ -1000,7 +996,7 @@ struct ThreadsView: View {
     @ViewBuilder private func leadingSwipeAction(for card: ThreadCard, grouped: GroupedThreads) -> some View {
         switch card.id {
         case .task(let taskId):
-            let tile = app.taskBox(taskId).liveTile
+            let tile = app.taskBox(taskId).groupingTile
             let runId = card.runId ?? tile?.runId
             let subCount = max(card.subagentCount, grouped.childSubagentCount(for: taskId, runId: runId))
             if let runId, runId > 0, subCount > 0 {
@@ -1148,10 +1144,6 @@ struct ThreadsView: View {
     }
 }
 
-/// Per-direct-chat row observer: subscribes only to this thread's `DirectChatItemBox` so live
-/// activity updates redraw only this row and never the enclosing `ThreadsView` or `WorkInboxView`.
-/// The card is not wrapped in `.equatable()`: inside a selectable `List` that wrapper clears a held row's tick.
-/// Its label is compared instead.
 struct LiveDirectThreadRow: View {
     @Environment(\.showsStaleData) private var stale
     let box: DirectChatItemBox
@@ -1175,8 +1167,6 @@ struct LiveDirectThreadRow: View {
     }
 }
 
-/// Per-task thread row observer: subscribes only to this task's `TaskItemBox` so live updates to
-/// a running build redraw only that row, not the entire `ThreadsView` list.
 private struct LiveTaskThreadRow: View {
     let app: CompanionAppState
     let taskBox: TaskItemBox
@@ -1214,7 +1204,6 @@ private struct LiveTaskThreadRow: View {
     }
 }
 
-/// Subtle, non-blocking indicator above cached threads while the relay reconnects or the Mac is asleep.
 private struct ThreadsStatusRow: View {
     let offline: Bool
     let connecting: Bool
@@ -1361,7 +1350,6 @@ struct PhoneLiveShelf: View, Equatable {
 
     let app: CompanionAppState
     var decision = false
-    /// Keep the decision visible until someone opens the shelf on this page.
     var folded = false
     var keyboardUp: Bool?
     @State private var own = LiveShelfModel.Selection()

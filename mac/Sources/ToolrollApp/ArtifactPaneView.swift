@@ -264,6 +264,62 @@ struct ArtifactPaneView: View {
     }
 }
 
+final class ParsedMarkdown {
+    private var source = ""
+    private var page = false
+    private var interactive = true
+    private var streaming = false
+    private var output: [MarkdownBlock] = []
+    var currentStream: [MarkdownBlock]? { streaming ? output : nil }
+    private var frozen = 0
+    private var offset = 0
+    private var attributed: [String: AttributedString] = [:]
+    private var tailKeys = Set<String>()
+    private(set) var lastParse = ContinuousClock.now
+    private(set) var parsedBytes = 0
+
+    func inline(_ raw: String) -> AttributedString {
+        if let value = attributed[raw] { return value }
+        let value = (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(raw)
+        attributed[raw] = value
+        return value
+    }
+
+    func blocks(for text: String, page: Bool = false, interactive: Bool = true, streaming: Bool = false) -> [MarkdownBlock] {
+        let sameMode = self.streaming == streaming && self.page == page && self.interactive == interactive
+        if sameMode, source.utf8.elementsEqual(text.utf8) { return output }
+        let incremental = sameMode && streaming && !page && text.utf8.starts(with: source.utf8)
+        if !incremental {
+            frozen = 0
+            offset = 0
+            attributed.removeAll(keepingCapacity: true)
+        }
+        for key in tailKeys { attributed[key] = nil }
+        tailKeys.removeAll(keepingCapacity: true)
+        self.page = page
+        self.interactive = interactive
+        self.streaming = streaming
+        source = text
+        let tail = offset == 0 ? text : String(decoding: text.utf8.dropFirst(offset), as: UTF8.self)
+        parsedBytes += tail.utf8.count
+        let parsed = MarkdownBlockParser.parse(tail, page: page, interactive: interactive)
+        output.removeLast(output.count - frozen)
+        output.append(contentsOf: parsed.blocks)
+        if streaming && !page {
+            for (index, block) in parsed.blocks.enumerated() {
+                for raw in block.inlineSources where attributed[raw] == nil {
+                    _ = inline(raw)
+                    if index >= parsed.completed { tailKeys.insert(raw) }
+                }
+            }
+            frozen += parsed.completed
+            offset += parsed.bytes
+        }
+        lastParse = .now
+        return output
+    }
+}
+
 struct NativeMarkdownView: View {
     let markdown: String
     var compact: Bool = false
@@ -273,22 +329,13 @@ struct NativeMarkdownView: View {
     var renderingImage = false
     var citations: PageCitations?
 
+    var streaming = false
     @State private var parsed = ParsedMarkdown()
-
-    private final class ParsedMarkdown {
-        private var last: (source: String, page: Bool, interactive: Bool, blocks: [MarkdownBlock])?
-
-        func blocks(for source: String, page: Bool, interactive: Bool) -> [MarkdownBlock] {
-            if let last, last.page == page, last.interactive == interactive,
-               last.source.utf8.elementsEqual(source.utf8) { return last.blocks }
-            let blocks = MarkdownBlockParser.parse(source, page: page, interactive: interactive)
-            last = (source, page, interactive, blocks)
-            return blocks
-        }
-    }
+    @State private var frame: [MarkdownBlock]?
 
     private var blocks: [MarkdownBlock] {
-        parsed.blocks(for: markdown, page: canvasPage, interactive: !renderingImage)
+        if streaming, let frame = frame ?? parsed.currentStream { return frame }
+        return parsed.blocks(for: markdown, page: canvasPage, interactive: !renderingImage, streaming: streaming)
     }
 
     var body: some View {
@@ -350,7 +397,7 @@ struct NativeMarkdownView: View {
                             inlineText(row.joined(separator: "   |   ")).fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        MarkdownTableView(headers: headers, rows: rows, canvasPage: canvasPage, citations: citations)
+                        MarkdownTableView(headers: headers, rows: rows, canvasPage: canvasPage, citations: citations, parsed: parsed)
                     }
 
                 case .list(let ordered, let items):
@@ -377,6 +424,13 @@ struct NativeMarkdownView: View {
                 }
             }
         }
+        .task(id: streaming ? markdown : nil) {
+            guard streaming else { frame = nil; return }
+            let deadline = parsed.lastParse + .milliseconds(40)
+            if ContinuousClock.now < deadline { try? await Task.sleep(until: deadline, clock: .continuous) }
+            guard !Task.isCancelled else { return }
+            frame = parsed.blocks(for: markdown, page: canvasPage, interactive: !renderingImage, streaming: true)
+        }
     }
 
     private func headingFont(_ level: Int) -> Font {
@@ -397,7 +451,7 @@ struct NativeMarkdownView: View {
     }
 
     private func inlineText(_ raw: String) -> Text {
-        if var attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
+        if var attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : Optional(parsed.inline(raw)) {
             var composed = Text("")
             var hasInlineIcon = false
             for run in attr.runs {
@@ -486,6 +540,7 @@ private struct MarkdownTableView: View {
     let rows: [[String]]
     let canvasPage: Bool
     let citations: PageCitations?
+    let parsed: ParsedMarkdown
 
     var body: some View {
         let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
@@ -532,7 +587,7 @@ private struct MarkdownTableView: View {
 
     private func inlineCell(_ raw: String, bold: Bool) -> some View {
         let base: Text
-        if let attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
+        if let attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : Optional(parsed.inline(raw)) {
             base = Text(attr)
         } else {
             base = Text(raw)
@@ -545,7 +600,7 @@ private struct MarkdownTableView: View {
     }
 }
 
-private enum MarkdownBlock {
+enum MarkdownBlock: Equatable {
     case heading(level: Int, text: String)
     case paragraph(String)
     case callout(String)
@@ -554,11 +609,22 @@ private enum MarkdownBlock {
     case table(headers: [String], rows: [[String]])
     case list(ordered: Bool, items: [String])
     case divider
+
+    var inlineSources: [String] {
+        switch self {
+        case .paragraph(let raw), .callout(let raw), .heading(_, let raw): [raw]
+        case .list(_, let items): items
+        case .table(let header, let rows): header + rows.flatMap { $0 }
+        default: []
+        }
+    }
 }
 
 private enum MarkdownBlockParser {
-    static func parse(_ source: String, page: Bool, interactive: Bool) -> [MarkdownBlock] {
-        let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+    static func parse(_ source: String, page: Bool, interactive: Bool) -> (blocks: [MarkdownBlock], completed: Int, bytes: Int) {
+        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" }).map(String.init)
+        var completed = 0
+        var boundary = 0
         var blocks: [MarkdownBlock] = []
         var i = 0
 
@@ -567,6 +633,10 @@ private enum MarkdownBlockParser {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if trimmed.isEmpty {
+                if i + 1 < lines.count {
+                    completed = blocks.count
+                    boundary = i + 1
+                }
                 i += 1
                 continue
             }
@@ -696,7 +766,15 @@ private enum MarkdownBlockParser {
             }
         }
 
-        return blocks
+        var bytes = 0
+        if boundary > 0 {
+            for byte in source.utf8 {
+                bytes += 1
+                if byte == 10 { boundary -= 1 }
+                if boundary == 0 { break }
+            }
+        }
+        return (blocks, completed, bytes)
     }
 
     private static func splitTableRow(_ line: String) -> [String] {

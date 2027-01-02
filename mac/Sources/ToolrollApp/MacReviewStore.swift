@@ -86,8 +86,9 @@ final class MacReviewStore {
         }
         guard let client = store.client, store.isLocalSession else { return }
         if let turnDetail = try? await client.fetchDirectChatDetail(threadId: threadId, diffScope: .turn),
-           store.client === client, turnDetail.thread.id == threadId {
+           store.client === client, turnDetail.thread.id == threadId, store.chats.summary(threadId) != nil {
             chatTurnDiffs[threadId] = AgentChatGitDiff(dto: turnDetail.diff)
+            store.budgetChatDetail(threadId)
         }
     }
 
@@ -125,7 +126,7 @@ final class MacReviewStore {
             }
             for scope in DiffScopeMode.allCases where queued.contains(where: { $0.scope == scope }) {
                 let latest = try? await client.fetchDirectChatDetail(threadId: threadId, diffScope: scope)
-                guard store.client === client, store.chats.pendingChatReviewComments[threadId] == queued else { return }
+                guard store.client === client, store.chats.summary(threadId) != nil, store.chats.pendingChatReviewComments[threadId] == queued else { return }
                 guard let latest, latest.thread.id == threadId, latest.diff.unread != true else {
                     store.notice = WorkbenchNotice(kind: .info, message: "Couldn’t check the latest changes. Try again.")
                     return

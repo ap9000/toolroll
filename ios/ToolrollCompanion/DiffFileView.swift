@@ -2,7 +2,6 @@ import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
-/// Colours for code in a diff: muted, in both schemes, so changes (the green and vermilion fills) still lead.
 private struct DiffCodeColors: Sendable {
     let palette: ThemeColors
 
@@ -16,14 +15,12 @@ private struct DiffCodeColors: Sendable {
         }
     }
 
-    /// A line as styled text: its syntax colours, then its changed words on a stronger fill.
     func styled(_ line: DiffRowLine) -> AttributedString {
         let raw = line.text.isEmpty ? " " : line.text
         let text = raw.replacingOccurrences(of: "\t", with: "    ")
         var out = AttributedString(text)
         out.foregroundColor = line.kind == .meta ? ToolrollTheme.muted : ToolrollTheme.ink
         let units = text.utf16
-        // Highlight offsets refer to the original UTF-16, even after tabs expand.
         var offsets = [Int]()
         if text != raw {
             offsets.append(0)
@@ -62,7 +59,7 @@ actor DiffFileRenderCache {
     }
 
     private var blocks: [Key: [Int: AttributedString]] = [:]
-    private var order: [Key] = []
+    private var budget = ByteBudget<Key>(limit: 2 * 1024 * 1024)
 
     fileprivate func styled(_ key: Key, rows: [DiffRow], colors: DiffCodeColors) -> AttributedString? {
         let start = key.index / 32 * 32
@@ -71,17 +68,19 @@ actor DiffFileRenderCache {
             guard rows.indices.contains(first), !Task.isCancelled else { continue }
             let block = Key(revision: key.revision, theme: key.theme, index: first)
             if blocks[block] != nil {
-                order.removeAll { $0 == block }
-                order.append(block)
+                budget.touch(block)
                 continue
             }
             var styled: [Int: AttributedString] = [:]
             for index in first..<min(first + 32, rows.count) {
                 if case .line(let line) = rows[index] { styled[index] = colors.styled(line) }
             }
-            if order.count == 8 { blocks[order.removeFirst()] = nil }
             blocks[block] = styled
-            order.append(block)
+            let cost = styled.values.reduce(256) { $0 + $1.characters.count * 8 + $1.runs.count * 128 }
+            budget.record(block, cost: cost)
+            for expired in budget.trim(pinned: [Key(revision: key.revision, theme: key.theme, index: start)]) {
+                blocks[expired] = nil
+            }
         }
         return blocks[Key(revision: key.revision, theme: key.theme, index: start)]?[key.index]
     }
@@ -138,9 +137,6 @@ private struct DiffStyledText: View {
     }
 }
 
-/// One file of a result: its changes with syntax colours and the changed words marked, long unchanged runs folded, the
-/// lines between changes a tap away, read part by part so a large file never has to arrive at once. On the task's current
-/// result, a tap on a line drafts a comment; the comments go back together as one revision (Send back).
 struct DiffFileView: View {
     let appState: CompanionAppState
     @State private var route: DiffRoute
@@ -164,6 +160,7 @@ struct DiffFileView: View {
     @State private var sendBackSource: String?
     @State private var sent = 0
     @State private var renderCache = DiffFileRenderCache()
+    @State private var viewerID = UUID()
     @State private var quoteSelection: QuoteRange?
     @State private var appliedDebugComment = false
     @State private var quoted = false
@@ -221,7 +218,6 @@ struct DiffFileView: View {
         return value
     }
 
-    /// Comments go back only on the task's current sealed result, to a Mac that takes them.
     private var canComment: Bool {
         if preview != nil { return addToThread != nil }
         guard !route.isLiveRun, let list, list.current == true, list.source != nil else { return false }
@@ -333,6 +329,8 @@ struct DiffFileView: View {
                 }
             }
         }
+        .onChange(of: route.file, initial: true) { _, file in review.showing(file, owner: viewerID) }
+        .onDisappear { review.showing(nil, owner: viewerID) }
         .onChange(of: route) { quoteSelection = nil; quoted = false }
         .task(id: "\(phase)-\(appState.refreshTick)-\(route.file)-\(reload)-\(showFiles)") {
             guard phase == .active, !showFiles, preview == nil, session == appState.canvasSession else { return }
@@ -381,8 +379,6 @@ struct DiffFileView: View {
         }
     }
 
-    // DEBUG `--debug-comment`: opens with a comment drafted on the first added line (`--debug-send-back` then shows
-    // the send-back composer; `--debug-send-back-now` sends it). The Simulator has no UI automation here.
     private func applyDebugComment() async {
         #if DEBUG
         guard preview == nil, ProcessInfo.processInfo.arguments.contains("--debug-comment"), review.drafts.isEmpty else { return }
@@ -441,8 +437,6 @@ struct DiffFileView: View {
         .background(bandSurface)
         .accessibilityElement(children: .combine)
     }
-
-    // MARK: Content
 
     @ViewBuilder
     private func content(viewport: CGFloat) -> some View {
@@ -585,7 +579,6 @@ struct DiffFileView: View {
         }
     }
 
-    /// Folds and gaps: full-width bands between the code.
     private static func isBand(_ row: DiffRow) -> Bool {
         switch row {
         case .fold, .gap: return true
@@ -796,8 +789,6 @@ struct DiffFileView: View {
         .accessibilityLabel("Your comment, not sent yet: \(draft.note)")
         .accessibilityHint("Edit it")
     }
-
-    // MARK: Bottom
 
     @ViewBuilder
     private var bottomBar: some View {

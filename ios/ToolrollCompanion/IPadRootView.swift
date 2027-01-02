@@ -3,11 +3,6 @@ import ToolrollCompanionCore
 import ToolrollSharedUI
 import UniformTypeIdentifiers
 
-// The iPad (and any regular-width window: full screen, Stage Manager, the wider side of Split View): a sidebar with the
-// Work inbox and the Lead threads, and the task, its diff or the conversation beside it. A compact window (Slide Over,
-// a narrow split) uses the iPhone's tabs. Every act is the same one the iPhone has; only the layout differs.
-
-/// What the detail column shows.
 enum IPadSelection: Hashable {
     case task(String)
     case thread(ChatThread)
@@ -17,7 +12,6 @@ enum IPadSelection: Hashable {
     case allMacs
 }
 
-/// Keyboard commands from the menu bar (iPadOS) or a hardware keyboard, handled by whichever root is on screen.
 @MainActor
 @Observable
 final class AppCommands {
@@ -43,7 +37,6 @@ final class AppCommands {
     }
 }
 
-/// The menu bar's Toolroll commands (shown on iPadOS; on iPhone a hardware keyboard reaches them too).
 struct ToolrollCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -118,7 +111,6 @@ struct IPadRootView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var showSettings = false
     @State private var showNewTask = false
-    /// A workflow just started, opened once the New task sheet is gone.
     @State private var startedRun: String?
     @State private var showCanvas = false
     @State private var showBrowser = false
@@ -236,7 +228,6 @@ struct IPadRootView: View {
         .onChange(of: router.generation) { _, _ in takeRoutes() }
         .modifier(ThreadUpdates(appState: appState, chat: chat, sidebar: true))
         .onChange(of: chat.tab, initial: true) { _, tab in
-            // Siri's "Ask the lead" and the Lead/Roadmap routes pick the tab on iPhone; here they open the view.
             if tab == .lead, !isThread { select(.thread(chat.thread)) }
             if tab == .threads, selection != .threads { select(.threads) }
             if tab == .work, selection == .threads { selection = nil }
@@ -272,8 +263,6 @@ struct IPadRootView: View {
         case .threads:
             ThreadsView(app: appState, chat: chat, sidebar: true)
         case .thread:
-            // The conversation keeps its own navigation; files dropped on it go into the composer.
-            // A readable measure on a wide window; the paper runs edge to edge.
             LeadChatView(appState: appState, chat: chat)
                 .frame(maxWidth: 860)
                 .frame(maxWidth: .infinity)
@@ -394,7 +383,6 @@ struct IPadRootView: View {
         }
     }
 
-    /// Widgets, the Live Activity, Siri: the Work routes pick the filter or open the task here.
     private func takeRoutes() {
         let route = router.take {
             switch $0 {
@@ -439,8 +427,6 @@ struct IPadRootView: View {
         #endif
     }
 }
-
-// MARK: - Sidebar
 
 private struct IPadSidebar: View {
     let appState: CompanionAppState
@@ -541,7 +527,6 @@ private struct IPadSidebar: View {
                     .accessibilityIdentifier("work.openDeck")
                     if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
                     if !appState.isOffline {
-                        // Newest / Oldest first and Project filter beside the filters (never a row of its own).
                         HStack(spacing: 8) {
                             filterPicker
                             if appState.workProjectChoices.count >= 2 {
@@ -580,15 +565,21 @@ private struct IPadSidebar: View {
         }
         .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
             await appState.loadInbox(filter.view, quiet: page.value != nil)
-            if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
-            if filter == .needsYou { await appState.loadInbox(.running, quiet: true) }
-            if filter == .needsYou { await appState.loadInbox(.completed, quiet: true) }
-            await appState.loadLiveFleet(quiet: true)
-            await prefetch()
+            guard !Task.isCancelled else { return }
+            await CompanionRelayClient.$speculative.withValue(true) {
+                async let fleet: Void = appState.loadLiveFleet(quiet: true)
+                if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
+                if filter == .needsYou {
+                    async let running: Void = appState.loadInbox(.running, quiet: true)
+                    await appState.loadInbox(.completed, quiet: true)
+                    await running
+                }
+                await fleet
+                await prefetch()
+            }
         }
         .task(id: "\(appState.refreshTick)#\(appState.isDemoMode)") { await appState.loadWorkProjects() }
         .task(id: "\(filter.rawValue)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
-            // The Mac pushes changes (workspace.events): a timed read runs only while that stream is down.
             while !Task.isCancelled {
                 try? await Task.sleep(for: appState.fallbackPoll(legacy: filter == .running ? 5 : 15))
                 guard !Task.isCancelled else { return }
@@ -603,7 +594,6 @@ private struct IPadSidebar: View {
         }
     }
 
-    /// The lists on show and the running fleet, read again without a loading state.
     private func reloadQuietly(fromLive: Bool = false) async {
         if !fromLive || filter != .needsYou { await appState.loadInbox(filter.view, quiet: true) }
         if !fromLive && filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
@@ -614,12 +604,18 @@ private struct IPadSidebar: View {
     private func prefetch() async {
         guard !appState.isOffline else { return }
         let rows = (page.value?.rows ?? []) + (appState.inbox(.running).value?.rows ?? [])
-        for row in rows.filter({ $0.kind.isNeedsYou || $0.kind == .running }).prefix(6) where appState.steps(row.id).value == nil {
-            await appState.loadSteps(row.id, quiet: true)
+        var seen = Set<String>()
+        let ids = rows.filter { ($0.kind.isNeedsYou || $0.kind == .running) && seen.insert($0.id).inserted }
+            .prefix(6).map(\.id).filter { appState.steps($0).value == nil }
+        let app = appState
+        await withTaskGroup(of: Void.self) { group in
+            for (index, id) in ids.enumerated() {
+                if index >= 2 { await group.next() }
+                guard !Task.isCancelled else { break }
+                group.addTask { await app.loadSteps(id, quiet: true) }
+            }
         }
     }
-
-    // MARK: Header
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -658,7 +654,6 @@ private struct IPadSidebar: View {
                 if !canStartWork { tools }
                 iconButton("slider.horizontal.3", label: "Settings", hint: "⌘,", action: settings)
             }
-            // The one ink act of the sidebar, as on the Mac's console; search and Canvas beside it.
             if canStartWork {
                 HStack(spacing: 8) {
                     Button(action: newTask) {
@@ -711,9 +706,6 @@ private struct IPadSidebar: View {
         }
     }
 
-    // MARK: Filter
-
-    /// Needs you lists two or more: the sort is offered.
     private var sortable: Bool {
         guard filter == .needsYou, let value = page.value else { return false }
         return value.rows.filter { $0.kind.isNeedsYou }.count + value.otherNeeds.count > 1
@@ -749,13 +741,10 @@ private struct IPadSidebar: View {
         case .running: appState.inbox(.running).value?.rows.count
         default: nil
         }
-        // The sidebar is narrow: the short words, with the count.
         let title = item.compactTitle
         if let count, count > 0 { return "\(title) \(count)" }
         return title
     }
-
-    // MARK: Rows
 
     @ViewBuilder
     private var rows: some View {
@@ -816,7 +805,6 @@ private struct IPadSidebar: View {
         }
     }
 
-    /// Linked tasks as one item each (ForYouView.swift), then the name of the rest.
     @ViewBuilder
     private func upFirst(_ forYou: ForYou, others: Int) -> some View {
         let lead = forYou.groups.first?.id
@@ -887,8 +875,6 @@ private struct IPadSidebar: View {
         .card()
     }
 
-    // MARK: Lead
-
     private var primaryDestinations: some View {
         VStack(alignment: .leading, spacing: 6) {
             sidebarRow(selected: selection == nil, action: forYou) {
@@ -934,8 +920,6 @@ private struct IPadSidebar: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    // MARK: Terminal
-
     private var terminalCard: some View {
         let copy = appState.pairingFailure
         return VStack(alignment: .leading, spacing: 12) {
@@ -974,8 +958,6 @@ extension CompanionConnectionState {
     }
 }
 
-// MARK: - Empty detail
-
 private struct IPadEmptyDetail: View {
     let appState: CompanionAppState
     let reviewNext: () -> Void
@@ -1002,8 +984,6 @@ private struct IPadEmptyDetail: View {
         return appState.needsCount == nil ? "For you" : "Nothing waiting on you"
     }
 }
-
-// MARK: - Jump (⌘K)
 
 private struct JumpView: View {
     enum Target {
@@ -1092,7 +1072,6 @@ private struct JumpView: View {
     }
 }
 
-/// Puts the cursor in the search field on iOS 18 and later (⌘K, then type).
 private struct SearchFocus: ViewModifier {
     var focused: FocusState<Bool>.Binding
 
@@ -1105,10 +1084,6 @@ private struct SearchFocus: ViewModifier {
     }
 }
 
-// MARK: - Dropping files into the Lead composer
-
-/// Files and images dropped on the conversation go into the composer through the same preparation and upload as the
-/// + menu (photos re-encoded and stripped, files checked and bounded); nothing is sent until Send.
 struct ComposerDropTarget: ViewModifier {
     let chat: LeadChatModel
     let enabled: Bool
@@ -1142,9 +1117,6 @@ struct ComposerDropTarget: ViewModifier {
             .animation(interactionSpring, value: targeted)
     }
 
-    /// Room is reserved first (the composer's photos and files left); each item's bytes are read in place, bounded, and
-    /// added only if the conversation they were dropped on is still the one on screen (same Mac, same thread, same
-    /// generation). Nothing is copied to disk.
     private func accept(_ providers: [NSItemProvider]) {
         let ticket = chat.ticket()
         let thread = chat.thread
@@ -1157,7 +1129,6 @@ struct ComposerDropTarget: ViewModifier {
         for provider in images.prefix(plan.photos) {
             let name = provider.suggestedName ?? "photo"
             _ = provider.loadFileRepresentation(for: .image, openInPlace: false) { url, _, _ in
-                // Bounded before anything is loaded: the size is checked on the file, then read with the bound.
                 guard let url, let data = try? ChatDrops.read(url, limit: ChatDrops.maxPhotoBytes) else { return }
                 Task { @MainActor in
                     guard admit() else { return }
@@ -1171,7 +1142,6 @@ struct ComposerDropTarget: ViewModifier {
             guard let type else { continue }
             let suggested = provider.suggestedName
             _ = provider.loadFileRepresentation(for: type, openInPlace: false) { url, _, _ in
-                // The system's copy lives only for this callback: read it here, bounded; nothing is kept on disk.
                 guard let url, let data = try? ChatDrops.read(url, limit: ChatAttachmentLimits.pdfBytes) else { return }
                 let name = url.lastPathComponent.isEmpty ? (suggested ?? "file") : url.lastPathComponent
                 Task { @MainActor in

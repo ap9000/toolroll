@@ -196,9 +196,18 @@ describe("the task room on the bus", () => {
     expect(changes(robinOn.events)).toBe(2);
     expect(JSON.stringify(robinOn.events)).not.toContain("alex");
 
+    const steps = url("/t/t-b/steps");
+    const tag = (await fetch(steps, { headers: { cookie: robin } })).headers.get("etag");
+    expect(tag).toBeTruthy();
+    const condition = { cookie: robin, "if-none-match": tag! };
+    expect((await fetch(steps, { headers: condition })).status).toBe(304);
     // Robin's projects narrow (itself a write): the stream ends at once, not at the next poll.
     expect(store.setAccountProjects("robin", [repoA], "alex", new Date())).toEqual({ ok: true });
     await robinOn.until(all => all.some(one => one.event === "ended"), 2_000);
+    const denied = await fetch(steps, { headers: condition, redirect: "manual" });
+    expect(denied.status).toBe(303);
+    expect(denied.headers.get("location")).toMatch(/^\/login/);
+    expect(denied.headers.has("etag")).toBe(false);
     expect(robinOn.events.slice(-2).map(one => one.event)).toEqual(["gone", "ended"]);
     robinOn.close(); alexOn.close();
   });
@@ -318,6 +327,15 @@ describe("one stream per page", () => {
     const [first] = await team.until(all => all.length > 0);
     expect(first).toMatchObject({ event: "change", data: { room: "team", at: expect.any(String) } });
     team.close();
+    const headers = { authorization: `Bearer ${minted.token}` };
+    const tag = (await fetch(url("/api/team"), { headers })).headers.get("etag");
+    expect(tag).toBeTruthy();
+    const conditional = { ...headers, "if-none-match": tag! };
+    expect((await fetch(url("/api/team"), { headers: conditional })).status).toBe(304);
+    expect(store.revokeApiToken(minted.id, "alex", new Date())).toBe(true);
+    const denied = await fetch(url("/api/team"), { headers: conditional });
+    expect(denied.status).toBe(401);
+    expect(denied.headers.has("etag")).toBe(false);
   });
 
   test("signing out ends the page's rooms at the next write", async () => {
@@ -325,8 +343,36 @@ describe("one stream per page", () => {
     const cookie = await login("alex", alexToken);
     const page = await stream(live("workspace", taskRoom("t-a")), cookie);
     await page.until(all => all.some(one => one.event === "here"));
+    const reads = new Map<string, string>();
+    const other = await login("alex", alexToken);
+    for (const path of ["/work/rows", "/t/t-a/steps", "/engine/chat", "/api/team"]) {
+      const first = await fetch(url(path), { headers: { cookie } });
+      const tag = first.headers.get("etag");
+      expect(tag, path).toBeTruthy();
+      const headers = { cookie, "if-none-match": `"old", ${tag!.slice(2)}` };
+      const hit = await fetch(url(path), { headers });
+      expect([hit.status, hit.headers.get("etag"), await hit.text()], path).toEqual([304, tag, ""]);
+      expect((await fetch(url(path), { headers: { ...headers, cookie: other } })).status, path).toBe(200);
+      reads.set(path, tag!);
+    }
+    const queued = "queued-steps";
+    store.createTask({ id: queued, title: "Check access" }, new Date());
+    store.placeTask(store.refFor("built-in", queued, "ours").id, repoA);
+    const steps = url(`/t/${queued}/steps`);
+    const tag = (await fetch(steps, { headers: { cookie } })).headers.get("etag");
+    expect(tag).toBeTruthy();
+    const headers = { cookie, "if-none-match": tag! };
+    expect((await fetch(steps, { headers })).status).toBe(304);
+    expect((await fetch(steps, { headers: { ...headers, "x-toolroll-features": "task.recovery.v1" } })).status).toBe(200);
+    store.setTaskState(queued, "cancelled", new Date());
+    expect((await fetch(steps, { headers })).status).toBe(200);
     const out = await w.postForm("/logout", cookie, { csrf: await csrfOf(cookie) });
     expect(out.status).toBe(303);
+    for (const [path, tag] of reads) {
+      const denied = await fetch(url(path), { headers: { cookie, "if-none-match": tag }, redirect: "manual" });
+      expect([303, 401, 403], path).toContain(denied.status);
+      expect(denied.headers.has("etag")).toBe(false);
+    }
     store.recordRunActivity(run, "command", new Date());
     await page.until(all => all.filter(one => one.event === "gone").length >= 2, 3_000);
     expect(page.events.filter(one => one.event === "gone").map(one => (one.data as { room: string }).room).sort()).toEqual(["task:t-a", "workspace"]);

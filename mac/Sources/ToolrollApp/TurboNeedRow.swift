@@ -16,7 +16,7 @@ struct TurboNeedRow: View {
                     preview: store.turboTitle(need),
                     host: nil,
                     tone: .needs,
-                    provider: store.chatThreads.first { $0.id == id }?.provider.rawValue,
+                    provider: store.chats.summary(id)?.provider.rawValue,
                     isSelected: store.selectedChatThreadId == id,
                     emphasized: true
                 )

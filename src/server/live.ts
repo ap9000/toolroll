@@ -346,7 +346,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         if (shared.kind === "task-state") {
           const allowed = shared.tasks.filter(task => canSee(task.repo));
           const delta: LiveDelta = allowed.length === 0 ? { kind: "noop" } : { kind: "task-state", tasks: allowed };
-          return { at, cursor, revision, delta };
+          return { at, cursor, revision, delta, ...(allowed.length === 1 ? { entityId: allowed[0]!.rootId } : {}) };
         }
         // shared.kind === "task-now" (crew/home.agents use non-local runActivityOf; TaskView gets localOwner from task:<root>).
         // N1: re-prove exact backend, task_ref, external_id, repo and open run right at delivery before checking viewer scope.
@@ -365,7 +365,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         }
         try {
           const activity = shared.activityFor(false);
-          return { at, cursor, revision, delta: { kind: "task-now", taskId: shared.taskId, rootId: shared.rootId, runId: shared.runId, activity } satisfies LiveDelta };
+          return { at, cursor, revision, entityId: shared.rootId, delta: { kind: "task-now", taskId: shared.taskId, rootId: shared.rootId, runId: shared.runId, activity } satisfies LiveDelta };
         } catch {
           return { at, cursor, revision, delta: { kind: "resync" } satisfies LiveDelta };
         }
@@ -463,7 +463,8 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     try {
       const file = store.databaseFile();
       if (file === null || file === "" || file === ":memory:") return null;
-      return updateStatus({ stateDir: dirname(file), current: runtime.options.updates?.current ?? PACKAGE_VERSION, now: clock() });
+      return updateStatus({ stateDir: dirname(file), current: runtime.options.updates?.current ?? PACKAGE_VERSION, now: clock(),
+        liveAgents: () => Number(store.handle.prepare("SELECT count(*) AS n FROM run WHERE outcome IS NULL").get()?.["n"] ?? 0) });
     } catch { return null; }
   };
   const sendUpdate = (watcher: UpdateWatcher, status: UpdateStatusRead): void => {
@@ -1146,6 +1147,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         at: `read:${fp.readMark === null ? "none" : `${fp.readMark.key}:${fp.readMark.at}`}`,
         revision,
         cursor: nextCursor(),
+        entityId: `lead:${thread.id}`,
         delta: { kind: "chat-read", threadId: thread.id, readMark: fp.readMark } satisfies LiveDelta,
       }, viewer.order = liveOrderAfter(viewer.order));
       return;
@@ -1177,6 +1179,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       at: projected.version,
       revision,
       cursor: nextCursor(),
+      entityId: `lead:${thread.id}`,
       delta: {
         kind: "chat-message",
         sessionId: projected.sessionId,

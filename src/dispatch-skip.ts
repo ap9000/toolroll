@@ -373,7 +373,7 @@ function findStaleStallAlertKeys(store: Store, now: Date, scope: StallScope): st
       `SELECT n.task_ref AS task_ref, n.dedupe_key AS dedupe_key, r.repo AS repo
        FROM notification n
        JOIN task_ref r ON r.id = n.task_ref
-       WHERE n.resolved_at IS NULL AND n.kind = ? AND substr(n.dedupe_key, 1, 17) = 'dispatch-stalled:'
+       WHERE n.resolved_at IS NULL AND n.kind = ? AND n.dedupe_key GLOB 'dispatch-stalled:*'
        ORDER BY n.task_ref ASC, n.id ASC`,
     )
     .all(DISPATCH_STALLED_KIND);

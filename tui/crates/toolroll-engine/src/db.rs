@@ -84,14 +84,26 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Safe read-only online backup using bundled patched SQLite (>= 3.54.0).
-pub fn backup_copy(from: &Path, to: &Path) -> Result<u64, String> {
-    verify_sqlite_floor()?;
+fn backup_source(from: &Path) -> Result<Connection, String> {
     let src = Connection::open_with_flags(
         from,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("open source {}: {e}", from.display()))?;
+    let journal: String = src
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .map_err(|e| format!("read source journal mode: {e}"))?;
+    if journal.eq_ignore_ascii_case("wal") {
+        src.execute_batch("BEGIN DEFERRED; SELECT 1 FROM sqlite_schema LIMIT 1")
+            .map_err(|e| format!("pin source snapshot: {e}"))?;
+    }
+    Ok(src)
+}
+
+/// Safe read-only online backup using bundled patched SQLite (>= 3.54.0).
+pub fn backup_copy(from: &Path, to: &Path) -> Result<u64, String> {
+    verify_sqlite_floor()?;
+    let src = backup_source(from)?;
     let mut dst = Connection::open_with_flags(
         to,
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -1113,13 +1125,28 @@ mod tests {
             )
             .expect("seed");
         }
+        let snapshot = backup_source(&db_path).expect("open snapshot");
+        let writer = Connection::open(&db_path).expect("open writer");
+        writer
+            .execute("INSERT INTO t VALUES ('later')", [])
+            .expect("concurrent commit");
+        let count: i64 = snapshot
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .expect("pinned count");
+        assert_eq!(count, 1);
+        drop(snapshot);
+        drop(writer);
         let bytes = backup_copy(&db_path, &copy_path).expect("backup");
         assert!(bytes > 0);
         let check = Connection::open(&copy_path).expect("open copy");
         let val: String = check
-            .query_row("SELECT k FROM t", [], |r| r.get(0))
+            .query_row("SELECT k FROM t WHERE k = 'ok'", [], |r| r.get(0))
             .expect("read copy");
         assert_eq!(val, "ok");
+        let copied: i64 = check
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .expect("copied count");
+        assert_eq!(copied, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

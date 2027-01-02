@@ -1,3 +1,4 @@
+import { readKey, readTag, unchanged } from "./server/conditional-read.js";
 import { pendingAdvice, answerConsultation, confirmAndDispatchConsultation, ConsultationRefusal, declineConsultation, listConsultations } from "./lead-consultation.js";
 import { verifyApproverStanding } from "./principal.js";
 import type { Store } from "./store.js";
@@ -135,9 +136,15 @@ export async function handleTeamHttp(request: IncomingMessage, response: ServerR
   if (!input || !options.revalidate(request, actor)) return reject(401, 'unauthenticated', 'Sign in to continue.');
   if (!adapterPolicy(policyPrincipal(), TEAM_MUTATIONS[input.operation] ? "act" : "read").ok || !teamScopeAllows(actor, input.operation)) return reject(403, 'read-only', 'Your token reads only. Use an act token for this.');
   try {
-    const result = await options.execute(actor, input);
-    if (result.ok && input.operation === "list" && url.searchParams.get("starters") === "1") {
-      send(response, 200, { ...result, result: { starters: LEAD_STARTER_PRESETS } });
+    const answer = await options.execute(actor, input);
+    const result = answer.ok && input.operation === "list" && url.searchParams.get("starters") === "1"
+      ? { ...answer, result: { starters: LEAD_STARTER_PRESETS } } : answer;
+    if (request.method === "GET" && result.ok) {
+      if (!options.revalidate(request, actor)) return reject(401, "unauthenticated", "Sign in to continue.");
+      const body = JSON.stringify(result);
+      const same = unchanged(request, response, readTag(readKey(request, actor), body));
+      response.writeHead(same ? 304 : 200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      response.end(same ? undefined : body);
       return true;
     }
     send(response, result.ok ? 200 : /forbidden|access|unauthor|member/.test(result.code) ? 403 : 409, result);

@@ -52,7 +52,7 @@ extension WorkbenchStore {
     }
 
     var forYou: ForYou? {
-        sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? workRowsResponse.forYou : nil
+        searchTerm.isEmpty ? workRowsResponse.forYou : nil
     }
 
     var otherWaitingRows: [WorkRow] { ungrouped(waitingRows, forYou) }
@@ -67,14 +67,22 @@ extension WorkbenchStore {
     var waitingEverywhere: [WorkRow] {
         let waiting = workRowsResponse.rows.filter(\.isWaiting)
         guard let forYou = workRowsResponse.forYou else { return ungrouped(waiting, nil) }
-        return forYou.groups.map(headRow) + ungrouped(waiting, forYou)
+        return headRows(forYou) + ungrouped(waiting, forYou)
     }
 
     func group(for id: String) -> ForYouGroup? { forYou?.groups.first { $0.id == id } }
 
+    func headRows(_ forYou: ForYou) -> [WorkRow] {
+        let rows = Dictionary(workRowsResponse.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return forYou.groups.map { rows[$0.id] ?? fallbackRow($0) }
+    }
+
     func headRow(_ group: ForYouGroup) -> WorkRow {
-        workRowsResponse.rows.first { $0.id == group.id }
-            ?? WorkRow(id: group.id, title: group.title, href: group.href, project: group.project,
+        workRowsResponse.rows.first { $0.id == group.id } ?? fallbackRow(group)
+    }
+
+    private func fallbackRow(_ group: ForYouGroup) -> WorkRow {
+        WorkRow(id: group.id, title: group.title, href: group.href, project: group.project,
                        status: group.before != nil ? .queued : group.kind == .failed ? .failed : .needs, word: group.action.label, seen: group.seen, provider: group.provider)
     }
 
