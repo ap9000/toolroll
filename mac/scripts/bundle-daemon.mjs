@@ -1,8 +1,13 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  lstatSync,
+  openSync,
+  readSync,
+  renameSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -21,10 +26,10 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "../..");
 
-export const BUNDLED_NODE_VERSION = "v24.21.0";
+export const BUNDLED_NODE_VERSION = "v24.24.0";
 export const BUNDLED_NODE_SHASUMS = Object.freeze({
-  arm64: "bed7eea5325e1108f32ce5228ddd6a5f0f08a499ee42aa7442aea583702f6057",
-  x64: "1462cb3b3046b815cf8ea436d3da450ec1a9f11dac7e5a46b0ada5305d7e8097",
+  arm64: "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+  x64: "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
 });
 
 export const CLI_LAUNCHER_SCRIPT = `#!/bin/sh
@@ -42,8 +47,8 @@ RESOURCES="$(CDPATH= cd -- "$(dirname -- "$SOURCE")/.." && pwd)"
 exec "$RESOURCES/daemon/node" "$RESOURCES/daemon/dist/bin.js" "$@"
 `;
 
-function sha256File(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function sha512Sri(bytes) {
@@ -73,8 +78,12 @@ export function expectedBundledPaths(resourcesDir, arches = ["arm64"]) {
   return paths;
 }
 
-export function verifyBundledDaemon(resourcesDir, arches = ["arm64"]) {
-  const missing = expectedBundledPaths(resourcesDir, arches).filter(p => !existsSync(p));
+function runCheck(file, args, options) {
+  return execFileSync(file, args, options).toString();
+}
+
+export function verifyBundledDaemon(resourcesDir, arches = [process.arch], run = runCheck) {
+  const missing = expectedBundledPaths(resourcesDir, arches).filter(p => !lstatSync(p, { throwIfNoEntry: false })?.isFile());
   if (missing.length > 0) {
     throw new Error(`Bundled daemon is incomplete. Missing: ${missing.join(", ")}`);
   }
@@ -82,69 +91,80 @@ export function verifyBundledDaemon(resourcesDir, arches = ["arm64"]) {
   if (!manifest.version || !Array.isArray(manifest.arches) || !arches.every(a => manifest.arches.includes(a))) {
     throw new Error("Bundled daemon manifest.json is invalid or missing target architectures.");
   }
+  const daemon = join(resourcesDir, "daemon");
+  const node = join(daemon, "node");
+  const host = mkdtempSync(join(tmpdir(), "toolroll-runtime-"));
+  try {
+    const options = {
+      cwd: daemon, encoding: "utf8", timeout: 30_000,
+      env: { PATH: "/usr/bin:/bin", HOME: host, TMPDIR: host, XDG_CONFIG_HOME: host },
+    };
+    const cpu = arch => arch === "x64" ? "x86_64" : arch;
+    run("/usr/bin/lipo", [node, "-verify_arch", ...arches.map(cpu)], options);
+    for (const arch of arches) {
+      const engine = join(daemon, "dist", "engine", `darwin-${arch}`, "toolroll-engine");
+      run("/usr/bin/lipo", [engine, "-verify_arch", cpu(arch)], options);
+      if (arch === process.arch && !/^toolroll-engine \S+ schema /.test(run(engine, ["--version"], options))) {
+        throw Error("Bundled engine self-check failed.");
+      }
+    }
+    if (arches.includes(process.arch)) {
+      if (run(node, ["--version"], options).trim() !== manifest.nodeVersion
+          || run(join(resourcesDir, "bin", "toolroll"), ["--version"], options).trim() !== manifest.version) {
+        throw Error("Bundled runtime versions do not match the manifest.");
+      }
+      run(node, ["-e", 'require("@lydell/node-pty")'], options);
+      run(node, ["--input-type=module", "-e", 'import { activeUpdateWork } from "./dist/update-gate.js"'], options);
+    }
+  } finally {
+    rmSync(host, { recursive: true, force: true });
+  }
   return manifest;
 }
 
-function downloadVerifiedNodeBinary(arch, cacheDir) {
+function downloadVerifiedNodeBinary(arch, cacheDir, stage) {
   const expectedSha = BUNDLED_NODE_SHASUMS[arch];
   if (!expectedSha) throw new Error(`No pinned Node 24 checksum for darwin-${arch}`);
   mkdirSync(cacheDir, { recursive: true });
-  const tarballName = `node-${BUNDLED_NODE_VERSION}-darwin-${arch}.tar.gz`;
-  const tarballPath = join(cacheDir, tarballName);
-  const extractedBin = join(cacheDir, `node-${BUNDLED_NODE_VERSION}-darwin-${arch}`);
-
-  if (existsSync(extractedBin) && existsSync(tarballPath) && sha256File(tarballPath) === expectedSha) {
-    return extractedBin;
-  }
-
-  if (!existsSync(tarballPath) || sha256File(tarballPath) !== expectedSha) {
-    const tmpTar = `${tarballPath}.tmp-${process.pid}`;
-    const url = `https://nodejs.org/dist/${BUNDLED_NODE_VERSION}/${tarballName}`;
-    execFileSync("/usr/bin/curl", ["--proto", "=https", "--proto-redir", "=https", "-fsSL", url, "-o", tmpTar], {
-      stdio: "inherit",
-    });
-    const actualSha = sha256File(tmpTar);
-    if (actualSha !== expectedSha) {
-      rmSync(tmpTar, { force: true });
-      throw new Error(`Node ${BUNDLED_NODE_VERSION} (${arch}) SHA-256 mismatch: expected ${expectedSha}, got ${actualSha}`);
+  const name = `node-${BUNDLED_NODE_VERSION}-darwin-${arch}`;
+  const tarball = join(cacheDir, name + ".tar.gz");
+  let bytes = lstatSync(tarball, { throwIfNoEntry: false })?.isFile() ? readFileSync(tarball) : null;
+  if (!bytes || sha256(bytes) !== expectedSha) {
+    const url = `https://nodejs.org/dist/${BUNDLED_NODE_VERSION}/${name}.tar.gz`;
+    const temp = mkdtempSync(join(cacheDir, "download-"));
+    try {
+      const download = join(temp, "node.tar.gz");
+      execFileSync("/usr/bin/curl", ["--proto", "=https", "--proto-redir", "=https", "-fsSL", url, "-o", download], {
+        stdio: "inherit",
+      });
+      bytes = readFileSync(download);
+      if (sha256(bytes) !== expectedSha) throw Error(`Node ${BUNDLED_NODE_VERSION} (${arch}) SHA-256 mismatch`);
+      renameSync(download, tarball);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
     }
-    rmSync(tarballPath, { force: true });
-    copyFileSync(tmpTar, tarballPath);
-    rmSync(tmpTar, { force: true });
   }
-
-  const stage = mkdtempSync(join(tmpdir(), `toolroll-node-${arch}-`));
-  try {
-    const member = `node-${BUNDLED_NODE_VERSION}-darwin-${arch}/bin/node`;
-    execFileSync("/usr/bin/tar", ["-xzf", tarballPath, "-C", stage, member], { stdio: "inherit" });
-    copyFileSync(join(stage, member), extractedBin);
-    chmodSync(extractedBin, 0o755);
-    return extractedBin;
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
+  const member = `${name}/bin/node`;
+  execFileSync("/usr/bin/tar", ["-xzf", "-", "-C", stage, member], { input: bytes });
+  return join(stage, member);
 }
 
 function stageNodeBinary(targetNodePath, arches, cacheDir, requirePinned) {
-  if (arches.length === 1) {
-    const arch = arches[0];
-    if (!requirePinned && arch === process.arch && Number(process.versions.node.split(".")[0]) >= 24) {
-      copyFileSync(process.execPath, targetNodePath);
-      chmodSync(targetNodePath, 0o755);
-      return process.version;
-    }
-    const bin = downloadVerifiedNodeBinary(arch, cacheDir);
-    copyFileSync(bin, targetNodePath);
+  if (arches.length === 1 && !requirePinned && arches[0] === process.arch && Number(process.versions.node.split(".")[0]) >= 24) {
+    copyFileSync(process.execPath, targetNodePath);
+    chmodSync(targetNodePath, 0o755);
+    return process.version;
+  }
+  const stage = mkdtempSync(join(tmpdir(), "toolroll-node-"));
+  try {
+    const binaries = arches.map(arch => downloadVerifiedNodeBinary(arch, cacheDir, stage));
+    if (binaries.length === 1) copyFileSync(binaries[0], targetNodePath);
+    else execFileSync("/usr/bin/lipo", ["-create", ...binaries, "-output", targetNodePath], { stdio: "inherit" });
     chmodSync(targetNodePath, 0o755);
     return BUNDLED_NODE_VERSION;
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
   }
-
-  const arm64Bin = downloadVerifiedNodeBinary("arm64", cacheDir);
-  const x64Bin = downloadVerifiedNodeBinary("x64", cacheDir);
-  execFileSync("/usr/bin/lipo", ["-create", arm64Bin, x64Bin, "-output", targetNodePath], { stdio: "inherit" });
-  chmodSync(targetNodePath, 0o755);
-  execFileSync("/usr/bin/lipo", [targetNodePath, "-verify_arch", "arm64", "x86_64"], { stdio: "inherit" });
-  return BUNDLED_NODE_VERSION;
 }
 
 function installSecondaryPtyPrebuild(daemonDir, lockfile, arch) {
@@ -172,6 +192,8 @@ function installSecondaryPtyPrebuild(daemonDir, lockfile, arch) {
   }
 }
 
+const MACH_O = new Set([0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca]);
+
 export function listBundleMachOBinaries(daemonDir) {
   const files = [];
   const walk = dir => {
@@ -180,26 +202,32 @@ export function listBundleMachOBinaries(daemonDir) {
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.isFile()) {
-        const isBinary = entry.name.endsWith(".node")
-          || entry.name.endsWith(".dylib")
-          || entry.name === "spawn-helper"
-          || entry.name === "toolroll-engine";
-        if (isBinary) files.push(full);
+        const fd = openSync(full, "r");
+        try {
+          const header = Buffer.alloc(4);
+          if (readSync(fd, header) === 4 && MACH_O.has(header.readUInt32BE())) files.push(full);
+        } finally {
+          closeSync(fd);
+        }
       }
     }
   };
-  if (existsSync(daemonDir)) walk(daemonDir);
+  if (lstatSync(daemonDir, { throwIfNoEntry: false })?.isDirectory()) walk(daemonDir);
   return files.sort();
 }
 
 function buildDistAndEngine(repoRoot, daemonDir, arches, skipBuild) {
   const distSrc = join(repoRoot, "dist");
   if (!skipBuild || !existsSync(join(distSrc, "bin.js"))) {
+    if (!existsSync(join(repoRoot, "node_modules", "typescript", "bin", "tsc"))
+        || spawnSync("npm", ["ls", "--all", "--include=dev"], { cwd: repoRoot, stdio: "ignore" }).status !== 0) {
+      execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: repoRoot, stdio: "inherit" });
+    }
     execFileSync("npm", ["run", "build:dist"], { cwd: repoRoot, stdio: "inherit" });
   }
   cpSync(distSrc, join(daemonDir, "dist"), {
     recursive: true,
-    filter: src => !src.includes(`${join("dist", "engine")}`),
+    filter: src => src !== join(distSrc, "engine"),
   });
   rmSync(join(daemonDir, "dist", "agent-thread", "_test-kit.js"), { force: true });
 
@@ -316,6 +344,13 @@ function parseArgs(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const manifest = bundleDaemon(parseArgs(process.argv.slice(2)));
-  console.log(`==> Bundled Toolroll daemon v${manifest.version} (Node ${manifest.nodeVersion}, ${manifest.arches.join("+")})`);
+  if (process.argv[2] === "--list-mach-o") {
+    for (const path of listBundleMachOBinaries(process.argv[3])) process.stdout.write(path + "\0");
+  } else if (process.argv[2] === "--verify") {
+    const opts = parseArgs(process.argv.slice(3));
+    verifyBundledDaemon(opts.resourcesDir, normalizeTargetArches(opts));
+  } else {
+    const manifest = bundleDaemon(parseArgs(process.argv.slice(2)));
+    console.log(`==> Bundled Toolroll daemon v${manifest.version} (Node ${manifest.nodeVersion}, ${manifest.arches.join("+")})`);
+  }
 }

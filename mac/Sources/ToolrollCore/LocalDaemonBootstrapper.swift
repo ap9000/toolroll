@@ -341,6 +341,10 @@ public enum LocalDaemonBootstrapper {
         existingChild: Process?,
         existingLogPath: String?
     ) async -> (result: LocalDaemonBootstrapResult, trackedChild: Process?, trackedLogPath: String?) {
+        guard await prepareLocalConnection() else {
+            return (LocalDaemonBootstrapResult(connected: false, credentials: nil, process: existingChild,
+                    message: "Toolroll is still restarting. Try connecting again shortly."), existingChild, existingLogPath)
+        }
         if let existing = await LocalConsoleConnector.discoverAndConnect(session: session) {
             let liveChild = existingChild?.isRunning == true ? existingChild : nil
             return (

@@ -34,8 +34,15 @@ public enum BackgroundServiceBridge {
         let message: String?
     }
 
-    public static func locateToolrollBinary() -> String? {
-        LocalDaemonBootstrapper.locateToolrollBinary()
+    public static func locateToolrollBinary(
+        bundleResourcePath: String? = Bundle.main.resourcePath,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> String? {
+        if let root = bundleResourcePath, !root.isEmpty {
+            let launcher = (root as NSString).appendingPathComponent("bin/toolroll")
+            if isExecutable(launcher) { return launcher }
+        }
+        return LocalDaemonBootstrapper.locateToolrollBinary(isExecutable: isExecutable)
     }
 
     public static func fetchStatus(databasePath: String?) async -> BackgroundServiceStatus {
@@ -44,7 +51,7 @@ public enum BackgroundServiceBridge {
                 enabled: false,
                 loaded: false,
                 runningURL: nil,
-                detail: "toolroll CLI not found in /opt/homebrew/bin or /usr/local/bin."
+                detail: "Couldn’t find the Toolroll CLI."
             )
         }
         var args = ["background", "show", "--json"]
@@ -81,7 +88,7 @@ public enum BackgroundServiceBridge {
 
     public static func setEnabled(_ enable: Bool, databasePath: String?) async -> (ok: Bool, message: String) {
         guard let bin = locateToolrollBinary() else {
-            return (false, "toolroll CLI not found on PATH.")
+            return (false, "Couldn’t find the Toolroll CLI.")
         }
         var args = ["background", enable ? "on" : "off", "--json"]
         if let databasePath, !databasePath.isEmpty {

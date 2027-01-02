@@ -6,6 +6,19 @@ Download **Toolroll-&lt;version&gt;-macos.dmg** from [GitHub Releases](https://g
 
 To also run `toolroll` in your terminal, choose **Toolroll → Install “toolroll” CLI…** (or install via Homebrew Cask: `brew install --cask ap9000/toolroll/toolroll`, which links both `Toolroll.app` and the bundled `toolroll` CLI).
 
+### Switch from the old Homebrew formula
+
+Let active work finish. If you enabled the old login item, run `toolroll background off` first. Quit the app, then run
+
+```sh
+toolroll stop
+brew uninstall --formula --ignore-dependencies ap9000/toolroll/toolroll
+brew install --cask ap9000/toolroll/toolroll
+toolroll --version
+```
+
+If you already have the cask, use `brew upgrade --cask ap9000/toolroll/toolroll` in place of the install command. Your projects and settings stay in place. Open the app to turn background service back on if needed.
+
 To build from source instead, run `bash mac/build-app.sh`. A copy built from source doesn’t update itself and makes no update request.
 
 ## Updates
@@ -19,7 +32,7 @@ To build from source instead, run `bash mac/build-app.sh`. A copy built from sou
 
 ## Set up once on the owner’s Mac
 
-Signing happens on this Mac, not on GitHub. You need Xcode 26.3 or later, Node 24, Rust and the GitHub CLI. Keep the values below in your shell or a private file outside the checkout.
+Signing happens on this Mac, not on GitHub. You need Xcode 26.3 or later, Node 24, Rust with both Mac targets (`cd tui && rustup target add aarch64-apple-darwin x86_64-apple-darwin`) and the GitHub CLI. Keep the values below in your shell or a private file outside the checkout.
 
 1. In your Apple Developer account, create a **Developer ID Application** certificate and install it in Keychain Access. Set `TOOLROLL_SIGN_IDENTITY` to its full name, including the team ID in parentheses.
 2. Pick a name for the notarization login, set `TOOLROLL_NOTARY_PROFILE` to it, run `xcrun notarytool store-credentials "$TOOLROLL_NOTARY_PROFILE"` and answer Apple’s prompts.

@@ -21,6 +21,7 @@ describe("renderHomebrewCask", () => {
     expect(cask).toContain('url "https://github.com/ap9000/toolroll/releases/download/v#{version}/Toolroll-#{version}-macos.dmg"');
     expect(cask).toContain('depends_on macos: ">= :sonoma"');
     expect(cask).toContain('conflicts_with formula: "ap9000/toolroll/toolroll"');
+    expect(cask).toContain("brew uninstall --formula --ignore-dependencies ap9000/toolroll/toolroll");
     expect(cask).not.toContain('depends_on formula:');
     expect(cask).toContain('app "Toolroll.app"');
     expect(cask).toContain('binary "#{appdir}/Toolroll.app/Contents/Resources/bin/toolroll"');
@@ -186,7 +187,19 @@ describe("macOS release signing contract", () => {
       export BIN="$PWD/bin" SIGNED="$PWD/signed-bundled" TOOLROLL_SIGN_IDENTITY="Developer ID Application: Example (EXAMPLE123)"
       ${standIns({
         swift: 'case "$*" in *--show-bin-path*) echo "$BIN";; esac',
-        node: 'case "$1" in *bundle-daemon.mjs) res=""; while [ $# -gt 0 ]; do [ "$1" = "--resources" ] && res="$2"; shift; done; mkdir -p "$res/daemon/dist/engine/darwin-arm64" "$res/daemon/node_modules/@lydell/node-pty-darwin-arm64/prebuilds/darwin-arm64" "$res/bin"; touch "$res/daemon/node" "$res/daemon/dist/bin.js" "$res/daemon/dist/engine/darwin-arm64/toolroll-engine" "$res/daemon/node_modules/@lydell/node-pty-darwin-arm64/prebuilds/darwin-arm64/pty.node" "$res/bin/toolroll" "$res/bin/standing-orders";; esac',
+        node: `case "$2" in
+          --list-mach-o) exec "${process.execPath}" "$@" ;;
+          --resources)
+            res="$3"
+            mkdir -p "$res/daemon/dist" "$res/daemon/modules"
+            for name in node dist/toolroll-engine modules/pty.node modules/unexpected; do
+              printf '\\376\\355\\372\\317' > "$res/daemon/$name"
+            done
+            touch "$res/daemon/fake.dylib"
+            ln -s modules/pty.node "$res/daemon/alias.node"
+            ln -s . "$res/daemon/cycle"
+            ;;
+        esac`,
         ditto: 'cp -R "$1" "$2"', xattr: ":",
         codesign: 'case "$*" in *--sign*) echo "$*" >> "$SIGNED";; esac',
       })}
@@ -197,6 +210,7 @@ describe("macOS release signing contract", () => {
     expect(signed.map(line => line.slice(line.lastIndexOf("/") + 1))).toEqual([
       "toolroll-engine",
       "pty.node",
+      "unexpected",
       "node",
       "Downloader.xpc",
       "Installer.xpc",
@@ -206,8 +220,8 @@ describe("macOS release signing contract", () => {
       "Bundled.app",
     ]);
     expect(signed.filter(line => line.includes("--deep"))).toEqual([]);
-    expect(signed[2]).toContain("entitlements-node.plist");
-    expect(signed[8]).toContain("entitlements.plist");
+    expect(signed[3]).toContain("entitlements-node.plist");
+    expect(signed[9]).toContain("entitlements.plist");
   });
 
   it("verifies required bundled daemon files and manifest architectures", () => {
@@ -216,9 +230,21 @@ describe("macOS release signing contract", () => {
     const res = mkdtempSync(join(root, "daemon-verify-"));
     for (const file of expectedBundledPaths(res, ["arm64", "x64"])) {
       mkdirSync(join(file, ".."), { recursive: true });
-      writeFileSync(file, file.endsWith("manifest.json") ? JSON.stringify({ version: "0.9.273", arches: ["arm64", "x64"] }) : "ok");
+      writeFileSync(file, file.endsWith("manifest.json") ? JSON.stringify({ version: "0.9.273", nodeVersion: "v24.24.0", arches: ["arm64", "x64"] }) : "ok");
     }
-    expect(verifyBundledDaemon(res, ["arm64", "x64"]).version).toBe("0.9.273");
+    const run = (file: string, args: string[], options: { env: { PATH: string } }) => {
+      expect(options.env.PATH).toBe("/usr/bin:/bin");
+      if (file.endsWith("/lipo") && args[0]?.endsWith("/node")) expect(args.slice(1)).toEqual(["-verify_arch", "arm64", "x86_64"]);
+      if (file.endsWith("/toolroll-engine")) return "toolroll-engine 0.1.0 schema 243";
+      return file.endsWith("/node") ? "v24.24.0" : "0.9.273";
+    };
+    expect(verifyBundledDaemon(res, ["arm64", "x64"], run).version).toBe("0.9.273");
+    for (const broken of ["lipo", "toolroll-engine", "toolroll"]) {
+      expect(() => verifyBundledDaemon(res, ["arm64", "x64"], (file: string, ...args: [string[], { env: { PATH: string } }]) => {
+        if (file.endsWith("/" + broken)) throw Error("Cannot run " + broken);
+        return run(file, ...args);
+      })).toThrow("Cannot run " + broken);
+    }
     rmSync(join(res, "daemon/node"));
     expect(() => verifyBundledDaemon(res, ["arm64", "x64"])).toThrow(/Bundled daemon is incomplete/);
   });

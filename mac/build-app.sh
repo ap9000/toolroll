@@ -302,13 +302,17 @@ private_tool() {
 sign_with_developer_id() {
   local inner="$SPARKLE/Versions/Current" nested daemon_bin
   if [[ -d "$RESOURCES_DIR/daemon" ]]; then
-    while IFS= read -r daemon_bin; do
-      [[ -n "$daemon_bin" ]] || continue
+    local binaries
+    binaries="$(mktemp)"
+    node "$SCRIPT_DIR/scripts/bundle-daemon.mjs" --list-mach-o "$RESOURCES_DIR/daemon" > "$binaries"
+    while IFS= read -r -d '' daemon_bin; do
+      [[ "$daemon_bin" != "$RESOURCES_DIR/daemon/node" ]] || continue
       private_tool codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$daemon_bin"
-    done < <(find "$RESOURCES_DIR/daemon" -type f \( -name '*.node' -o -name '*.dylib' -o -name 'spawn-helper' -o -name 'toolroll-engine' \) | LC_ALL=C sort)
-    if [[ -f "$RESOURCES_DIR/daemon/node" ]]; then
-      private_tool codesign --force --options runtime --timestamp --entitlements "$SCRIPT_DIR/entitlements-node.plist" --sign "$SIGN_ID" "$RESOURCES_DIR/daemon/node"
-    fi
+    done < "$binaries"
+    rm -f "$binaries"
+    [[ -f "$RESOURCES_DIR/daemon/node" && ! -L "$RESOURCES_DIR/daemon/node" ]]
+    private_tool codesign --force --options runtime --timestamp --entitlements "$SCRIPT_DIR/entitlements-node.plist" --sign "$SIGN_ID" "$RESOURCES_DIR/daemon/node"
+    node "$SCRIPT_DIR/scripts/bundle-daemon.mjs" --verify "${BUNDLE_ARGS[@]}"
   fi
   private_tool codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_ID" "$inner/XPCServices/Downloader.xpc"
   for nested in "$inner/XPCServices/Installer.xpc" "$inner/Autoupdate" "$inner/Updater.app" "$SPARKLE"; do
@@ -352,7 +356,7 @@ if [[ "$REQUIRE_SIGNING" -eq 1 || -n "$TRIAL_FOLDER" ]]; then
 fi
 
 # Extended attributes (Finder info, provenance) make codesign refuse with "detritus not allowed": strip them first.
-find "$APP_DIR" -exec xattr -d com.apple.FinderInfo {} \; 2>/dev/null || true # guard: allow — FileProvider FinderInfo cleanup before codesign
+find "$APP_DIR" ! -type l -exec xattr -d com.apple.FinderInfo {} + 2>/dev/null || true # guard: allow — FileProvider FinderInfo cleanup before codesign
 xattr -cr "$APP_DIR" 2>/dev/null || true # guard: allow — a missing xattr tool only skips the cleanup
 
 if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
