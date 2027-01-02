@@ -458,6 +458,52 @@ final class LeadChatModel {
     private(set) var teamLeads: TeamLeadsRead?
     private(set) var pinnedLeads: [LeadPin] = []
     private(set) var leadLoadProblem: String?
+    var domainLead: LeadPin?
+    private var recentLeadIDs: [String] = []
+    private(set) var changingPin = false
+
+    var pinnedShortcuts: [LeadPin] {
+        let available = pinnedLeads.filter { !$0.personal || personalThread(for: $0) != nil }
+        let recent = recentLeadIDs.compactMap { id in available.first { $0.id == id } }
+        return recent + available.filter { !recentLeadIDs.contains($0.id) }
+    }
+
+    func pickLead(_ pin: LeadPin) {
+        guard app?.chatScope == bookIdentity else { return }
+        recentLeadIDs.removeAll { $0 == pin.id }
+        recentLeadIDs.insert(pin.id, at: 0)
+        if let thread = personalThread(for: pin) {
+            domainLead = nil
+            if thread != self.thread { open(thread) }
+        } else if !pin.personal { domainLead = pin }
+    }
+
+    func domainDraft(_ id: String, scope: String) -> Binding<String> {
+        let key = "domain:" + id
+        return Binding(get: { self.bookIdentity == scope ? self.book.drafts[key] ?? "" : "" }, set: { value in
+            guard self.bookIdentity == scope, self.app?.chatScope == scope else { return }
+            self.saveDraft { $0.setDraft(value, for: key) }
+        })
+    }
+
+    func changePin(_ pin: LeadPin, pinned: Bool, scope: String?) async {
+        guard !changingPin, let app, let scope, scope == bookIdentity else { return }
+        changingPin = true
+        let key = UUID().uuidString.lowercased()
+        defer { if scope == bookIdentity { changingPin = false } }
+        do {
+            let pins = try await app.chatFetch(scope: scope) {
+                try await $0.setLeadPin(leadId: pin.id, pinned: pinned, idempotencyKey: key)
+            }
+            guard scope == bookIdentity else { return }
+            leadRead &+= 1
+            pinnedLeads = pins.pins
+            leadLoadProblem = nil
+        } catch {
+            guard scope == bookIdentity else { return }
+            leadLoadProblem = (error as? CompanionRPCError)?.message ?? "Couldn’t update pinned Leads"
+        }
+    }
     @ObservationIgnored private var leadRead = 0
 
     func personalThread(for pin: LeadPin) -> ChatThread? {
@@ -818,13 +864,15 @@ final class LeadChatModel {
         leadLoadProblem = team == nil ? "Couldn’t load Leads" : pins == nil ? "Couldn’t load pinned Leads" : nil
     }
 
-    /// Adds a lead with a name and projects; returns the Mac's words, or throws its refusal.
-    func addLead(name: String, projects: [String]) async throws -> String? {
-        guard let app else { return nil }
-        let key = UUID().uuidString.lowercased()
-        let created = try await app.chatFetch(scope: bookIdentity) { try await $0.createTeamLead(name: name, projects: projects, idempotencyKey: key) }
+    func addLead(_ request: NewDomainLead, scope: String?) async throws -> LeadPin? {
+        guard let app, let scope, scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
+        let created = try await app.chatFetch(scope: scope) { try await $0.createTeamLead(request) }
+        guard scope == bookIdentity, created.ok, let id = created.leadId else { throw CompanionMacRoutingError.notActive }
+        let starter = teamLeads?.starters?.first { $0.name == request.preset }
+        if let prompt = starter?.firstRunPrompt { domainDraft(id, scope: scope).wrappedValue = prompt }
         await loadTeamLeads()
-        return created.said
+        guard scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
+        return app.usesDemoData ? nil : LeadPin(id: id, name: request.name)
     }
 
     // MARK: Attachments
@@ -1543,6 +1591,9 @@ final class LeadChatModel {
         earlierConversations = []
         justMoved = nil
         teamLeads = nil
+        domainLead = nil
+        recentLeadIDs = []
+        changingPin = false
         pinnedLeads = []
         leadLoadProblem = nil
         if thread.isPast { open(.lead) }
@@ -1596,6 +1647,9 @@ final class LeadChatModel {
         earlierConversations = []
         justMoved = nil
         teamLeads = nil
+        domainLead = nil
+        recentLeadIDs = []
+        changingPin = false
         pinnedLeads = []
         leadLoadProblem = nil
         stream = ChatStreamState(threadKey: "lead")

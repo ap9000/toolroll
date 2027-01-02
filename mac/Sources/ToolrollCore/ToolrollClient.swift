@@ -858,6 +858,13 @@ public actor ToolrollClient {
     }
 
     private struct TeamReply: Decodable {
+        struct Result: Decodable {
+            let starters: [LeadStarter]?
+            let leadId, conversationId: String?
+            let messageId: Int?
+            let pins: [LeadPin]?
+        }
+        let result: Result?
         struct Snapshot: Decodable {
             let leads: [TeamLeadSummary]?
             let canCreateLead: Bool?
@@ -879,8 +886,17 @@ public actor ToolrollClient {
         return result.pins
     }
 
+    public static let adviceChanged = Notification.Name("ToolrollAdviceChanged")
+    private var adviceRead = 0
+
     public func adviceInbox() async throws -> AdviceInbox {
-        try await send(makeRequest(path: "/api/consultations?pending=1"), as: AdviceInbox.self, allowRedirects: false)
+        adviceRead += 1
+        let ticket = adviceRead
+        let inbox = try await send(makeRequest(path: "/api/consultations?pending=1"), as: AdviceInbox.self, allowRedirects: false)
+        if ticket == adviceRead {
+            NotificationCenter.default.post(name: Self.adviceChanged, object: self, userInfo: ["count": inbox.result.count])
+        }
+        return inbox
     }
 
     public func decideAdvice(id: String, send shouldSend: Bool) async throws {
@@ -894,26 +910,81 @@ public actor ToolrollClient {
     }
 
     public func fetchTeam() async throws -> TeamLeadsRead {
-        let reply = try await send(try makeRequest(path: "/api/team"), as: TeamReply.self)
-        guard reply.ok, let snapshot = reply.snapshot else { return TeamLeadsRead() }
-        return TeamLeadsRead(leads: snapshot.leads ?? [], canCreateLead: snapshot.canCreateLead ?? false, projects: snapshot.projects ?? [])
+        let reply = try await send(makeRequest(path: "/api/team?starters=1"), as: TeamReply.self, allowRedirects: false)
+        guard reply.ok, let snapshot = reply.snapshot else { throw ToolrollClientError.refused("Couldn’t load Leads.") }
+        return TeamLeadsRead(leads: snapshot.leads ?? [], canCreateLead: snapshot.canCreateLead ?? false,
+                             projects: snapshot.projects ?? [], starters: reply.result?.starters ?? [])
     }
 
-    public func createTeamLead(name: String, projects: [String]) async throws -> String {
-        struct Body: Encodable {
-            struct Args: Encodable { let name: String; let instructions: String; let projects: [String]; let requestId: String }
-            let operation: String
-            let args: Args
+    private struct TeamBody<Args: Encodable>: Encodable {
+        let operation: String
+        let args: Args
+    }
+
+    private func teamChange<Args: Encodable>(_ operation: String, _ args: Args) async throws -> TeamReply {
+        let body = try JSONEncoder().encode(TeamBody(operation: operation, args: args))
+        let request = try makeRequest(path: "/api/team", method: "POST", body: body, includeMutationKey: true)
+        let reply = try await send(request, as: TeamReply.self, allowRedirects: false)
+        guard reply.ok else { throw ToolrollClientError.refused(reply.message ?? "Check this conversation and try again.") }
+        return reply
+    }
+
+    public func createTeamLead(name: String, projects: [String], preset: String? = nil, focus: String? = nil,
+                               instructions: String? = nil, requestId: String = UUID().uuidString) async throws -> String {
+        struct Args: Encodable {
+            let name: String
+            let projects: [String]
+            let preset, domain_summary, instructions: String?
+            let requestId: String
         }
-        let body = try JSONEncoder().encode(Body(operation: "create-lead",
-            args: .init(name: name, instructions: "", projects: projects, requestId: UUID().uuidString.lowercased())))
-        let request = try makeRequest(path: "/api/team", method: "POST", body: body, contentType: "application/json", includeMutationKey: true)
-        let (data, response) = try await session.data(for: request)
-        let reply = try? JSONDecoder().decode(TeamReply.self, from: data)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), reply?.ok == true else {
-            throw ToolrollClientError.refused(reply?.message ?? "The lead wasn't added.")
+        let args = Args(name: name, projects: projects, preset: preset, domain_summary: focus, instructions: instructions, requestId: requestId)
+        guard let id = try await teamChange("create-lead", args).result?.leadId, !id.isEmpty else {
+            throw ToolrollClientError.refused("Check the Lead list before trying again.")
         }
-        return reply?.message ?? "Lead created."
+        return id
+    }
+
+    public func setLeadPin(_ id: String, pinned: Bool) async throws -> [LeadPin] {
+        struct Args: Encodable { let leadId: String; let pinned: Bool; let requestId: String }
+        let args = Args(leadId: id, pinned: pinned, requestId: UUID().uuidString)
+        guard let pins = try await teamChange("pin", args).result?.pins else { throw ToolrollClientError.refused("Reload pinned Leads.") }
+        return pins
+    }
+
+    private struct TeamChatReply<Chat: Decodable>: Decodable {
+        let ok: Bool
+        let snapshot: Chat?
+    }
+
+    public func fetchDomainChat<Chat: Decodable & Sendable>(leadId: String, conversationId: String?, as: Chat.Type) async throws -> Chat {
+        let fields = conversationId.map { [("conversation", $0)] } ?? [("lead", leadId)]
+        let request = try makeRequest(path: "/api/team?" + Self.formEncoded(fields))
+        let reply = try await send(request, as: TeamChatReply<Chat>.self, allowRedirects: false)
+        guard reply.ok, let snapshot = reply.snapshot else { throw ToolrollClientError.refused("Reopen this Lead.") }
+        return snapshot
+    }
+
+    public func startPrivateChat(leadId: String, title: String, projects: [String], requestId: String) async throws -> String {
+        struct Args: Encodable {
+            let leadId, title: String
+            let projects: [String]
+            let requestId: String
+            let visibility = "private"
+        }
+        let args = Args(leadId: leadId, title: title, projects: projects, requestId: requestId)
+        guard let id = try await teamChange("create-conversation", args).result?.conversationId else {
+            throw ToolrollClientError.refused("Reload this Lead to check the conversation.")
+        }
+        return id
+    }
+
+    public func enableDomainChat(conversationId: String, terms: String) async throws {
+        _ = try await teamChange("authorize", ["conversationId": conversationId, "termsDigest": terms])
+    }
+
+    public func sendDomainMessage(conversationId: String, text: String, requestId: String) async throws {
+        let reply = try await teamChange("send", ["conversationId": conversationId, "text": text, "requestId": requestId])
+        guard reply.result?.messageId != nil else { throw ToolrollClientError.refused("Check whether the message arrived.") }
     }
 
     private func sendDirectChatForm<T: Decodable>(
@@ -1403,6 +1474,31 @@ public actor ToolrollClient {
 
     public func fetchModels() async throws -> ModelsReadResponse {
         try await send(try makeRequest(path: "/engine/models?reviewSuggestion=1&names=1"), as: ModelsReadResponse.self)
+    }
+
+    public func runtimeInventory() async throws -> [CLIRuntime] {
+        guard transport.isLocalSession else { return [] }
+        let request = try makeRequest(path: "/settings/models", accept: "text/html")
+        let (data, response) = try await session.data(for: request, delegate: NoRedirectSessionDelegate.shared)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ToolrollClientError.unauthenticated }
+        return try Self.runtimeInventory(String(decoding: data, as: UTF8.self))
+    }
+
+    static func runtimeInventory(_ html: String) throws -> [CLIRuntime] {
+        struct Workspace: Decodable {
+            struct Settings: Decodable {
+                struct Inventory: Decodable { let runtimes: [CLIRuntime] }
+                let kind: String
+                let view: Inventory
+            }
+            let view: Settings
+        }
+        guard let tag = html.range(of: #"<script type="application/json" id="standing-orders-workspace-data""#),
+              let start = html[tag.upperBound...].firstIndex(of: ">"),
+              let end = html[start...].range(of: "</script>"),
+              let settings = try? JSONDecoder().decode(Workspace.self, from: Data(html[html.index(after: start)..<end.lowerBound].utf8)).view,
+              settings.kind == "settings-models" else { throw ToolrollClientError.refused("Couldn’t check CLI versions.") }
+        return settings.view.runtimes
     }
 
     public func dismissReviewSuggestion() async throws {

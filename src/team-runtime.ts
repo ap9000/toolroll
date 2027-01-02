@@ -115,7 +115,10 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     const ceilingMicrousd = Math.round((terms.conversationCeilingUsd ?? 0) * 1_000_000);
     if (direct && ceilingMicrousd <= 0) return { ...response(false, 'over-budget', 'No chat allowance is available. Open Settings.'), snapshot: view };
     store.transact(() => {
-      domain.access(actor, id, 'contributor');
+      const current = domain.access(actor, id, 'contributor');
+      if (current.conversation.threadId !== access.conversation.threadId || current.lead.status !== "active" ||
+          teamChatAuthorization(store, actor, current.conversation, live).termsDigest !== terms.termsDigest)
+        throw Error("Review the current chat settings before enabling this conversation.");
       store.mintTeamMateSession({ approver: actor.name, approverGeneration: actor.generation, thread: access.conversation.threadId,
         credentialKey, ceilingMicrousd, ceilingDigest: who.who.ceilingDigest, termsDigest: terms.termsDigest }, clock());
       store.recordAction({ at: clock().toISOString(), actor: actor.name, repo: null, taskId: null, runId: null,
@@ -207,7 +210,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     } finally { passing = false; }
   }
 
-  const execute: TeamExecute = async (actor, request) => {
+  const execute: TeamExecute = async (actor, request, beforeWrite) => {
     try {
       if (!teamScopeAllows(actor, request.operation)) return response(false, 'read-only', 'Your token reads only. Use an act token for this.');
       if (request.operation === 'authorize') return authorize(actor, request.args);
@@ -218,6 +221,9 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
       }
       const result = store.transact(()=>{
         const id=typeof request.args['conversationId']==='string'?request.args['conversationId']:'';
+        beforeWrite?.();
+        if (request.operation === 'send' && !authorization(actor, { selected: domain.access(actor, id, 'contributor').conversation }).enabled)
+          return response(false, 'grant-needed', 'Review the current chat settings before sending.');
         const initialFollow=request.operation==='follow'&&request.args['enabled']===true&&!domain.followGrants().some(g=>g.conversation.id===id);
         const answer=domain.execute(actor,request,clock());
         if(answer.ok&&initialFollow)startTeamUpdates(store,id,clock());
@@ -229,6 +235,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
       if (result.ok && request.operation === 'send') detachedWork(() => setImmediate(() => { void drain().catch(() => undefined); }));
       return result;
     } catch (error) {
+      if (beforeWrite) throw error;
       return response(false, 'unavailable', error instanceof Error ? error.message : 'This thread is unavailable.');
     }
   };

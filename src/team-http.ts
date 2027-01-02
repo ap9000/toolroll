@@ -3,7 +3,7 @@ import { verifyApproverStanding } from "./principal.js";
 import type { Store } from "./store.js";
 import { adapterPolicy } from "./server/route-policy.js";
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { TEAM_OPERATIONS, TEAM_MUTATIONS, teamScopeAllows, type TeamActor, type TeamExecute, type TeamRequest, type TeamResponse } from './team-contract.js';
+import { LEAD_STARTER_PRESETS, TEAM_OPERATIONS, TEAM_MUTATIONS, teamScopeAllows, type TeamActor, type TeamExecute, type TeamRequest, type TeamResponse } from './team-contract.js';
 import { limitWords, type Admission } from './request-budget.js';
 
 export const TEAM_REQUEST_BYTES = 64 * 1024;
@@ -136,6 +136,10 @@ export async function handleTeamHttp(request: IncomingMessage, response: ServerR
   if (!adapterPolicy(policyPrincipal(), TEAM_MUTATIONS[input.operation] ? "act" : "read").ok || !teamScopeAllows(actor, input.operation)) return reject(403, 'read-only', 'Your token reads only. Use an act token for this.');
   try {
     const result = await options.execute(actor, input);
+    if (result.ok && input.operation === "list" && url.searchParams.get("starters") === "1") {
+      send(response, 200, { ...result, result: { starters: LEAD_STARTER_PRESETS } });
+      return true;
+    }
     send(response, result.ok ? 200 : /forbidden|access|unauthor|member/.test(result.code) ? 403 : 409, result);
   } catch {
     send(response, 502, failure('delivery-unconfirmed', 'The response could not be confirmed. Check saved messages before sending again.'));

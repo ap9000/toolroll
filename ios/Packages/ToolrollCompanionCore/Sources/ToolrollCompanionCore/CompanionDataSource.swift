@@ -1,3 +1,4 @@
+import struct ToolrollShared.AdviceRequest
 import struct ToolrollShared.AdviceInbox
 import struct ToolrollShared.LeadPins
 import struct ToolrollShared.AlertTarget
@@ -246,6 +247,11 @@ public protocol CompanionDataSource: Sendable {
     func chatNew(thread: ChatThread) async throws -> ChatNewResult
     /// `team.leads.v1`: the leads on this server and the projects a new one may take.
     func adviceInbox() async throws -> AdviceInbox
+    func pendingRequests() async throws -> [AdviceRequest]
+    func domainChat(leadId: String, conversationId: String?) async throws -> DomainChat
+    func domainSend(_ message: DomainMessage) async throws -> DomainReceipt
+    func setLeadPin(leadId: String, pinned: Bool, idempotencyKey: String) async throws -> LeadPins
+    func createTeamLead(_ request: NewDomainLead) async throws -> TeamLeadCreated
     func decideAdvice(id: String, send: Bool) async throws
     func teamLeads() async throws -> TeamLeadsRead
     func leadPins() async throws -> LeadPins
@@ -517,6 +523,14 @@ public extension CompanionDataSource {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to start a new conversation here.")
     }
     func crewChat(_ request: CrewCall) async throws -> CrewResult { throw URLError(.unsupportedURL) }
+    func pendingRequests() async throws -> [AdviceRequest] { try await adviceInbox().result }
+    func domainChat(leadId: String, conversationId: String?) async throws -> DomainChat { throw URLError(.unsupportedURL) }
+    func domainSend(_ message: DomainMessage) async throws -> DomainReceipt { throw URLError(.unsupportedURL) }
+    func setLeadPin(leadId: String, pinned: Bool, idempotencyKey: String) async throws -> LeadPins { throw URLError(.unsupportedURL) }
+    func createTeamLead(_ request: NewDomainLead) async throws -> TeamLeadCreated {
+        guard request.preset == nil, request.focus == nil, request.instructions == nil else { throw URLError(.unsupportedURL) }
+        return try await createTeamLead(name: request.name, projects: request.projects, idempotencyKey: request.idempotencyKey)
+    }
     func adviceInbox() async throws -> AdviceInbox { throw URLError(.unsupportedURL) }
     func decideAdvice(id: String, send: Bool) async throws { throw URLError(.unsupportedURL) }
     func teamLeads() async throws -> TeamLeadsRead { TeamLeadsRead() }
@@ -1370,6 +1384,42 @@ public struct LiveCompanionSource: CompanionDataSource {
         return try await client.call("lead.pins.read", params: Empty())
     }
 
+    public func pendingRequests() async throws -> [AdviceRequest] {
+        struct Query: Encodable, Sendable { let pendingAdvice = true; let after: String? }
+        struct Page: Decodable, Sendable { let result: [AdviceRequest]; let after: String? }
+        var requests: [AdviceRequest] = []
+        var seen = Set<String>()
+        var cursor: String?
+        repeat {
+            let page: Page = try await client.call("chat.read", params: Query(after: cursor))
+            guard page.result.allSatisfy({ seen.insert($0.id).inserted }),
+                  page.after == nil || (page.after == page.result.last?.id && page.after != cursor)
+            else { throw URLError(.cannotParseResponse) }
+            requests += page.result
+            cursor = page.after
+        } while cursor != nil
+        return requests
+    }
+
+    public func domainChat(leadId: String, conversationId: String?) async throws -> DomainChat {
+        struct Query: Encodable, Sendable { let leadId: String; let conversationId: String? }
+        let chat: DomainChat = try await client.call("chat.read", params: Query(leadId: leadId, conversationId: conversationId))
+        return try chat.checked(leadId: leadId, conversationId: conversationId)
+    }
+
+    public func domainSend(_ message: DomainMessage) async throws -> DomainReceipt {
+        try await client.call("chat.send", params: message)
+    }
+
+    public func setLeadPin(leadId: String, pinned: Bool, idempotencyKey: String) async throws -> LeadPins {
+        struct Change: Encodable, Sendable { let leadId: String; let pinned: Bool; let idempotencyKey: String }
+        return try await client.call("lead.pins.set", params: Change(leadId: leadId, pinned: pinned, idempotencyKey: idempotencyKey))
+    }
+
+    public func createTeamLead(_ request: NewDomainLead) async throws -> TeamLeadCreated {
+        try await client.call("team.lead.create.v1", params: request)
+    }
+
     public func adviceInbox() async throws -> AdviceInbox {
         struct Query: Encodable, Sendable { let pendingAdvice: Bool }
         return try await client.call("chat.read", params: Query(pendingAdvice: true))
@@ -1389,8 +1439,7 @@ public struct LiveCompanionSource: CompanionDataSource {
     }
 
     public func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated {
-        struct Params: Encodable, Sendable { let name: String; let projects: [String]; let idempotencyKey: String }
-        return try await client.call("team.lead.create.v1", params: Params(name: name, projects: projects, idempotencyKey: idempotencyKey))
+        try await createTeamLead(NewDomainLead(name: name, projects: projects, idempotencyKey: idempotencyKey))
     }
 
     public func chatSend(thread: ChatThread, text: String, idempotencyKey: String, crew: Int) async throws -> ChatSendResult {

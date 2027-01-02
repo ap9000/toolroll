@@ -34,7 +34,8 @@ import { planApprovalFor, PLAN_UNAVAILABLE } from "../plan-approval.js";
 import { conversation as crewConversation, crewPage, type CrewPageOptions } from "../crew/conversation.js";
 import { leadOpening } from "../thread-opening.js";
 import { phoneProjects } from "./projects.js";
-import type { TeamExecute } from "../team-contract.js";
+import { TeamLeads } from "../team-leads.js";
+import { LEAD_STARTER_PRESETS, type TeamExecute } from "../team-contract.js";
 import { leadConfigFor } from "../project-lead.js";
 import { createHash } from "node:crypto";
 import { sipsThumbnail, ThumbnailPool } from "../canvas-reads.js";
@@ -792,32 +793,34 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const who = approverOf(principal);
     const account = store.accountOf(who.name);
     if (account === null || account.revokedAt !== null) throw new CompanionChatError("forbidden", "Sign in again on your Mac.");
-    return { name: who.name, generation: account.generation };
+    return { name: who.name, generation: who.generation };
   }
 
   /** The leads this phone may see (every project of each one is among the phone's), and the projects a new one may take. */
   async function teamLeads(principal: PairedDevicePrincipal, params: Record<string, unknown>, team: TeamExecute): Promise<unknown> {
     onlyKeys(params, []);
-    if (store.isDemo()) return { leads: [], canCreate: false, projects: [] };
     const actor = teamActor(principal);
+    if (store.isDemo()) return { leads: [], canCreate: false, projects: [] };
     const reply = await team(actor, { operation: "list", args: {} });
+    teamActor(principal);
     const projects = phoneProjects(runtime, principal);
     const byRepo = new Map(projects.map(one => [one.repo, one] as const));
     const snapshot = reply.ok ? reply.snapshot : undefined;
-    if (snapshot === undefined) return { leads: [], canCreate: false, projects: [] };
+    if (!snapshot) return refuse("unavailable", "Couldn’t load Leads.");
     const allowed = projects.filter(one => snapshot.projects.includes(one.repo));
     return {
-      leads: snapshot.leads.filter(lead => lead.projects.every(repo => byRepo.has(repo)))
+      starters: LEAD_STARTER_PRESETS,
+      leads: snapshot.leads.filter(lead => lead.projects.length && lead.projects.every(repo => byRepo.has(repo) && snapshot.projects.includes(repo)))
         .map(lead => ({ id: lead.id, name: clip(lead.name, 120), projects: lead.projects.map(repo => byRepo.get(repo)!.name) })),
-      canCreate: snapshot.canCreateLead && allowed.length > 0,
+      canCreate: snapshot.canCreateLead === true && allowed.length > 0,
       projects: allowed.map(one => ({ id: one.id, name: one.name })),
     };
   }
 
   /** Add a lead with a name and projects (team-leads.ts create-lead), as the browser's Add a lead does. */
   async function teamLeadCreate(principal: PairedDevicePrincipal, params: Record<string, unknown>, team: TeamExecute): Promise<unknown> {
-    onlyKeys(params, ["name", "projects", "idempotencyKey"]);
-    idempotencyKeyOf(params);
+    onlyKeys(params, ["name", "projects", "idempotencyKey", "preset", "focus", "instructions"]);
+    const key = idempotencyKeyOf(params);
     const name = typeof params["name"] === "string" ? params["name"].trim() : "";
     if (name === "" || name.length > 100) throw new CompanionChatError("invalid_params", "Give the lead a name of up to 100 characters.");
     const asked = params["projects"];
@@ -827,14 +830,94 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const projects = phoneProjects(runtime, principal);
     const repos = (asked as string[]).map(id => projects.find(one => one.id === id)?.repo);
     if (repos.some(repo => repo === undefined)) throw new CompanionChatError("not_found", "One of those projects isn't available.");
-    const use = store.transact(() => authorizePhoneChange(store, principal, "team.lead.create.v1", params, null, runtime.clock(),
-      repos.some(repo => !!repo && protectedProject(store, repo))));
-    const reply = await team(actor, { operation: "create-lead", args: { name, instructions: "", projects: [...new Set(repos as string[])], requestId: `phone:${principal.deviceId}:${params["idempotencyKey"] as string}` } });
+    const paths = [...new Set(repos as string[])];
+    const args = { name, projects: paths, requestId: `phone:${principal.deviceId}:${key}`,
+      ...(params.preset !== undefined && { preset: params.preset }),
+      ...(params.focus !== undefined && { domain_summary: params.focus }),
+      ...(params.instructions !== undefined && { instructions: params.instructions }) };
+    let use: ReturnType<typeof authorizePhoneChange>;
+    const reply = await team(actor, { operation: "create-lead", args }, () => {
+      teamActor(principal);
+      const allowed = phoneProjects(runtime, principal);
+      if (paths.some(repo => !allowed.some(one => one.repo === repo))) refuse("not_found", "Project unavailable.");
+      use = authorizePhoneChange(store, principal, "team.lead.create.v1", params, null, runtime.clock(),
+        paths.some(repo => protectedProject(store, repo)));
+    });
+    teamActor(principal);
     if (reply.ok) use?.committed(runtime.clock());
     if (!reply.ok) throw new CompanionChatError(reply.code === "read-only" ? "forbidden" : "refused", reply.message);
     deps.onMutated?.();
-    const result = reply.result !== null && typeof reply.result === "object" ? reply.result as Record<string, unknown> : {};
-    return { ok: true, leadId: typeof result["leadId"] === "string" ? result["leadId"] : null, said: reply.message };
+    const id = z.object({ leadId: z.uuid() }).safeParse(reply.result).data?.leadId;
+    if (!id || !phoneTeam(principal).domain.admitsLead(actor, id)) refuse("not_found", "Reload the Lead list.");
+    return { ok: true, leadId: id, said: reply.message };
+  }
+
+  function phoneTeam(principal: PairedDevicePrincipal) {
+    const actor = teamActor(principal);
+    const projects = new Map(phoneProjects(runtime, principal).map(p => [p.repo, p.name]));
+    const domain = new TeamLeads(store, () => [...projects.keys()]);
+    return { actor, projects, domain };
+  }
+
+  async function domainChat(principal: PairedDevicePrincipal, params: Record<string, unknown>, send: boolean) {
+    onlyKeys(params, send ? ["leadId", "conversationId", "text", "idempotencyKey"] : ["leadId", "conversationId"]);
+    const { leadId, conversationId } = params;
+    if (typeof leadId !== "string" || !z.uuid().safeParse(leadId).success ||
+        ((send || conversationId !== undefined) && !z.uuid().safeParse(conversationId).success))
+      return refuse("invalid_params", "Choose a Lead and conversation.");
+    if (!deps.team || store.isDemo()) return refuse("unsupported", "Named Leads are unavailable.");
+    const access = (room = conversationId) => {
+      const { actor, projects, domain } = phoneTeam(principal);
+      if ((room !== undefined && typeof room !== "string") || !domain.admitsLead(actor, leadId, room, send ? "contributor" : "viewer"))
+        return refuse("not_found", "This conversation is unavailable.");
+      return { actor, projects, domain };
+    };
+    const { actor } = access();
+    if (send) {
+      const requestId = `phone:${principal.deviceId}:${idempotencyKeyOf(params)}`;
+      if (limits.take(principal.deviceId, actor.name, nowMs()) !== "ok") refuse("rate_limited", "Wait a moment and try again.");
+      const reply = await deps.team(actor, { operation: "send", args: { conversationId, text: params.text, requestId } }, access);
+      access();
+      if (!reply.ok) return refuse(reply.code, reply.message);
+      deps.onMutated?.();
+      return reply.result;
+    }
+    const reply = await deps.team(actor, conversationId === undefined
+      ? { operation: "list", args: { leadId } } : { operation: "show", args: { conversationId } });
+    const view = reply.snapshot;
+    const { projects, domain } = access(view?.selected?.id);
+    if (!reply.ok || !view || (conversationId !== undefined && view.selected?.id !== conversationId))
+      return refuse("not_found", "This conversation is unavailable.");
+    const room = (c: NonNullable<typeof view.selected>) => {
+      if (c.leadId !== leadId || !domain.admitsLead(actor, leadId, c.id) || !c.projects.length || c.projects.some(p => !projects.has(p)))
+        return refuse("not_found", "This conversation is unavailable.");
+      return { id: c.id, leadId, title: c.title, visibility: c.visibility, projects: c.projects.map(p => projects.get(p)) };
+    };
+    const result = {
+      selected: view.selected && room(view.selected),
+      conversations: view.conversations.filter(c => c.leadId === leadId).map(room),
+      canSend: view.canSend, chatAuthorization: { enabled: view.chatAuthorization?.enabled === true, waitingReason: view.chatAuthorization?.waitingReason },
+      truncated: view.truncated,
+      messages: view.messages.map(({ id, author, role, text, status, error }) => ({ id, author, role, text, status, error })),
+    };
+    while (bytesOf({ ok: true, result }) > CHAT_READ_BYTES) {
+      if (result.messages.length <= 1) return refuse("too_large", "This conversation is too large to display.");
+      result.messages.splice(0, Math.ceil(result.messages.length / 4));
+      result.truncated = true;
+    }
+    return result;
+  }
+
+  function phoneAdvice(principal: PairedDevicePrincipal) {
+    const { actor, projects, domain } = phoneTeam(principal);
+    return pendingAdvice(store, approverOf(principal), runtime.clock()).filter(row => {
+      if (!row.projectIds.every(repo => projects.has(repo))) return false;
+      return [row.source, row.destination].every(endpoint => {
+        if (endpoint.kind === "task" || !endpoint.conversationId) return true;
+        try { domain.access(actor, endpoint.conversationId, "contributor"); return true; }
+        catch { return false; }
+      });
+    });
   }
 
   // ---- send --------------------------------------------------------------------------------------------------------
@@ -1316,6 +1399,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const now = runtime.clock(), who = approverOf(principal);
       const use = authorizePhoneChange(store, principal, method, params, null, now);
       if (use) defer(() => use.committed(runtime.clock()));
+      if (!phoneAdvice(principal).some(row => row.id === id)) refuse("not_found", "Request unavailable.");
       const decide = send ? confirmAndDispatchConsultation : declineConsultation;
       decide({ store, who, now }, id);
       return { ok: true };
@@ -1376,12 +1460,16 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
 
   return {
     chatRead: (principal, params) => {
+      if ("leadId" in params) return domainChat(principal, params, false);
       admit(principal);
       if (params["pendingAdvice"] === true) {
-        onlyKeys(params, ["pendingAdvice"]);
-        const result = pendingAdvice(store, approverOf(principal), runtime.clock());
+        onlyKeys(params, ["pendingAdvice", "after"]);
+        const rows = phoneAdvice(principal);
+        const start = params.after === undefined ? 0 : rows.findIndex(row => row.id === params.after) + 1;
+        if (params.after !== undefined && !start) refuse("not_found", "Reload requests.");
+        const result = rows.slice(start, start + 6);
         admit(principal);
-        return { result };
+        return { result, ...(start + result.length < rows.length && { after: result.at(-1)!.id }) };
       }
       const past = pastParam(params);
       const before = params["before"];
@@ -1471,7 +1559,11 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       return stopped;
     },
     sendWorkflow: sendMessage,
-    chatSend: (principal, params) => { admit(principal); return sendMessage(principal, params); },
+    chatSend: (principal, params) => {
+      if ("leadId" in params) return domainChat(principal, params, true);
+      admit(principal);
+      return sendMessage(principal, params);
+    },
     chatCardConfirm: (principal, params) => params["advice"] !== undefined ? adviceAct(principal, params, true) : cardConfirm(principal, params),
     chatCardDismiss: (principal, params) => params["advice"] !== undefined ? adviceAct(principal, params, false) : cardDismiss(principal, params),
     chatWatchSubscribe: watch,

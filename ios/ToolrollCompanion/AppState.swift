@@ -2007,6 +2007,14 @@ final class CompanionAppState {
         return try await fetch(read)
     }
 
+    func domainConversation(leadId: String, room: String?, scope: String) async throws -> DomainChat {
+        try await chatFetch(scope: scope) { try await $0.domainChat(leadId: leadId, conversationId: room) }
+    }
+
+    func sendDomainMessage(_ message: DomainMessage, scope: String) async throws {
+        _ = try await chatFetch(scope: scope) { try await $0.domainSend(message) }
+    }
+
     /// Whether this Mac supports Wave 2 task controls (`decision.answer`, `task.unhold`, `task.requeue`, `task.plan`, `task.steer`, `task.stop`).
     var supportsWorkV2: Bool {
         isDemoMode || isDebugFrozen || macFeatures?.contains(WorkFeature.v2Flag) == true

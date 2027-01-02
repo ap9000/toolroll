@@ -131,6 +131,15 @@ export class TeamLeads {
     if (required !== 'viewer' && account.role !== 'approver') refuse('read-only', 'Your account can read shared threads. An operator account is needed to send requests.');
     return { lead,role:String(member['role']) as TeamRole,member };
   }
+  admitsLead(actor: TeamActor, id: string, room?: string, role: TeamRole = "viewer"): boolean {
+    try {
+      const { lead } = room === undefined ? this.leadAccess(actor, id, role) : this.access(actor, room, role);
+      return lead.id === id && lead.projects.length > 0 && (role === "viewer" || lead.status === "active");
+    } catch (error) {
+      if (error instanceof TeamRefusal) return false;
+      throw error;
+    }
+  }
   private projects(actor: TeamActor, value: unknown, allowed?: readonly string[]): string[] {
     let projects:string[]|null;
     try { projects=normalizeProjectAccess(value); } catch { refuse('invalid','Choose valid project paths.'); }
@@ -231,7 +240,7 @@ export class TeamLeads {
     const read=()=>orderedPins(this.store,actor.name,access.open,own);
     if (!("requestId" in input)) return ok({pins:read().pins});
     // Removing a pin needs no access to what it points at, except through a token limited to some projects.
-    if ("pinned" in input && (limited || input.pinned) && !access.open(input.leadId)) refuse("forbidden","That Lead is unavailable.");
+    if ("pinned" in input && (limited || this.device || input.pinned) && !access.open(input.leadId)) refuse("forbidden","That Lead is unavailable.");
     const digest=hash(stable([op,input,actor.principal?.projects??null]));
     const seen=this.db.prepare("SELECT payload_hash FROM team_request WHERE account=? AND generation=? AND request_id=?").get(actor.name,actor.generation,input.requestId);
     if (seen && seen.payload_hash!==digest) refuse("request-conflict","This request was already used for a different change.");

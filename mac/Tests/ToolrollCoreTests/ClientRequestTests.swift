@@ -18,6 +18,15 @@ struct ClientRequestTests {
         }
         let (local, _) = client(server)
         let read = try await local.fetchModels()
+        #expect(read.runtimes == nil)
+        let inventory = #"{"runtimes":[{"tool":"codex","installed":"1.0.0","latest":"2.0.0","behind":true,"updateCommand":["npm","install","-g","@openai/codex@2.0.0"]},{"tool":"claude","status":"stale","instructions":"Check versions again."}]}"#
+        let direct = try JSONDecoder().decode(ToolrollCore.ModelsReadResponse.self, from: Data(inventory.utf8))
+        let screen = #"<script type="application/json" id="standing-orders-workspace-data">{"view":{"kind":"settings-models","view":\#(inventory)}}</script>"#
+        let saved = try ToolrollClient.runtimeInventory(screen)
+        #expect(saved == direct.runtimes)
+        #expect(saved.first?.guidance == "npm install -g @openai/codex@2.0.0")
+        #expect(saved.last?.needsAttention == true && saved.last?.outdated == false)
+        #expect(throws: ToolrollClientError.self) { try ToolrollClient.runtimeInventory(screen.replacingOccurrences(of: "settings-models", with: "run")) }
         let request = try #require(server.requests.first)
         #expect(request.path == "/engine/models" && request.query == "reviewSuggestion=1&names=1")
         let models = try #require(read.roles.first?.choices.first?.models)
@@ -31,6 +40,31 @@ struct ClientRequestTests {
         #expect(group.titles(showPrices: true).last == legacy.label + " (other)")
         let chat = DirectChatModelOption(provider: AgentChatProvider(rawValue: "openrouter"), id: "old", label: "Old · Pro · $2 / $3 per million")
         #expect(chat.menuTitle == "Old · Pro")
+    }
+
+    @Test("Creating a Lead returns its identity without granting chat or submitting a starter")
+    func domainLead() async throws {
+        let server = StubServer { request, _ in
+            guard request.method == "POST", request.path == "/api/team", request.header("x-csrf-token") == "csrf-1",
+                  let body = try? JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any],
+                  let args = body["args"] as? [String: Any] else { return .json(403, "{}") }
+            if body["operation"] as? String == "pin", args["leadId"] as? String == "created", args["pinned"] as? Bool == true {
+                return .json(200, #"{"ok":true,"result":{"pins":[{"leadId":"created","name":"Support"}]}}"#)
+            }
+            guard body["operation"] as? String == "create-lead", args["projects"] as? [String] == ["/a/shop"],
+                  args["preset"] as? String == "Support", args["domain_summary"] as? String == "Orders",
+                  args["instructions"] as? String == "Check returns", args["firstRunPrompt"] == nil
+            else { return .json(409, "{}") }
+            return .json(200, #"{"ok":true,"result":{"leadId":"created"}}"#)
+        }
+        let (local, port) = client(server)
+        defer { StubRegistry.bind(port: port, to: nil) }
+        let id = try await local.createTeamLead(name: "Support", projects: ["/a/shop"], preset: "Support",
+                                                focus: "Orders", instructions: "Check returns")
+        #expect(id == "created")
+        #expect(server.requests.count == 1)
+        let pins = try await local.setLeadPin(id, pinned: true)
+        #expect(pins.map(\.id) == [id])
     }
 
     @Test("Standing directions distinguish projects with the same name")

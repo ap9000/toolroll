@@ -76,4 +76,4 @@ export const teamScopeAllows = (actor: TeamActor, operation: TeamOperation): boo
   !TEAM_MUTATIONS[operation] || actor.principal === undefined || actor.principal.scope === 'act';
 export type TeamRequest = { operation: TeamOperation; args: Record<string, unknown> };
 export type TeamResponse = { version: 1; ok: boolean; code: string; message: string; result?: unknown; snapshot?: TeamSnapshot };
-export type TeamExecute = (actor: TeamActor, request: TeamRequest) => Promise<TeamResponse>;
+export type TeamExecute = (actor: TeamActor, request: TeamRequest, beforeWrite?: () => void) => Promise<TeamResponse>;

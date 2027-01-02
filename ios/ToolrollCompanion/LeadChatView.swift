@@ -419,6 +419,7 @@ struct LeadChatView: View {
     @State private var pickedInSettings: ChatThread?
     @State private var showAdvice = false
     @State private var showConversations = false
+    @State private var pendingLead: LeadPin?
     @State private var workflow: PhoneChatCard?
     @State private var showWorkflows = false
     @State private var showCardSettings = false
@@ -588,7 +589,12 @@ struct LeadChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .softTopScrollEdge()
                 // Above the toolbar's fade, so the pinned words stay sharp.
-                .safeAreaInset(edge: .top, spacing: 0) { CrewBar(crew: crew, status: separateStatus && (!crew.fanned || crew.notice == nil) ? subtitle : nil) }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        if !crew.fanned && !composerKeyboard { shortcuts }
+                        CrewBar(crew: crew, status: separateStatus && (!crew.fanned || crew.notice == nil) ? subtitle : nil)
+                    }
+                }
                 .modifier(CrewMarks())
                 // A tap anywhere on the conversation (or its empty, loading or offline state) puts the keyboard away,
                 // as in Messages. Simultaneous, so links, cards and buttons still get the same tap.
@@ -610,7 +616,16 @@ struct LeadChatView: View {
             .sheet(item: $continuation) { review in
                 MacContinuationSheet(review: review, app: appState, chat: chat)
             }
-            .sheet(isPresented: $showConversations) { conversationList }
+            .sheet(isPresented: $showConversations, onDismiss: openPendingLead) { conversationList }
+            .sheet(item: $chat.domainLead) { pin in
+                if let scope = appState.chatScope { domainSheet(pin, scope: scope) }
+            }
+            .onChange(of: appState.chatScope) {
+                pendingLead = nil
+                showNewLead = false
+                showConversations = false
+                chat.domainLead = nil
+            }
             .toolbar {
                 if !crew.fanned && (appState.supportsLists || supportsDirect || chat.teamLeads != nil || chat.leadLoadProblem != nil) {
                     ToolbarItem(placement: .topBarLeading) {
@@ -799,9 +814,10 @@ struct LeadChatView: View {
                 updateRequired("Workflows")
             }
         }
-        .sheet(isPresented: $showNewLead) {
-            NewLeadSheet(projects: chat.teamLeads?.projects ?? []) { name, projects in
-                try await chat.addLead(name: name, projects: projects)
+        .sheet(isPresented: $showNewLead, onDismiss: openPendingLead) {
+            let scope = appState.chatScope
+            NewLeadSheet(projects: chat.teamLeads?.projects ?? [], starters: chat.teamLeads?.starters ?? []) { request in
+                pendingLead = try await chat.addLead(request, scope: scope)
             }
         }
     }
@@ -1159,6 +1175,55 @@ struct LeadChatView: View {
         return .lead
     }
 
+    private func openPendingLead() {
+        if let pendingLead { chat.pickLead(pendingLead) }
+        pendingLead = nil
+    }
+
+    @ViewBuilder private var shortcuts: some View {
+        if !chat.pinnedShortcuts.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: DesignTokens.spaceMd) {
+                    ForEach(chat.pinnedShortcuts) { pin in
+                        Button { chat.pickLead(pin) } label: {
+                            HStack {
+                                AgentFace(identity: .init(pin: pin), status: .unknown, size: 26, badge: false)
+                                Text(verbatim: pin.name).lineLimit(1).frame(maxWidth: 160)
+                            }.frame(minHeight: DesignTokens.targetTouch)
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(.horizontal)
+            }
+        }
+    }
+
+    private func domainSheet(_ pin: LeadPin, scope: String) -> some View {
+        let link = CompanionHandoff.leadURL(consoleUrl: appState.consoleUrl, leadId: pin.id)
+        let projects = chat.teamLeads?.leads.first { $0.id == pin.id }?.projects ?? []
+        return NavigationStack {
+            VStack(spacing: 0) {
+                shortcuts
+                DomainConversation(leadId: pin.id, name: pin.name, projects: projects,
+                    draft: { chat.domainDraft($0, scope: scope) },
+                    load: { try await appState.domainConversation(leadId: pin.id, room: $0, scope: scope) },
+                    send: { try await appState.sendDomainMessage($0, scope: scope) },
+                    fallback: link.map { url in
+                        {
+                            guard scope == appState.chatScope,
+                                  url == CompanionHandoff.leadURL(consoleUrl: appState.consoleUrl, leadId: pin.id) else { return }
+                            openWorkspace(url)
+                        }
+                    })
+                    .id(pin.id)
+            }
+            .navigationTitle(pin.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { chat.domainLead = nil } }
+            }
+        }.id(scope)
+    }
+
     @ViewBuilder private var leadSwitcher: some View {
         let others = (chat.teamLeads?.leads ?? []).filter { lead in
             !chat.pinnedLeads.contains { $0.id == lead.id }
@@ -1196,12 +1261,23 @@ struct LeadChatView: View {
         }
         .frame(minHeight: DesignTokens.targetTouch)
         .contentShape(Rectangle())
-        if let thread = chat.personalThread(for: pin) {
-            Button {
-                showConversations = false
-                openThread(thread)
-            } label: { label }
-            .buttonStyle(.plain)
+        if !pin.personal || chat.personalThread(for: pin) != nil {
+            HStack {
+                Button {
+                    pendingLead = pin
+                    showConversations = false
+                } label: { label }
+                .buttonStyle(.plain)
+                let pinned = chat.pinnedLeads.contains { $0.id == pin.id }
+                Button(pinned ? "Unpin" : "Pin") {
+                    Task { [scope = appState.chatScope] in await chat.changePin(pin, pinned: !pinned, scope: scope) }
+                }
+                .buttonStyle(.borderless)
+                .frame(minWidth: DesignTokens.targetTouch, minHeight: DesignTokens.targetTouch)
+                .fixedSize()
+                .accessibilityLabel("\(pinned ? "Unpin" : "Pin") \(pin.name)")
+                .disabled(chat.changingPin)
+            }
             .themedRowSurface()
         } else {
             NavigationLink {
@@ -1266,9 +1342,9 @@ struct LeadChatView: View {
             .toolbar { Button("Done") { showConversations = false } }
             .sheet(isPresented: $showAdvice) {
                 let scope = appState.chatScope
-                AdviceReview {
-                    try await appState.chatFetch(scope: scope) { try await $0.adviceInbox() }
-                } decide: { id, send in
+                AdviceReview(requests: {
+                    try await appState.chatFetch(scope: scope) { try await $0.pendingRequests() }
+                }) { id, send in
                     try await appState.chatFetch(scope: scope) { try await $0.decideAdvice(id: id, send: send) }
                 }.id(scope)
             }
@@ -2682,7 +2758,12 @@ private struct EndOvershootFix18: ViewModifier {
 /// project's own lead model, so there is no model to pick here.
 struct NewLeadSheet: View {
     let projects: [TeamLeadsRead.Project]
-    let create: (String, [String]) async throws -> String?
+    let starters: [TeamLeadsRead.Starter]
+    let create: (NewDomainLead) async throws -> Void
+    @State private var starter: TeamLeadsRead.Starter?
+    @State private var focus = ""
+    @State private var instructions = ""
+    @State private var request = UUID()
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var chosen: Set<String> = []
@@ -2696,11 +2777,26 @@ struct NewLeadSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    if !starters.isEmpty {
+                        Picker("Starter", selection: Binding(get: { starter?.name ?? "" }, set: { value in
+                            starter = starters.first { $0.name == value }
+                            name = starter?.name ?? ""
+                            focus = starter?.domainSummary ?? ""
+                            instructions = starter?.instructions ?? ""
+                        })) {
+                            Text("Custom").tag("")
+                            ForEach(starters) { Text($0.name).tag($0.name) }
+                        }
+                    }
                     TextField("Name", text: $name)
                         .focused($nameFocused)
                         .textInputAutocapitalization(.words)
                         .submitLabel(.done)
                         .accessibilityIdentifier("newLead.name")
+                    if !starters.isEmpty {
+                        TextField("Focus", text: $focus)
+                        TextField("Instructions", text: $instructions, axis: .vertical).lineLimit(2...6)
+                    }
                 }
                 .themedRowSurface()
                 Section {
@@ -2709,9 +2805,7 @@ struct NewLeadSheet: View {
                                                            set: { if $0 { chosen.insert(project.id) } else { chosen.remove(project.id) } }))
                     }
                 } header: {
-                    Text("Projects")
-                } footer: {
-                    Text("The lead answers with each project's lead model.")
+                    Text("Project access")
                 }
                 .themedRowSurface()
                 if let problem {
@@ -2720,6 +2814,8 @@ struct NewLeadSheet: View {
                 }
             }
             .themedGroupedSurface()
+            .disabled(working)
+            .interactiveDismissDisabled(working)
             .phoneTitle("New Lead")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2745,10 +2841,11 @@ struct NewLeadSheet: View {
         let picked = projects.map(\.id).filter { chosen.contains($0) }
         Task {
             do {
-                _ = try await create(trimmed, picked)
+                try await create(NewDomainLead(name: trimmed, projects: picked, idempotencyKey: request.uuidString.lowercased(),
+                    preset: starter?.name, focus: starters.isEmpty ? nil : focus, instructions: starters.isEmpty ? nil : instructions))
                 dismiss()
             } catch {
-                problem = (error as? CompanionRPCError)?.message ?? "Couldn’t add the lead. Check your Mac and try again."
+                problem = (error as? CompanionRPCError)?.message ?? "Couldn’t create the Lead. Check your connection and try again."
             }
             working = false
         }

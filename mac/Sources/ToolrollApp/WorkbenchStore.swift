@@ -1101,6 +1101,13 @@ public final class WorkbenchStore {
         didSet {
             if oldValue !== client {
                 pinnedLeads = []
+                pendingAdviceCount = 0
+                domainLead = nil
+                domainDrafts = [:]
+                isNewLeadSheetOpen = false
+                runtimeInventory = []
+                versionsUnavailable = false
+                teamUnavailable = false
                 pinsUnavailable = false
                 teamLeads = TeamLeadsRead()
                 taskChat = TaskChatSession()
@@ -1196,6 +1203,13 @@ public final class WorkbenchStore {
         self.terminalStore.bindClient(self.client)
         let launch = ProfileStore.disconnectedLocalProfile()
         ComposerDraft.deleteOld(and: Self.draftHistoryStart(launch.origin, launch.account))
+        NotificationCenter.default.publisher(for: ToolrollClient.adviceChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in
+                guard let self, let source = change.object as? ToolrollClient, self.client === source,
+                      let count = change.userInfo?["count"] as? Int else { return }
+                self.pendingAdviceCount = count
+            }.store(in: &computerEvents)
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { _ in ComposerDraft.deleteOld() }.store(in: &computerEvents)
         computerUse.view.present = { [weak self] in
@@ -4755,6 +4769,22 @@ public final class WorkbenchStore {
         await submitModelFields(preset.fields, friendlyLabel: preset.name, from: sender)
     }
 
+    private(set) var runtimeInventory: [CLIRuntime] = []
+    private(set) var versionsUnavailable = false
+    @ObservationIgnored private var runtimeRead = 0
+
+    func loadRuntimeInventory() async {
+        guard let client, !activeProfile.isDemo else { return }
+        runtimeRead += 1
+        let ticket = runtimeRead
+        let inventory: [CLIRuntime]?
+        if let runtimes = modelsRead.runtimes { inventory = runtimes }
+        else { inventory = try? await client.runtimeInventory() }
+        guard ticket == runtimeRead, self.client === client else { return }
+        runtimeInventory = inventory ?? []
+        versionsUnavailable = inventory == nil
+    }
+
     public func refreshModelCatalog() async {
         guard let client, !activeProfile.isDemo, !isCheckingModelCatalog else { return }
         isCheckingModelCatalog = true
@@ -4766,6 +4796,7 @@ public final class WorkbenchStore {
             let read = try await client.fetchModels()
             guard self.client === client else { return }
             modelsRead = read
+            await loadRuntimeInventory()
             if let project = pickerProject { try? await refreshDirectChatPicker(project: project) }
         } catch {
             guard self.client === client else { return }
@@ -4890,8 +4921,8 @@ public final class WorkbenchStore {
     }
 
     public var needsCount: Int {
-        workRowsResponse.forYou?.count
-            ?? max(workRowsResponse.needsCount, waitingEverywhere.count + turboNeeds.count)
+        pendingAdviceCount + (workRowsResponse.forYou?.count
+            ?? max(workRowsResponse.needsCount, waitingEverywhere.count + turboNeeds.count))
     }
 
     public var selectedRow: WorkRow? {
@@ -5735,6 +5766,7 @@ public final class WorkbenchStore {
     }
 
     private func applyWorkRows(_ rows: WorkRowsResponse) {
+        if let client, isLocalSession, !activeProfile.isDemo { Task { _ = try? await client.adviceInbox() } }
         if workRowsResponse != rows { workRowsResponse = rows }
         if let transient = transientRefreshNotice, notice?.kind == .refusal, notice?.message == transient {
             notice = nil
@@ -8678,7 +8710,16 @@ public final class WorkbenchStore {
         _modify { yield &chats.pastLeadChat }
     }
     public internal(set) var teamLeads = TeamLeadsRead()
-    public var isNewLeadSheetOpen = false { didSet { if isNewLeadSheetOpen { notifier.discardTap() } } }
+    private(set) var pendingAdviceCount = 0
+    var domainLead: LeadPin?
+    var domainDrafts: [String: String] = [:]
+    var choosingLead = false
+    public var isNewLeadSheetOpen = false {
+        didSet {
+            if isNewLeadSheetOpen { notifier.discardTap() }
+            else { domainLead = nil; choosingLead = false }
+        }
+    }
     public private(set) var isStartingLeadConversation = false
     @ObservationIgnored private var pastReadGeneration = 0
 
@@ -8734,6 +8775,7 @@ public final class WorkbenchStore {
 
     func refreshLeadPins() async {
         guard let client, !activeProfile.isDemo else { return }
+        if isLocalSession { Task { _ = try? await client.adviceInbox() } }
         pinRead &+= 1
         let read = pinRead
         do {
@@ -8748,10 +8790,26 @@ public final class WorkbenchStore {
         }
     }
 
+    func openDomainLead(_ pin: LeadPin) {
+        guard client != nil, !pin.personal else { return }
+        domainLead = pin
+        isNewLeadSheetOpen = true
+        Task { await refreshTeamLeads() }
+    }
+
+    func pinLead(_ id: String, pinned: Bool) async throws {
+        guard let client else { throw ToolrollClientError.unauthenticated }
+        let pins = try await client.setLeadPin(id, pinned: pinned)
+        guard self.client === client else { throw ToolrollClientError.unauthenticated }
+        pinRead &+= 1
+        pinnedLeads = pins
+        pinsUnavailable = false
+    }
+
     func openPinnedLead(_ pin: LeadPin) {
         guard pinnedLeads.contains(pin), client != nil else { return }
         if !pin.personal {
-            openInBrowser(path: "/chat?" + ToolrollClient.formEncoded([("lead", pin.id)]))
+            openDomainLead(pin)
         } else if let scope = pin.scope, scope.kind == "task" || scope.kind == "project" {
             openInBrowser(path: "/chat?" + ToolrollClient.formEncoded([(scope.kind, scope.key)]))
         } else if pin.id == leadChat.leadId && selectedProject == nil {
@@ -8763,14 +8821,20 @@ public final class WorkbenchStore {
         }
     }
 
+    @ObservationIgnored private var teamRead = 0
+    private(set) var teamUnavailable = false
+
     public func refreshTeamLeads() async {
+        teamRead += 1
+        let ticket = teamRead
         if activeProfile.isDemo {
             teamLeads = TeamLeadsRead(leads: [], canCreateLead: true, projects: ["/Users/alex/Developer/toolroll", "/Users/alex/Developer/payments-api"])
             return
         }
         guard let client else { teamLeads = TeamLeadsRead(); return }
         let read = try? await client.fetchTeam()
-        guard self.client === client else { return }
+        guard self.client === client, ticket == teamRead else { return }
+        teamUnavailable = read == nil
         teamLeads = read ?? TeamLeadsRead()
     }
 
@@ -8778,15 +8842,17 @@ public final class WorkbenchStore {
         teamLeads.projects.map { path in (path, (path as NSString).lastPathComponent) }
     }
 
-    func createTeamLead(name: String, projects: [String], from sender: Sender) async -> String? {
+    func createTeamLead(name: String, projects: [String], starter: LeadStarter? = nil, focus: String? = nil,
+                        instructions: String? = nil, requestId: String = UUID().uuidString, from sender: Sender) async -> String? {
         guard let sender = still(sender) else { return Sender.accountChanged }
         if activeProfile.isDemo { return "Connect a workspace to add leads." }
         guard let client = sender.client else { return "Connect to Toolroll first." }
         do {
-            let said = try await client.createTeamLead(name: name, projects: projects)
-            guard still(sender) != nil else { return Sender.accountChanged }
-            await refreshTeamLeads()
-            notice = WorkbenchNotice(kind: .info, message: said)
+            let id = try await client.createTeamLead(name: name, projects: projects, preset: starter?.name, focus: focus,
+                                                     instructions: instructions, requestId: requestId)
+            guard still(sender) != nil, self.client === client else { return Sender.accountChanged }
+            if domainDrafts[id] == nil { domainDrafts[id] = starter?.firstRunPrompt }
+            openDomainLead(LeadPin(id: id, name: name))
             return nil
         } catch {
             guard still(sender) != nil else { return Sender.accountChanged }

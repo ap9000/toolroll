@@ -807,6 +807,11 @@ public struct TeamLeadsRead: Codable, Equatable, Sendable {
         public let name: String
         public init(id: String, name: String) { self.id = id; self.name = name }
     }
+    public struct Starter: Codable, Equatable, Sendable, Identifiable {
+        public let name, domainSummary, instructions, firstRunPrompt: String
+        public var id: String { name }
+    }
+    public var starters: [Starter]?
     public let leads: [Lead]
     public let canCreate: Bool
     public let projects: [Project]

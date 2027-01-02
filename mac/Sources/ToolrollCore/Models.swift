@@ -1893,12 +1893,19 @@ public struct TeamLeadSummary: Codable, Sendable, Equatable, Identifiable {
     public let projects: [String]
 }
 
+public struct LeadStarter: Decodable, Sendable, Equatable, Identifiable {
+    public let name, domainSummary, instructions, firstRunPrompt: String
+    public var id: String { name }
+}
+
 public struct TeamLeadsRead: Sendable, Equatable {
+    public let starters: [LeadStarter]
     public let leads: [TeamLeadSummary]
     public let canCreateLead: Bool
     public let projects: [String]
 
-    public init(leads: [TeamLeadSummary] = [], canCreateLead: Bool = false, projects: [String] = []) {
+    public init(leads: [TeamLeadSummary] = [], canCreateLead: Bool = false, projects: [String] = [], starters: [LeadStarter] = []) {
+        self.starters = starters
         self.leads = leads
         self.canCreateLead = canCreateLead
         self.projects = projects
@@ -2164,7 +2171,29 @@ public struct LeadSettings: Decodable, Sendable {
     }
 }
 
+public struct CLIRuntime: Codable, Sendable, Equatable, Identifiable {
+    public let tool: String
+    public let name, installed, latest, checkedAt, problem, instructions, status, updateHint: String?
+    public let behind: Bool?
+    public let updateCommand: [String]?
+    public var id: String { tool }
+    public var outdated: Bool { behind == true || status == "outdated" }
+    public var needsAttention: Bool {
+        if outdated || status == "stale" || problem != nil || installed == nil || latest == nil { return true }
+        guard let checkedAt else { return false }
+        let date = (try? Date(checkedAt, strategy: .iso8601.time(includingFractionalSeconds: true))) ??
+            (try? Date(checkedAt, strategy: .iso8601))
+        return date.map { Date.now.timeIntervalSince($0) >= 6 * 3600 } ?? true
+    }
+    public var guidance: String {
+        if outdated, let updateCommand, !updateCommand.isEmpty { return updateCommand.joined(separator: " ") }
+        if !outdated { return problem ?? updateHint ?? "Refresh to check the installed version." }
+        return updateHint ?? instructions ?? problem ?? "Check installed agents and models again."
+    }
+}
+
 public struct ModelsReadResponse: Codable, Sendable, Equatable {
+    public var runtimes: [CLIRuntime]?
     public let version: Int
     public let canChange: Bool
     public let reviewSuggestion: ToolrollShared.ReviewSuggestion?
@@ -2200,6 +2229,7 @@ public struct ModelsReadResponse: Codable, Sendable, Equatable {
         digest = try c.decodeIfPresent(String.self, forKey: .digest) ?? ""
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
         defaultAgent = try c.decodeIfPresent(String.self, forKey: .defaultAgent)
+        runtimes = try c.decodeIfPresent([CLIRuntime].self, forKey: .runtimes)
         reviewSuggestion = try c.decodeIfPresent(ToolrollShared.ReviewSuggestion.self, forKey: .reviewSuggestion)
         roles = try c.decodeIfPresent([ModelRoleSummary].self, forKey: .roles) ?? []
         presets = try c.decodeIfPresent([AgentPreset].self, forKey: .presets) ?? []

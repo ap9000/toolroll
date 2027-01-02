@@ -84,7 +84,7 @@ const remaining = [
   "InteractiveTerminalView.swift 1121@ZWzQyrvwuPXs",
   "IPadRootView.swift 935@DVG8amT-xpTp",
   "LeadChatModel.swift 759@IOoGL9H9I75T 1283@-tEhg7akXsz4 1895@MlFFK5Z1cjhS 1908@ERo91CyM_f2d",
-  "LeadChatView.swift 967@0KC-aBX0LAiy 2506@nFvmNYlqFLIF",
+  "LeadChatView.swift 967@0KC-aBX0LAiy",
   "LiveWatchView.swift 669@WaFbVDAQbzz_",
   "MacSwitcher.swift 237@iVzTeqGhEh1l",
   "NewTaskView.swift 88@XD1CXHZbn12B",
