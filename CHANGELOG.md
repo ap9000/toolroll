@@ -5,12 +5,26 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.273 — 2027-01-02
+
+All-in-one Mac download and faster native Mac, iPhone, and backend responsiveness.
 
 Toolroll for Mac now includes everything you need to run locally.
 
 ### New
 - **All-in-one Mac download.** Drag Toolroll from the DMG to Applications. To use it in Terminal, choose **Toolroll → Install “toolroll” CLI…**.
+
+### Changed
+- Mac chats isolate streaming updates from the sidebar, open diffs lazily in the active mode, cut active task reads,
+  and show optimistic sends and Lead pins.
+- iPhone and iPad prioritize interactive taps ahead of background prefetches, check socket health immediately on
+  resume, and batch live task and streaming Markdown updates.
+- Server idle scans use indexed ledger queries, move Lead summaries off the HTTP loop, pin shadow WAL backups, and
+  return conditional 304 responses for unchanged reads.
+
+### Fixed
+- Idle bundled Mac daemons now refresh cleanly after app updates across foreground, launchd, and passwordless
+  first-run installs.
 
 ### Action needed
 - **Switching from the Homebrew formula?** Let work finish, run `toolroll background off` if you enabled the login item, quit the app, then run `toolroll stop`.
