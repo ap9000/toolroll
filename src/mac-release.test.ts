@@ -9,6 +9,7 @@ import { assertIsolated, isolatedEnvironment } from "../scripts/isolated-env.mjs
 import { refuseTrial, verifyUpdateSettings } from "../mac/scripts/verify-update.mjs";
 import { expectedBundledPaths, normalizeTargetArches, verifyBundledDaemon } from "../mac/scripts/bundle-daemon.mjs";
 import { renderHomebrewCask } from "../mac/scripts/render-homebrew-cask.mjs";
+import { changelogWith } from "./release-main.js";
 
 describe("renderHomebrewCask", () => {
   it("renders a valid Homebrew Cask stanza pointing to the signed GitHub Release DMG", () => {
@@ -403,10 +404,13 @@ describe("Mac release from a public tag", () => {
     const data = Buffer.from("72", "hex");
     const signature = example("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
       + "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00");
-    const notes = "## 1.2.3 — 2026-10-15\n### New\n- **A & B <C>.** Available.\n## 1.2.2\n- Old";
+    const notes = changelogWith(
+      "## Unreleased\n### Action needed\n- **Homebrew users: run `brew upgrade` once.** Keep your settings.\n## 1.2.2\n- Old",
+      "1.2.3", "Faster updates.\n\n### New\n- **A & B <C>.** Available.", "2026-10-15",
+    );
     const xml = appcast("1.2.3", data, signature, key, notes);
     expect(xml).toContain("https://github.com/ap9000/toolroll/releases/download/v1.2.3/Toolroll-1.2.3-macos.dmg");
-    expect(xml).toContain("A &amp; B &lt;C&gt;");
+    expect(xml).toContain('<description sparkle:format="plain-text">Homebrew users: run brew upgrade once\nA &amp; B &lt;C&gt;</description>');
     expect(xml).not.toContain("Old");
     expect(xml).toContain(`sparkle:edSignature="${signature}" length="1"`);
     expect(() => appcast("1.2.3", Buffer.from("tampered"), signature, key, notes)).toThrow(/signature/);
