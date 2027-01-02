@@ -180,7 +180,7 @@ final class CompanionDecideDeckTests: XCTestCase {
 
         let finding = makeCard(id: "task:security", mainChoice: offered, hasSecurityFinding: true)
         for card in [destructive, finding] {
-            for (dx, speed) in [(96.0, 0.0), (48.0, 400.0)] {
+            for (dx, speed) in [(DecideDeckPolicy.commitHorizontal, 0.0), (DecideDeckPolicy.flickMinDistance, DecideDeckPolicy.flickSpeed)] {
                 guard case .blocked(_, true) = DecideDeckPolicy.release(shown: card, latest: [card], dx: dx, dy: 0, speed: speed) else {
                     return XCTFail("A dangerous swipe got through on " + card.id)
                 }
@@ -331,21 +331,24 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertEqual(release([card]), .commit(approve))
         let distance = DecideDeckPolicy.commitHorizontal
         let flick = DecideDeckPolicy.flickMinDistance
+        let fast = DecideDeckPolicy.flickSpeed
         XCTAssertEqual(release([card], dx: distance, speed: 0), .commit(approve))
         XCTAssertEqual(release([card], dx: -distance, speed: 0), .changes)
         XCTAssertEqual(release([card], dx: distance - 1, speed: 0), .none)
-        XCTAssertEqual(release([card], dx: flick, speed: DecideDeckPolicy.commitSpeed), .commit(approve))
-        XCTAssertEqual(release([card], dx: -flick, speed: -400), .changes)
-        XCTAssertEqual(release([card], dx: flick - 1), .none)
-        XCTAssertEqual(release([card], dx: flick, speed: -400), .none)
+        XCTAssertEqual(release([card], dx: flick, speed: DecideDeckPolicy.commitSpeed), .none)
+        XCTAssertEqual(release([card], dx: distance - 1, speed: fast - 1), .none)
+        XCTAssertEqual(release([card], dx: flick, speed: fast), .commit(approve))
+        XCTAssertEqual(release([card], dx: -flick, speed: -fast), .changes)
+        XCTAssertEqual(release([card], dx: flick - 1, speed: fast), .none)
+        XCTAssertEqual(release([card], dx: flick, speed: -fast), .none)
         XCTAssertEqual(release([card], speed: -121), .none)
         XCTAssertEqual(release([card], dx: -distance, speed: 121), .none)
         XCTAssertEqual(release([card], dy: 300), .none)
-        XCTAssertEqual(release([card], dx: 100, dy: 90), .commit(approve))
-        XCTAssertEqual(release([card], dx: 100, dy: 101), .none)
+        XCTAssertEqual(release([card], dx: 100, dy: 70), .commit(approve))
+        XCTAssertEqual(release([card], dx: 100, dy: 80), .none)
         let edited = makeCard(id: "task:one", title: "Another plan", mainChoice: approve)
         XCTAssertEqual(release([edited], speed: 0), .blocked(reason: "The plan changed. Review it again.", danger: false))
-        XCTAssertEqual(release([], dx: flick), .blocked(reason: "The plan changed. Review it again.", danger: false))
+        XCTAssertEqual(release([], dx: flick, speed: fast), .blocked(reason: "The plan changed. Review it again.", danger: false))
     }
 
     func testCardActionsDistinguishAnsweringFromReview() {
@@ -368,7 +371,7 @@ final class CompanionDecideDeckTests: XCTestCase {
         XCTAssertEqual(release.mainLabel, "Review release")
         XCTAssertEqual(release.asideLabel, "Later")
         XCTAssertEqual(DecideDeckPolicy.bookmark(card: release, dx: 100, dy: 0)?.label, release.mainLabel)
-        guard case .openCard = DecideDeckPolicy.release(shown: release, latest: [release], dx: 48, dy: 0, speed: 400) else {
+        guard case .openCard = DecideDeckPolicy.release(shown: release, latest: [release], dx: 48, dy: 0, speed: DecideDeckPolicy.flickSpeed) else {
             return XCTFail("The release needs its own review")
         }
         let answer = makeChoice(id: "one", label: "Whole order", actKind: "answer-decision", consequence: "Matches the receipt.")

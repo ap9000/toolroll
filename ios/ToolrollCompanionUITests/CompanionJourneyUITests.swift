@@ -3786,13 +3786,17 @@ final class HomeJourneyUITests: JourneyCase {
             openHero(state, "decision.main")
             let words = decision.label, place = decision.frame
             for right in [true, false] {
-                swipeDecision(right: right, by: 40, slow: true)
-                let back = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.decision.exists && abs(self.decision.frame.minX - place.minX) < 1 }, object: nil)
-                XCTAssertEqual(XCTWaiter.wait(for: [back], timeout: 5), .completed, "\(state) didn't spring back")
-                XCTAssertEqual(decision.label, words)
-                XCTAssertFalse(app.buttons["decision.undo"].exists, "A short drag answered \(state)")
-                XCTAssertFalse(app.buttons["decision.later"].exists, "A short drag opened \(state)'s sheet")
-                XCTAssertTrue(app.tabBars.buttons["For you"].isSelected, "A short drag opened \(state)")
+                for (distance, hold) in [(CGFloat(40), TimeInterval(0.2)), (CGFloat(72), TimeInterval(0))] {
+                    let start = decision.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.15 : 0.85, dy: 0.5))
+                    start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: right ? distance : -distance, dy: 0)),
+                                withVelocity: .slow, thenHoldForDuration: hold)
+                    let back = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.decision.exists && abs(self.decision.frame.minX - place.minX) < 1 }, object: nil)
+                    XCTAssertEqual(XCTWaiter.wait(for: [back], timeout: 5), .completed, "\(state) didn't spring back after \(Int(distance))pt drag")
+                    XCTAssertEqual(decision.label, words)
+                    XCTAssertFalse(app.buttons["decision.undo"].exists, "A \(Int(distance))pt slow drag answered \(state)")
+                    XCTAssertFalse(app.buttons["decision.later"].exists, "A \(Int(distance))pt slow drag opened \(state)'s sheet")
+                    XCTAssertTrue(app.tabBars.buttons["For you"].isSelected, "A \(Int(distance))pt slow drag opened \(state)")
+                }
             }
         }
         // Scrolling that starts on a card still scrolls.

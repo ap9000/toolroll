@@ -192,6 +192,8 @@ public enum DecideDeckPolicy {
     public static let commitHorizontal: Double = 96
     public static let commitVertical: Double = 84
     public static let flickMinDistance: Double = 48
+    public static let flickSpeed: Double = 650
+    public static let horizontalBias: Double = 1.3
     public static let commitSpeed: Double = 100
     public static let changed = "This changed. Read it again."
     public static func changed(_ card: DecideCard) -> String { card.kind == "plan" ? "The plan changed. Review it again." : changed }
@@ -224,7 +226,7 @@ public enum DecideDeckPolicy {
         guard let mark = bookmark(card: shown, dx: dx, dy: dy, requestShown: requestShown), mark.direction != .up else { return .none }
         let forwardSpeed = mark.direction == .right ? speed : -speed
         let dragged = abs(dx) >= commitHorizontal && forwardSpeed >= -120
-        let flicked = abs(dx) >= flickMinDistance && forwardSpeed >= commitSpeed
+        let flicked = abs(dx) >= flickMinDistance && forwardSpeed >= flickSpeed
         guard dragged || flicked else { return .none }
         guard let now = latest.first(where: { $0.asks(sameAs: shown) }) else { return .blocked(reason: changed(shown), danger: false) }
         return resolveIntent(card: now, direction: mark.direction, requestShown: requestShown)
@@ -275,11 +277,11 @@ public enum DecideDeckPolicy {
             direction = .up
             distance = -dy
             threshold = commitVertical
-        } else if dx > showThreshold && absX > absY {
+        } else if dx > showThreshold && absX > absY * horizontalBias {
             direction = .right
             distance = dx
             threshold = commitHorizontal
-        } else if dx < -showThreshold && absX > absY {
+        } else if dx < -showThreshold && absX > absY * horizontalBias {
             direction = .left
             distance = -dx
             threshold = commitHorizontal

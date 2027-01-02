@@ -1114,7 +1114,7 @@ private struct CardPan: UIViewRepresentable {
         override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard recognizer === pan else { return super.gestureRecognizerShouldBegin(recognizer) }
             let speed = pan.velocity(in: window)
-            if enabled, abs(speed.x) > abs(speed.y) { return true }
+            if enabled, abs(speed.x) > abs(speed.y) * DecideDeckPolicy.horizontalBias { return true }
             ended(.zero, 0)
             return false
         }
@@ -1129,7 +1129,7 @@ private struct CardPan: UIViewRepresentable {
             case .began:
                 moved(move.x)
             case .changed:
-                if abs(move.y) > abs(move.x), abs(move.y) > 24 { pan.isEnabled = false; pan.isEnabled = true } else { moved(move.x) }
+                if abs(move.y) * DecideDeckPolicy.horizontalBias > abs(move.x), abs(move.y) > 24 { pan.isEnabled = false; pan.isEnabled = true } else { moved(move.x) }
             case .ended:
                 ended(CGSize(width: move.x, height: move.y), pan.velocity(in: window).x)
             case .cancelled, .failed:
