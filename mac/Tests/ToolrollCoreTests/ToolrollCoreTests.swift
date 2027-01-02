@@ -1795,15 +1795,7 @@ struct ToolrollCoreTests {
             INSERT INTO console_instance VALUES(1,42,'\(epoch)');
             CREATE TABLE service_lifecycle(component, pid, state, drain_until);
             INSERT INTO service_lifecycle VALUES('console:9876',42,'started',NULL);
-            CREATE TABLE builder_service(id, desired);
-            INSERT INTO builder_service VALUES(1,'running');
-            CREATE TABLE run(outcome);
-            CREATE TABLE claim(released_at);
-            CREATE TABLE run_stop(settled_at);
-            CREATE TABLE mate_turn(state);
-            CREATE TABLE chat_turn(state);
-            CREATE TABLE thread_turn(status);
-            CREATE TABLE direct_chat_turn(status);
+            \(Self.serviceSchema)
             ATTACH DATABASE '\(path).terminals.sqlite' AS terminals;
             CREATE TABLE terminals.live_terminal(console_pid);
             """)

@@ -11,8 +11,21 @@ struct LoginConsole: Equatable, Sendable {
     let socket, build, epoch: String
 
     static func read(_ target: LocalConsoleDescriptor) -> Self? {
-        let db = target.databasePath
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        guard !target.account.isEmpty,
+              let console = local(database: target.databasePath, home: FileManager.default.homeDirectoryForCurrentUser.path),
+              console.target == target else { return nil }
+        return console
+    }
+
+    static func verifiedForRefresh(database: String, home: String) -> Self? {
+        guard let console = local(database: database, home: home),
+              LocalConsoleConnector.withSocket(socketPath: console.socket, body: {
+                  LocalConsoleConnector.verifyHello($0, secret: console.secret, expectedPort: console.port, console: console)
+              }) == true, local(database: database, home: home) == console else { return nil }
+        return console
+    }
+
+    private static func local(database db: String, home: String) -> Self? {
         guard ["toolroll", "standing-orders", "nightorders"].contains(where: { db == "\(home)/.config/\($0)/orders.db" }) else { return nil }
         let dir = (db as NSString).deletingLastPathComponent
         let run = dir + "/.toolroll-run"
@@ -21,17 +34,18 @@ struct LoginConsole: Equatable, Sendable {
               ComputerUseConsole.owned(run, S_IFDIR, 0o077), lstat(run + "/.git", &info) != 0, errno == ENOENT,
               let row = try? ComputerUseConsole.query(db, """
                 SELECT secret,pid,port,socket,build,key_epoch,coalesce(cu_socket,''),
-                  (SELECT name FROM approver WHERE revoked_at IS NULL AND role='approver' ORDER BY added_at LIMIT 1)
+                  coalesce((SELECT name FROM approver WHERE revoked_at IS NULL AND role='approver' ORDER BY added_at LIMIT 1),'')
                 FROM console_instance WHERE id=1 AND NOT EXISTS(SELECT 1 FROM installation_fact WHERE key='demo')
-                """), row.count == 8, row[7] == target.account, !target.account.isEmpty,
+                """), row.count == 8,
               row[0].wholeMatch(of: /[0-9a-f]{64}/) != nil, let pid = pid_t(row[1]), pid > 1,
-              let port = Int(row[2]), (1...65535).contains(port), target.origin == "http://127.0.0.1:\(port)",
+              let port = Int(row[2]), (1...65535).contains(port),
               row[3].wholeMatch(of: /[0-9a-f]{16}\.sock/) != nil, row[6] != row[3],
               row[6].isEmpty || row[6].wholeMatch(of: /[0-9a-f]{16}\.sock/) != nil,
               !row[4].isEmpty,
               row[5].wholeMatch(of: /[0-9a-f]{32}/) != nil else { return nil }
         let path = run + "/" + row[3]
         guard path.utf8.count <= 103, ComputerUseConsole.owned(path, S_IFSOCK, 0) else { return nil }
+        let target = LocalConsoleDescriptor(origin: "http://127.0.0.1:\(port)", databasePath: db, account: row[7])
         return Self(target: target, secret: row[0], pid: pid, port: port, socket: path, build: row[4], epoch: row[5])
     }
 

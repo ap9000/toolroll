@@ -35,8 +35,20 @@ extension LocalDaemonBootstrapper {
     }
 }
 
-private actor BundledDaemonRefresh {
-    static let shared = BundledDaemonRefresh()
+actor BundledDaemonRefresh {
+    static let shared = BundledDaemonRefresh(home: FileManager.default.homeDirectoryForCurrentUser.path,
+                                             databases: LocalConsoleConnector.candidateDatabasePaths(),
+                                             loginItemPID: launchdPID)
+    private let home: String
+    private let databases: [String]
+    private let loginItemPID: @Sendable () -> pid_t?
+
+    init(home: String, databases: [String], loginItemPID: @escaping @Sendable () -> pid_t?) {
+        self.home = home
+        self.databases = databases
+        self.loginItemPID = loginItemPID
+    }
+
     private(set) var deferred: String?
     private(set) var restarted: String?
     private var inFlight: Task<Bool, Never>?
@@ -51,31 +63,34 @@ private actor BundledDaemonRefresh {
         return ready
     }
 
+    private func discover() -> LoginConsole? {
+        for database in databases {
+            if let console = LoginConsole.verifiedForRefresh(database: database, home: home) { return console }
+        }
+        return nil
+    }
+
     private func reconcile(version: String, node: URL) async -> Bool {
         if pending == nil {
             deferred = nil
             restarted = nil
-            guard let target = await LocalConsoleConnector.discoverPasswordProtectedConsoleAsync(),
-                  let row = LocalConsoleConnector.readConsoleInstance(databasePath: target.databasePath),
-                  let pid = pid_t(exactly: row.pid), let console = DiskAccessProcess.running(pid),
+            guard let verified = discover() else { return true }
+            let target = verified.target
+            let pid = verified.pid
+            guard let console = DiskAccessProcess.running(pid),
                   let controller = DiskAccessProcess.running(console.parent) else { return true }
             let state = lifecycle(target.databasePath, pid: pid)
             let bundled = console.executable.path == node.path && controller.executable.path == node.path
             let background = controller.parent == 1 && loginItemPID() == controller.pid
             let orphan = bundled && controller.parent == 1 && !background
             let managed = bundled && (controller.parent == getpid() || background)
-            let verified = managed && state == "started" ? LoginConsole.read(target) : nil
             switch LocalDaemonBootstrapper.bundledAction(
-                running: verified?.build ?? "", bundled: version, managed: managed,
+                running: verified.build, bundled: version, managed: managed && state == "started",
                 draining: state == "draining" || orphan, active: nil
             ) {
             case .connect: return true
             case .wait: break
             case .checkIdle, .restart:
-                guard let verified, verified.pid == pid,
-                      LocalConsoleConnector.withSocket(socketPath: verified.socket, body: {
-                          LocalConsoleConnector.verifyHello($0, secret: verified.secret, expectedPort: verified.port, console: verified)
-                      }) == true, LoginConsole.read(target) == verified else { return true }
                 let stopped = LocalDaemonBootstrapper.withIdleDaemon(verified, bundled: version, managed: managed) {
                     guard DiskAccessProcess.running(pid)?.parent == controller.pid,
                           let current = DiskAccessProcess.running(controller.pid),
@@ -93,7 +108,7 @@ private actor BundledDaemonRefresh {
         let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
             if kill(pending.pid, 0) != 0 && errno == ESRCH {
-                if !pending.background || replacementRunning(pending.database) {
+                if !pending.background || replacementRunning(pending.database, node: node) {
                     restarted = pending.database
                     self.pending = nil
                     return true
@@ -104,11 +119,12 @@ private actor BundledDaemonRefresh {
         return false
     }
 
-    private func replacementRunning(_ database: String) -> Bool {
-        guard let row = LocalConsoleConnector.readConsoleInstance(databasePath: database),
-              let pid = pid_t(exactly: row.pid), let process = DiskAccessProcess.running(pid),
-              lifecycle(database, pid: pid) == "started" else { return false }
-        return loginItemPID() == process.parent
+    private func replacementRunning(_ database: String, node: URL) -> Bool {
+        guard let console = LoginConsole.verifiedForRefresh(database: database, home: home),
+              let process = DiskAccessProcess.running(console.pid), process.executable.path == node.path,
+              let controller = DiskAccessProcess.running(process.parent), controller.executable.path == node.path,
+              controller.parent == 1, lifecycle(database, pid: console.pid) == "started" else { return false }
+        return loginItemPID() == controller.pid
     }
 
     private func lifecycle(_ database: String, pid: pid_t) -> String? {
@@ -118,7 +134,7 @@ private actor BundledDaemonRefresh {
             """, String(pid)).first
     }
 
-    private func loginItemPID() -> pid_t? {
+    private static func launchdPID() -> pid_t? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = ["print", "gui/\(getuid())/com.toolroll.up"]

@@ -364,6 +364,12 @@ public enum LocalConsoleConnector {
     }
 
     static func verifyHello(_ fd: Int32, secret: String, expectedPort: Int, console: LoginConsole? = nil) -> Bool {
+        if let console {
+            var peer: pid_t = 0
+            var size = socklen_t(MemoryLayout.size(ofValue: peer))
+            guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &size) == 0,
+                  size == MemoryLayout.size(ofValue: peer), peer == console.pid else { return false }
+        }
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             return false
@@ -380,10 +386,7 @@ public enum LocalConsoleConnector {
         else { return false }
 
         if let console {
-            var peer: pid_t = 0
-            var size = socklen_t(MemoryLayout.size(ofValue: peer))
-            guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &size) == 0, peer == console.pid,
-                  obj["pid"] as? Int == Int(peer), obj["build"] as? String == console.build,
+            guard obj["pid"] as? Int == Int(console.pid), obj["build"] as? String == console.build,
                   obj["database"] as? String == console.target.databasePath else { return false }
         }
         let key = SymmetricKey(data: Data(secret.utf8))
