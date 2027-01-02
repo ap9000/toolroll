@@ -2631,6 +2631,7 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Save")
         XCTAssertTrue(feedback.waitForExistence(timeout: 10))
         let revisionNote = "Include a half-cent example in the regression test."
+        feedback.tap()
         feedback.typeText(revisionNote)
         XCTAssertEqual(feedback.value as? String, revisionNote)
         XCTAssertFalse(element(containing: "of \(4_000.formatted()) characters").exists)
