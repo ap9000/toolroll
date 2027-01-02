@@ -8,6 +8,8 @@ struct AboutUpdateView: View {
     var reviewService: () -> Void = {}
     @AppStorage("downloadSignedUpdates") private var backgroundDownload = false
     @State private var confirming = false
+    @State private var cliInstalled = ToolrollCLIShim.isInstalled()
+    @State private var cliStatus: String?
 
     var body: some View {
         WorkspaceForm {
@@ -44,6 +46,35 @@ struct AboutUpdateView: View {
             if let client {
                 Section("Toolroll service") {
                     EngineUpdateBannerView(client: client, review: reviewService).id(ObjectIdentifier(client))
+                }
+            }
+            if LocalDaemonBootstrapper.hasBundledDaemon() {
+                Section("Command line") {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("toolroll CLI")
+                            if let cliStatus {
+                                Text(cliStatus).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            } else if cliInstalled {
+                                Text("Installed at \(ToolrollCLIShim.shimPath())").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 12)
+                        Button(cliInstalled ? "Reinstall CLI" : "Install CLI") {
+                            switch ToolrollCLIShim.install() {
+                            case .installed(let path, let configured, let shadowedBy):
+                                cliInstalled = true
+                                if let shadowedBy {
+                                    cliStatus = "Installed at \(path), but \(shadowedBy) comes earlier in PATH."
+                                } else {
+                                    cliStatus = configured ? "Installed at \(path)." : "Installed at \(path). Add ~/.local/bin to PATH."
+                                }
+                            case .refused(let reason):
+                                cliStatus = reason
+                            }
+                        }
+                        .fixedSize()
+                    }
                 }
             }
             if updates.phase != .off {

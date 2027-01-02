@@ -1,5 +1,12 @@
 import Foundation
 
+public struct BundledDaemonManifest: Decodable, Equatable, Sendable {
+    public let version: String
+    public let commit: String?
+    public let nodeVersion: String?
+    public let arches: [String]?
+}
+
 public enum LocalDaemonLaunchPlan: Equatable, Sendable {
     case bundledScript(nodePath: String, cliPath: String)
     case cliBinary(path: String)
@@ -187,6 +194,59 @@ public enum LocalDaemonBootstrapper {
         return .missingRuntime(installCommand: recommendedInstallCommand)
     }
 
+    public static func hasBundledDaemon(
+        bundleResourcePath: String? = Bundle.main.resourcePath,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> Bool {
+        guard let resourceRoot = bundleResourcePath, !resourceRoot.isEmpty else { return false }
+        let bundledCli = (resourceRoot as NSString).appendingPathComponent("daemon/dist/bin.js")
+        let bundledNode = (resourceRoot as NSString).appendingPathComponent("daemon/node")
+        return fileExists(bundledCli) && isExecutable(bundledNode)
+    }
+
+    public static func bundledDaemonManifest(
+        bundleResourcePath: String? = Bundle.main.resourcePath
+    ) -> BundledDaemonManifest? {
+        guard let resourceRoot = bundleResourcePath, !resourceRoot.isEmpty else { return nil }
+        let manifestPath = (resourceRoot as NSString).appendingPathComponent("daemon/manifest.json")
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: manifestPath)) else { return nil }
+        return try? JSONDecoder().decode(BundledDaemonManifest.self, from: data)
+    }
+
+    public static func bundledDaemonVersion(
+        bundleResourcePath: String? = Bundle.main.resourcePath
+    ) -> String? {
+        if let version = bundledDaemonManifest(bundleResourcePath: bundleResourcePath)?.version, !version.isEmpty {
+            return version
+        }
+        guard let resourceRoot = bundleResourcePath, !resourceRoot.isEmpty else { return nil }
+        let pkgPath = (resourceRoot as NSString).appendingPathComponent("daemon/package.json")
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: pkgPath)),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = object["version"] as? String, !version.isEmpty
+        else {
+            return nil
+        }
+        return version
+    }
+
+    public static func shouldRefreshBundledDaemon(
+        runningVersion: String?,
+        bundledVersion: String?,
+        activeWorkCount: Int,
+        isManagedBundledService: Bool
+    ) -> Bool {
+        guard isManagedBundledService,
+              activeWorkCount == 0,
+              let runningVersion, !runningVersion.isEmpty,
+              let bundledVersion, !bundledVersion.isEmpty
+        else {
+            return false
+        }
+        return compareSemver(runningVersion, bundledVersion) == .orderedAscending
+    }
+
     public static func canAutoStart(
         home: String = FileManager.default.homeDirectoryForCurrentUser.path,
         bundleResourcePath: String? = Bundle.main.resourcePath
@@ -281,6 +341,10 @@ public enum LocalDaemonBootstrapper {
         existingChild: Process?,
         existingLogPath: String?
     ) async -> (result: LocalDaemonBootstrapResult, trackedChild: Process?, trackedLogPath: String?) {
+        guard await prepareLocalConnection() else {
+            return (LocalDaemonBootstrapResult(connected: false, credentials: nil, process: existingChild,
+                    message: "Toolroll is still restarting. Try connecting again shortly."), existingChild, existingLogPath)
+        }
         if let existing = await LocalConsoleConnector.discoverAndConnect(session: session) {
             let liveChild = existingChild?.isRunning == true ? existingChild : nil
             return (
