@@ -48,7 +48,7 @@ const physical = [
   "CompanionPaths.swift 46@763him_7ulZX 48@nQQju6K4TBaR",
   "CompanionWorkSource.swift 398@qE4dNWHBqmDc",
   "AppState.swift 1257@Mk7PGMVnx8Sj",
-  "WelcomePairingView.swift 42@L5TeqUhBGH64 111@cV1ZND0unJxx 227@V8p0eXbzgI7Q 366@jMlapaap_mIR 385@t0JVvyCNXRYL 405@eugpRLPOJ4m1 422@_d3PJk7XNv2T 441@cHmpBp0UEeKp 467@6J7y128IIkCw 492@84CpBiXl-rEN 498@t8Hz-Kz0nBPj",
+  "WelcomePairingView.swift 42@af1p2M_4UhJp 111@cV1ZND0unJxx 227@V8p0eXbzgI7Q 366@jMlapaap_mIR 385@t0JVvyCNXRYL 405@eugpRLPOJ4m1 422@_d3PJk7XNv2T 441@cHmpBp0UEeKp 467@6J7y128IIkCw 492@84CpBiXl-rEN 498@t8Hz-Kz0nBPj",
   "daemon.ts 428@f3nKiPqAOwAW 429@n1Ytn5I4L11V 431@C9LLic6-7r5n 1409@WLdqtlJSbxfm",
 ];
 
@@ -90,7 +90,7 @@ const remaining = [
   "NewTaskView.swift 88@XD1CXHZbn12B",
   "PasskeyManager.swift 30@ZDBTbB3IDg1d",
   "RoadmapView.swift 376@6-qCbnKEDvmV",
-  "SettingsView.swift 150@p0sJAz2rfnVI 468@Buc8YfYiFVzX 519@xLw4IHEVLi5W",
+  "SettingsView.swift 150@p0sJAz2rfnVI 468@Buc8YfYiFVzX",
   "SystemRoutes.swift 331@d-NP7v6GscYs 362@FbFFB9an7lcT 379@hYeBriuz2g3g",
   "TerminalsListView.swift 69@uPKeQCeytT64 234@occFTn7I17_j 569@8_WButw8X3QL 572@MjTZAGG-htlu",
   "UpdateSheet.swift 103@A6NUI78vGixW",

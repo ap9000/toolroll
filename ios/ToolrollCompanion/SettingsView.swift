@@ -517,15 +517,15 @@ struct SettingsView: View {
         case .authorized, .provisional, .ephemeral: break
         @unknown default: return "Notification permission is unknown."
         }
-        guard appState.connection == .connected else { return "Connect to your Mac to check alerts." }
+        guard appState.connection == .connected else { return "Reconnect to check alert readiness." }
         guard appState.macFeatures?.contains(PushFeature.registerFlag) == true else {
             return "This Mac doesn’t offer push registration."
         }
         guard UIApplication.shared.isRegisteredForRemoteNotifications, appState.alertsRegistered else {
-            return "This iPhone hasn’t confirmed alert registration with your Mac."
+            return "Alert registration isn’t confirmed yet."
         }
         if appState.pushPreferencePending { return "Your Mac hasn’t confirmed the alert preference." }
-        return "Registered with your Mac. Push gateway enrollment is unconfirmed."
+        return "Device registered. Push gateway enrollment is unconfirmed."
     }
 
     private func retryAlerts() async {
