@@ -943,6 +943,7 @@ private struct DiffInspectorView: View {
     @State private var activeLineCount: Int?
     @State private var loadingGapIDs: Set<String> = []
     @State private var gapProblem: String?
+    @State private var layoutInput: DiffReviewLayout.Input?
     @State private var cachedRows: [DiffRow] = []
     @State private var cachedSideBySideRows: [DiffSideBySideRow] = []
 
@@ -988,9 +989,23 @@ private struct DiffInspectorView: View {
     }
 
     private var renderedDiffLines: [DiffLine] {
-        cachedRows.compactMap { row in
+        func raw(_ line: DiffRowLine) -> DiffLine {
+            DiffLine(kind: line.kind, text: line.text, oldLine: line.oldLine, newLine: line.newLine)
+        }
+        if displayMode == .sideBySide {
+            return cachedSideBySideRows.flatMap { row -> [DiffLine] in
+                switch row {
+                case .pair(_, let left, let right):
+                    if left?.kind == .context { return left.map { [raw($0)] } ?? [] }
+                    return [left, right].compactMap { $0.map(raw) }
+                case .meta(let line): return [raw(line)]
+                default: return []
+                }
+            }
+        }
+        return cachedRows.compactMap { row in
             guard case .line(let line) = row else { return nil }
-            return DiffLine(kind: line.kind, text: line.text, oldLine: line.oldLine, newLine: line.newLine)
+            return raw(line)
         }
     }
 
@@ -1005,26 +1020,22 @@ private struct DiffInspectorView: View {
     }
 
     private func rebuildLayout() {
-        guard let file = store.selectedDiffFile else {
-            cachedRows = []
-            cachedSideBySideRows = []
-            return
-        }
+        cachedRows = []
+        cachedSideBySideRows = []
+        guard let file = store.selectedDiffFile else { layoutInput = nil; return }
         let entry = store.effectiveDiffResponse?.files.first(where: { $0.path == file.path })
         let body = ResultDiffFileBody(
             file: entry?.fileIndex ?? 0, path: file.path,
             meta: entry?.status == "deleted" ? ["+++ /dev/null"] : file.meta,
             hunks: file.hunks, lineCount: file.lineCount
         )
-        let rows = DiffReviewLayout.rows(
+        layoutInput = DiffReviewLayout.Input(
             body: body,
             complete: !file.linesTruncated,
             unfolded: activeUnfolded,
             known: activeKnownContext,
             length: activeLineCount
         )
-        cachedRows = rows
-        cachedSideBySideRows = DiffReviewLayout.sideBySideRows(from: rows)
     }
 
     private func jumpToRow(_ id: String) {
@@ -1207,6 +1218,15 @@ private struct DiffInspectorView: View {
                 }
                 .background(ToolrollPalette.codeBg)
             }
+        }
+        .onChange(of: displayMode) { _, _ in rebuildLayout() }
+        .task(id: layoutInput?.id) {
+            guard let input = layoutInput else { return }
+            let mode = displayMode
+            let result = await MacDiffRows.prepare(input, mode: mode)
+            guard !Task.isCancelled, input.id == layoutInput?.id, displayMode == mode else { return }
+            cachedRows = result.unified
+            cachedSideBySideRows = result.paired
         }
         .onChange(of: store.selectedDiffFile, initial: true) { _, _ in resetLayout() }
         .onChange(of: currentFileKey) { _, _ in

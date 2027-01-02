@@ -8,6 +8,74 @@ import enum ToolrollShared.ThreadBucket
 import ToolrollSharedUI
 import struct ToolrollShared.ForYouGroup
 
+@MainActor @Observable
+final class SidebarCache {
+    @ObservationIgnored private var saved: SidebarSnapshot?
+    private var revision = 0
+
+    func snapshot(_ store: WorkbenchStore) -> SidebarSnapshot {
+        _ = revision
+        if let saved { return saved }
+        let next = withObservationTracking {
+            SidebarSnapshot(store)
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.saved = nil
+                self?.revision &+= 1
+            }
+        }
+        saved = next
+        return next
+    }
+}
+
+@MainActor
+struct SidebarSnapshot {
+    let running, queued, settled, needs: [WorkRow]
+    let waitingChats, remaining, activeChats, settledChats: [SidebarChat]
+    let terminals: [TerminalSummary]
+    let turbo: [NeedRow]
+    let groups: [String: ForYouGroup]
+    let taskGroups: [String: [WorkRow]]
+    let chatGroups: [String: [SidebarChat]]
+    let terminalGroups: [String: [TerminalSummary]]
+    let projects: [String]
+
+    init(_ store: WorkbenchStore) {
+        let rows = store.filteredRows
+        running = rows.filter { !$0.isWaiting && $0.status == .running }
+        queued = rows.filter { !$0.isWaiting && $0.status == .queued }
+        settled = rows.filter { !$0.isWaiting && ($0.status == .finished || $0.status == .failed || $0.status == .unknown) }
+        needs = store.needsRows
+        groups = Dictionary((store.forYou?.groups ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let chats = store.sidebarChats
+        let ids = Set(chats.map(\.id))
+        let all = store.forYou != nil || (store.selectedProject == nil && store.sidebarSearch.isEmpty)
+        turbo = store.turboNeeds.filter { all || $0.turboThreadId.map(ids.contains) == true }
+        let excluded = Set(turbo.compactMap(\.turboThreadId))
+        let sessions = store.directChatSessionViews
+        let busy = store.runningChatThreadIds
+        func waiting(_ chat: SidebarChat) -> Bool { (sessions[chat.id] ?? chat.sessionView)?.needsAnswer == true }
+        func working(_ chat: SidebarChat) -> Bool { busy.contains(chat.id) || chat.running || chat.lastStatus == "running" }
+        waitingChats = chats.filter(waiting)
+        remaining = chats.filter { !waiting($0) && !excluded.contains($0.id) }
+        activeChats = remaining.filter(working)
+        settledChats = remaining.filter { !working($0) }
+        terminals = store.standaloneTerminalRows
+        if store.sidebarGrouping == .project {
+            taskGroups = Dictionary(grouping: running + queued) { $0.project?.isEmpty == false ? $0.project! : "Workspace" }
+            chatGroups = Dictionary(grouping: remaining) { $0.projectName.isEmpty ? "Workspace" : $0.projectName }
+            terminalGroups = Dictionary(grouping: terminals) { $0.project.isEmpty ? "Workspace" : $0.project }
+            projects = Set(taskGroups.keys).union(chatGroups.keys).union(terminalGroups.keys).sorted()
+        } else {
+            taskGroups = [:]
+            chatGroups = [:]
+            terminalGroups = [:]
+            projects = []
+        }
+    }
+}
+
 public struct InboxSidebarView: View {
     @Bindable var store: WorkbenchStore
     public var showsInsetCard: Bool = true
@@ -185,23 +253,18 @@ public struct InboxSidebarView: View {
                         }
                     }
                 }
-                let filteredChats = store.filteredChatThreads
-                let needsChats = filteredChats.filter { (store.directChatSessionViews[$0.id] ?? $0.sessionView)?.needsAnswer == true }
-                let filteredIDs = Set(filteredChats.map(\.id))
-                let turbo = store.turboNeeds.filter { need in
-                    store.forYou != nil || need.turboThreadId.map { filteredIDs.contains($0) } == true
-                        || (store.selectedProject == nil && store.sidebarSearch.isEmpty)
-                }
-                let turboIDs = Set(turbo.compactMap(\.turboThreadId))
+                let snapshot = store.sidebarCache.snapshot(store)
+                let needsChats = snapshot.waitingChats
+                let turbo = snapshot.turbo
                 let asks = store.forYou == nil ? [] : store.otherAsks
-                let needsCount = (store.forYou?.count ?? store.needsRows.count + turbo.count) + needsChats.count
+                let needsCount = (store.forYou?.count ?? snapshot.needs.count + turbo.count) + needsChats.count
                 if needsCount > 0 {
                     Section {
                         if store.isNeedsExpanded {
                             ForEach(turbo, id: \.id) { need in TurboNeedRow(store: store, need: need) }
                             ForEach(needsChats) { chat in chatThreadRow(chat) }
-                            ForEach(store.needsRows) { row in
-                                SidebarHoverPeekTaskRow(store: store, row: row, group: store.group(for: row.id))
+                            ForEach(snapshot.needs) { row in
+                                SidebarHoverPeekTaskRow(store: store, row: row, group: snapshot.groups[row.id])
                             }
                             ForEach(asks, id: \.id) { ask in
                                 NeedAskRow(need: ask) { store.openAsk(ask) }
@@ -214,29 +277,23 @@ public struct InboxSidebarView: View {
                                 count: needsCount,
                                 isExpanded: $store.isNeedsExpanded
                             )
-                            if store.isNeedsExpanded && (store.forYou == nil ? store.needsRows : store.otherWaitingRows).count > 1 {
+                            if store.isNeedsExpanded && (store.forYou == nil ? snapshot.needs : store.otherWaitingRows).count > 1 {
                                 NeedsOrderMenu(order: $store.needsOrder)
                             }
                         }
                     }
                 }
                 Group {
-                    let activeTasks = store.runningRows + store.queuedRows
-                    let remainingChats = filteredChats.filter {
-                        (store.directChatSessionViews[$0.id] ?? $0.sessionView)?.needsAnswer != true && !turboIDs.contains($0.id)
-                    }
-                    let runningChats = remainingChats.filter {
-                        store.runningChatThreadIds.contains($0.id) || $0.running || $0.lastStatus == "running"
-                    }
-                    let settledChats = remainingChats.filter {
-                        !store.runningChatThreadIds.contains($0.id) && !$0.running && $0.lastStatus != "running"
-                    }
-                    let activeTerminals = store.standaloneTerminalRows
+                    let activeTasks = snapshot.running + snapshot.queued
+                    let remainingChats = snapshot.remaining
+                    let runningChats = snapshot.activeChats
+                    let settledChats = snapshot.settledChats
+                    let activeTerminals = snapshot.terminals
                     if store.sidebarGrouping == .project {
-                        let taskGroups = Dictionary(grouping: activeTasks) { ($0.project?.isEmpty == false ? $0.project! : "Workspace") }
-                        let chatGroups = Dictionary(grouping: remainingChats) { ($0.projectName.isEmpty ? "Workspace" : $0.projectName) }
-                        let terminalGroups = Dictionary(grouping: activeTerminals) { ($0.project.isEmpty ? "Workspace" : $0.project) }
-                        let keys = Set(taskGroups.keys).union(chatGroups.keys).union(terminalGroups.keys).sorted()
+                        let taskGroups = snapshot.taskGroups
+                        let chatGroups = snapshot.chatGroups
+                        let terminalGroups = snapshot.terminalGroups
+                        let keys = snapshot.projects
                         if keys.isEmpty && (!store.allProjects.isEmpty || store.activeProfile.isDemo) {
                             unifiedThreadsSection(
                                 title: ThreadBucket.running.rawValue,
@@ -267,27 +324,27 @@ public struct InboxSidebarView: View {
                         unifiedThreadsSection(
                             title: ThreadBucket.running.rawValue,
                             projectScope: store.selectedProject ?? store.activeProject ?? store.allProjects.first,
-                            tasks: store.runningRows,
+                            tasks: snapshot.running,
                             chats: runningChats,
                             terminals: activeTerminals,
                             isExpanded: $store.isRunningExpanded
                         )
-                        if !store.queuedRows.isEmpty {
+                        if !snapshot.queued.isEmpty {
                             Section {
                                 if store.isWaitingExpanded {
-                                    ForEach(store.queuedRows) { row in activeRow(row) }
+                                    ForEach(snapshot.queued) { row in activeRow(row) }
                                 }
                             } header: {
                                 CollapsibleBucketHeader(
                                     title: "Queued",
-                                    count: store.queuedRows.count,
+                                    count: snapshot.queued.count,
                                     isExpanded: $store.isWaitingExpanded
                                 )
                             }
                         }
                     }
 
-                    let settledCount = store.settledRows.count + (store.sidebarGrouping == .status ? settledChats.count : 0)
+                    let settledCount = snapshot.settled.count + (store.sidebarGrouping == .status ? settledChats.count : 0)
                     if settledCount > 0 {
                         settledSection(chats: store.sidebarGrouping == .status ? settledChats : [])
                     } else if activeTasks.isEmpty && remainingChats.isEmpty && activeTerminals.isEmpty && needsCount == 0 && !store.isLoading && !store.isAutoConnectingLocal {
@@ -458,7 +515,7 @@ public struct InboxSidebarView: View {
     @ViewBuilder
     private var navigationRows: some View {
         let pending = store.leadChat.pendingProposals
-        let active = max(store.liveFleetTiles.filter(\.isActive).count, store.runningRows.count)
+        let active = max(store.liveFleetTiles.filter(\.isActive).count, store.sidebarCache.snapshot(store).running.count)
         let waiting = store.automations?.automations.filter { $0.group == "needs" }.count ?? 0
         let inWorkHome = store.workspaceMode == .workbench && store.isShowingWorkHome
 
@@ -539,14 +596,14 @@ public struct InboxSidebarView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func settledSection(chats: [AgentChatThread]) -> some View {
-        let count = store.settledRows.count + chats.count
+    private func settledSection(chats: [SidebarChat]) -> some View {
+        let count = store.sidebarCache.snapshot(store).settled.count + chats.count
         return Section {
             if store.isSettledExpanded {
                 ForEach(chats) { thread in chatThreadRow(thread) }
-                ForEach(store.settledRows.prefix(store.settledDisplayLimit)) { row in settledRow(row) }
-                if store.settledRows.count > store.settledDisplayLimit {
-                    let batch = min(15, store.settledRows.count - store.settledDisplayLimit)
+                ForEach(store.sidebarCache.snapshot(store).settled.prefix(store.settledDisplayLimit)) { row in settledRow(row) }
+                if store.sidebarCache.snapshot(store).settled.count > store.settledDisplayLimit {
+                    let batch = min(15, store.sidebarCache.snapshot(store).settled.count - store.settledDisplayLimit)
                     Button("Show \(batch) more") { store.settledDisplayLimit += batch }
                 }
             }
@@ -573,7 +630,7 @@ public struct InboxSidebarView: View {
         title: String,
         projectScope: String?,
         tasks: [WorkRow],
-        chats: [AgentChatThread],
+        chats: [SidebarChat],
         terminals: [TerminalSummary],
         isExpanded: Binding<Bool>
     ) -> some View {
@@ -771,7 +828,7 @@ public struct InboxSidebarView: View {
         }
     }
 
-    private func chatThreadRow(_ thread: AgentChatThread) -> some View {
+    private func chatThreadRow(_ thread: SidebarChat) -> some View {
         let isSelected = store.selectedChatThreadId == thread.id
         let isRunning = store.runningChatThreadIds.contains(thread.id) || thread.running
         let sessionView = store.sessionView(for: thread.id)
@@ -855,11 +912,11 @@ struct WorkspaceMenu: View {
             }
             if store.isLocalSession && !store.activeProfile.isDemo {
                 Button("Devices…") { showMove = true }
-                if let id = store.selectedChatThread?.id, id.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {
+                if let id = store.selectedChatHeader?.id, id.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {
                     Button("Move chat to Mac…") { moveThread = id; showMove = true }
                 }
             }
-            if !store.activeProfile.isDemo, store.showLeadConversation || store.selectedChatThread != nil {
+            if !store.activeProfile.isDemo, store.showLeadConversation || store.selectedChatHeader != nil {
                 let others = store.profiles.filter { !$0.isDemo && $0.name != store.activeProfile.name && $0.name != "local" && $0.workspaceId?.isEmpty == false }
                 if !others.isEmpty {
                     Menu("Copy to Lead draft") {

@@ -201,7 +201,7 @@ public struct MainWorkbenchView: View {
             if store.activeProfile.isDemo, let requested = store.demoScreen, !store.isSetupOpen {
                 DispatchQueue.main.async {
                     guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) else { return }
-                    let route = store.selectedChatThread != nil ? "chat" : (store.selectedTaskId.map { "task:\($0)" } ?? "home")
+                    let route = store.selectedChatHeader != nil ? "chat" : (store.selectedTaskId.map { "task:\($0)" } ?? "home")
                     guard route == requested else { return }
                     window.makeKeyAndOrderFront(nil)
                     window.layoutIfNeeded()
@@ -220,7 +220,7 @@ public struct MainWorkbenchView: View {
     }
 
     private var usesSplitPaneCards: Bool {
-        store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatThread != nil || store.showingStandaloneTerminal || store.selectedCliThread != nil)
+        store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatHeader != nil || store.showingStandaloneTerminal || store.selectedCliThread != nil)
     }
 
     private var workspace: some View {
@@ -274,7 +274,7 @@ public struct MainWorkbenchView: View {
                     ArchiveView(store: store)
                 } else if usesSplitPaneCards {
                     PaneSplitCanvasView(store: store) {
-                        if let chatThread = store.selectedChatThread {
+                        if let chatThread = store.selectedChatHeader {
                             AgentChatView(store: store, thread: chatThread, paneFocused: store.paneWorkspace.isSplit ? store.paneWorkspace.isPrimaryWorkFocused : nil)
                                 .id(chatThread.id)
                                 .id(store.accountMark)
@@ -387,7 +387,7 @@ public struct MainWorkbenchView: View {
                 .accessibilityValue(store.isInspectorVisible ? "Showing" : "Hidden")
 
                 Menu {
-                    if store.workspaceMode == .workbench, let chat = store.selectedChatThread {
+                    if store.workspaceMode == .workbench, let chat = store.selectedChatHeader {
                         Section("Chat") { chatActions(chat) }
                     } else if store.workspaceMode == .workbench, store.isShowingWorkHome, store.showLeadConversation {
                         LeadConversationMenu(store: store)
@@ -471,7 +471,7 @@ public struct MainWorkbenchView: View {
     }
 
     private var breadcrumbProject: String? {
-        if store.workspaceMode == .workbench, let chatThread = store.selectedChatThread {
+        if store.workspaceMode == .workbench, let chatThread = store.selectedChatHeader {
             return "\(chatThread.agentName) · \(chatThread.projectName)"
         }
         if store.workspaceMode == .workbench, let terminalId = store.selectedTerminalId {
@@ -492,7 +492,7 @@ public struct MainWorkbenchView: View {
         if store.workspaceMode == .workbench {
             if store.terminalDraftProject != nil { return "New terminal" }
             if let history = store.selectedCliThread { return history.title }
-            if let chat = store.selectedChatThread { return chat.title }
+            if let chat = store.selectedChatHeader { return chat.title }
         }
         if store.workspaceMode == .workbench, let terminalId = store.selectedTerminalId {
             let summary = store.terminalSummary(forId: terminalId)

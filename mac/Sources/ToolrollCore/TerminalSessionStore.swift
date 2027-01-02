@@ -91,7 +91,20 @@ public final class TerminalSessionStore {
     public let maxKeptTerminals: Int
 
     public private(set) var sessions: [String: LiveTerminalSession] = [:]
-    public private(set) var summaries: [TerminalSummary] = []
+    public private(set) var summariesByTask: [String: [TerminalSummary]] = [:]
+    private var liveByChat: [String: String] = [:]
+    public private(set) var summaries: [TerminalSummary] = [] {
+        didSet {
+            var tasks = [String: [TerminalSummary]]()
+            var chats = [String: String]()
+            for summary in summaries {
+                if let task = summary.task { tasks[task, default: []].append(summary) }
+                if let chat = summary.threadId, summary.endedAt == nil, chats[chat] == nil { chats[chat] = summary.id }
+            }
+            summariesByTask = tasks
+            liveByChat = chats
+        }
+    }
     public private(set) var summariesById: [String: TerminalSummary] = [:]
     public private(set) var threadTerminalBindings: [String: String] = [:]
     public private(set) var threadTerminalProjects: [String: String] = [:]
@@ -634,7 +647,7 @@ public final class TerminalSessionStore {
         let key = Self.taskThreadKey(taskId)
         if threadTerminalBindings[key] != nil { return boundTerminalId(forThreadKey: key) }
         let owned = Set(threadTerminalBindings.values)
-        var candidates = Set(summaries.filter { $0.task == taskId }.map(\.id))
+        var candidates = Set((summariesByTask[taskId] ?? []).map(\.id))
         for (id, session) in sessions where summariesById[id] == nil && session.taskId == taskId {
             candidates.insert(id)
         }
@@ -648,7 +661,7 @@ public final class TerminalSessionStore {
         if let bound = boundTerminalId(forThreadKey: Self.chatThreadKey(threadId)) {
             return bound
         }
-        return summaries.first(where: { $0.threadId == threadId && $0.endedAt == nil })?.id
+        return liveByChat[threadId]
     }
 
     public func terminalState(forTerminalId terminalId: String) -> ThreadTerminalLiveState? {

@@ -878,13 +878,41 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.updatedAt = DirectChatDateParser.parse(detail.thread.updatedAt) ?? Date()
     }
 
+    public var header: Self {
+        var copy = self
+        copy.messages = []
+        return copy
+    }
+
+    public var unloaded: Self {
+        var copy = header
+        copy.attachments = []
+        copy.ships = []
+        copy.slashCommands = []
+        copy.opening = nil
+        return copy
+    }
+
+    public var detailBytes: Int {
+        var bytes = messages.count * MemoryLayout<AgentChatMessage>.stride
+        for message in messages {
+            bytes += message.text.utf8.count
+            for tool in message.tools { bytes += tool.detail.utf8.count + tool.name.utf8.count + 128 }
+            bytes += message.artifacts.count * 256
+        }
+        for turn in renderedTurns { bytes += (turn.failedPatch?.utf8.count ?? 0) + 256 }
+        return bytes + attachments.count * 256 + ships.count * 512 + slashCommands.count * 128
+    }
+
     public var room: String { "direct-chat:\(id)" }
 
     public var agentName: String { providerLabel.flatMap { $0.isEmpty ? nil : $0 } ?? provider.displayName }
 
     public var pickerChoice: AgentChatProvider { pickerProvider ?? provider }
 
-    public var relativeAge: String {
+    public var relativeAge: String { Self.relativeAge(since: updatedAt) }
+
+    public static func relativeAge(since updatedAt: Date) -> String {
         let secs = max(0, Int(Date().timeIntervalSince(updatedAt)))
         if secs < 60 { return "now" }
         if secs < 3600 { return "\(secs / 60)m" }

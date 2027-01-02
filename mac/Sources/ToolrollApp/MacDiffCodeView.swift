@@ -148,6 +148,109 @@ struct MacDiffCommentIndex {
     }
 }
 
+struct MacDiffRows: Sendable {
+    let unified: [DiffRow]
+    let paired: [DiffSideBySideRow]
+
+    @concurrent
+    static func prepare(_ input: DiffReviewLayout.Input, mode: DiffDisplayMode) async -> Self {
+        let rows = await input.prepare().rows
+        if mode == .sideBySide { return Self(unified: [], paired: DiffReviewLayout.sideBySideRows(from: rows)) }
+        return Self(unified: rows, paired: [])
+    }
+
+    static func chat(_ file: ParsedUnifiedDiffFile, mode: DiffDisplayMode, unfolded: Set<String> = []) async -> Self {
+        let body = ResultDiffFileBody(file: 0, path: file.path, meta: ["+++ /dev/null"], hunks: file.hunks)
+        return await prepare(.init(body: body, complete: false, unfolded: unfolded), mode: mode)
+    }
+}
+
+struct MacPatchIndex: Sendable {
+    let revision = UUID()
+    let files: [ParsedUnifiedDiffFile]
+    let fallback: [String]
+
+    @concurrent
+    static func read(_ source: String) async -> Self {
+        let files = DiffReviewEngine.parseUnifiedDiff(source)
+        return Self(files: files, fallback: files.isEmpty ? source.components(separatedBy: "\n") : [])
+    }
+
+    @concurrent
+    static func targets(_ files: [ParsedUnifiedDiffFile], mode: DiffDisplayMode, query: String?, unfolded: [String: Set<String>] = [:]) async -> [String] {
+        let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard needle != "" else { return [] }
+        var ids = [String]()
+        for file in files {
+            if Task.isCancelled { return [] }
+            for (h, hunk) in file.hunks.enumerated() {
+                let lines = hunk.lines
+                func id(_ i: Int) -> String { "l:\(h):\(i)" }
+                var i = 0
+                while i < lines.count {
+                    let first = i
+                    while i < lines.count, lines[i].kind == .deletion { i += 1 }
+                    let mid = i
+                    while i < lines.count, lines[i].kind == .addition { i += 1 }
+                    if first == i {
+                        if lines[i].kind == .context {
+                            while i < lines.count, lines[i].kind == .context { i += 1 }
+                        } else {
+                            i += 1
+                        }
+                        guard let needle else { continue }
+                        let folded = i - first >= DiffReviewLayout.foldAt && unfolded[file.path]?.contains("f:\(h):\(first)") != true
+                        let end = i == lines.count ? i : i - DiffReviewLayout.foldKeep
+                        for n in first..<i {
+                            if folded && n >= first + DiffReviewLayout.foldKeep && n < end { continue }
+                            if lines[n].text.localizedCaseInsensitiveContains(needle) { ids.append("\(file.path)|\(id(n))") }
+                        }
+                    } else if mode == .unified {
+                        for n in first..<i {
+                            if let needle, !lines[n].text.localizedCaseInsensitiveContains(needle) { continue }
+                            ids.append("\(file.path)|\(id(n))")
+                            if needle == nil { break }
+                        }
+                    } else {
+                        for n in 0..<max(mid - first, i - mid) {
+                            let left = first + n < mid ? first + n : nil
+                            let right = mid + n < i ? mid + n : nil
+                            if let needle, ![left, right].compactMap({ $0 }).contains(where: { lines[$0].text.localizedCaseInsensitiveContains(needle) }) { continue }
+                            ids.append("\(file.path)|sbs:\(left.map(id) ?? "_"):\(right.map(id) ?? "_")")
+                            if needle == nil { break }
+                        }
+                    }
+                }
+            }
+        }
+        return ids
+    }
+}
+
+@MainActor
+private final class AttributedLine {
+    private struct Key: Equatable {
+        let line: DiffRowLine
+        let query: String
+        let active: Bool
+        let palette: ToolrollSharedUI.Theme
+        let overrides: CustomThemePalette?
+        let scheme: ColorScheme
+    }
+
+    private var last: (Key, AttributedString)?
+
+    func text(_ line: DiffRowLine, query: String, active: Bool, scheme: ColorScheme) -> AttributedString {
+        let theme = WorkspaceThemeEngine.shared
+        let key = Key(line: line, query: query, active: active, palette: theme.appearance.value.palette,
+                      overrides: theme.config.effectiveCustomPalette, scheme: scheme)
+        if let last, last.0 == key, last.0.line.text.utf8.elementsEqual(line.text.utf8) { return last.1 }
+        let result = MacDiffSyntaxRenderer.attributedCode(for: line, searchQuery: query, isActiveSearchRow: active)
+        last = (key, result)
+        return result
+    }
+}
+
 enum MacDiffSyntaxRenderer {
     @MainActor
     static func attributedCode(
@@ -757,6 +860,8 @@ private struct MacDiffInlineComposer: View {
 }
 
 private struct MacDiffLineCell: View {
+    @State private var attributed = AttributedLine()
+    @Environment(\.colorScheme) private var scheme
     let line: DiffRowLine?
     var isOldColumn: Bool? = nil
     let compact: Bool
@@ -822,7 +927,7 @@ private struct MacDiffLineCell: View {
                     .padding(.leading, 3)
                     .accessibilityHidden(true)
 
-                Text(MacDiffSyntaxRenderer.attributedCode(for: line, searchQuery: searchQuery, isActiveSearchRow: isActiveSearchRow))
+                Text(attributed.text(line, query: searchQuery, active: isActiveSearchRow, scheme: scheme))
                     .font(DesignTokens.typeTerminal)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -182,6 +182,7 @@ public struct TaskCockpitView: View {
     }
     @State private var helperSelection = HelperShelf.Selection.folded
     @State private var isModelPickerOpen: Bool = false
+    @Environment(\.scenePhase) private var pinPhase
     @State private var modelPickerInitialRole: String = "build"
     @State private var copiedBranch: Bool = false
     @State private var showReviewDetails: Bool = false
@@ -219,6 +220,12 @@ public struct TaskCockpitView: View {
         VStack(spacing: 0) {
             if let row = store.selectedRow {
                 unifiedTaskBar(row)
+                    .task(id: [store.pageSessionID.uuidString, row.id, row.project ?? "", row.word,
+                               store.stepCards?.review?.receipt ?? "", store.approvalCard?.digest ?? "",
+                               row.project.flatMap { store.localFolderPath(for: $0) } ?? "", String(store.canvas.pinRevision),
+                               store.canvas.canvasSession.uuidString, String(describing: pinPhase)]) {
+                        await store.canvas.refreshLinks(store, row: row)
+                    }
                 HairlineDivider()
 
                 if let notice = store.notice {
@@ -3584,10 +3591,12 @@ private struct TaskEvidenceThumb: View {
 
     @State private var loadFailed: Bool = false
     @State private var reloadTick: Int = 0
+    @State private var loaded: (session: UUID, path: String, image: NSImage)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let data = store.taskEvidenceImages[urlPath], let nsImage = NSImage(data: data) {
+            if let loaded, loaded.session == store.pageSessionID, loaded.path == urlPath {
+                let nsImage = loaded.image
                 Button(action: onTap) {
                     Image(nsImage: nsImage)
                         .resizable()
@@ -3635,8 +3644,10 @@ private struct TaskEvidenceThumb: View {
         }
         .task(id: [store.pageSessionID.uuidString, urlPath, String(reloadTick)]) {
             loadFailed = false
-            let fetched = await store.loadTaskEvidenceImage(urlPath: urlPath)
+            let session = store.pageSessionID
+            let fetched = await store.evidence(urlPath)
             guard !Task.isCancelled else { return }
+            loaded = fetched.map { (session, urlPath, $0.image) }
             loadFailed = fetched == nil
         }
     }
@@ -3649,6 +3660,7 @@ private struct TaskEvidenceLightbox: View {
     @Environment(\.dismiss) private var dismiss
     @State private var loadFailed: Bool = false
     @State private var reloadTick: Int = 0
+    @State private var loaded: (session: UUID, path: String, image: NSImage)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -3670,7 +3682,8 @@ private struct TaskEvidenceLightbox: View {
 
             ZStack {
                 ToolrollPalette.ground
-                if let data = store.taskEvidenceImages[urlPath], let nsImage = NSImage(data: data) {
+                if let loaded, loaded.session == store.pageSessionID, loaded.path == urlPath {
+                    let nsImage = loaded.image
                     Image(nsImage: nsImage)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -3694,8 +3707,10 @@ private struct TaskEvidenceLightbox: View {
         .background(ToolrollPalette.ground)
         .task(id: [store.pageSessionID.uuidString, urlPath, String(reloadTick)]) {
             loadFailed = false
-            let fetched = await store.loadTaskEvidenceImage(urlPath: urlPath)
+            let session = store.pageSessionID
+            let fetched = await store.evidence(urlPath)
             guard !Task.isCancelled else { return }
+            loaded = fetched.map { (session, urlPath, $0.image) }
             loadFailed = fetched == nil
         }
     }

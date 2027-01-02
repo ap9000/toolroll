@@ -30,7 +30,7 @@ extension WorkbenchStore {
             case .activeWork: break
             }
         }
-        if let chat = selectedChatThread { return chatTarget(chat.id) }
+        if let id = selectedChatThreadId { return chatTarget(id) }
         if showingStandaloneTerminal {
             let id = secondaryTerminalFocused && isTerminalSplitOpen ? terminalStore.splitTerminalId : selectedTerminalId
             return terminalTarget(terminalSummary(forId: id))

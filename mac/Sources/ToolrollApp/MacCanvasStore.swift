@@ -15,7 +15,20 @@ final class MacCanvasStore {
     private(set) var canvasArtboards: [CanvasArtboard] = []
     private(set) var discoveredCanvasRoutes: [YouiScreenEntry] = []
     private(set) var canvasSession = UUID()
-    private(set) var canvasPins: [CanvasPin] = []
+    private var indexes: [String: CanvasPinIndex] = [:]
+    private var linkedBoards: [String: [String: CanvasArtboard]] = [:]
+    @ObservationIgnored private var pinRead: UUID?
+    private(set) var pinRevision = 0
+    private(set) var canvasPins: [CanvasPin] = [] {
+        didSet {
+            if let root = canvasProjectRoot, oldValue != canvasPins {
+                pinRevision &+= 1
+                indexes[root] = nil
+                linkedBoards.removeAll()
+                pinRead = nil
+            }
+        }
+    }
     private(set) var filingCanvasPins = false
     var canvasDraftProblem: String?
     private var interruptedCanvasDrafts: [CanvasProject: [CanvasPin]] = [:]
@@ -64,6 +77,9 @@ final class MacCanvasStore {
         canvasBaselineKey = "baseline"
         filingCanvasPins = false
         canvasSession = UUID()
+        indexes.removeAll()
+        linkedBoards.removeAll()
+        pinRead = nil
         canvasPins = []
         canvasArtboards = []
         canvasAppArtboards = []
@@ -441,6 +457,22 @@ final class MacCanvasStore {
         return false
     }
 
+    func refreshLinks(_ store: WorkbenchStore, row: WorkRow) async {
+        guard let project = row.project, let root = store.localFolderPath(for: project) else { return }
+        let session = store.pageSessionID
+        let read = UUID()
+        pinRead = read
+        let next = await CanvasPinIndex.read(root: root, previous: indexes[root])
+        guard !Task.isCancelled, pinRead == read, session == store.pageSessionID,
+              store.selectedRow?.id == row.id, store.localFolderPath(for: project) == root else { return }
+        if indexes[root]?.revision != next?.revision { indexes[root] = next }
+        guard let pin = linkedCanvasPins(store, forTaskId: row.id, projectName: project).first else { return }
+        let board = await Self.readBoard(root: root, pin: pin, canvasViewport: canvasViewport, origin: canvasOriginTag(for: root))
+        guard !Task.isCancelled, pinRead == read, session == store.pageSessionID,
+              store.selectedRow?.id == row.id, store.localFolderPath(for: project) == root else { return }
+        linkedBoards[root, default: [:]][pin.id] = board
+    }
+
     func linkedCanvasPins(_ store: WorkbenchStore, forTaskId taskId: String, projectName: String?) -> [CanvasPin] {
         guard let projectName, !projectName.isEmpty else { return [] }
         if let row = taskRowForCanvas(store, taskId), row.project != projectName { return [] }
@@ -450,7 +482,7 @@ final class MacCanvasStore {
             if !cached.isEmpty { return cached }
         }
         guard let root else { return [] }
-        return YouiCanvasStorage.loadPins(projectRoot: root).filter { !$0.isDraft && $0.linkedTaskId == taskId }
+        return indexes[root]?.byTask[taskId] ?? []
     }
 
     func linkedCanvasArtboard(_ store: WorkbenchStore, for pin: CanvasPin, projectName: String?) -> CanvasArtboard? {
@@ -459,6 +491,12 @@ final class MacCanvasStore {
             let boards = pin.isAppPin ? canvasAppArtboards : canvasArtboards
             if let board = boards.first(where: { pin.shows(on: $0, viewport: canvasViewport) }) { return board }
         }
+        guard let board = linkedBoards[root]?[pin.id], pin.shows(on: board, viewport: canvasViewport) else { return nil }
+        return board
+    }
+
+    @concurrent
+    private static func readBoard(root: String, pin: CanvasPin, canvasViewport: CanvasViewportPreset, origin: String) async -> CanvasArtboard? {
         if pin.isAppPin, let surfaceId = pin.surface, let appearance = pin.appearance {
             let screen = pin.artboardPath.split(separator: "/").last.map(String.init) ?? pin.artboardRoute
             let baseline = AppSurfaceStorage.baselineCheckpointPath(projectRoot: root, surface: surfaceId, screen: screen, appearance: appearance).path
@@ -485,7 +523,7 @@ final class MacCanvasStore {
             }
         } else if !pin.isAppPin, let viewport = CanvasViewportPreset.allCases.first(where: { $0.rawValue.lowercased() == pin.viewport }) {
             var stub = CanvasArtboard(route: pin.artboardRoute, path: pin.artboardPath, x: 0, y: 0)
-            let stateKey = YouiCanvasStorage.gitStateKey(projectRoot: root) + canvasOriginTag(for: root)
+            let stateKey = YouiCanvasStorage.gitStateKey(projectRoot: root) + origin
             let baselineKey = YouiCanvasStorage.mainBranchKey(projectRoot: root)
             let latest = YouiCanvasStorage.cachedTilePath(projectRoot: root, stateKey: stateKey, slug: stub.slug, viewport: viewport).path
             let checkpoint = YouiCanvasStorage.baselineCheckpointPath(projectRoot: root, slug: stub.slug, viewport: viewport).path

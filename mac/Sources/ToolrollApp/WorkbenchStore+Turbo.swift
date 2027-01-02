@@ -8,9 +8,10 @@ import struct ToolrollShared.TurboStep
 extension WorkbenchStore {
     var turboNeeds: [NeedRow] {
         var rows = workRowsResponse.needs.flatMap(\.rows).filter { $0.turboThreadId != nil }
-        for chat in chatThreads where chat.pendingStep != nil && (activeProfile.isDemo || selectedChatThreadId == chat.id) {
+        let candidates = activeProfile.isDemo ? chats.summaries : [selectedChatThreadId.flatMap(chats.summary)].compactMap { $0 }
+        for chat in candidates where !chat.pending.isEmpty {
             rows.removeAll { $0.turboThreadId == chat.id }
-            for step in chat.guardrails?.pending ?? [] {
+            for step in chat.pending {
                 var row = NeedRow(id: "turbo:\(step.id)", title: "Allow this step?", state: "needs", ask: "answer")
                 row.href = "/direct-chats/\(chat.id)"
                 row.at = step.askedAt
@@ -22,7 +23,7 @@ extension WorkbenchStore {
     }
 
     func turboTitle(_ need: NeedRow) -> String {
-        chatThreads.first { $0.id == need.turboThreadId }?.title ?? need.line ?? "Claude Direct Chat"
+        need.turboThreadId.flatMap(chats.summary)?.title ?? need.line ?? "Claude Direct Chat"
     }
 
     func openTurboChat(_ id: String) {

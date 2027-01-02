@@ -188,9 +188,10 @@ private struct LeadWorkGroup: View {
 struct LeadProse: View {
     let text: String
     let size: CGFloat
+    var streaming = false
 
     var body: some View {
-        NativeMarkdownView(markdown: text, compact: true, bodyFontSize: size, blockSpacing: 12)
+        NativeMarkdownView(markdown: text, compact: true, bodyFontSize: size, blockSpacing: 12, streaming: streaming)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -243,6 +244,20 @@ struct LeadLiveRow: View {
     }
 }
 
+private struct StreamingLeadAnswer: View {
+    let stream: LeadStream
+    let sentAt: Date?
+    let answer: String
+    let memory: LeadThreadMemory
+    let wide: Bool
+    let changed: () -> Void
+
+    var body: some View {
+        LeadLiveAnswer(turn: stream.turn, sentAt: sentAt, answer: answer, memory: memory, wide: wide)
+            .onChange(of: stream.turn) { _, _ in changed() }
+    }
+}
+
 struct LeadLiveAnswer: View {
     let turn: LiveLeadTurn?
     let sentAt: Date?
@@ -274,7 +289,7 @@ struct LeadLiveAnswer: View {
             VStack(alignment: .leading, spacing: LeadWorkMetrics.between) {
                 LeadWorkParts(parts: turn?.settledParts ?? [], answer: answer, memory: memory, proseSize: wide ? 13.5 : 13, wide: wide)
                 if let words = turn?.answerWords, !words.isEmpty {
-                    LeadProse(text: words, size: wide ? 13.5 : 13)
+                    LeadProse(text: words, size: wide ? 13.5 : 13, streaming: turn?.done == false)
                 }
                 if let label = turn == nil ? "Thinking" : turn?.liveLabel {
                     LeadLiveRow(label: label, since: turn?.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? sentAt)
@@ -398,16 +413,7 @@ struct LeadTranscript: View {
         let viewport: CGFloat
     }
 
-    private var layout: LeadTranscriptLayout {
-        LeadTranscriptLayout.build(
-            messages: store.leadChat.messages,
-            queued: store.leadChat.queued,
-            live: store.liveLeadTurn,
-            isWorking: store.leadIsWorking,
-            sending: store.unsavedLeadMessage,
-            pendingWaiting: store.chats.pendingWaitingLeadMessages
-        )
-    }
+    private var layout: LeadTranscriptLayout { store.chats.layout() }
 
     private func anchors(_ layout: LeadTranscriptLayout) -> [(Int, String)] { layout.beforeLive.map { ($0.id, $0.at ?? "") } }
 
@@ -441,10 +447,10 @@ struct LeadTranscript: View {
         let messages = crew.hidesChat ? [] : layout.beforeLive
         let sending = layout.visibleSending
         let current = !sentHere || sending != nil ? messages.endIndex : messages.lastIndex(where: \.isOperator) ?? messages.endIndex
-        let keys = LeadAnswerKey.saved(messages)
+        let keys = layout.savedKeys
         let hasLive = current < messages.endIndex || sending != nil || store.leadIsWorking || !layout.afterLive.isEmpty
         let lastCard = !hasLive && messages.last?.cards.isEmpty == false ? messages.last?.id : nil
-        let replySignal = "\(messages.last?.id ?? 0):\(store.liveLeadTurn?.turnId ?? 0):\(store.liveLeadTurn?.text.count ?? 0):\(store.liveLeadTurn?.work?.parts.count ?? 0)"
+        let replySignal = messages.last?.id
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: spacing) {
@@ -472,11 +478,12 @@ struct LeadTranscript: View {
                                 }
                                 if let sending { row(sending, keys: keys, deliveries: layout.deliveryByMessageId) }
                                 if store.leadIsWorking {
-                                    LeadLiveAnswer(
-                                        turn: store.liveLeadTurn, sentAt: store.leadTurnStartedAt,
-                                        answer: LeadAnswerKey.live(after: messages + (sending.map { [$0] } ?? [])),
-                                        memory: memory, wide: wide
-                                    )
+                                    StreamingLeadAnswer(stream: store.chats.live, sentAt: store.leadTurnStartedAt,
+                                                        answer: crew.hidesChat ? LeadAnswerKey.live(after: sending.map { [$0] } ?? []) : layout.liveKey,
+                                                        memory: memory, wide: wide) {
+                                        scroll.follow.noteReplyUpdate()
+                                        syncJumpState()
+                                    }
                                 }
                                 ForEach(layout.afterLive) { waiting in
                                     LeadOperatorBubble(

@@ -1111,3 +1111,42 @@ public enum YouiCanvasStorage {
     }
 
 }
+
+public struct CanvasPinIndex: Sendable {
+    private struct Stamp: Equatable, Sendable {
+        let modified: Date?
+        let size: Int?
+    }
+
+    private let root: String
+    private let files: [String: Stamp]
+    public let byTask: [String: [CanvasPin]]
+    public let revision: UUID
+
+    @concurrent
+    public static func read(root: String, previous: Self?) async -> Self? {
+        let dir = URL(fileURLWithPath: root).appendingPathComponent(".youi/requests", isDirectory: true)
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+        var files = [String: Stamp]()
+        do {
+            for url in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(keys))
+                where url.pathExtension == "json" {
+                if Task.isCancelled { return nil }
+                let values = try url.resourceValues(forKeys: keys)
+                files[url.lastPathComponent] = Stamp(modified: values.contentModificationDate, size: values.fileSize)
+            }
+        } catch CocoaError.fileReadNoSuchFile {
+            files = [:]
+        } catch {
+            return nil
+        }
+        if let previous, previous.root == root, previous.files == files { return previous }
+        var byTask = [String: [CanvasPin]]()
+        if !files.isEmpty {
+            for pin in YouiCanvasStorage.loadPins(projectRoot: root) where !pin.isDraft {
+                if let task = pin.linkedTaskId { byTask[task, default: []].append(pin) }
+            }
+        }
+        return Self(root: root, files: files, byTask: byTask, revision: UUID())
+    }
+}

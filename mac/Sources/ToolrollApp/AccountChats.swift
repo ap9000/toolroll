@@ -4,6 +4,7 @@ import struct SwiftUI.Binding
 import ToolrollCore
 import class ToolrollShared.ChatSecrets
 import struct ToolrollShared.LiveShelfModel
+import struct ToolrollShared.TurboRequest
 
 struct WorkspaceIdentity: Equatable {
     let account: String, install: String, origin: String
@@ -25,22 +26,142 @@ struct UnsentChat {
     let effort: String
 }
 
+struct SidebarChat: Equatable, Identifiable {
+    let id, title, projectName, agentName: String
+    let provider: AgentChatProvider
+    let seen: Bool?
+    let running: Bool
+    let lastStatus: String?
+    let sessionView: SessionView?
+    let pending: [ToolrollShared.TurboRequest]
+    let updatedAt: Date
+
+    init(_ chat: AgentChatThread) {
+        id = chat.id
+        title = chat.title
+        projectName = chat.projectName
+        agentName = chat.agentName
+        provider = chat.provider
+        seen = chat.seen
+        running = chat.running
+        lastStatus = chat.lastStatus
+        sessionView = chat.sessionView
+        pending = chat.pendingStep == nil ? [] : chat.guardrails?.pending ?? []
+        updatedAt = chat.running ? Date(timeIntervalSince1970: floor(chat.updatedAt.timeIntervalSince1970 / 60) * 60) : chat.updatedAt
+    }
+
+    var relativeAge: String { AgentChatThread.relativeAge(since: updatedAt) }
+}
+
+@MainActor @Observable
+final class ChatDetail {
+    var thread: AgentChatThread
+    var header: AgentChatThread
+    var pending: AgentChatMessage? {
+        didSet { if pending != nil { previousUserID = thread.messages.last(where: { $0.role == .user })?.id } }
+    }
+    private var previousUserID: String?
+
+    init(_ thread: AgentChatThread) {
+        self.thread = thread
+        header = thread.header
+    }
+
+    func apply(_ next: AgentChatThread) {
+        var metadata = next.header
+        metadata.updatedAt = header.updatedAt
+        if header != metadata { header = next.header }
+        if let pending, let sent = next.messages.last(where: { $0.role == .user }),
+           sent.id != previousUserID, sent.text == pending.text { self.pending = nil }
+        if thread != next { thread = next }
+    }
+}
+
+struct ByteBudget<Key: Hashable> {
+    let limit: Int
+    private var clock = 0
+    private var entries: [Key: (bytes: Int, access: Int)] = [:]
+    private(set) var total = 0
+
+    init(_ limit: Int) { self.limit = limit }
+
+    mutating func record(_ key: Key, bytes: Int) {
+        total += bytes - (entries[key]?.bytes ?? 0)
+        entries[key] = (bytes, clock)
+        clock &+= 1
+    }
+
+    mutating func touch(_ key: Key) {
+        guard let entry = entries[key] else { return }
+        record(key, bytes: entry.bytes)
+    }
+
+    mutating func remove(_ key: Key) {
+        total -= entries.removeValue(forKey: key)?.bytes ?? 0
+    }
+
+    mutating func trim(keeping pinned: (Key) -> Bool) -> [Key] {
+        guard total > limit else { return [] }
+        var evicted = [Key]()
+        for (key, _) in entries.sorted(by: { $0.value.access < $1.value.access }) {
+            if pinned(key) { continue }
+            remove(key)
+            evicted.append(key)
+            if total <= limit { break }
+        }
+        return evicted
+    }
+}
+
+@MainActor @Observable
+final class LeadStream {
+    private(set) var turn: LiveLeadTurn?
+    @ObservationIgnored private(set) var structuralTurn: LiveLeadTurn?
+    private(set) var active = false
+    @ObservationIgnored private var joined: [LeadWorkPart] = []
+
+    func update(_ next: LiveLeadTurn?) -> Bool {
+        let messages = next?.work?.parts.filter { if case .message = $0 { true } else { false } } ?? []
+        let changed = active != (next != nil)
+        if changed { active.toggle() }
+        turn = next
+        guard changed || messages != joined else { return false }
+        joined = messages
+        structuralTurn = next
+        return true
+    }
+}
+
 @MainActor @Observable
 final class AccountChats {
     let owner: WorkspaceIdentity?
     let newTask = NewTaskDraft()
     @ObservationIgnored private var positions: [String: Int] = [:]
-    @ObservationIgnored private var updatingDetail = false
+    @ObservationIgnored private var details: [String: ChatDetail] = [:]
+    @ObservationIgnored var costs = ByteBudget<String>(32 * 1024 * 1024)
     private(set) var shelfChats: [String: LiveShelfModel.Lane] = [:]
-    var threads: [AgentChatThread] = [] {
-        didSet {
-            guard !updatingDetail else { return }
-            positions = Dictionary(threads.indices.map { (threads[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
-            let lanes = positions.compactMapValues { threads[$0].shelfLane(busy: running.contains(threads[$0].id)) }
+    private(set) var summaries: [SidebarChat] = []
+    var threads: [AgentChatThread] {
+        get { summaries.compactMap { details[$0.id]?.thread } }
+        set {
+            positions = Dictionary(newValue.indices.map { (newValue[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+            for id in details.keys where positions[id] == nil {
+                details[id] = nil
+                costs.remove(id)
+            }
+            for thread in newValue {
+                if let detail = details[thread.id] { detail.apply(thread) }
+                else { details[thread.id] = ChatDetail(thread) }
+            }
+            let rows = newValue.map(SidebarChat.init)
+            if summaries != rows { summaries = rows }
+            let lanes = positions.compactMapValues { newValue[$0].shelfLane(busy: running.contains(newValue[$0].id)) }
             if shelfChats != lanes { shelfChats = lanes }
         }
     }
-    var selected: String?
+    var selected: String? {
+        didSet { if let selected { costs.touch(selected) } }
+    }
     var running: Set<String> = [] {
         didSet {
             for id in running.symmetricDifference(oldValue) { updateLane(id) }
@@ -48,20 +169,30 @@ final class AccountChats {
     }
 
     func indexedThread(_ id: String) -> AgentChatThread? {
-        let current = threads
-        return positions[id].map { current[$0] }
+        detail(id)?.thread
+    }
+
+    func detail(_ id: String) -> ChatDetail? {
+        _ = summaries
+        return details[id]
+    }
+
+    func summary(_ id: String) -> SidebarChat? {
+        let rows = summaries
+        return positions[id].map { rows[$0] }
     }
 
     @concurrent
-    static func render(_ detail: DirectChatDetailResponse, preserving thread: AgentChatThread?) async -> AgentChatThread {
-        AgentChatThread(detail: detail, preserving: thread)
+    static func render(_ detail: DirectChatDetailResponse, preserving thread: AgentChatThread?) async -> (AgentChatThread, Int) {
+        let updated = AgentChatThread(detail: detail, preserving: thread)
+        return (updated, updated.detailBytes)
     }
 
     func replaceDetail(_ thread: AgentChatThread) {
         guard let index = positions[thread.id] else { threads.insert(thread, at: 0); return }
-        updatingDetail = true
-        threads[index] = thread
-        updatingDetail = false
+        details[thread.id]?.apply(thread)
+        let row = SidebarChat(thread)
+        if summaries[index] != row { summaries[index] = row }
         updateLane(thread.id)
     }
 
@@ -95,14 +226,38 @@ final class AccountChats {
     var taskQuestionNotes: [String: String] = [:]
     var queuedTerminalMessagesByThread: [String: String] = [:]
     let menuBarTranscript = LeadMenuBarTranscript()
+    let live = LeadStream()
+    private(set) var historyRevision = 0
+    @ObservationIgnored private var transcript: (revision: Int, layout: LeadTranscriptLayout)?
+
+    func layout() -> LeadTranscriptLayout {
+        if let transcript, transcript.revision == historyRevision { return transcript.layout }
+        let sending = sendingLeadMessage.flatMap { $0.id > leadChat.messages.last(where: \.isOperator)?.id ?? 0 ? $0 : nil }
+        let layout = LeadTranscriptLayout.build(
+            messages: leadChat.messages, queued: leadChat.queued, live: live.structuralTurn,
+            isWorking: leadChat.busy || live.active || sendingLeadMessage != nil,
+            sending: sending, pendingWaiting: pendingWaitingLeadMessages
+        )
+        transcript = (historyRevision, layout)
+        return layout
+    }
+
+    func setLive(_ next: LiveLeadTurn?) {
+        if live.update(next) {
+            historyRevision &+= 1
+            menuBarTranscript.updateLive(next, messages: leadChat.messages)
+        }
+    }
     var leadChat = LeadChatResponse() {
         didSet {
-            if oldValue.messages != leadChat.messages { menuBarTranscript.update(leadChat.messages) }
+            let changed = oldValue.messages != leadChat.messages
+            if changed { menuBarTranscript.update(leadChat.messages) }
+            if changed || oldValue.queued != leadChat.queued || oldValue.busy != leadChat.busy { historyRevision &+= 1 }
         }
     }
     var pastLeadChat: LeadChatResponse?
-    var sendingLeadMessage: LeadMessage?
-    var pendingWaitingLeadMessages: [LeadPendingMessage] = []
+    var sendingLeadMessage: LeadMessage? { didSet { historyRevision &+= 1 } }
+    var pendingWaitingLeadMessages: [LeadPendingMessage] = [] { didSet { historyRevision &+= 1 } }
     var pendingLeadResumePrompt: String?
     var directChatAlerts: [DirectChatAlert] = []
     @ObservationIgnored var unsent: [String: UnsentChat] = [:]

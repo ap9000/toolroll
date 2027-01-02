@@ -224,7 +224,7 @@ struct WorkHomeView: View {
                 if store.leadChat.canSend, let problem = store.leadChat.problem, !problem.isEmpty, problem != store.workDraft.problem {
                     Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                 }
-                let joined = LeadTranscriptLayout.joinedMessageIDs(messages: store.leadChat.messages, live: store.liveLeadTurn)
+                let joined = store.chats.layout().joinedIDs
                 let waiting = store.leadChat.queued.filter { $0.status == "queued" && !joined.contains($0.id) }
                 if waiting.count > 1 {
                     let ids = waiting.map(\.id)
